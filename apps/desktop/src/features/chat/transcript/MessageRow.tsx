@@ -189,13 +189,12 @@ export const MessageRow = memo(function MessageRow({
   const visibleUserText = requestTextWithoutAnnotations(String(message.content || ""));
   // 批注前缀不显示，但选区的源位置仍指向持久化正文。
   const userSourceOffset = (message.content || "").length - visibleUserText.length;
-  const renderBrowserReferences = isUser && Boolean(window.__piDesktopBrowseAction);
   const commandReferences = useMemo(
-    () => renderBrowserReferences && message.command ? browserReferenceSpans(message.command) : [],
-    [renderBrowserReferences, message.command],
+    () => isUser && message.command ? browserReferenceSpans(message.command) : [],
+    [isUser, message.command],
   );
   const { parts: userContentParts, paragraphText } = useMemo(() => {
-    const references = renderBrowserReferences ? browserReferenceSpans(visibleUserText) : [];
+    const references = isUser ? browserReferenceSpans(visibleUserText) : [];
     let paragraphText = visibleUserText;
     if (references.length) {
       // 等长遮罩保留正文偏移，同时避免把引用里的换行或路径当作段落或附件。
@@ -228,7 +227,7 @@ export const MessageRow = memo(function MessageRow({
       if (start < part.end) displayParts.push({ ...part, start, text: visibleUserText.slice(start, part.end) });
     }
     return { parts: displayParts, paragraphText };
-  }, [message.attachments, renderBrowserReferences, visibleUserText]);
+  }, [isUser, message.attachments, visibleUserText]);
   const extraAttachments = useMemo(() => {
     return getExtraMessageAttachments(
       editableUserMessage && message.command
