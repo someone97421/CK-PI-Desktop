@@ -56,21 +56,24 @@ export function parseBrowserReference(value: unknown): BrowserReference | null {
   };
 }
 
-export function browserReferenceMark(reference: BrowserReference): { label: string; send: string } {
+export function browserReferenceLabel(reference: BrowserReference): string {
   const title = reference.title.trim() || reference.url || "未命名页面";
   const description = reference.kind === "page" ? title
     : reference.kind === "selection" ? reference.selection || title
     : reference.element?.name || reference.element?.locator || title;
   const kind = { page: "页面", selection: "选文", element: "DOM" }[reference.kind];
   const text = description.replace(/[\uE000-\uF8FF\uFFFC]/g, "").replace(/\s+/g, " ");
-  const label = `${kind} · ${Array.from(text).slice(0, 56).join("")}`;
+  return `${kind} · ${Array.from(text).slice(0, 56).join("")}`;
+}
+
+export function browserReferenceMark(reference: BrowserReference): { label: string; send: string } {
   const data = JSON.stringify(reference, null, 2).replace(/[\uE000-\uF8FF\uFFFC]/g,
     character => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
   const send = `${PREFIX}${reference.kind}]\n${data}`;
   if (new TextEncoder().encode(send).byteLength > 32 * 1024) {
     throw new Error("浏览器引用内容超过 32 KiB，请缩小选取范围后重试。");
   }
-  return { label, send };
+  return { label: browserReferenceLabel(reference), send };
 }
 
 export function browserReferenceFromSend(send: string): BrowserReference | null {
@@ -78,4 +81,23 @@ export function browserReferenceFromSend(send: string): BrowserReference | null 
   const newline = send.indexOf("\n");
   if (newline < 0) return null;
   try { return parseBrowserReference(JSON.parse(send.slice(newline + 1))); } catch { return null; }
+}
+
+export function browserReferenceSpans(text: string): { start: number; end: number; reference: BrowserReference }[] {
+  const spans: { start: number; end: number; reference: BrowserReference }[] = [];
+  let header: RegExpMatchArray | undefined;
+  // JSON.stringify 的根对象闭括号独占一行，嵌套对象会缩进，字符串里的换行会转义。
+  const boundaries = /\[浏览器引用:(page|selection|element)\]\r?\n\{|\n\}/g;
+  for (const boundary of text.matchAll(boundaries)) {
+    if (boundary[1]) {
+      header = boundary;
+    } else if (header) {
+      const start = header.index!;
+      const end = boundary.index! + boundary[0].length;
+      const reference = browserReferenceFromSend(text.slice(start, end));
+      if (reference?.kind === header[1]) spans.push({ start, end, reference });
+      header = undefined;
+    }
+  }
+  return spans;
 }
