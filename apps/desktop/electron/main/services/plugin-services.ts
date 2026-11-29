@@ -1,4 +1,4 @@
-import { dialog, globalShortcut, shell, type BrowserWindow } from "electron";
+import { dialog, globalShortcut, ipcMain, shell, type BrowserWindow } from "electron";
 import { basename, extname, join, relative } from "node:path";
 import { realpath, stat } from "node:fs/promises";
 import { resolveRealOpenablePath } from "@pi-desktop/host-runtime";
@@ -78,7 +78,9 @@ import { createPluginModelContext } from "../runtime/plugin-model-context";
 import type { Logger } from "../logger";
 import type { PluginAppearance } from "../../shared/plugin-panel-chrome";
 
-import { addFileLinesFromView } from "../file-line-reference";
+import { addFileLinesFromView, type FileManagerComposerContext } from "../file-line-reference";
+import { createFileManagerComposerDrag } from "../file-manager-composer-drag";
+import { PLUGIN_PANEL_COMPOSER_FILE_DRAG_CHANNEL } from "../../shared/plugin-panel-chrome";
 
 export type PluginServicesDependencies = {
   dataDir: string;
@@ -155,6 +157,20 @@ export function createPluginServices({
   const isHostUnavailable = (error: unknown): boolean =>
     (error as { errorCode?: string } | null | undefined)?.errorCode ===
     ErrorCodes.HOST_UNAVAILABLE;
+  const fileManagerComposerContext: FileManagerComposerContext = {
+    get plugins() { return plugins; },
+    get pluginViews() { return pluginViews; },
+    get pluginSession() { return pluginSession; },
+    pluginActiveInProject,
+    getHost,
+    getWorkspacePath,
+  };
+  const fileManagerComposerDrag = createFileManagerComposerDrag(fileManagerComposerContext, dataDir);
+  ipcMain.on(PLUGIN_PANEL_COMPOSER_FILE_DRAG_CHANNEL, (event, payload: unknown) => {
+    event.returnValue = !event.sender.isDestroyed() && event.senderFrame && event.senderFrame === event.sender.mainFrame
+      ? fileManagerComposerDrag.begin(event.sender.id, payload)
+      : null;
+  });
   const openFileInBrowser = async (fullPath: string): Promise<void> => {
     const preview = await browserHost.previewFile();
     if (!preview.ok) {
@@ -987,6 +1003,7 @@ export function createPluginServices({
     browserHost,
     pluginSession,
     composerSuggestion,
+    dropPluginFile: fileManagerComposerDrag.drop,
     speech,
   };
 }

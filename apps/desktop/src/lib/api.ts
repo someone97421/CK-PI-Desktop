@@ -1240,6 +1240,8 @@ export const api = {
     window.piDesktop?.getDroppedFilePath?.(file) ?? null,
   pickPhotos: () =>
     invoke<{ token: string | null; canceled?: boolean }>(IPC.invoke.composerPickPhotos),
+  dropPluginFile: (sessionId: string, token: string) =>
+    invoke<ComposerPastedFile | null>(IPC.invoke.composerDropPluginFile, { sessionId, token }),
   importFiles: (sessionId: string | null | undefined, token: string, draftId?: string, reference = false) =>
     invoke<{ files: ComposerPastedFile[]; skippedFileIndices?: number[] }>(IPC.invoke.composerImportFiles, {
       ...(sessionId ? { sessionId } : {}),
