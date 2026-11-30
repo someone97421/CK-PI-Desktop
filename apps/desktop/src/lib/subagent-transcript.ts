@@ -1,4 +1,5 @@
 import type { UiMessage } from "@pi-desktop/shared";
+import { subagentGuidance } from "./subagent-guidance";
 import { buildDelegationReply, messageThinking, type SubagentRunItem } from "./assistant-turns";
 import { delegationIdForMessage } from "./subagent-panel";
 import { isDelegationStartTool } from "./tool-display";
@@ -57,6 +58,29 @@ export function hasSubagentHistoryStart(messages: readonly UiMessage[], delegati
   return Boolean(first && !resumeTarget(first));
 }
 
+function buildSubagentTimeline(callId: string, messages: readonly UiMessage[]) {
+  type Item =
+    | { kind: "reply"; entry: ReturnType<typeof buildDelegationReply> }
+    | { kind: "guidance"; id: string; guide: NonNullable<ReturnType<typeof subagentGuidance>> };
+  const timeline: Item[] = [];
+  let start = 0;
+  let replyId = callId;
+  const appendReply = (end: number) => {
+    const entry = buildDelegationReply(replyId, messages.slice(start, end));
+    if (entry.parts.length > 0) timeline.push({ kind: "reply", entry });
+  };
+  for (const [index, message] of messages.entries()) {
+    const guide = subagentGuidance(message);
+    if (!guide) continue;
+    appendReply(index);
+    timeline.push({ kind: "guidance", id: message.id, guide });
+    start = index + 1;
+    replyId = message.id;
+  }
+  appendReply(messages.length);
+  return timeline;
+}
+
 export function buildSubagentTranscript(messages: readonly UiMessage[], delegationId: string) {
   const { selected, calls } = subagentCalls(messages, delegationId.trim());
   if (!selected) return null;
@@ -88,6 +112,6 @@ export function buildSubagentTranscript(messages: readonly UiMessage[], delegati
       }
     }
   }
-  const projected = turns.map((turn) => ({ ...turn, reply: buildDelegationReply(turn.call.id, turn.messages) }));
+  const projected = turns.map((turn) => ({ ...turn, timeline: buildSubagentTimeline(turn.call.id, turn.messages) }));
   return { agentName, turns: projected, selectedTurn: projected.find(({ call }) => call === selected) };
 }

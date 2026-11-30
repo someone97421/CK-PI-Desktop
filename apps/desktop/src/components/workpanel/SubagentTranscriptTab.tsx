@@ -5,6 +5,7 @@ import { CollapsibleUserText } from "../../features/chat/transcript/CollapsibleU
 import { TranscriptDisclosureProvider } from "../../features/chat/transcript/disclosure";
 import { delegateAgentName } from "../../features/chat/transcript/model";
 import { SubagentDetail, SubagentFailureCard } from "../../features/chat/transcript/SubagentDetail";
+import { SubagentGuidanceMessage } from "../../features/chat/transcript/SubagentGuidanceMessage";
 import { SubagentSupervision, useSubagentExecution } from "../../features/chat/transcript/SubagentSupervision";
 import { useFollowScroll } from "../../hooks/use-follow-scroll";
 import { useSubagentTranscriptView } from "../../hooks/use-subagent-transcript-view";
@@ -128,6 +129,9 @@ function SubagentTranscriptSurface({ sessionId, delegationId, selection }: Props
                 {selected ? <SubagentSupervision message={selected.call} running={outcome === "running"} /> : null}
                 {result ? result.turns.map((turn) => {
                   const turnOutcome = subagentOutcome(turn.call, statuses);
+                  const lastReply = turn.timeline.findLast((item) => item.kind === "reply");
+                  const turnActive = turnOutcome === "running" && (turn.call === selected?.call
+                    ? running : turn.messages.some((message) => message.status === "streaming"));
                   const failure = failures.get(delegationIdForMessage(turn.call));
                   const showFailure = failure && turnOutcome !== "completed" && turnOutcome !== "running"
                     && !turn.rows.some(({ kind, message }) => kind === "answer" && message.error?.code === failure.code
@@ -143,12 +147,16 @@ function SubagentTranscriptSurface({ sessionId, delegationId, selection }: Props
                           </div>
                         </div>
                       </div>
-                      <div className="message-row assistant assistant-turn">
-                        <div className="message-col">
-                          <AssistantTurnBody entry={turn.reply} outcome={turnOutcome} defaultProcessOpen
-                            isActive={turnOutcome === "running" && (turn.call === selected?.call ? running : turn.messages.some((message) => message.status === "streaming"))} />
+                      {turn.timeline.map((item) => item.kind === "guidance" ? (
+                        <SubagentGuidanceMessage key={item.id} guide={item.guide} messageId={item.id} />
+                      ) : (
+                        <div className="message-row assistant assistant-turn" key={`reply-${item.entry.id}`}>
+                          <div className="message-col">
+                            <AssistantTurnBody entry={item.entry} outcome={item === lastReply ? turnOutcome : undefined}
+                              defaultProcessOpen isActive={turnActive && item === turn.timeline.at(-1)} />
+                          </div>
                         </div>
-                      </div>
+                      ))}
                       {showFailure ? <SubagentFailureCard outcome={turnOutcome} failure={failure} /> : null}
                     </Fragment>
                   );

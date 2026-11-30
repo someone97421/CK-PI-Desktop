@@ -52,7 +52,7 @@ test("one Task call becomes one user turn followed by the delegate's rows", () =
     ["tool", "thinking", "answer"],
   );
   assert.equal(transcript.selectedTurn, transcript.turns[0]);
-  assert.deepEqual(transcript.turns[0].reply.parts.map((part) => part.kind), ["activity", "message"]);
+  assert.deepEqual(transcript.turns[0].timeline[0].entry.parts.map((part) => part.kind), ["activity", "message"]);
 });
 
 test("a resumed delegation renders follow-up prompts as further user turns", () => {
@@ -202,4 +202,26 @@ test("状态栏按执行版本区分召回，并排除执行与引导回执的�
   assert.deepEqual(items.map(({ id, status, model, toolCalls }) => ({ id, status, model, toolCalls })), [
     { id: "exec-2", status: "running", model: "actual", toolCalls: 1 },
   ]);
+});
+
+test("delegate guidance separates replies without appearing in tool groups", () => {
+  const child = { parentToolCallId: "call-1" };
+  const guidance = (id, guide) => message(id, "", {
+    ...child, role: "tool", toolName: "TaskGuidance",
+    toolResult: { guide: { commandId: id, delegationId: "del-1", receivedAt: 1, ...guide } },
+  });
+  const transcript = buildSubagentTranscript([
+    taskCall("call-1", "Task", { toolResult: { delegationId: "del-1" } }),
+    message("read", "Read result", { ...child, role: "tool", toolName: "Read" }),
+    guidance("parent-guide", { instruction: "Check the output", status: "applied" }),
+    guidance("user-guide", { source: "user", instruction: "Keep the summary short", status: "accepted" }),
+    message("answer", "Done", { ...child, role: "assistant" }),
+  ], "del-1");
+  const timeline = transcript.turns[0].timeline;
+  assert.deepEqual(timeline.map(({ kind }) => kind), ["reply", "guidance", "guidance", "reply"]);
+  assert.equal(timeline[0].entry.parts[0].items[0].message.id, "read");
+  assert.equal(timeline[1].guide.instruction, "Check the output");
+  assert.equal(timeline[2].guide.source, "user");
+  assert.equal(timeline[2].guide.status, "accepted");
+  assert.equal(timeline[3].entry.parts[0].message.id, "answer");
 });
