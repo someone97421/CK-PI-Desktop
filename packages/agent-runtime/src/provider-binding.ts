@@ -43,6 +43,7 @@ import {
   type ThinkingLevel,
   type MediaInputCapabilities,
   type FileHostingSettings,
+  GEMINI_EXTERNAL_FILE_BYTES,
   GEMINI_INLINE_REQUEST_BYTES,
   LITTERBOX_MAX_FILE_BYTES,
   MOONSHOT_MAX_FILE_BYTES,
@@ -256,6 +257,7 @@ export function mediaCapabilitiesForProvider(provider: RuntimeProviderConfig): M
     videoTransport,
     maxVideoBytes: gemini ? GEMINI_INLINE_REQUEST_BYTES
       : videoTransport === "provider-file" ? MOONSHOT_MAX_FILE_BYTES : LITTERBOX_MAX_FILE_BYTES,
+    ...(gemini ? { maxExternalMediaBytes: GEMINI_EXTERNAL_FILE_BYTES } : {}),
   };
 }
 

@@ -291,9 +291,15 @@ test("Google retains its thinking, audio, video and native search controls", () 
   assert.match(advancedSource, /const showVideoInput = !apiStyle \|\| apiStyle === "chat_completions" \|\| googleGenerativeAi/);
   assert.match(advancedSource, /\{showVideoInput \? \(\s*<CapabilityToggle[\s\S]*?supportsVideo: next/);
   assert.match(advancedSource, /\{googleGenerativeAi \? \(\s*<CapabilityToggle[\s\S]*?supportsAudio: next/);
-  assert.match(advancedSource, /\{showVideoInput && binding\.supportsVideo === true \? \([\s\S]*?value=\{binding\.videoTransport \?\? "base64"\}\s*disabled=\{busy\}[\s\S]*?videoTransport: value as VideoTransport/);
-  assert.match(advancedSource, /\.\.\.\(googleGenerativeAi \? \[\] : \[\s*\{ id: "provider-file"/);
   assert.match(pickerSource, /nativeWebSearchSupportedOn\(apiStyle, lookupContext\?\.baseUrl\)/);
   assert.match(advancedSource, /googleGenerativeAi\s*\? "settings\.nativeWebSearchGoogleHint"/);
   assert.match(advancedSource, /disabled=\{!nativeWebSearchWireCapable\}/);
+});
+
+test("media transport supports audio-only and video-only Gemini bindings and stays video-only for Chat Completions", () => {
+  assert.match(advancedSource, /const showMediaTransport = googleGenerativeAi\s*\? binding\.supportsAudio === true \|\| binding\.supportsVideo === true\s*: showVideoInput && binding\.supportsVideo === true/);
+  assert.match(advancedSource, /googleGenerativeAi \? "settings\.audioVideoTransport" : "settings\.videoTransport"/);
+  assert.match(advancedSource, /googleGenerativeAi \? "settings\.audioVideoTransportHint" : "settings\.videoTransportHint"/);
+  assert.match(advancedSource, /\{showMediaTransport \? \([\s\S]*?<HelpIcon label=\{mediaTransportHint\} \/>[\s\S]*?label=\{mediaTransportLabel\}[\s\S]*?value=\{binding\.videoTransport \?\? "base64"\}\s*disabled=\{busy\}[\s\S]*?videoTransport: value as VideoTransport/);
+  assert.match(advancedSource, /\{ id: "base64", label: t\("settings\.videoTransportBase64"\) \},\s*\{ id: "url", label: t\("settings\.videoTransportUrl"\) \},\s*\.\.\.\(!googleGenerativeAi \|\| binding\.videoTransport === "provider-file" \? \[\s*\{\s*id: "provider-file",[\s\S]*?\.\.\.\(googleGenerativeAi \? \{ disabled: true \} : \{\}\)/);
 });

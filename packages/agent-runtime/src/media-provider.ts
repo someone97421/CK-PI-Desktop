@@ -1,6 +1,6 @@
 import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEventStream, type TranscriptContext, type Model, type Api, type Message, type ImageContent, type ProviderStreams, type StreamOptions } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
-import { GEMINI_INLINE_REQUEST_BYTES, mediaInlineBytes, videoUploadByteLimit, mediaReferenceOf, externalMediaReferenceOf, mediaMimeType, supportsMediaMime, type ExternalMediaReference, type MediaInputCapabilities } from "@pi-desktop/shared";
+import { GEMINI_EXTERNAL_FILE_BYTES, GEMINI_INLINE_REQUEST_BYTES, base64ByteLength, mediaUploadOptions, mediaReferenceOf, externalMediaReferenceOf, mediaMimeType, supportsMediaMime, type ExternalMediaReference, type MediaInputCapabilities } from "@pi-desktop/shared";
 import { mediaStore, type MediaStore } from "./media-store.js";
 import { applyGoogleMediaUrls } from "./google-media-url.js";
 import { applyChatVideoInput } from "./chat-video-input.js";
@@ -13,6 +13,16 @@ function findLastMessageIndex(messages: readonly Message[], predicate: (message:
   return -1;
 }
 
+const GEMINI_2_0_MODEL = /(?:^|\/)gemini-2\.0(?:-|$)/i;
+
+function mediaUrlRejected(message = ""): boolean {
+  const explicitBadRequest = /(?:^|[\s({"'])(?:http[\s/]+|status(?:[\s:=]+code)?[\s:=]*|code["']?\s*[:=]\s*)400\b|^\s*400\b|INVALID_ARGUMENT/i.test(message);
+  if (!explicitBadRequest && /(?:^|[\s({"'])(?:http[\s/]+|status(?:[\s:=]+code)?[\s:=]*|code["']?\s*[:=]\s*)(?:401|403|429|5\d\d)\b|^\s*(?:401|403|429|5\d\d)\b|unauthenticated|permission[_ ]denied|invalid[_ ]api[_ ]key|quota|rate[_ ]limit|resource[_ ]exhausted|overloaded/i.test(message)) {
+    return false;
+  }
+  return /file[_ ]?(?:data|uri)|inline[_ ]?data|(?:remote|external)[_ ]?(?:url|uri|file|media|link)|(?:fetch|download|access|retriev|load|read)\w*[^\n]{0,70}(?:url|uri|media|file)|(?:url|uri)[^\n]{0,60}(?:invalid|unsupported|not supported|fetch)|不支持[^\n]{0,20}(?:外链|外部链接|外部文件|文件链接|远程文件|URL|fileData|fileUri)|(?:无法|不能)(?:获取|下载|拉取|读取)[^\n]{0,20}(?:外链|链接|URL|文件|媒体)/i.test(message);
+}
+
 export function withMediaInput(
   adapter: ProviderStreams,
   capabilities: MediaInputCapabilities,
@@ -20,22 +30,34 @@ export function withMediaInput(
   store: MediaStore = mediaStore,
   transportOptions: MediaTransportOptions = {},
 ): ProviderStreams {
-  function extraInlineBytes(part: ImageContent): number {
-    const ref = mediaReferenceOf(part);
-    if (ref) return mediaInlineBytes(ref.size, ref.mimeType, capabilities);
-    return videoUploadByteLimit(part.mimeType, capabilities) === undefined ? 0 : -part.data.length;
+  // Session-scoped memory: avoid repeating a 400 round-trip on every turn after a gateway rejects fileData.
+  let preferInline = false;
+
+  function uploadFor(part: ImageContent, model: Model<Api>, inline = false) {
+    if (inline || preferInline) return undefined;
+    const upload = mediaUploadOptions(part.mimeType, capabilities);
+    if (model.api === "google-generative-ai" && upload?.transport === "url" &&
+        (GEMINI_2_0_MODEL.test(model.id) ||
+        (mediaReferenceOf(part)?.size ?? Buffer.byteLength(part.data, "base64")) > GEMINI_EXTERNAL_FILE_BYTES)) return undefined;
+    return upload;
   }
 
-  function estimate(context: TranscriptContext): number {
+  function extraInlineBytes(part: ImageContent, model: Model<Api>, inline = false): number {
+    if (uploadFor(part, model, inline)) return -part.data.length;
+    const ref = mediaReferenceOf(part);
+    return ref ? base64ByteLength(ref.size) : 0;
+  }
+
+  function estimate(context: TranscriptContext, model: Model<Api>, inline = false): number {
     let bytes = Buffer.byteLength(JSON.stringify(context), "utf8");
     for (const message of context.messages) {
       if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") continue;
-      for (const part of message.content) if (part.type === "image") bytes += extraInlineBytes(part);
+      for (const part of message.content) if (part.type === "image") bytes += extraInlineBytes(part, model, inline);
     }
     return bytes;
   }
 
-  function prepare(model: Model<Api>, context: TranscriptContext) {
+  function prepare(model: Model<Api>, context: TranscriptContext, forceInline = false) {
     const gemini = model.api === "google-generative-ai";
     const chat = model.api === "openai-completions";
     const supportsMime = (mime: string) => supportsMediaMime(mime, capabilities) && (gemini || (chat && mime.startsWith("video/")));
@@ -54,7 +76,7 @@ export function withMediaInput(
           }
           const supported = mediaUrl.mimeType.startsWith("image/")
             ? gemini && model.input.includes("image") : supportsMime(mediaUrl.mimeType);
-          if (!supported || (gemini && /^gemini-2\.0(?:-|$)/i.test(model.id))) {
+          if (!supported || (gemini && GEMINI_2_0_MODEL.test(model.id))) {
             externalError = new Error("当前模型不支持此媒体的外部 URL 输入，请切换支持的模型或使用本地附件。");
           }
           const marker = `pi-external-media:${randomUUID()}`;
@@ -71,12 +93,11 @@ export function withMediaInput(
         if (!supportsMime(part.mimeType)) {
           return { type: "text" as const, text: `[媒体附件 ${part.mimeType}：当前模型未启用对应理解能力]` };
         }
-        if (part.mimeType.startsWith("video/") && !mediaUrl) {
-          const limit = videoUploadByteLimit(part.mimeType, capabilities);
+        if (!mediaUrl) {
+          const upload = uploadFor(part, model, forceInline);
           const size = mediaRef?.size ?? Buffer.byteLength(part.data, "base64");
-          if (limit !== undefined && size > limit) externalError = new Error(`视频文件超过当前传输方式的 ${(limit / 1_000_000).toFixed(0)}MB 上限。`);
-          if (gemini && capabilities.videoTransport === "provider-file") externalError = new Error("Gemini 视频请选择 Base64 或 HTTP URL 传输。");
-          if (gemini && capabilities.videoTransport === "url" && /^gemini-2\.0(?:-|$)/i.test(model.id)) externalError = new Error("当前 Gemini 模型不支持外部 URL 输入，请选择 Base64。");
+          if (upload && size > upload.maxBytes) externalError = new Error(`媒体文件超过当前传输方式的 ${(upload.maxBytes / 1_000_000).toFixed(0)}MB 上限。`);
+          if (gemini && capabilities.videoTransport === "provider-file") externalError = new Error("Gemini 音视频请选择 Base64 或 HTTP URL 传输。");
         }
         hasMedia = true;
         return part;
@@ -88,14 +109,14 @@ export function withMediaInput(
       Array.isArray(message.content) && message.content.some((part) => part.type === "image"));
     const budget = requestLimitBytes ?? ((gemini && hasPayload) || hasMedia ? GEMINI_INLINE_REQUEST_BYTES : undefined);
     if (budget !== undefined) {
-      let estimatedBytes = estimate({ ...context, messages });
+      let estimatedBytes = estimate({ ...context, messages }, model, forceInline);
       const newestRead = findLastMessageIndex(messages, (message) => message.role === "toolResult" && message.toolName === "Read");
       messages = messages.map((message, index) => {
         if (estimatedBytes <= budget || index === newestRead || message.role !== "toolResult" || message.toolName !== "Read") return message;
         return { ...message, content: message.content.map((part) => {
           if (estimatedBytes <= budget || part.type !== "image") return part;
           const notice = { type: "text" as const, text: `[为控制请求体积，本次未附带此 Read 的 ${part.mimeType} 二进制，来源文字仍保留；需要细查时请按原路径读取较小片段。]` };
-          estimatedBytes -= Buffer.byteLength(JSON.stringify(part), "utf8") + extraInlineBytes(part) - Buffer.byteLength(JSON.stringify(notice), "utf8");
+          estimatedBytes -= Buffer.byteLength(JSON.stringify(part), "utf8") + extraInlineBytes(part, model, forceInline) - Buffer.byteLength(JSON.stringify(notice), "utf8");
           return notice;
         }) };
       });
@@ -104,7 +125,7 @@ export function withMediaInput(
     function fetchedSize(part: ImageContent): number {
       const external = externalFiles.get(part.data);
       if (external) return external.size ?? 0;
-      if (videoUploadByteLimit(part.mimeType, capabilities) === undefined) return 0;
+      if (!uploadFor(part, model, forceInline)) return 0;
       return mediaReferenceOf(part)?.size ?? Buffer.byteLength(part.data, "base64");
     }
     if (gemini) {
@@ -160,53 +181,94 @@ export function withMediaInput(
       (message.role === "user" || message.role === "toolResult") && Array.isArray(message.content)
         ? message.content.flatMap((part) => part.type === "image" ? [part.data] : []) : []));
     for (const marker of externalFiles.keys()) if (!retained.has(marker)) externalFiles.delete(marker);
+    if (gemini && [...externalFiles.values()].some(file => (file.size ?? 0) > GEMINI_EXTERNAL_FILE_BYTES)) {
+      externalError = new Error("Gemini 外链单文件上限为 15 MB，请附加本地原文件以使用 Base64。");
+    }
     return { model: wireModel, context: { ...context, messages }, hasMedia: hasMedia || (gemini && hasPayload), budget, externalFiles, externalError };
   }
 
   function hydrateAndStream(
-    prepared: ReturnType<typeof prepare>, options: StreamOptions | undefined,
-    start: (context: TranscriptContext) => AssistantMessageEventStream,
+    model: Model<Api>, rawContext: TranscriptContext, options: StreamOptions | undefined,
+    start: (prepared: ReturnType<typeof prepare>, context: TranscriptContext, files: Map<string, ExternalMediaReference>) => AssistantMessageEventStream,
   ): AssistantMessageEventStream {
-    const { model, context, budget, externalError, externalFiles } = prepared;
-    const needsHydration = context.messages.some((message) =>
+    const initial = prepare(model, rawContext, preferInline);
+    const needsHydration = initial.context.messages.some((message) =>
       (message.role === "user" || message.role === "toolResult") && Array.isArray(message.content) &&
       message.content.some((part) => mediaReferenceOf(part) || (part.type === "image" &&
-        !externalFiles.has(part.data) && videoUploadByteLimit(part.mimeType, capabilities) !== undefined)));
-    if (!needsHydration && !externalError) return start(context);
+        !initial.externalFiles.has(part.data) && uploadFor(part, initial.model, preferInline))));
+    if (!needsHydration && !initial.externalError) return start(initial, initial.context, initial.externalFiles);
+
+    async function hydrate(prepared: ReturnType<typeof prepare>, inline: boolean) {
+      const { model: preparedModel, context, budget, externalFiles } = prepared;
+      if (budget !== undefined && estimate(context, preparedModel, inline) > budget) {
+        throw new Error(`媒体请求预计超过 ${(budget / 1_000_000).toFixed(0)}MB 上限，请减少附件或缩小素材。`);
+      }
+      const files = new Map(externalFiles);
+      const messages: Message[] = [];
+      for (const message of context.messages) {
+        options?.signal?.throwIfAborted();
+        if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") {
+          messages.push(message);
+          continue;
+        }
+        const content = [];
+        for (const part of message.content) {
+          const ref = mediaReferenceOf(part);
+          const upload = part.type === "image" && !externalFiles.has(part.data) ? uploadFor(part, preparedModel, inline) : undefined;
+          if (part.type === "image" && upload) {
+            const source = ref ?? await store.putBase64(part.data, part.mimeType);
+            let uploaded: ExternalMediaReference;
+            try {
+              uploaded = await uploadVideo(source, store, upload.transport, preparedModel, transportOptions, options);
+            } catch (error) {
+              if (preparedModel.api !== "google-generative-ai" || upload.transport !== "url" || options?.signal?.aborted) throw error;
+              return undefined;
+            }
+            const marker = `pi-external-media:${randomUUID()}`;
+            files.set(marker, uploaded);
+            content.push({ type: "image" as const, data: marker, mimeType: source.mimeType });
+          } else {
+            content.push(ref ? { type: "image" as const, mimeType: ref.mimeType, data: await store.read(ref, options?.signal) } : part);
+          }
+        }
+        messages.push({ ...message, content });
+      }
+      return { messages, files };
+    }
+
     const output = createAssistantMessageEventStream();
     void (async () => {
       try {
-        if (externalError) throw externalError;
-        if (budget !== undefined && estimate(context) > budget) throw new Error(`媒体请求预计超过 ${(budget / 1_000_000).toFixed(0)}MB 上限，请减少附件或缩小素材。`);
-        const messages: Message[] = [];
-        for (const message of context.messages) {
+        if (initial.externalError) throw initial.externalError;
+        const attempts = preferInline ? [true] : [false, true];
+        let gatewayRejectedUrl = false;
+        for (const inline of attempts) {
           options?.signal?.throwIfAborted();
-          if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") {
-            messages.push(message);
-            continue;
-          }
-          const content = [];
-          for (const part of message.content) {
-            const ref = mediaReferenceOf(part);
-            if (part.type === "image" && !externalFiles.has(part.data) && videoUploadByteLimit(part.mimeType, capabilities) !== undefined) {
-              const source = ref ?? await store.putBase64(part.data, part.mimeType);
-              const uploaded = await uploadVideo(source, store, capabilities.videoTransport as "url" | "provider-file", model, transportOptions, options);
-              const marker = `pi-external-media:${randomUUID()}`;
-              externalFiles.set(marker, uploaded);
-              content.push({ type: "image" as const, data: marker, mimeType: source.mimeType });
-            } else {
-              content.push(ref ? { type: "image" as const, mimeType: ref.mimeType, data: await store.read(ref, options?.signal) } : part);
+          const prepared = inline && !preferInline ? prepare(model, rawContext, true) : initial;
+          if (prepared.externalError) throw prepared.externalError;
+          const attempt = await hydrate(prepared, inline);
+          if (!attempt) continue;
+          options?.signal?.throwIfAborted();
+          const canRetry = !inline && prepared.model.api === "google-generative-ai" && attempt.files.size > prepared.externalFiles.size;
+          let published = false;
+          let retry = false;
+          for await (const event of start(prepared, { ...prepared.context, messages: attempt.messages }, attempt.files)) {
+            if (canRetry && !published && event.type === "error" && event.reason === "error" && mediaUrlRejected(event.error.errorMessage)) {
+              retry = true;
+              gatewayRejectedUrl = true;
+              break;
             }
+            output.push(event);
+            published = true;
+            if (inline && gatewayRejectedUrl && event.type === "done") preferInline = true;
           }
-          messages.push({ ...message, content });
+          if (!retry) break;
         }
-        options?.signal?.throwIfAborted();
-        for await (const event of start({ ...context, messages })) output.push(event);
         output.end();
       } catch (error) {
         const reason = options?.signal?.aborted ? "aborted" : "error";
         const failed: AssistantMessage = {
-          role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id,
+          role: "assistant", content: [], api: initial.model.api, provider: initial.model.provider, model: initial.model.id,
           usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
           stopReason: reason, errorMessage: error instanceof Error ? error.message : String(error), timestamp: Date.now(),
@@ -240,14 +302,12 @@ export function withMediaInput(
   return {
     ...adapter,
     stream(model, context, options) {
-      const prepared = prepare(model, context);
-      return hydrateAndStream(prepared, options,
-        (hydrated) => adapter.stream(prepared.model, hydrated, requestOptions(options, prepared)));
+      return hydrateAndStream(model, context, options,
+        (prepared, hydrated, externalFiles) => adapter.stream(prepared.model, hydrated, requestOptions(options, { ...prepared, externalFiles })));
     },
     streamSimple(model, context, options) {
-      const prepared = prepare(model, context);
-      return hydrateAndStream(prepared, options,
-        (hydrated) => adapter.streamSimple(prepared.model, hydrated, requestOptions(options, prepared)));
+      return hydrateAndStream(model, context, options,
+        (prepared, hydrated, externalFiles) => adapter.streamSimple(prepared.model, hydrated, requestOptions(options, { ...prepared, externalFiles })));
     },
   };
 }

@@ -15,7 +15,7 @@ import {
   mediaMimeType,
   supportsMediaMime,
   mediaInlineBytes,
-  videoUploadByteLimit,
+  mediaUploadOptions,
   GEMINI_INLINE_REQUEST_BYTES,
   type MediaInputCapabilities,
   type MessageAttachment,
@@ -151,12 +151,14 @@ export async function hydrateAttachmentHistory(
       }
       const size = (await stat(canonical)).size;
       const media = supportsMediaMime(attachment.mimeType, params);
-      const uploadLimit = videoUploadByteLimit(attachment.mimeType, params);
+      const upload = mediaUploadOptions(attachment.mimeType, params);
       const dimensions = supportsVision && attachment.kind === "image" && size <= MAX_INLINE_IMAGE_BYTES
         ? probeImageDimensions(await readImageHeader(canonical))
         : undefined;
       const canInline = media
-        ? (uploadLimit === undefined ? mediaInlineBytes(size, attachment.mimeType, params) < GEMINI_INLINE_REQUEST_BYTES : size <= uploadLimit)
+        ? upload && !upload.inlineFallback
+          ? size <= upload.maxBytes
+          : mediaInlineBytes(size, attachment.mimeType, params) < GEMINI_INLINE_REQUEST_BYTES
         : supportsVision && attachment.kind === "image" && size <= MAX_INLINE_IMAGE_BYTES
           && !imageExceedsInlineDimensions(dimensions);
       if (canInline) return { attachment, canonicalPath: canonical, size };

@@ -6,11 +6,11 @@ import { buildProviderModel, createProviderModels, type RuntimeProviderConfig } 
 import { genericModelConfig, modelConfigWithBinding } from "./model-capabilities.js";
 import { omitThinkingModel } from "./thinking-level.js";
 
-const providerFor = (enabled = true): RuntimeProviderConfig => ({
+const providerFor = (enabled = true, modelId = "gemini-3.8-flash"): RuntimeProviderConfig => ({
   id: "google-fixture", name: "Gemini", vendorKey: "custom", apiStyle: "google_generative_ai",
-  baseUrl: "https://generativelanguage.googleapis.com/v1beta", modelId: "gemini-3.8-flash",
+  baseUrl: "https://generativelanguage.googleapis.com/v1beta", modelId,
   apiKey: "synthetic-test-key", supportsReasoning: true, supportedThinkingLevels: ["off", "high", "xhigh", "max"],
-  modelConfig: modelConfigWithBinding(genericModelConfig("gemini-3.8-flash"), {
+  modelConfig: modelConfigWithBinding(genericModelConfig(modelId), {
     contextWindow: 128000, maxTokens: 8192, thinkingLevels: ["off", "high", "xhigh", "max"],
     nativeWebSearch: enabled, thinkingProtocol: "adaptive",
   }),
@@ -55,13 +55,82 @@ describe("Gemini native format", () => {
     const result = await createProviderModels(provider, model).streamSimple(model,
       normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] }), { reasoning }).result();
     expect(result.stopReason).toBe("stop");
-    expect(requests[0].generationConfig.thinkingConfig.thinkingLevel).toBe("HIGH");
+    expect(requests[0].generationConfig.thinkingConfig).toEqual({ includeThoughts: true, thinkingLevel: "HIGH" });
     expect(provider).toEqual(saved);
+  });
+
+  it.each([
+    ["gemini-4-hydrogen", "xhigh", "XHIGH"],
+    ["models/gemini-4-neon", "xhigh", "XHIGH"],
+    ["google/gemini-4-hydrogen", "xhigh", "XHIGH"],
+    ["gemini-4-hydrogen-preview", "xhigh", "XHIGH"],
+    ["gemini-4-hydrogen", "max", "XHIGH"],
+    ["gemini-4-hydrogen", "medium", "MEDIUM"],
+    ["gemini-4-hydrogen", "high", "HIGH"],
+    ["gemini-4-hydrogen", "minimal", "LOW"],
+    ["gemini-4-argon", "xhigh", "HIGH"],
+    ["gemini-4-carbon", "minimal", "LOW"],
+    ["gemini-3.7-flash", "minimal", "LOW"],
+    ["gemini-3.6-flash", "minimal", "MINIMAL"],
+    ["gemini-3.1-pro-preview-customtools", "minimal", "LOW"],
+    ["gemini-flash-latest", "minimal", "MINIMAL"],
+    ["gemini-3-pro-preview", "medium", "HIGH"],
+    ["gemini-robotics-er-2-preview", "medium", "MEDIUM"],
+  ] as const)("serializes %s %s as %s", async (modelId, reasoning, thinkingLevel) => {
+    const requests = fixture();
+    const provider = providerFor(false, modelId);
+    const model = buildProviderModel(provider);
+    const result = await createProviderModels(provider, model).streamSimple(model,
+      normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] }), { reasoning }).result();
+    expect(result.stopReason).toBe("stop");
+    expect(requests[0].generationConfig.thinkingConfig).toEqual({ includeThoughts: true, thinkingLevel });
+  });
+
+  it("keeps user-disabled xhigh disabled and avoids thinkingBudget: 0 on custom Gemini 4 preview off", async () => {
+    const requests = fixture();
+    const base = providerFor(false, "gemini-4-hydrogen-preview");
+    const provider: RuntimeProviderConfig = {
+      ...base,
+      supportedThinkingLevels: ["off", "low", "medium", "high"],
+      modelConfig: modelConfigWithBinding(genericModelConfig("gemini-4-hydrogen-preview"), {
+        contextWindow: 128000, maxTokens: 8192, thinkingLevels: ["off", "low", "medium", "high"],
+        nativeWebSearch: false,
+      }),
+    };
+    const model = buildProviderModel(provider);
+    expect(model.thinkingLevelMap?.xhigh).toBeUndefined();
+    const models = createProviderModels(provider, model);
+    const context = normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] });
+    await models.streamSimple(model, context, { reasoning: "xhigh" }).result();
+    await models.streamSimple(model, context).result();
+    expect(requests[0].generationConfig.thinkingConfig).toEqual({ includeThoughts: true, thinkingLevel: "HIGH" });
+    expect(requests[1].generationConfig.thinkingConfig).toEqual({ thinkingLevel: "LOW" });
+  });
+
+  it("omits thinkingConfig on legacy Gemini 2.0 models when thinking is omitted", async () => {
+    const requests = fixture();
+    const provider = providerFor(false, "gemini-2.0-flash");
+    const model = buildProviderModel(provider);
+    const models = createProviderModels(provider, model);
+    const context = normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] });
+    await models.streamSimple(omitThinkingModel(model), context).result();
+    expect(requests[0].generationConfig?.thinkingConfig).toBeUndefined();
+  });
+  it.each(["gemini-2.5-flash", "private-gemini-alias"])("keeps token budgets for %s", async modelId => {
+    const requests = fixture();
+    const provider = providerFor(false, modelId);
+    const model = buildProviderModel(provider);
+    const models = createProviderModels(provider, model);
+    const context = normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] });
+    await models.streamSimple(model, context, { reasoning: "xhigh", thinkingBudgets: { high: 4096 } }).result();
+    await models.streamSimple(model, context).result();
+    expect(requests[0].generationConfig.thinkingConfig).toEqual({ includeThoughts: true, thinkingBudget: 4096 });
+    expect(requests[1].generationConfig.thinkingConfig).toEqual({ thinkingBudget: 0 });
   });
 
   it("requests only thought parts for omit while preserving explicit off", async () => {
     const requests = fixture();
-    const provider = providerFor(false);
+    const provider = providerFor(false, "gemini-4-hydrogen");
     const model = buildProviderModel(provider);
     const models = createProviderModels(provider, model);
     const context = normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] });
@@ -70,7 +139,7 @@ describe("Gemini native format", () => {
     await models.streamSimple(model, context).result();
     expect(requests[0].generationConfig.thinkingConfig).toEqual({ includeThoughts: true });
     expect(requests[1].generationConfig.thinkingConfig).toEqual({ includeThoughts: true });
-    expect(requests[2].generationConfig.thinkingConfig).not.toHaveProperty("includeThoughts");
+    expect(requests[2].generationConfig.thinkingConfig).toEqual({ thinkingLevel: "LOW" });
     expect(omitted.content).toContainEqual(expect.objectContaining({ type: "thinking", thinking: "Thinking" }));
   });
 

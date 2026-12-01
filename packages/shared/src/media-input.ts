@@ -5,6 +5,7 @@ export type FileHostingSettings = {
 };
 
 export const GEMINI_INLINE_REQUEST_BYTES = 100_000_000;
+export const GEMINI_EXTERNAL_FILE_BYTES = 15_000_000;
 export const LITTERBOX_MAX_FILE_BYTES = 1_000_000_000;
 export const MOONSHOT_MAX_FILE_BYTES = 100 * 1024 * 1024;
 
@@ -13,17 +14,41 @@ export type MediaInputCapabilities = {
   supportsVideo?: boolean;
   videoTransport?: VideoTransport;
   maxVideoBytes?: number;
+  maxExternalMediaBytes?: number;
 };
 
 export function videoUploadByteLimit(mime: string | undefined, capabilities: MediaInputCapabilities): number | undefined {
-  if (!mime?.startsWith("video/") || !capabilities.supportsVideo ||
+  const normalized = mediaMimeType(mime) ?? mime?.split(";", 1)[0]?.trim().toLowerCase();
+  if (!normalized?.startsWith("video/") || !capabilities.supportsVideo ||
       !capabilities.videoTransport || capabilities.videoTransport === "base64") return undefined;
   return capabilities.maxVideoBytes ?? (capabilities.videoTransport === "provider-file"
     ? MOONSHOT_MAX_FILE_BYTES : LITTERBOX_MAX_FILE_BYTES);
 }
 
+export function mediaUploadOptions(
+  mime: string | undefined,
+  capabilities: MediaInputCapabilities,
+): { transport: Exclude<VideoTransport, "base64">; maxBytes: number; inlineFallback?: true } | undefined {
+  const transport = capabilities.videoTransport;
+  if (transport === undefined || transport === "base64") return undefined;
+  const normalized = mediaMimeType(mime) ?? mime?.split(";", 1)[0]?.trim().toLowerCase();
+  if (normalized?.startsWith("audio/")) {
+    // Provider capabilities enable audio only for Gemini.
+    if (capabilities.supportsAudio === true && transport === "url") {
+      return { transport, maxBytes: capabilities.maxExternalMediaBytes ?? GEMINI_EXTERNAL_FILE_BYTES, inlineFallback: true };
+    }
+    return undefined;
+  }
+  const maxBytes = videoUploadByteLimit(normalized, capabilities);
+  if (maxBytes !== undefined && transport === "url" && capabilities.maxExternalMediaBytes !== undefined) {
+    return { transport, maxBytes: capabilities.maxExternalMediaBytes, inlineFallback: true };
+  }
+  return maxBytes === undefined ? undefined : { transport, maxBytes };
+}
+
 export function mediaInlineBytes(size: number, mime: string | undefined, capabilities: MediaInputCapabilities): number {
-  return videoUploadByteLimit(mime, capabilities) === undefined ? base64ByteLength(size) : 0;
+  const upload = mediaUploadOptions(mime, capabilities);
+  return upload && (!upload.inlineFallback || size <= upload.maxBytes) ? 0 : base64ByteLength(size);
 }
 
 export const MEDIA_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
@@ -35,7 +60,7 @@ export const MEDIA_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
 };
 
 export function mediaMimeType(supplied?: string, ...names: Array<string | undefined>): string | undefined {
-  const mime = supplied?.trim().toLowerCase();
+  const mime = supplied?.split(";", 1)[0]?.trim().toLowerCase();
   if (mime?.startsWith("audio/") || mime?.startsWith("video/")) {
     return ({ "audio/x-wav": "audio/wav", "audio/x-m4a": "audio/m4a",
       "video/quicktime": "video/mov", "video/x-msvideo": "video/avi",

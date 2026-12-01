@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fetch as uploadFetch, FormData as UploadFormData } from "undici";
 import type { Api, Model, StreamOptions } from "@earendil-works/pi-ai";
 import {
-  LITTERBOX_MAX_FILE_BYTES, MOONSHOT_MAX_FILE_BYTES,
+  GEMINI_EXTERNAL_FILE_BYTES, LITTERBOX_MAX_FILE_BYTES, MOONSHOT_MAX_FILE_BYTES, mediaMimeType,
   type ExternalMediaReference, type FileHostingSettings, type MediaReference,
 } from "@pi-desktop/shared";
 import type { MediaStore } from "./media-store.js";
@@ -32,12 +32,22 @@ function cached(key: string): ExternalMediaReference | undefined {
 }
 
 function fileName(ref: MediaReference): string {
-  const extension: Record<string, string> = {
+  const mime = mediaMimeType(ref.mimeType);
+  if (mime?.startsWith("audio/") || ref.mimeType.trim().toLowerCase().startsWith("audio/")) {
+    const extension: Readonly<Record<string, string>> = {
+      "audio/wav": "wav", "audio/wave": "wav", "audio/vnd.wave": "wav",
+      "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/aiff": "aiff", "audio/x-aiff": "aiff",
+      "audio/aac": "aac", "audio/ogg": "ogg", "audio/flac": "flac", "audio/x-flac": "flac",
+      "audio/m4a": "m4a", "audio/mp4": "m4a", "audio/opus": "opus", "audio/webm": "webm",
+    };
+    return `audio.${(mime && extension[mime]) || "bin"}`;
+  }
+  const extension: Readonly<Record<string, string>> = {
     "video/mp4": "mp4", "video/mov": "mov", "video/quicktime": "mov",
     "video/mpeg": "mpeg", "video/avi": "avi", "video/x-flv": "flv",
     "video/webm": "webm", "video/wmv": "wmv", "video/3gpp": "3gp",
   };
-  return `video.${extension[ref.mimeType] ?? "mp4"}`;
+  return `video.${(mime && extension[mime]) || "mp4"}`;
 }
 
 export async function uploadVideo(
@@ -50,11 +60,19 @@ export async function uploadVideo(
 ): Promise<ExternalMediaReference> {
   const signal = options?.signal;
   signal?.throwIfAborted();
+  const audio = ref.mimeType.startsWith("audio/");
+  if (audio && (transport !== "url" || model.api !== "google-generative-ai")) {
+    throw new Error("音频 URL 上传仅适用于 Gemini 接口。");
+  }
+  const mediaLabel = audio ? "音频" : "视频";
+  if (transport === "url" && model.api === "google-generative-ai" && ref.size > GEMINI_EXTERNAL_FILE_BYTES) {
+    throw new Error(`${mediaLabel}超过 Gemini 外部文件的 15MB 单文件上限。`);
+  }
   const maxBytes = transport === "url" ? LITTERBOX_MAX_FILE_BYTES : MOONSHOT_MAX_FILE_BYTES;
-  if (ref.size > maxBytes) throw new Error(`视频超过${transport === "url" ? " Litterbox 1GB" : " Moonshot 100MiB"} 单文件上传上限。`);
+  if (ref.size > maxBytes) throw new Error(`${mediaLabel}超过${transport === "url" ? " Litterbox 1GB" : " Moonshot 100MiB"} 单文件上传上限。`);
   if (transport === "url") {
     const hosting = config.fileHosting?.litterbox;
-    if (hosting?.enabled !== true) throw new Error("视频使用 URL 传输，但 Litterbox 文件托管尚未开启。请在设置 → 模型和服务 → 文件托管中开启，或改用 Base64。");
+    if (hosting?.enabled !== true) throw new Error(`${mediaLabel}使用 URL 传输，但 Litterbox 文件托管尚未开启。请在设置 → 模型和服务 → 文件托管中开启，或改用 Base64。`);
     const expiration = hosting.expiration ?? "24h";
     const hours = EXPIRATION_HOURS[expiration];
     if (!hours) throw new Error("Litterbox 文件有效期无效。");
@@ -68,7 +86,7 @@ export async function uploadVideo(
     const startedAt = Date.now();
     // 公共托管使用独立请求，不能继承模型的认证 headers 或 fetch 包装器。
     const response = await uploadFetch(LITTERBOX_API, { method: "POST", body, signal });
-    if (!response.ok) throw new Error(`Litterbox 视频上传失败（HTTP ${response.status}）。`);
+    if (!response.ok) throw new Error(`Litterbox ${mediaLabel}上传失败（HTTP ${response.status}）。`);
     const text = (await response.text()).trim();
     let url: URL;
     try { url = new URL(text); } catch { throw new Error("Litterbox 未返回有效文件链接。"); }

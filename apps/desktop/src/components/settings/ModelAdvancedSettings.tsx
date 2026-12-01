@@ -69,6 +69,15 @@ export function ModelAdvancedSettings({
   const publishedDocuments = info ? modelMatchesFilter(info, "pdf") : false;
   const googleGenerativeAi = apiStyle === "google_generative_ai";
   const showVideoInput = !apiStyle || apiStyle === "chat_completions" || googleGenerativeAi;
+  const showMediaTransport = googleGenerativeAi
+    ? binding.supportsAudio === true || binding.supportsVideo === true
+    : showVideoInput && binding.supportsVideo === true;
+  const mediaTransportLabel = t(
+    googleGenerativeAi ? "settings.audioVideoTransport" : "settings.videoTransport",
+  );
+  const mediaTransportHint = t(
+    googleGenerativeAi ? "settings.audioVideoTransportHint" : "settings.videoTransportHint",
+  );
   const showReasoningEffort =
     !apiStyle || apiStyle === "chat_completions" || apiStyle === "opencode_go";
   const nativeWebSearchHint = t(
@@ -323,16 +332,16 @@ export function ModelAdvancedSettings({
             <HelpIcon label={t("settings.allowEmptyThinkingSignatureHint")} />
           </span>
         </div>
-        {showVideoInput && binding.supportsVideo === true ? (
+        {showMediaTransport ? (
           <div className="provider-advanced-option">
             <span className="provider-chosen-field-label">
-              {t("settings.videoTransport")}
-              <HelpIcon label={t("settings.videoTransportHint")} />
+              {mediaTransportLabel}
+              <HelpIcon label={mediaTransportHint} />
             </span>
             <SettingsMenuSelect
               className="provider-chosen-thinking-select"
               fullWidth
-              label={t("settings.videoTransport")}
+              label={mediaTransportLabel}
               value={binding.videoTransport ?? "base64"}
               disabled={busy}
               onChange={(value) =>
@@ -341,9 +350,13 @@ export function ModelAdvancedSettings({
               options={[
                 { id: "base64", label: t("settings.videoTransportBase64") },
                 { id: "url", label: t("settings.videoTransportUrl") },
-                ...(googleGenerativeAi ? [] : [
-                  { id: "provider-file", label: t("settings.videoTransportProviderFile") },
-                ]),
+                ...(!googleGenerativeAi || binding.videoTransport === "provider-file" ? [
+                  {
+                    id: "provider-file",
+                    label: t("settings.videoTransportProviderFile"),
+                    ...(googleGenerativeAi ? { disabled: true } : {}),
+                  },
+                ] : []),
               ]}
             />
           </div>

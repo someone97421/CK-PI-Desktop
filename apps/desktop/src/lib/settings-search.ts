@@ -233,6 +233,8 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
       "settings.apiStyle",
       "settings.videoInput",
       "settings.videoTransport",
+      "settings.audioInput",
+      "settings.audioVideoTransport",
       "settings.videoTransportProviderFile",
       "settings.fileHostingTitle",
       "settings.litterboxEnable",

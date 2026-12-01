@@ -106,16 +106,20 @@ describe("hydrateAttachmentHistory", () => {
         ]),
       ];
 
+      const attachmentsDir = join(tmp, "attachments");
       const hydrated = await hydrateAttachmentHistory(history, {
         projectPath: tmp,
+        attachmentsDir,
         supportsVision: true,
         // Fits either image alone, not both. The newer one is over 8000 px.
         maxInlinedImageBytes: 40,
       });
 
-      expect(hydrated[1]?.attachments?.[0]?.data).toBeUndefined();
+      expect(hydrated[1]?.attachments?.[0]?.mediaRef).toBeUndefined();
       expect(hydrated[1]?.content).toContain("page.png");
-      expect(hydrated[0]?.attachments?.[0]?.data).toBe(olderBytes.toString("base64"));
+      expect(await new MediaStore(attachmentsDir).read(hydrated[0]!.attachments![0].mediaRef!)).toBe(
+        olderBytes.toString("base64"),
+      );
     });
   });
 
@@ -139,7 +143,7 @@ describe("hydrateAttachmentHistory", () => {
         supportsVision: true,
       });
 
-      expect(hydrated[0]?.attachments?.[0]?.data).toBeUndefined();
+      expect(hydrated[0]?.attachments?.[0]?.mediaRef).toBeUndefined();
       expect(hydrated[0]?.content).toContain(imgPath);
     });
   });
@@ -239,7 +243,7 @@ describe("hydrateAttachmentHistory", () => {
         maxInlinedImageBytes: 0,
       });
 
-      expect(hydrated[0]?.attachments?.[0]?.data).toBeUndefined();
+      expect(hydrated[0]?.attachments?.[0]?.mediaRef).toBeUndefined();
       expect(hydrated[0]?.content).toContain("sample.png");
     });
   });

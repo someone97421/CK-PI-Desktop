@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import test from "node:test";
 import { importComposerFiles, saveComposerPasteFiles } from "../electron/main/composer-paste.ts";
 import { appendPromptFallbackPaths, preparePromptAttachments } from "../electron/main/prompt-attachments.ts";
+
+const historyModule = new URL("../../../packages/agent-runtime/src/attachment-history.ts", import.meta.url);
+const { createJiti } = createRequire(historyModule)("jiti");
+const { hydrateAttachmentHistory } = await createJiti(historyModule.href, { fsCache: false }).import("./attachment-history.ts");
 
 const SVG_MIME = "image/svg+xml";
 const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><text y="12">SVG regression</text></svg>');
@@ -141,9 +146,6 @@ test("SVG classification does not bypass attachment roots or mutate failed input
   );
 });
 
-// The history service is imported without booting a sidecar or using a provider.
-const { hydrateAttachmentHistory } = await import("../../../packages/agent-runtime/src/attachment-history.ts");
-
 test("restoring legacy SVG history strips image data and keeps a readable scratch fallback", async (t) => {
   const { data, project, scratch } = await fixture(t);
   const attachmentsDir = join(data, "attachments");
@@ -168,7 +170,9 @@ test("restoring legacy SVG history strips image data and keeps a readable scratc
   assert.equal(vector.data, undefined);
   assert.equal(vector.ref, svgRef);
   assert.equal(raster.kind, "image");
-  assert.deepEqual(Buffer.from(raster.data, "base64"), png);
+  assert.equal(raster.data, undefined);
+  assert.equal(raster.mediaRef?.ref, pngRef);
+  assert.deepEqual(await readFile(join(data, raster.mediaRef.ref)), png);
   assert.ok(restored.content.startsWith("Explain the diagram\n"));
   const fallback = restored.content.match(/@"([^"\n]+)"/)?.[1];
   assert.ok(fallback);
