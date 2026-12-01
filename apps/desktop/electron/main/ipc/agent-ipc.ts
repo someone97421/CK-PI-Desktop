@@ -947,6 +947,24 @@ export function registerAgentIpc({
     if (!localCancellationConfirmed && before.status === "running") {
       throw new Error("召回已持久撤销，但运行进程未确认取消；当前工具可能仍在收尾。");
     }
+    if (host) {
+      const settledRes = await host.call<{ settled?: UiMessage[] }>("session.settleDelegations", {
+        sessionId: req.sessionId,
+        delegationIds: [req.delegationId],
+        ...(req.expectedExecution !== undefined
+          ? { expectedExecutions: { [req.delegationId]: req.expectedExecution } }
+          : {}),
+        status: "stopped",
+      }).catch(() => null);
+      for (const message of settledRes?.settled ?? []) {
+        emitAgentEvent?.({
+          sessionId: req.sessionId,
+          turnId: message.taskId ?? "",
+          ts: Date.now(),
+          event: { type: "message_end", message },
+        });
+      }
+    }
     return { ok: true, ...receipt, canResume: false, persistenceState: "revoked", localCancellationConfirmed };
   });
 
@@ -1016,8 +1034,58 @@ export function registerAgentIpc({
         !req.delegationIds?.includes(id) || !Number.isSafeInteger(execution) || execution < 1)
     )) throw new Error("Invalid subagent execution selection");
     rejectNativeAgentOperation(req.sessionId);
-    if (!sidecar) throw new Error("sidecar unavailable");
-    return sidecar.call("agent.stopSubagents", req);
+    const liveResult = sidecar
+      ? await sidecar.call<{ pending?: string[]; handled?: string[] }>("agent.stopSubagents", req)
+      : { pending: [], handled: [] };
+    const pending = Array.isArray(liveResult?.pending) ? liveResult.pending : [];
+    const handled = new Set(Array.isArray(liveResult?.handled) ? liveResult.handled : []);
+    const staleIds = req.delegationIds
+      ? req.delegationIds.filter((id) => !handled.has(id))
+      : undefined;
+    const shouldSettleStale = req.delegationIds
+      ? (staleIds?.length ?? 0) > 0
+      : handled.size === 0;
+    if (shouldSettleStale && host) {
+      const staleExpected = staleIds && req.expectedExecutions
+        ? Object.fromEntries(
+            Object.entries(req.expectedExecutions).filter(([id]) => staleIds.includes(id)),
+          )
+        : undefined;
+      const settledRes = await host.call<{ settled?: UiMessage[] }>("session.settleDelegations", {
+        sessionId: req.sessionId,
+        ...(staleIds ? { delegationIds: staleIds } : {}),
+        ...(staleExpected && Object.keys(staleExpected).length > 0
+          ? { expectedExecutions: staleExpected }
+          : {}),
+        status: "stopped",
+      });
+      for (const message of settledRes?.settled ?? []) {
+        emitAgentEvent?.({
+          sessionId: req.sessionId,
+          turnId: message.taskId ?? "",
+          ts: Date.now(),
+          event: { type: "message_end", message },
+        });
+        const details = message.toolResult && typeof message.toolResult === "object"
+          ? (message.toolResult as { details?: { delegationId?: unknown; execution?: unknown } }).details
+          : undefined;
+        if (typeof details?.delegationId === "string" && details.delegationId) {
+          const execution = typeof details.execution === "number" && Number.isSafeInteger(details.execution) && details.execution > 0
+            ? details.execution
+            : undefined;
+          await subagentSnapshots?.revokeExecution({
+            sessionId: req.sessionId,
+            delegationId: details.delegationId,
+            ...(execution !== undefined ? { expectedExecution: execution } : {}),
+            source: "user",
+            reason: "Subagent stopped by user",
+          }).catch(() => undefined);
+        }
+      }
+    } else if (!sidecar && !host) {
+      throw new Error("sidecar unavailable");
+    }
+    return { pending };
   });
 
   handle(IPC.invoke.agentStop, async (req: AgentStopRequest) => {

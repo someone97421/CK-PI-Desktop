@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::db::{ms_to_ts, now_ms, ts_to_ms, Database};
 use crate::notifications::{self, Notification};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::transcripts::{self, CompactionRecord, MessageRecord, RevisionRecord};
 
@@ -3377,6 +3377,266 @@ pub fn recover_inflight_messages(
     Ok(recovered)
 }
 
+const DELEGATION_RECOVERY_KV_NS: &str = "maintenance";
+const DELEGATION_RECOVERY_KV_KEY: &str = "delegation_recovery_settled_mid";
+
+fn settle_running_delegation_record(
+    record: &mut MessageRecord,
+    delegation_ids: Option<&HashSet<String>>,
+    expected_executions: Option<&HashMap<String, u64>>,
+    target_status: &str,
+    reason: Option<&str>,
+    now: i64,
+    preserve_elapsed: bool,
+) -> bool {
+    if record.role != "tool"
+        || !matches!(record.tool_name.as_deref(), Some("Task" | "TaskResume"))
+    {
+        return false;
+    }
+    let Some(block) = record
+        .blocks
+        .as_array_mut()
+        .and_then(|blocks| blocks.iter_mut().find(|block| block["type"] == "tool_call"))
+    else {
+        return false;
+    };
+    let Some(result_obj) = block.get_mut("result").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let Some(details) = result_obj.get_mut("details").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    if details.get("status").and_then(Value::as_str) != Some("running") {
+        return false;
+    }
+    let Some(delegation_id) = details
+        .get("delegationId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+    else {
+        return false;
+    };
+    if let Some(ids) = delegation_ids {
+        if !ids.contains(&delegation_id) {
+            return false;
+        }
+    }
+    let execution = details
+        .get("execution")
+        .and_then(Value::as_u64)
+        .unwrap_or(1);
+    if let Some(expected_map) = expected_executions {
+        if let Some(&expected) = expected_map.get(&delegation_id) {
+            if expected != execution {
+                return false;
+            }
+        }
+    }
+    let next_revision = details
+        .get("statusRevision")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .saturating_add(1);
+    details.insert("status".into(), json!(target_status));
+    details.insert("statusRevision".into(), json!(next_revision));
+    details.insert("canResume".into(), json!(false));
+    details.insert(
+        "persistenceState".into(),
+        json!(if target_status == "stopped" {
+            "revoked"
+        } else {
+            "interrupted"
+        }),
+    );
+    if !details.contains_key("completedAt") {
+        let started_at = details.get("startedAt").and_then(Value::as_i64);
+        let active_ms = details
+            .get("activeDurationMs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            .max(0);
+        let completed_at = if preserve_elapsed {
+            match started_at {
+                Some(start) if active_ms > 0 => start.saturating_add(active_ms).min(now),
+                Some(start) => start.max(ts_to_ms(&record.created_at)).min(now),
+                None => now,
+            }
+        } else {
+            started_at.map_or(now, |start| now.max(start))
+        };
+        details.insert("completedAt".into(), json!(completed_at));
+    }
+    if let Some(collab) = details
+        .get_mut("collaboration")
+        .and_then(Value::as_object_mut)
+    {
+        collab.insert("phase".into(), json!("finished"));
+    }
+    if let Some(message) = reason.map(str::trim).filter(|text| !text.is_empty()) {
+        if !details.contains_key("error") {
+            details.insert(
+                "error".into(),
+                json!({ "code": "SUBAGENT_INTERRUPTED", "message": message }),
+            );
+        }
+    }
+    result_obj.insert(
+        "content".into(),
+        json!([{ "type": "text", "text": format!("Delegation {delegation_id}: {target_status}.") }]),
+    );
+    let result_text = Value::Object(result_obj.clone()).to_string();
+    if let Some(block_obj) = block.as_object_mut() {
+        block_obj.insert("text".into(), json!(result_text));
+    }
+    true
+}
+
+/// 收尾指定会话中仍标记为 `running` 的历史/孤儿委派快照。
+/// 用于点击停止时清理内存中已不存在的残留子代理（如异常重启或重建 runtime 后）。
+pub fn settle_session_delegations(
+    db: &Database,
+    session_id: &str,
+    delegation_ids: Option<&[String]>,
+    expected_executions: Option<&HashMap<String, u64>>,
+    target_status: &str,
+    reason: Option<&str>,
+    preserve_elapsed: bool,
+) -> Result<Vec<UiMessage>> {
+    if !matches!(target_status, "stopped" | "aborted") {
+        return Err(anyhow!("unsupported delegation settlement status: {target_status}"));
+    }
+    let id_filter: Option<HashSet<String>> = delegation_ids.map(|ids| {
+        ids.iter()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .collect()
+    });
+    if id_filter.as_ref().is_some_and(HashSet::is_empty) {
+        return Ok(Vec::new());
+    }
+    let message_ids: Vec<String> = {
+        let mut stmt = db.conn().prepare_cached(
+            "SELECT id FROM messages
+             WHERE session_id = ?1 AND role = 'tool' AND tool_name IN ('Task', 'TaskResume')
+             ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id], |row| row.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let now = now_ms();
+    let mut settled = Vec::new();
+    for message_id in message_ids {
+        let Some(mut record) = indexed_message_record(db, session_id, &message_id)? else {
+            continue;
+        };
+        if !settle_running_delegation_record(
+            &mut record,
+            id_filter.as_ref(),
+            expected_executions,
+            target_status,
+            reason,
+            now,
+            preserve_elapsed,
+        ) {
+            continue;
+        }
+        if transcripts::update_message(db.data_dir(), session_id, &record)? {
+            settled.push(record_to_ui(record));
+        }
+    }
+    Ok(settled)
+}
+
+/// 启动或 sidecar 异常退出后的恢复：子代理不会跨进程存活，将 transcript 中
+/// 仍停留在 `running` 的 `Task`/`TaskResume` 快照标记为 `aborted`。
+pub fn recover_running_delegations(
+    db: &Database,
+    reason: Option<&str>,
+) -> Result<Vec<(String, UiMessage)>> {
+    let saved_watermark = db
+        .kv_get(DELEGATION_RECOVERY_KV_NS, DELEGATION_RECOVERY_KV_KEY)?
+        .and_then(|value| value.as_i64())
+        .unwrap_or(0)
+        .max(0);
+    let watermark = if saved_watermark > 0 {
+        let anchor_exists: bool = db.conn().query_row(
+            "SELECT EXISTS(
+               SELECT 1 FROM messages
+               WHERE mid = ?1 AND role = 'tool' AND tool_name IN ('Task', 'TaskResume')
+             )",
+            params![saved_watermark],
+            |row| row.get(0),
+        )?;
+        if anchor_exists { saved_watermark } else { 0 }
+    } else {
+        0
+    };
+
+    let candidates: Vec<(String, String)> = {
+        let mut stmt = db.conn().prepare_cached(
+            "SELECT session_id, id FROM messages
+             WHERE role = 'tool' AND tool_name IN ('Task', 'TaskResume') AND mid > ?1
+             ORDER BY session_id, mid ASC",
+        )?;
+        let rows = stmt.query_map(params![watermark], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let now = now_ms();
+    let mut recovered = Vec::new();
+    let mut had_error = false;
+    for (session_id, message_id) in candidates {
+        let record = match indexed_message_record(db, &session_id, &message_id) {
+            Ok(Some(record)) => record,
+            Ok(None) => continue,
+            Err(error) => {
+                had_error = true;
+                tracing::warn!(%session_id, %message_id, %error, "running subagent recovery read failed");
+                continue;
+            }
+        };
+        let mut record = record;
+        if !settle_running_delegation_record(
+            &mut record,
+            None,
+            None,
+            "aborted",
+            reason,
+            now,
+            true,
+        ) {
+            continue;
+        }
+        match transcripts::update_message(db.data_dir(), &session_id, &record) {
+            Ok(true) => recovered.push((session_id, record_to_ui(record))),
+            Ok(false) => {}
+            Err(error) => {
+                had_error = true;
+                tracing::warn!(%session_id, %message_id, %error, "running subagent recovery write failed");
+            }
+        }
+    }
+    if !had_error {
+        let latest_mid: i64 = db.conn().query_row(
+            "SELECT COALESCE(MAX(mid), 0) FROM messages
+             WHERE role = 'tool' AND tool_name IN ('Task', 'TaskResume')",
+            [],
+            |row| row.get(0),
+        )?;
+        if latest_mid != saved_watermark {
+            let _ = db.kv_set(
+                DELEGATION_RECOVERY_KV_NS,
+                DELEGATION_RECOVERY_KV_KEY,
+                &json!(latest_mid),
+            );
+        }
+    }
+    Ok(recovered)
+}
+
 pub fn append_compaction(
     db: &Database,
     session_id: &str,
@@ -6552,6 +6812,114 @@ mod tests {
             let message = detail.messages.iter().find(|message| message.id == task.id).unwrap();
             assert_eq!(message.tool_result, saved);
         }
+    }
+
+    #[test]
+    fn recover_running_delegations_settles_crashed_tasks_and_advances_watermark() {
+        let db = test_db();
+        let session = create_session(&db, None, None, None, None, None).unwrap();
+        let mut running = user_msg("task-running", "running", "2026-10-12T00:00:00Z");
+        running.role = "tool".into();
+        running.tool_name = Some("Task".into());
+        running.tool_call_id = Some(running.id.clone());
+        running.tool_result = Some(json!({
+            "content": [{ "type": "text", "text": "Delegation d1: running." }],
+            "details": {
+                "delegationId": "d1",
+                "execution": 1,
+                "statusRevision": 4,
+                "status": "running",
+                "startedAt": 1_700_000_000_000_i64,
+                "activeDurationMs": 120_000_i64,
+                "collaboration": { "execution": 1, "phase": "running", "reportIntervalSteps": 12 }
+            }
+        }));
+        append_message(&db, &session.id, &running, None).unwrap();
+
+        let mut done = user_msg("task-done", "done", "2026-10-12T00:01:00Z");
+        done.role = "tool".into();
+        done.tool_name = Some("TaskResume".into());
+        done.tool_call_id = Some(done.id.clone());
+        done.tool_result = Some(json!({
+            "details": {
+                "delegationId": "d2",
+                "execution": 2,
+                "statusRevision": 2,
+                "status": "completed"
+            }
+        }));
+        append_message(&db, &session.id, &done, None).unwrap();
+
+        let recovered = recover_running_delegations(
+            &db,
+            Some("Execution interrupted by application restart"),
+        )
+        .unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].0, session.id);
+        let details = &recovered[0].1.tool_result.as_ref().unwrap()["details"];
+        assert_eq!(details["status"], "aborted");
+        assert_eq!(details["statusRevision"], 5);
+        assert_eq!(details["canResume"], false);
+        assert_eq!(details["persistenceState"], "interrupted");
+        assert_eq!(details["completedAt"], 1_700_000_120_000_i64);
+        assert_eq!(details["collaboration"]["phase"], "finished");
+        assert_eq!(details["error"]["code"], "SUBAGENT_INTERRUPTED");
+
+        // Persisted in transcript and does not touch already-completed tasks.
+        let detail = get_session(&db, &session.id).unwrap().unwrap();
+        let stored_running = detail.messages.iter().find(|m| m.id == "task-running").unwrap();
+        let stored_done = detail.messages.iter().find(|m| m.id == "task-done").unwrap();
+        assert_eq!(stored_running.tool_result.as_ref().unwrap()["details"]["status"], "aborted");
+        assert_eq!(stored_done.tool_result.as_ref().unwrap()["details"]["status"], "completed");
+
+        // Watermark prevents redundant re-recovery on subsequent starts.
+        let second_pass = recover_running_delegations(&db, Some("restart")).unwrap();
+        assert!(second_pass.is_empty());
+    }
+
+    #[test]
+    fn settle_session_delegations_filters_by_id_and_execution() {
+        let db = test_db();
+        let session = create_session(&db, None, None, None, None, None).unwrap();
+        for (msg_id, delegation_id, execution) in [("m1", "d1", 1), ("m2", "d2", 2)] {
+            let mut task = user_msg(msg_id, "running", "2026-10-12T00:00:00Z");
+            task.role = "tool".into();
+            task.tool_name = Some("Task".into());
+            task.tool_call_id = Some(task.id.clone());
+            task.tool_result = Some(json!({
+                "details": {
+                    "delegationId": delegation_id,
+                    "execution": execution,
+                    "statusRevision": 1,
+                    "status": "running",
+                    "collaboration": { "execution": execution, "phase": "running", "reportIntervalSteps": 12 }
+                }
+            }));
+            append_message(&db, &session.id, &task, None).unwrap();
+        }
+        let mut expected = HashMap::new();
+        expected.insert("d1".into(), 99);
+        expected.insert("d2".into(), 2);
+        let settled = settle_session_delegations(
+            &db,
+            &session.id,
+            Some(&["d1".into(), "d2".into()]),
+            Some(&expected),
+            "stopped",
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].id, "m2");
+        assert_eq!(settled[0].tool_result.as_ref().unwrap()["details"]["status"], "stopped");
+        assert_eq!(settled[0].tool_result.as_ref().unwrap()["details"]["persistenceState"], "revoked");
+        assert_eq!(settled[0].tool_result.as_ref().unwrap()["details"]["collaboration"]["phase"], "finished");
+
+        let detail = get_session(&db, &session.id).unwrap().unwrap();
+        let m1 = detail.messages.iter().find(|m| m.id == "m1").unwrap();
+        assert_eq!(m1.tool_result.as_ref().unwrap()["details"]["status"], "running");
     }
 
     #[test]

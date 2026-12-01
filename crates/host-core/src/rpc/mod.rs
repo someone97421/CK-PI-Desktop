@@ -3314,6 +3314,81 @@ async fn handle_request(
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             Ok(json!({ "ok": true, "count": recovered.len() }))
         }
+        "session.recoverRunningDelegations" => {
+            let reason = params
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            let st = state.lock().await;
+            let recovered = sessions::recover_running_delegations(&st.db, reason)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            let items: Vec<Value> = recovered
+                .into_iter()
+                .map(|(session_id, message)| json!({ "sessionId": session_id, "message": message }))
+                .collect();
+            Ok(json!({ "ok": true, "count": items.len(), "recovered": items }))
+        }
+        "session.settleDelegations" => {
+            let session_id = params
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.trim().is_empty())
+                .ok_or_else(|| rpc_err(1002, "sessionId required", "INVALID_PARAMS"))?;
+            let delegation_ids: Option<Vec<String>> = match params.get("delegationIds") {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(items)) => {
+                    let mut ids = Vec::with_capacity(items.len());
+                    for item in items {
+                        let Some(id) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                            return Err(rpc_err(1002, "delegationIds must contain non-empty strings", "INVALID_PARAMS"));
+                        };
+                        ids.push(id.to_string());
+                    }
+                    Some(ids)
+                }
+                _ => return Err(rpc_err(1002, "delegationIds must be an array", "INVALID_PARAMS")),
+            };
+            let expected_executions: Option<std::collections::HashMap<String, u64>> =
+                match params.get("expectedExecutions") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Object(map)) => {
+                        let mut expected = std::collections::HashMap::with_capacity(map.len());
+                        for (key, value) in map {
+                            let Some(execution) = value.as_u64().filter(|&n| n >= 1) else {
+                                return Err(rpc_err(1002, "expectedExecutions values must be positive integers", "INVALID_PARAMS"));
+                            };
+                            expected.insert(key.clone(), execution);
+                        }
+                        Some(expected)
+                    }
+                    _ => return Err(rpc_err(1002, "expectedExecutions must be an object", "INVALID_PARAMS")),
+                };
+            let status = params
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("stopped");
+            if !matches!(status, "stopped" | "aborted") {
+                return Err(rpc_err(1002, "status must be stopped or aborted", "INVALID_PARAMS"));
+            }
+            let reason = params
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            let st = state.lock().await;
+            let settled = sessions::settle_session_delegations(
+                &st.db,
+                session_id,
+                delegation_ids.as_deref(),
+                expected_executions.as_ref(),
+                status,
+                reason,
+                status == "aborted",
+            )
+            .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            Ok(json!({ "ok": true, "settled": settled }))
+        }
         "session.appendCompaction" => {
             let session_id = params
                 .get("sessionId")

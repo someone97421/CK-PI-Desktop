@@ -183,3 +183,57 @@ test("停止入口共享 busy，pending 按会话、任务和执行隔离", asyn
   assert.equal(component.SubagentStopButton(props).props.disabled, false);
   assert.equal(component.SubagentStopButton({ ...props, execution: undefined }), null);
 });
+
+test("停止僵尸子代理在无活跃 runtime 时通过 host 收尾并广播终态", async () => {
+  const handlers = new Map();
+  const hostCalls = [];
+  const emitted = [];
+  const revoked = [];
+  const ipc = await loadSource("../electron/main/ipc/agent-ipc.ts");
+  ipc.registerAgentIpc({
+    registrar: { handle: (channel, fn) => handlers.set(channel, fn) },
+    getHost: () => ({
+      call: async (method, params) => {
+        hostCalls.push({ method, params });
+        return {
+          ok: true,
+          settled: [{
+            id: "task-1",
+            role: "tool",
+            toolName: "Task",
+            taskId: "turn-1",
+            content: "{}",
+            createdAt: "2026-10-12T00:00:00Z",
+            toolResult: { details: { delegationId: "child-stale", execution: 1, status: "stopped", statusRevision: 3 } },
+          }],
+        };
+      },
+    }),
+    getAgentHostBridge: () => null,
+    getSidecar: () => ({
+      call: async (method) => {
+        assert.equal(method, "agent.stopSubagents");
+        return { pending: [], handled: [] };
+      },
+    }),
+    emitAgentEvent: (envelope) => emitted.push(envelope),
+    subagentSnapshots: { revokeExecution: async (req) => { revoked.push(req); return {}; } },
+  });
+  const result = await handlers.get(protocol.IPC.invoke.agentStopSubagents)({
+    sessionId: "s1",
+    delegationIds: ["child-stale"],
+    expectedExecutions: { "child-stale": 1 },
+  });
+  assert.deepEqual(result, { pending: [] });
+  assert.equal(hostCalls.length, 1);
+  assert.equal(hostCalls[0].method, "session.settleDelegations");
+  assert.deepEqual(hostCalls[0].params.delegationIds, ["child-stale"]);
+  assert.deepEqual(hostCalls[0].params.expectedExecutions, { "child-stale": 1 });
+  assert.equal(hostCalls[0].params.status, "stopped");
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0].sessionId, "s1");
+  assert.equal(emitted[0].event.type, "message_end");
+  assert.equal(emitted[0].event.message.id, "task-1");
+  assert.equal(revoked.length, 1);
+  assert.equal(revoked[0].delegationId, "child-stale");
+});

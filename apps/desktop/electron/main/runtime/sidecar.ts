@@ -354,6 +354,28 @@ export function createSidecarRuntime({
         "PLAN_EXECUTION_INTERRUPTED",
       );
     }
+    if (runtimeState.host) {
+      void runtimeState.host
+        .call<{ recovered?: Array<{ sessionId: string; message: UiMessage }> }>(
+          "session.recoverRunningDelegations",
+          { reason: "Agent sidecar exited unexpectedly" },
+        )
+        .then((res) => {
+          for (const item of res?.recovered ?? []) {
+            emitAgentEvent({
+              sessionId: item.sessionId,
+              turnId: item.message.taskId ?? "",
+              ts: Date.now(),
+              event: { type: "message_end", message: item.message },
+            });
+          }
+        })
+        .catch((error: unknown) => {
+          logger.app("runtime", "warn", "running subagent crash recovery failed", {
+            data: String(error),
+          });
+        });
+    }
     logger.app("runtime", "error", "agent sidecar exited unexpectedly", {
       data: {
         exitCode: code,

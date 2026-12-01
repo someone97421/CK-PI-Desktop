@@ -117,6 +117,19 @@ impl AppState {
             Ok(_) => {}
             Err(error) => tracing::warn!(%error, "in-flight reply sweep failed"),
         }
+        match crate::sessions::recover_running_delegations(
+            &db,
+            Some("Execution interrupted by application restart"),
+        ) {
+            Ok(recovered) if !recovered.is_empty() => {
+                tracing::info!(
+                    count = recovered.len(),
+                    "recovered interrupted running subagents"
+                );
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "running subagent sweep failed"),
+        }
         // A staged mode run's claim dies with the process that dispatched
         // its turn: such runs pause and nothing is replayed.
         match crate::mode_runs::recover(&db) {

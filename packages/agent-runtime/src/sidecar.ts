@@ -698,8 +698,6 @@ async function handle(method: string, params: any): Promise<unknown> {
       return { ok: true };
     }
     case "agent.stopSubagents": {
-      const runtime = runtimes.get(String(params.sessionId));
-      if (!runtime) throw new Error("No active runtime for this session");
       const ids = params.delegationIds;
       if (ids !== undefined && (!Array.isArray(ids) || ids.length === 0 || ids.length > 100 || ids.some(id => typeof id !== "string" || !id.trim()))) {
         throw new Error("Invalid delegation IDs");
@@ -710,10 +708,18 @@ async function handle(method: string, params: any): Promise<unknown> {
           typeof execution !== "number" || !Number.isSafeInteger(execution) || execution < 1))) {
         throw new Error("Invalid execution selection");
       }
+      const runtime = runtimes.get(String(params.sessionId));
+      if (!runtime) return { pending: [], handled: [] };
       const result = await runtime.stopSubagents(ids as string[] | undefined, {
         expectedExecutions: expected as Record<string, number> | undefined,
       });
-      return { pending: result.details.stopPending?.flatMap(record => typeof record.delegationId === "string" ? [record.delegationId] : []) ?? [] };
+      const pending = result.details.stopPending?.flatMap(record => typeof record.delegationId === "string" ? [record.delegationId] : []) ?? [];
+      const handled = [
+        ...(result.details.stopped ?? []),
+        ...(result.details.stopPending ?? []),
+        ...(result.details.settled ?? []),
+      ].flatMap(record => typeof record.delegationId === "string" ? [record.delegationId] : []);
+      return { pending, handled: [...new Set(handled)] };
     }
     case "agent.stop": {
       const sessionId = String(params.sessionId);
