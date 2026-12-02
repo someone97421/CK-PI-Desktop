@@ -23,6 +23,7 @@ import type {
 } from "@pi-desktop/shared";
 import {
   PROVIDER_RETRY_MAX_RETRIES,
+  resolveSubagentStyle,
 } from "@pi-desktop/shared";
 import type {
   AssistantActivityItem,
@@ -239,7 +240,10 @@ export const ActivityGroup = memo(function ActivityGroup({
   const collapseThinking = useAppStore((state) => resolveAutoCollapseThinking(state.settings));
   const { t } = useTranslation();
   const detailsId = useId();
-  const rawDelegateItems = useMemo(() => items.filter(isDelegationActivityItem), [items]);
+  const subagentStyle = useAppStore((state) => resolveSubagentStyle(state.settings));
+  const inlineTopology = subagentStyle !== "rows";
+  const delegateCards = subagentStyle === "rows";
+  const rawDelegateItems = useMemo(() => inlineTopology ? items.filter(isDelegationActivityItem) : [], [inlineTopology, items]);
   const delegatesRef = useRef(rawDelegateItems);
   const delegateItems = reuseReferences(delegatesRef.current, rawDelegateItems);
   delegatesRef.current = delegateItems;
@@ -284,11 +288,15 @@ export const ActivityGroup = memo(function ActivityGroup({
   }, [delegateItems, delegationStatuses, activeSessionId]);
   const presenceOwnsLiveTopology = preferPresenceBar && topologyLive &&
     Boolean(stopTargets.sessionId && stopTargets.sessionId === activeSessionId);
-  const live = hasSubagentTopology ? topologyLive : isActive;
   const runningOperation = turnActive && items.some((item) =>
     (item.kind === "tool" && item.message.toolStatus === "running") ||
     (item.kind === "hostedSearch" && item.round.status === "searching"),
   );
+  // Single cards sit in an ordinary group; it stays open while any of them
+  // still runs, the same way the topology card does.
+  const cardsLive = delegateCards && items.some((item) =>
+    isDelegationActivityItem(item) && subagentOutcome(item.message, delegationStatuses) === "running");
+  const live = hasSubagentTopology ? topologyLive : isActive || cardsLive;
   const searchTarget = useContext(TranscriptSearchContext);
   const revealRequest = useMemo(() => searchTarget && items.some((item) => item.message.id === searchTarget.messageId)
     ? searchTarget.requestId : undefined, [items, searchTarget]);
@@ -381,6 +389,7 @@ export const ActivityGroup = memo(function ActivityGroup({
     isActive={isActive}
     live={live}
     delegateItems={delegateItems}
+    delegateCards={delegateCards}
     delegationStatuses={delegationStatuses}
     delegationTimings={delegationTimings}
     collapseThinking={collapseThinking}

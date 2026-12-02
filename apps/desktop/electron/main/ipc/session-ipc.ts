@@ -124,6 +124,8 @@ export type SessionIpcDependencies = {
   stripWinLongPrefix: (path: string) => string;
   /** Resolves the definition snapshot attached to a mode selection. */
   modeCatalog: Pick<ModeCatalogService, "snapshotFor">;
+  /** Release what other surfaces keep for a deleted session (plugin view pages). */
+  onSessionDeleted?: (sessionId: string) => void;
 };
 
 export function registerSessionIpc({
@@ -148,6 +150,7 @@ export function registerSessionIpc({
   forgetTranscriptRewriteHistory,
   stripWinLongPrefix,
   modeCatalog,
+  onSessionDeleted,
 }: SessionIpcDependencies): void {
   const enriched = (session: any, providers: any, defaults: any) => {
     const value = enrichSession(session, providers, defaults);
@@ -523,6 +526,7 @@ export function registerSessionIpc({
       await subagentSnapshots.deleteSession(id);
       sessionProjects.delete(id);
       await sessionConfiguration?.clear(id);
+      onSessionDeleted?.(id);
       logger.app("session", "info", "session deleted", { sessionId: id });
       return res;
     } finally {
@@ -795,6 +799,7 @@ export function registerSessionIpc({
         if (!result.session) return result;
         const session = enriched(result.session, providers, defaults);
         if (!sessionConfiguration) {
+          await sidecar?.call("agent.invalidateCacheWarming", { sessionId: id }).catch(() => undefined);
           if (config.providerId !== undefined || config.modelId !== undefined || config.thinkingLevel !== undefined) {
             plugins.broadcastEvent("session:modelChanged", [{
               sessionId: id,

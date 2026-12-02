@@ -25,7 +25,7 @@
 ## 关键红线速览
 
 - **品牌身份**：中文名 **这是一个助手**，英文名 `this-is-a-agent`，配置源 `app-branding.json`，唯一图标源 `ico.png`（用 `python scripts/make-icon.py` 派生）。界面只维护 `zh-CN` 与 `en`。
-- **数据与互操作**：默认业务目录 `~/.pi-desktop` 与原版共用，默认目录单实例锁临时沿用原版 `PI-Desktop` 路径是有意保留的互操作边界，勿改。当前 schema 33 / protocol 11。
+- **数据与互操作**：默认业务目录 `~/.pi-desktop` 与原版共用，默认目录单实例锁临时沿用原版 `PI-Desktop` 路径是有意保留的互操作边界，勿改。当前 schema 36 / protocol 11。
 - **版本与构建**：统一走 `scripts/build.mjs`（北京时间日期版本）；`packages/shared/src/app-build.ts` 为生成文件禁止手改；构建产生的版本文件改动不自动提交。
 - **远控插件**：修改 `plugins/lan-remote-control` 提交前先跑 `npm --prefix plugins/lan-remote-control run pack`，随源码提交最新 `.piplug` 并清理旧包。
 

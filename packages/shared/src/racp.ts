@@ -825,15 +825,19 @@ export type RacpCeilingInput = {
   approverOverride: boolean;
 };
 
-/**
- * The mode a remote-initiated turn actually runs under: the lower of the
- * session mode and the ceiling, unless the principal is exempt.
- */
-export function effectiveRemotePermissionMode(input: RacpCeilingInput): RacpPermissionMode {
+/** The durable upper bound for a remote turn, or `undefined` for an exempt principal. */
+export function remotePermissionCeiling(
+  input: Omit<RacpCeilingInput, "sessionMode">,
+): RacpPermissionMode | undefined {
   const exempt =
     (input.pairedDevice && !input.policy.applyCeilingToPairedDevices) || input.approverOverride;
-  if (exempt) return input.sessionMode;
-  const ceiling = input.policy.remoteMaxPermissionMode;
+  return exempt ? undefined : input.policy.remoteMaxPermissionMode;
+}
+
+/** The lower of the session mode and the ceiling, unless the principal is exempt. */
+export function effectiveRemotePermissionMode(input: RacpCeilingInput): RacpPermissionMode {
+  const ceiling = remotePermissionCeiling(input);
+  if (ceiling === undefined) return input.sessionMode;
   return PERMISSION_MODE_RANK[input.sessionMode] <= PERMISSION_MODE_RANK[ceiling]
     ? input.sessionMode
     : ceiling;

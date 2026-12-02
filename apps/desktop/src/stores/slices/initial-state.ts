@@ -94,6 +94,7 @@ export function createInitialState(): AppStateData {
     sessionTodos: {},
     page: "chat",
     settingsTab: "general",
+    pluginViewRef: null,
     settingsAnchor: null,
     settingsTabNonce: 0,
     navStack: [{ page: "chat", draftId }],

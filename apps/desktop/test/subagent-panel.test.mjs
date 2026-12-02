@@ -57,7 +57,9 @@ test("统一会话页保留任务、消息、滚动及历史读取反馈", () =>
   assert.match(tabSource, /buildSubagentTranscript\(messages, delegationId\)/);
   assert.match(tabSource, /className="message-row user"/);
   assert.match(tabSource, /className="message-row assistant assistant-turn"/);
-  assert.match(tabSource, /<AssistantTurnBody entry=\{turn.reply\}/);
+  assert.match(tabSource, /turn\.timeline\.map\(\(item\) => item\.kind === "guidance"/);
+  assert.match(tabSource, /<SubagentGuidanceMessage key=\{item\.id\} guide=\{item\.guide\}/);
+  assert.match(tabSource, /<AssistantTurnBody entry=\{item\.entry\}/);
   assert.match(turnPartsSource, /data-message-id=\{message\.id\}/);
   assert.match(turnPartsSource, /<AssistantErrorMessage message=\{message\}/);
   assert.match(tabSource, /<SubagentFailureCard outcome=\{turnOutcome\} failure=\{failure\}/);

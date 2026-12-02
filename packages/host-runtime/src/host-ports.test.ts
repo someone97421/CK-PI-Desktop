@@ -185,6 +185,7 @@ describe("host ports", () => {
                 inputHash: "h",
                 content: "later",
                 permissionMode: "auto",
+                permissionCeiling: "accept-edits",
                 position: 1,
                 priority: 2,
                 createdAt: "2026-09-18T00:00:00.000Z",
@@ -202,6 +203,7 @@ describe("host ports", () => {
       id: "q1",
       principalSubject: "phone",
       effectivePermissionMode: "auto",
+      permissionCeiling: "accept-edits",
       priority: 2,
     });
     expect(record?.createdAt).toBe(Date.parse("2026-09-18T00:00:00.000Z"));
@@ -213,6 +215,7 @@ describe("host ports", () => {
       id: "q1",
       principal: "phone",
       permissionMode: "auto",
+      permissionCeiling: "accept-edits",
     });
     expect(await store.remove("q1")).toBe(true);
     expect(await store.reorder!("q1", "up")).toBe(false);

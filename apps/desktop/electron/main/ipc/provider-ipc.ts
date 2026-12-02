@@ -1,6 +1,7 @@
 import {
   IPC,
   ErrorCodes,
+  JEV_API_KEY_SECRET_REF,
   inferEndpointProfile,
   normalizeApiStyle,
   type ModelBinding,
@@ -83,6 +84,7 @@ export type ProviderIpcDependencies = {
   enrichProviderList: (result: { providers: RuntimeProvider[] }) => Promise<unknown>;
   bindingForModel: (provider: Pick<RuntimeProvider, "models">, modelId: string) => ModelBinding | undefined;
   onProviderInvalidated?: (providerId: string) => Promise<void> | void;
+  invalidateCacheWarming?: () => Promise<void>;
 };
 
 /** Register provider catalog, model discovery, OAuth and secret channels. */
@@ -97,6 +99,7 @@ export function registerProviderIpc({
   enrichProviderList,
   bindingForModel,
   onProviderInvalidated,
+  invalidateCacheWarming,
 }: ProviderIpcDependencies): void {
   let host: HostProcess | null = null;
   const handle = (channel: string, fn: (...args: any[]) => Promise<any>) => {
@@ -337,6 +340,7 @@ export function registerProviderIpc({
       throw new Error("providerId required");
     }
     await vendorOAuth.deleteAccount(providerId);
+    await onProviderInvalidated?.(providerId);
     return { ok: true };
   });
   handle(
@@ -354,10 +358,11 @@ export function registerProviderIpc({
             source?: "cache" | "refresh";
           },
     ) => {
-      if (!host) throw new Error("host unavailable");
+      const owner = host;
+      if (!owner) throw new Error("host unavailable");
       const req = typeof input === "string" ? { providerId: input } : input ?? {};
       const providers = req.source === "cache"
-        ? (await host.call<{ providers: RuntimeProvider[] }>("providers.list", {
+        ? (await owner.call<{ providers: RuntimeProvider[] }>("providers.list", {
             includeDisabled: true,
           })).providers
         : await listRuntimeProviders();
@@ -399,13 +404,15 @@ export function registerProviderIpc({
       } else {
         await modelsDevCatalog.ensureLoaded();
       }
-      type CachedModel = Pick<ModelInfo, "modelId" | "displayName"> & Partial<ModelInfo>;
+      type CachedModel = Pick<ModelInfo, "modelId" | "displayName"> & Partial<ModelInfo> & { reportedContextWindow?: number };
+      const savedEndpoint = provider && { baseUrl: provider.baseUrl ?? "", apiStyle: provider.apiStyle ?? "" };
       const usesSavedDiscoveryEndpoint = provider
         && baseUrl.replace(/\/+$/, "") === (provider.baseUrl ?? "").trim().replace(/\/+$/, "")
         && apiStyle === (provider.apiStyle ?? "chat_completions");
       const cachedModels = provider && (req.source === "cache" || usesSavedDiscoveryEndpoint)
-        ? (await host.call<{ models: CachedModel[] }>("providers.listModels", {
+        ? (await owner.call<{ models: CachedModel[] }>("providers.listModels", {
             providerId: provider.id,
+            endpoint: savedEndpoint,
           })).models ?? []
         : [];
       let discoveryStates = new Map(cachedModels.map((model) => [
@@ -418,6 +425,7 @@ export function registerProviderIpc({
           capabilities?: string[];
           input?: readonly ("text" | "image")[];
           contextWindow?: number;
+          reportedContextWindow?: number;
           maxTokens?: number;
           source?: "bundled" | "discovered" | "user";
           discoveryState?: ModelInfo["discoveryState"];
@@ -475,7 +483,7 @@ export function registerProviderIpc({
           providerId: provider?.id ?? "",
           // 发现列表优先展示服务实报容量，缺失时才使用目录默认值。
           // 会话展示与运行时仍单独应用用户绑定，保留手填容量优先。
-          contextWindow: model.contextWindow ?? operationMetadata?.contextWindow ?? modelConfig.contextWindow,
+          contextWindow: model.reportedContextWindow ?? model.contextWindow ?? operationMetadata?.contextWindow ?? modelConfig.contextWindow,
           maxTokens: model.maxTokens ?? operationMetadata?.maxTokens ?? modelConfig.maxTokens,
           // Published modalities, taken before the binding is applied. This
           // record is what the settings panel compares its checkboxes against,
@@ -532,9 +540,10 @@ export function registerProviderIpc({
               requestBaseUrl &&
             (latestProvider?.apiStyle ?? "chat_completions") === apiStyle &&
             latestProvider?.vendorKey === declaredVendorKey;
-          if (endpointStillCurrent) {
-            const cached = await host!.call<{ models: CachedModel[] }>("providers.cacheModels", {
+          if (endpointStillCurrent && getHost() === owner) {
+            const cached = await owner.call<{ models: CachedModel[] }>("providers.cacheModels", {
               providerId: provider.id,
+              endpoint: savedEndpoint,
               models,
               complete,
             });
@@ -619,7 +628,7 @@ export function registerProviderIpc({
       // never travels back to the renderer either way.
       let apiKey = req.apiKey ?? "";
       if (!apiKey && provider) {
-        const secret = await host.call<{ value?: string }>("providers.getSecret", {
+        const secret = await owner.call<{ value?: string }>("providers.getSecret", {
           id: provider.id,
         });
         apiKey = secret.value ?? "";
@@ -668,7 +677,10 @@ export function registerProviderIpc({
             }));
             // Only what the endpoint actually served is cached; a configured id
             // it never offered must not be recorded as discovered.
-            await cacheForCurrentProvider(models, outcome.complete);
+            await cacheForCurrentProvider(models.map((model, index) => ({
+              ...model,
+              reportedContextWindow: outcome.models[index].contextWindow,
+            })), outcome.complete);
             return {
               models: withConfiguredBindings(models),
               source: "remote" as const,
@@ -724,14 +736,16 @@ export function registerProviderIpc({
   // Secret material never crosses to the renderer: set/delete/has only.
   handle(IPC.invoke.secretsSet, async (input: { secretRef: string; value: string }) => {
     if (!host) throw new Error("host unavailable");
-    return host.call("secrets.set", {
-      secretRef: input?.secretRef,
-      value: input?.value,
-    });
+    const secretRef = input?.secretRef;
+    const result = await host.call("secrets.set", { secretRef, value: input?.value });
+    if (secretRef === JEV_API_KEY_SECRET_REF) await invalidateCacheWarming?.();
+    return result;
   });
   handle(IPC.invoke.secretsDelete, async (secretRef: string) => {
     if (!host) throw new Error("host unavailable");
-    return host.call("secrets.delete", { secretRef });
+    const result = await host.call("secrets.delete", { secretRef });
+    if (secretRef === JEV_API_KEY_SECRET_REF) await invalidateCacheWarming?.();
+    return result;
   });
   handle(IPC.invoke.secretsHas, async (secretRef: string) => {
     if (!host) throw new Error("host unavailable");

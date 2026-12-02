@@ -8,6 +8,7 @@ import {
   JEV_API_KEY_SECRET_REF,
   imageGenerationBindings,
   isImageOnlyChatModel,
+  modelWireIdsEqual,
   normalizeMode,
   resolveBindingLimits,
   trustedExtensionAgentKeyFromProviderId,
@@ -15,6 +16,7 @@ import {
   type CommandShellCatalog,
   type McpServerRecord,
   type ModelBinding,
+  type ModelInfo,
   type Mode,
   type ModeDefinition,
   type Risk,
@@ -491,9 +493,19 @@ export function createSessionLaunchRuntime({
         modelId,
       });
     const limits = resolveBindingLimits(catalogModelConfig, storedModel);
-    const modelConfig = limits.binding
+    const resolved = limits.binding
       ? modelConfigWithBinding(limits.catalogConfig, limits.binding)
       : limits.catalogConfig;
+    const reportedWindow = !isVendorAccount && provider.vendorKey?.trim().toLowerCase() !== "custom" &&
+      storedModel?.contextWindowSource === "catalog"
+      ? await reportedContextWindow(provider, modelId)
+      : undefined;
+    const modelConfig = reportedWindow === undefined ? resolved : {
+      ...resolved,
+      contextWindow: reportedWindow,
+      catalogContextWindow: reportedWindow,
+      limit: { ...resolved.limit, context: reportedWindow },
+    };
     if (isImageOnlyChatModel(
       imageGenerationBindings(settings.imageGenerationModels, settings.imageGeneration),
       provider.id,
@@ -538,6 +550,26 @@ export function createSessionLaunchRuntime({
         fileHosting: settings.fileHosting,
       },
     };
+  }
+
+  async function reportedContextWindow(provider: RuntimeProvider, modelId: string): Promise<number | undefined> {
+    try {
+      const result = await runtimeState.host?.call<{
+        models: (Pick<ModelInfo, "modelId" | "discoveryState"> & { reportedContextWindow?: number })[];
+      }>("providers.listModels", {
+        providerId: provider.id,
+        endpoint: { baseUrl: provider.baseUrl ?? "", apiStyle: provider.apiStyle ?? "" },
+      });
+      const window = result?.models.find((model) =>
+        model.discoveryState === "published" && modelWireIdsEqual(model.modelId, modelId),
+      )?.reportedContextWindow;
+      return typeof window === "number" && Number.isSafeInteger(window) && window > 0 ? window : undefined;
+    } catch (error) {
+      if (!isHostUnavailable(error)) {
+        logger.app("provider", "warn", "model discovery cache read failed", { data: String(error) });
+      }
+      return undefined;
+    }
   }
 
   async function resolveAgentRuntimeLaunch(

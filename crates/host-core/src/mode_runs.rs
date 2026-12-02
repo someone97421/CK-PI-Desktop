@@ -29,7 +29,7 @@ pub use engine::{
 };
 pub use gates::{complete_stage, gate_result, GateExecution, GateExecutions};
 pub use model::{CompleteStageParams, GateResultParams, ModeRun, SessionParams, StartParams};
-pub use policy::{authorization, tool_policy, tool_policy_conn, ToolPolicy};
+pub use policy::{authorization, tool_policy, tool_policy_conn, Authorization, ToolPolicy};
 pub use repository::retained_artifact_paths;
 pub use return_mode::settle_return;
 

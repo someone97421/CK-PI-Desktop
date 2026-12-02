@@ -11,11 +11,19 @@ export type SubagentPanelSelection = {
   searchRequestId?: number;
 };
 
-export function delegationIdForMessage(message: UiMessage): string {
+/** The delegation id the Task result recorded, if the runtime returned one. */
+export function recordedDelegationId(message: UiMessage): string | undefined {
   const payload = toolResultPayload(message);
-  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
-    const delegationId = delegationExecutionKey(payload);
-    if (typeof delegationId === "string" && delegationId) return delegationId;
-  }
-  return message.toolCallId || message.id;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
+  const delegationId = delegationExecutionKey(payload);
+  return typeof delegationId === "string" && delegationId ? delegationId : undefined;
+}
+
+/**
+ * The stable delegation id a transcript row is keyed by: the Task result's
+ * `delegationId` when the runtime recorded one, else the call's own identity.
+ * Shared by the delegation topology and the subagent transcript tab.
+ */
+export function delegationIdForMessage(message: UiMessage): string {
+  return recordedDelegationId(message) || message.toolCallId || message.id;
 }

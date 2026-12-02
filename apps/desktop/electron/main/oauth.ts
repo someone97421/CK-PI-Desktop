@@ -59,6 +59,7 @@ import {
 } from "./vendor-live-models.ts";
 import type { ThinkingLevel } from "@pi-desktop/shared";
 import {
+  APP_SLUG,
   OAUTH_AUTH_KIND,
   type OAuthLoginEvent,
   type OAuthPromptRequest,
@@ -959,7 +960,10 @@ export class VendorOAuth {
           session.vendorId,
           "oauth",
           this.interactionFor(session),
-          { getDeviceId: () => installationId },
+          {
+            getDeviceId: () => installationId,
+            ...(session.vendorId === "openai" ? { agentName: APP_SLUG } : {}),
+          },
         ),
       );
       const accountLabel = provider.auth.oauth?.name || provider.name;

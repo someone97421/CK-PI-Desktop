@@ -19,6 +19,7 @@ import type { ModeRunCoordinator } from "../runtime/mode-runs";
 import type { IpcRegistrar } from "./types";
 
 export type ModesIpcDependencies = {
+  invalidateCacheWarming?: () => Promise<void>;
   registrar: IpcRegistrar;
   catalog: ModeCatalogService;
   runs: ModeRunCoordinator;
@@ -94,7 +95,12 @@ export function modeUpdateRequestArg(value: unknown): ModeUpdateRequest {
 }
 const RESOLVE_ACTIONS: readonly ModeResolveAction[] = ["approve", "reject"];
 
-export function registerModesIpc({ registrar, catalog, runs }: ModesIpcDependencies): void {
+export function registerModesIpc({ registrar, catalog, runs, invalidateCacheWarming }: ModesIpcDependencies): void {
+  async function writeMode<T>(write: Promise<T>): Promise<T> {
+    const result = await write;
+    await invalidateCacheWarming?.();
+    return result;
+  }
   registrar.handle(IPC.invoke.modesCatalog, async () => catalog.catalog());
   registrar.handle(IPC.invoke.modesRead, async (id: unknown) => catalog.read(modeIdArg(id)));
   registrar.handle(IPC.invoke.modesValidate, async (request: unknown) => {
@@ -103,9 +109,9 @@ export function registerModesIpc({ registrar, catalog, runs }: ModesIpcDependenc
   });
   registrar.handle(IPC.invoke.modesWrite, async (request: unknown) => {
     const { id, source } = (request ?? {}) as Record<string, unknown>;
-    return catalog.write(modeIdArg(id), sourceArg(source));
+    return writeMode(catalog.write(modeIdArg(id), sourceArg(source)));
   });
-  registrar.handle(IPC.invoke.modesDelete, async (id: unknown) => catalog.remove(modeIdArg(id)));
+  registrar.handle(IPC.invoke.modesDelete, async (id: unknown) => writeMode(catalog.remove(modeIdArg(id))));
 
   registrar.handle(IPC.invoke.modesRunGet, async (sessionId: unknown) => runs.get(sessionIdArg(sessionId)));
   registrar.handle(IPC.invoke.modesRunControl, async (value: unknown) => {

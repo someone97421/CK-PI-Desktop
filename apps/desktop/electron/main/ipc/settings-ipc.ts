@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog } from "electron";
 import {
   APPEARANCE_MEDIA_KINDS,
   IPC,
+  isSubagentStyle,
   type AppearanceMediaKind,
   type AppSettings,
   type ConfigScope,
@@ -18,6 +19,19 @@ import type { IpcRegistrar } from "./types";
 import type { LiveCallService } from "../live-voice/call-service";
 import { currentSystemProxyRelayUrl } from "../network-proxy";
 import { setAutoLaunch } from "../auto-launch";
+
+const CACHE_WARMING_SETTINGS = [
+  "scheduledTasksEnabled", "inlineVisualizations", "defaultCommandShell", "jevEnabled",
+  "runStatusReminderMinutes", "compactionProviderId", "compactionModelId",
+  "defaultProviderId", "defaultModelId", "defaultMode", "language",
+  "imageGeneration", "imageGenerationModels",
+] as const satisfies readonly (keyof AppSettings)[];
+
+function cacheWarmingSettingsChanged(patch: unknown, before: AppSettings, after: AppSettings): boolean {
+  if (!patch || typeof patch !== "object") return false;
+  return CACHE_WARMING_SETTINGS.some(key => Object.hasOwn(patch, key) &&
+    JSON.stringify(before[key]) !== JSON.stringify(after[key]));
+}
 
 export type SettingsIpcDependencies = {
   registrar: IpcRegistrar;
@@ -42,6 +56,7 @@ export type SettingsIpcDependencies = {
   applyPreventScreenSleep: (settings?: { preventScreenSleep?: unknown } | null) => void;
   applyKeepAwakeWhileRunning: (settings?: { keepAwakeWhileRunning?: unknown } | null) => void;
   applyTemporaryWorkspaceContextMenu: (settings?: { temporaryWorkspaceContextMenu?: unknown } | null) => Promise<void>;
+  applyForegroundCacheWarming: (settings?: { foregroundCacheWarmingEnabled?: unknown } | null) => void;
   applyUpdatePreference: (preference: UpdatePreference) => void;
   resolveEffectiveCommandShell: () => Promise<unknown>;
   applyAppearanceIcon: (path: string | null) => void;
@@ -66,6 +81,7 @@ export function registerSettingsIpc({
   applyPreventScreenSleep,
   applyTemporaryWorkspaceContextMenu,
   applyKeepAwakeWhileRunning,
+  applyForegroundCacheWarming,
   applyUpdatePreference,
   resolveEffectiveCommandShell,
   applyAppearanceIcon,
@@ -117,9 +133,10 @@ export function registerSettingsIpc({
   });
 
   const saveSettings = async (settings: unknown) => {
-    if (!host) throw new Error("host unavailable");
+    const owner = host;
+    if (!owner) throw new Error("host unavailable");
     const validatedSettings = validateSettingsWrite(settings);
-    const currentSettings = await host.call<AppSettings>("settings.get");
+    const currentSettings = await owner.call<AppSettings>("settings.get");
     const prospectiveSettings = validatedSettings && typeof validatedSettings === "object" && !Array.isArray(validatedSettings)
       ? { ...currentSettings, ...(validatedSettings as Partial<AppSettings>) }
       : currentSettings;
@@ -137,10 +154,19 @@ export function registerSettingsIpc({
       if (autoLaunchChanged) {
         setAutoLaunch(validatedSettings.autoLaunch);
       }
-      result = await host.call<{ ok: true }>("settings.set", validatedSettings);
+      result = await owner.call<{ ok: true }>("settings.set", validatedSettings);
       settingsSaved = true;
+      if (getHost() === owner) {
+        const invalidation = cacheWarmingSettingsChanged(validatedSettings, currentSettings, prospectiveSettings)
+          ? getSidecar()?.call("agent.invalidateCacheWarming", { all: true }).catch(() => undefined)
+          : undefined;
+        if (typeof validatedSettings?.foregroundCacheWarmingEnabled === "boolean") {
+          applyForegroundCacheWarming(validatedSettings);
+        }
+        await invalidation;
+      }
       const style = validatedSettings?.subagentStyle;
-      if (style === "bar" || style === "transcript") {
+      if (isSubagentStyle(style)) {
         sendToRenderer(IPC.event.settingsChanged, { subagentStyle: style });
       }
       await liveCallService?.settingsWritten(prospectiveSettings);
@@ -172,7 +198,7 @@ export function registerSettingsIpc({
     if (sidecar) {
       try {
         await sidecar.call("sidecar.configure", {
-          hostBinary: host.binaryPath,
+          hostBinary: owner.binaryPath,
           dataDir,
           networkProxy: currentNetworkProxy(),
           systemProxyRelayUrl: currentSystemProxyRelayUrl(),

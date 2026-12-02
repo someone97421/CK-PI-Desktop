@@ -13,8 +13,12 @@ import {
 } from "@pi-desktop/shared";
 
 import type { LaunchResolver } from "./launch-resolver.js";
-import { resolveSessionMessageInput } from "./session-message-input.js";
+import { resolveSessionMessageInput, sessionMessageIdForPrompt, type TurnClaim } from "./session-message-input.js";
 import { TurnEventPipeline } from "./turn-events.js";
+import {
+  assertTurnCeilingRecorded,
+  turnCeilingParams,
+} from "./turn-permission-ceiling.js";
 
 /** host-core as the turn lifecycle drives it. `HostProcess` satisfies it. */
 export type RuntimeHostLink = {
@@ -93,13 +97,6 @@ export function durableUserMessageId(
 
 function typedError(message: string, errorCode: string): Error {
   return Object.assign(new Error(message), { errorCode });
-}
-
-/** The per-turn modes the runtime understands; anything else falls to `ask`. */
-const PERMISSION_MODES = new Set(["ask", "accept-edits", "auto"]);
-
-function normalizePermissionMode(value: unknown): string {
-  return typeof value === "string" && PERMISSION_MODES.has(value) ? value : "ask";
 }
 
 function errorCodeOf(error: unknown): string | undefined {
@@ -269,14 +266,15 @@ export class RuntimeService implements RuntimePort {
     if (request.attachments?.length) {
       throw typedError("Prompt attachments are not supported by the headless runtime yet", ErrorCodes.INVALID_ARGUMENT);
     }
+    const dispatchId = sessionMessageIdForPrompt(request);
     try {
-      return await this.withSessionOperation(sessionId, () => this.startTurn(sessionId, request));
+      return await this.withSessionOperation(sessionId, () => this.startTurn(sessionId, request, dispatchId));
     } catch (error) {
-      if (request.sessionMessageId) {
+      if (dispatchId) {
         const host = this.options.getHost();
         await host
           ?.call("session.collaboration.fail", {
-            messageId: request.sessionMessageId,
+            messageId: dispatchId, sessionId,
             error: error instanceof Error ? error.message : String(error),
           })
           .catch((persistenceError: unknown) => {
@@ -291,35 +289,9 @@ export class RuntimeService implements RuntimePort {
     }
   }
 
-  /**
-   * Per-turn permission ceiling (spec §7.3). The sidecar's `agent.prompt`
-   * override is a stub and host-core `session.beginTurn` has no per-turn
-   * parameter, so a ceiling that differs from the session's stored mode would
-   * silently run at the stored mode. Fail closed before any turn state is
-   * created or transcript written; only a matching mode may start a turn.
-   */
-  private assertPerTurnPermissionMode(
-    session: Record<string, unknown> | null | undefined,
-    effective: string,
-  ): void {
-    const stored = normalizePermissionMode(
-      session && typeof session === "object" ? (session as { permissionMode?: unknown }).permissionMode : undefined,
-    );
-    if (normalizePermissionMode(effective) !== stored) {
-      throw typedError(
-        "the headless runtime cannot apply a per-turn permission ceiling yet",
-        ErrorCodes.FORBIDDEN,
-      );
-    }
-  }
-
-  private async startTurn(sessionId: string, request: TurnStartRequest): Promise<{ turnId: string }> {
+  private async startTurn(sessionId: string, request: TurnStartRequest, dispatchId?: string): Promise<{ turnId: string }> {
     const host = this.requireHost();
     const sidecar = this.requireSidecar();
-    const sessionMessage = await resolveSessionMessageInput(host, {
-      sessionId,
-      ...(request.sessionMessageId !== undefined ? { sessionMessageId: request.sessionMessageId } : {}),
-    });
     const settings = await host.call<Record<string, unknown>>("settings.get");
     const detail = await host.call<{ session?: Record<string, unknown> | null }>("session.get", {
       id: sessionId,
@@ -330,13 +302,12 @@ export class RuntimeService implements RuntimePort {
     if (this.activeTurns.has(sessionId)) {
       throw typedError("Session already has an active turn", ErrorCodes.AGENT_BUSY);
     }
-    // Before beginTurn/appendMessage: a refused ceiling must leave no turn
-    // record and no transcript row behind.
-    this.assertPerTurnPermissionMode(session, request.effectivePermissionMode);
     const launch = await this.options.launch.resolve(sessionId, session, settings ?? {});
     sidecar.setProjectInstructionRoot(sessionId, launch.projectPath);
 
-    const turnId = await this.beginTurn(sessionId, launch.providerId, launch.modelId, sessionMessage?.origin.messageId);
+    const { turnId, sessionMessage } = await this.claimTurn(
+      sessionId, launch.providerId, launch.modelId, dispatchId, request.permissionCeiling,
+    );
 
     let content = sessionMessage?.content ?? request.content;
     let command: string | undefined;
@@ -383,10 +354,6 @@ export class RuntimeService implements RuntimePort {
         ...(sessionMessage ? { sessionMessage: sessionMessage.origin } : {}),
         attachments: [],
         userMessageId: userMessage.id,
-        // No per-turn `permissionMode` override here: the sidecar stub does
-        // not enforce it and host-core has no per-turn parameter, so a
-        // mismatched ceiling is refused in assertPerTurnPermissionMode before
-        // this call could ever run at the session's stored mode.
       });
     } catch (error) {
       await this.finishTurn(sessionId, "error", errorCodeOf(error), { turnId });
@@ -403,7 +370,7 @@ export class RuntimeService implements RuntimePort {
 
   async steer(request: TurnSteerRequest): Promise<{ accepted: boolean }> {
     const sessionId = request.sessionId.trim();
-    if (!this.isTurnDispatchable(sessionId, request.turnId)) return { accepted: false };
+    if (request.sessionMessageId !== undefined || !this.isTurnDispatchable(sessionId, request.turnId)) return { accepted: false };
     try {
       const host = this.requireHost();
       const sidecar = this.requireSidecar();
@@ -413,7 +380,7 @@ export class RuntimeService implements RuntimePort {
         messageLimit: 1,
       });
       const message: UiMessage = {
-        id: durableUserMessageId(request.sessionMessageId, detail.session?.messages ?? []),
+        id: durableUserMessageId(request.userMessageId, detail.session?.messages ?? []),
         role: "user",
         content: request.content,
         status: "complete",
@@ -548,19 +515,43 @@ export class RuntimeService implements RuntimePort {
     }
   }
 
-  /** Open a durable turn row and take ownership of the session for it. */
-  async beginTurn(sessionId: string, providerId: string, modelId: string, sessionMessageId?: string): Promise<string> {
-    const turn = await this.requireHost().call<{ turnId?: string }>("session.beginTurn", {
+  /**
+   * Open a durable turn row and take ownership of the session for it. A
+   * `permissionCeiling` is recorded on the row and bounds every tool decision
+   * of the turn; a Host that does not confirm it gets no turn.
+   */
+  async beginTurn(
+    sessionId: string,
+    providerId: string,
+    modelId: string,
+    sessionMessageId?: string,
+    permissionCeiling?: TurnStartRequest["permissionCeiling"],
+  ): Promise<string> {
+    return (await this.claimTurn(sessionId, providerId, modelId, sessionMessageId, permissionCeiling)).turnId;
+  }
+
+  private async claimTurn(
+    sessionId: string, providerId: string, modelId: string,
+    sessionMessageId?: string, permissionCeiling?: TurnStartRequest["permissionCeiling"],
+  ) {
+    const turn = await this.requireHost().call<TurnClaim>("session.beginTurn", {
       sessionId,
       providerId,
       modelId,
       ...(sessionMessageId ? { sessionMessageId } : {}),
+      ...turnCeilingParams(permissionCeiling),
     });
     const turnId = String(turn?.turnId ?? "").trim();
     if (!turnId) throw new Error("session.beginTurn returned no turn");
     this.activeTurns.set(sessionId, turnId);
     this.events.resetTurnUsage(sessionId);
-    return turnId;
+    try {
+      assertTurnCeilingRecorded(permissionCeiling, turn, sessionMessageId !== undefined);
+      return { turnId, sessionMessage: resolveSessionMessageInput(sessionId, sessionMessageId, turn) };
+    } catch (error) {
+      await this.finishTurn(sessionId, "error", errorCodeOf(error), { turnId });
+      throw error;
+    }
   }
 
   private isActiveTurn(sessionId: string, turnId: string | null | undefined): boolean {

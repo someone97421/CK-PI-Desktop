@@ -407,7 +407,7 @@ export function createSidecarRuntime({
   });
   if (readPluginModelContext) {
     s.setPluginModelContextReader((params) => runtimeState.sidecar === s && !isQuitting()
-      ? readPluginModelContext(params) : Promise.resolve([]));
+      ? readPluginModelContext(params) : Promise.resolve({ contributions: [], hasProviders: true }));
   }
   const sessionFileRoot = async (sessionId: string): Promise<string | null> => {
     const host = runtimeState.host;

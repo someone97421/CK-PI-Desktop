@@ -15,6 +15,8 @@ import type {
   VoiceOrigin,
 } from "@pi-desktop/shared";
 
+import { isPermissionCeiling } from "./turn-permission-ceiling.js";
+
 /** Rust host-core over stdio JSON-RPC, as the ports below need it. */
 export type HostRpc = {
   call<T = unknown>(
@@ -186,11 +188,13 @@ export type HostQueueEntry = {
   idempotencyKey?: string;
   inputHash: string;
   content: string;
+  startGoal?: boolean;
   sessionMessageId?: string;
   userMessageId?: string;
   voiceOrigin?: VoiceOrigin;
   attachments?: unknown;
   permissionMode: string;
+  permissionCeiling?: string;
   position: number;
   priority?: number;
   createdAt: string;
@@ -206,6 +210,7 @@ export function fromHostQueueEntry(entry: HostQueueEntry): QueuedTurnRecord {
     sessionId: entry.sessionId,
     principalSubject: entry.principal,
     content: entry.content,
+    ...(entry.startGoal ? { startGoal: true } : {}),
     ...(entry.sessionMessageId
       ? { sessionMessageId: entry.sessionMessageId }
       : {}),
@@ -215,6 +220,9 @@ export function fromHostQueueEntry(entry: HostQueueEntry): QueuedTurnRecord {
       ? { attachments: entry.attachments as QueuedTurnRecord["attachments"] }
       : {}),
     effectivePermissionMode: permissionMode,
+    ...(entry.permissionCeiling !== undefined
+      ? { permissionCeiling: isPermissionCeiling(entry.permissionCeiling) ? entry.permissionCeiling : "ask" }
+      : {}),
     ...(entry.idempotencyKey ? { idempotencyKey: entry.idempotencyKey } : {}),
     inputHash: entry.inputHash,
     ...(entry.priority !== undefined ? { priority: entry.priority } : {}),
@@ -227,17 +235,17 @@ export function createHostQueueStore(
   getHost: () => HostRpc | null,
 ): QueueStore {
   return {
-    async listAll() {
-      const host = getHost();
+    claimRemovesDelivery: true,
+    async listAll(sessionId) {
+      const host = sessionId ? requireHostRpc(getHost) : getHost();
       if (!host) return [];
-      const result = await host.call<{ entries?: HostQueueEntry[] }>(
-        "session.queueList",
-        {},
+      const result = await host.call<{ entries: HostQueueEntry[] }>(
+        "session.queueList", sessionId ? { sessionId } : {},
       );
       return (result.entries ?? []).map(fromHostQueueEntry);
     },
     async push(record) {
-      await requireHostRpc(getHost).call("session.queuePush", {
+      const { entry } = await requireHostRpc(getHost).call<{ entry: HostQueueEntry }>("session.queuePush", {
         id: record.id,
         sessionId: record.sessionId,
         principal: record.principalSubject,
@@ -246,6 +254,7 @@ export function createHostQueueStore(
           : {}),
         inputHash: record.inputHash,
         content: record.content,
+        ...(record.startGoal ? { startGoal: true } : {}),
         ...(record.sessionMessageId
           ? { sessionMessageId: record.sessionMessageId }
           : {}),
@@ -255,7 +264,9 @@ export function createHostQueueStore(
         ...(record.voiceOrigin ? { voiceOrigin: record.voiceOrigin } : {}),
         ...(record.attachments ? { attachments: record.attachments } : {}),
         permissionMode: record.effectivePermissionMode,
+        ...(record.permissionCeiling ? { permissionCeiling: record.permissionCeiling } : {}),
       });
+      if (record.sessionMessageId) return fromHostQueueEntry(entry);
     },
     async remove(id) {
       const result = await requireHostRpc(getHost).call<{ removed?: boolean }>(

@@ -15,7 +15,9 @@ import { TOOL_ACTIVATION_SECTION, toolDeclarationPolicy, toolActivationSection, 
 import { orderSystemRows, SystemTranscriptJournal } from "./system-transcript-journal.js";
 import { planWorkspaceRequiredResult } from "./plan-workspace-error.js";
 import { accountModelStream } from "./request-usage.js";
+import { waitForOperation } from "./extensions/operation.js";
 import { RunClock } from "./run-clock.js";
+import { IdleCacheWarming } from "./idle-cache-warming.js";
 import { modeToolDenial, retainModeToolDeclaration, withModeExecutionGuard } from "./mode-tool-access.js";
 import { restoreHostedSearchReplay } from "./hosted-search-replay.js";
 import { requestExtensionUi } from "./extensions/ui-request.js";
@@ -52,7 +54,9 @@ import {
 } from "@earendil-works/pi-agent-core";
 import {
   cleanupSessionResources,
+  getCacheWarmingRequestOptions,
   isContextOverflow,
+  normalizeContext,
   getCurrentTools,
   getToolStateChanges,
   toToolDeclaration,
@@ -285,6 +289,7 @@ import {
 } from "./reasoning-replay.js";
 import { genericModelConfig, visionFromModelConfig } from "./model-capabilities.js";
 import type { ProjectInstructions } from "./project-instructions.js";
+import { matchesCacheWarmingInstructions } from "./cache-warming-instructions.js";
 import { projectInstructionsPrompt } from "./project-instructions-prompt.js";
 import type { CustomSystemPrompt } from "./custom-system-prompt.js";
 import { projectMemoryPrompt } from "./project-memory-prompt.js";
@@ -338,6 +343,7 @@ import {
   mergeProviderHeaders,
   providerHeadersEqual,
   withProviderHeaders,
+  withProviderHeadersFetch,
 } from "./provider-headers.js";
 import { zcodeWorkspaceProvider } from "./zcode-workspace.js";
 import {
@@ -393,6 +399,8 @@ export type RuntimePromptAttachment = Omit<AgentPromptAttachment, "kind"> & {
 
 export type RuntimePrompt = {
   text: string;
+  cacheWarmingEligible?: boolean;
+  /** Trusted Main delivery, already recorded as a tool row. */
   /** Explicit user selection, resolved against the host-provided tool catalog. */
   mcpServerIds?: string[];
   mcpToolNames?: string[];
@@ -1748,6 +1756,34 @@ export function isolatedWorkspaceGuidance(): string {
 }
 
 export class DesktopAgentRuntime {
+  private readonly idleCacheWarming = new IdleCacheWarming((waiting) =>
+    !this.disposed && !this.runCancelled && !this.turnHadError &&
+    (waiting ? this.agentActivity?.phase === "waiting-subagents" : !this.getStatus().isRunning)
+  );
+  private cacheWarmingEnabled = false;
+  private cacheWarmingTurnId?: string;
+  private cacheWarmingAttempt = 0;
+
+  setCacheWarmingForeground(foreground: boolean): void {
+    this.idleCacheWarming.setForeground(foreground);
+  }
+
+  setCacheWarmingEnabled(enabled: boolean): void {
+    if (this.cacheWarmingEnabled === enabled) return;
+    this.cacheWarmingEnabled = enabled;
+    if (!enabled) this.invalidateCacheWarming();
+  }
+
+  setCacheWarmingWaitAllowed(allowed: boolean): void {
+    this.idleCacheWarming.setWaitingAllowed(allowed);
+  }
+
+  invalidateCacheWarming(providerId?: string): void {
+    if (providerId !== undefined && providerId !== this.provider.id) return;
+    this.cacheWarmingAttempt++;
+    this.cacheWarmingTurnId = undefined;
+    this.idleCacheWarming.clear();
+  }
   private agent: Agent;
   private models: Models;
   private model: Model<Api>;
@@ -1857,6 +1893,7 @@ export class DesktopAgentRuntime {
   private workspaceRoot?: string;
   private commandShell: CommandShellOption;
   private baseProjectInstructions?: ProjectInstructions;
+  private projectInstructionPath?: string;
   private projectInstructions?: ProjectInstructions;
   /** Weak argument identity binds preparation to the exact validated call, without retained IDs. */
   private preparedPathToolArgs = new WeakMap<object, unknown>();
@@ -2214,6 +2251,11 @@ Delegation rules:
         // justified a rebuild does not carry into the next request (issue #234).
         this.providerFetchFailure = undefined;
         this.providerTransportHealth.reset();
+        const copilotHeaders = copilotRequestHeaders(this.provider, context);
+        const providerHeaders = mergeProviderHeaders(
+          copilotHeaders,
+          this.provider.headers,
+        );
         const requestOptions: SimpleStreamOptions = withProviderHeaders(
           withOpenCodeSessionHeaders(
             {
@@ -2254,30 +2296,25 @@ Delegation rules:
               sessionId: this.sessionId,
             },
           ),
-          mergeProviderHeaders(
-            copilotRequestHeaders(this.provider, context),
-            zcodeWorkspaceProvider(this.provider, {
-              sessionId: this.sessionId,
-              workspacePath: this.workspaceRoot ?? this.projectPath ?? this.scratchDir,
-              remote: Boolean(this.remoteWorkspace),
-            }).headers,
-          ),
+          providerHeaders,
           m.api,
         );
+        const baseOptions = withCodexCacheableInstructions(requestOptions, m);
+        const sessionAffinity = {
+          provider: this.provider,
+          api: m.api,
+          baseUrl: m.baseUrl,
+          sessionId: this.sessionId,
+        };
+        let extensionReplacedPayload = false;
         // Only main turns ask for the priority tier: subagents, compaction and
         // one-shot requests build their own options and keep the default.
         const hookedOptions = withFastModeOptions(
           withSessionAffinityOptions(
-            this.withExtensionProviderHooks(
-              withCodexCacheableInstructions(requestOptions, m),
-              m,
-            ),
-            {
-              provider: this.provider,
-              api: m.api,
-              baseUrl: m.baseUrl,
-              sessionId: this.sessionId,
-            },
+            this.withExtensionProviderHooks(baseOptions, m, () => {
+              extensionReplacedPayload = true;
+            }),
+            sessionAffinity,
           ),
           m.api,
           this.fastMode,
@@ -2295,7 +2332,12 @@ Delegation rules:
           maxTokens: clampOutputToContext(m, requestContext, hookedOptions.maxTokens),
         };
         const usageTurnId = this.turnId;
-        const openAttempt = (retryOptions: SimpleStreamOptions, input = requestContext) => {
+        const readPluginContext = opts.readPluginModelContext;
+        const openAttempt = (retryOptions: SimpleStreamOptions, input = requestContext,
+          pluginContextCanChange = readPluginContext !== undefined) => {
+          const startedAt = Date.now();
+          const attempt = ++this.cacheWarmingAttempt;
+          this.idleCacheWarming.clear();
           // Each network attempt owns its idle clock and abort signal.
           const stallAbort = new AbortController();
           const timedOptions = {
@@ -2321,9 +2363,61 @@ Delegation rules:
                 this.emit({ type: "usage", usage }, usageTurnId);
               },
             });
+          const idleEligible = this.idleCacheWarming.isForeground;
+          if (usageTurnId && usageTurnId === this.cacheWarmingTurnId &&
+              (idleEligible || this.cacheWarmingEnabled) &&
+              input === requestContext && !m.webSearch && !copilotHeaders && m.provider !== "github-copilot") {
+            const model = this.thinkingLevel === "omit" ? omitThinkingModel(m) : m;
+            const omitThinking = this.thinkingLevel === "omit";
+            const messageCount = this.agent.state.messages.length;
+            const prefix = !pluginContextCanChange && !this.hasOpaqueCachePrefixHooks()
+              ? this.cacheWarmingPrefix(messageCount) : undefined;
+            const canResume = () => prefix !== undefined && !this.hasOpaqueCachePrefixHooks() &&
+              prefix === this.cacheWarmingPrefix(messageCount);
+            const foregroundRevision = this.idleCacheWarming.foregroundRevision;
+            const replayOptions = {
+              ...retryOptions,
+              fetch: withProviderHeadersFetch(
+                providerRequestFetch(m.api, options?.fetch, this.provider.authKind),
+                providerHeaders,
+              ),
+              // Keep the adapter's payload shaping without replaying extension hooks
+              // or a retry's output-limit repair.
+              onPayload: withSessionAffinityOptions(baseOptions, sessionAffinity).onPayload,
+              onResponse: undefined,
+            };
+            void stream.result().then((result) => {
+              if (extensionReplacedPayload || this.disposed || this.runCancelled ||
+                  attempt !== this.cacheWarmingAttempt) return;
+              this.idleCacheWarming.remember({
+                model, options: replayOptions, startedAt, result, foregroundRevision, idleEligible,
+                canResume,
+                oauth: this.provider.authKind === OAUTH_AUTH_KIND,
+                metered: this.provider.authKind !== OAUTH_AUTH_KIND &&
+                  this.provider.authKind !== "none" && this.provider.modelConfig?.nativeCost !== undefined &&
+                  /^(?:https:\/\/api\.anthropic\.com|https:\/\/api\.openai\.com)(?:\/v1)?\/?$/.test(model.baseUrl),
+                refresh: async (signal, deadline, checkPrefix) => {
+                  if (checkPrefix) {
+                    if (!await this.cacheWarmingInstructionSourcesMatch() || !canResume()) {
+                      throw new Error("Cache warming prefix changed");
+                    }
+                    if (Date.now() >= deadline) throw new Error("Cache warming deadline passed");
+                    signal.throwIfAborted();
+                  }
+                  const refreshOptions = getCacheWarmingRequestOptions(replayOptions, signal);
+                  return accountModelStream(model, () => omitThinking
+                    ? this.models.stream(model, input, refreshOptions)
+                    : this.models.streamSimple(model, input, refreshOptions), {
+                    providerId: this.provider.id,
+                    nativeCost: this.provider.modelConfig?.nativeCost,
+                    onUsage: (usage) => this.emit({ type: "usage", usage }, usageTurnId),
+                  }).result();
+                },
+              });
+            }).catch(() => undefined);
+          }
           return withStreamIdleTimeout(stream, m, streamIdleTimeoutMs(), () => stallAbort.abort());
         };
-        const readPluginContext = opts.readPluginModelContext;
         const retryStream = createProviderRetryStream(
           m,
           requestContext,
@@ -2331,16 +2425,16 @@ Delegation rules:
           readPluginContext && usageTurnId && this.activeTurnSettlements.has(usageTurnId)
             ? async (retryOptions) => {
                 const signal = retryOptions.signal;
-                const contributions = await readPluginContext({
+                const pluginContext = await readPluginContext({
                   sessionId: this.sessionId, turnId: usageTurnId,
                   modelKey: `${this.provider.id}/${m.id}`,
                 }, signal).catch(() => undefined);
                 signal?.throwIfAborted();
                 const messages = this.turnId === usageTurnId && !this.runCancelled
-                  ? withPluginModelContext(requestContext.messages, contributions)
+                  ? withPluginModelContext(requestContext.messages, pluginContext?.contributions)
                   : requestContext.messages;
                 return openAttempt(retryOptions, messages === requestContext.messages
-                  ? requestContext : { ...requestContext, messages });
+                  ? requestContext : { ...requestContext, messages }, pluginContext?.hasProviders !== false);
               }
             : openAttempt,
           {
@@ -2376,10 +2470,7 @@ Delegation rules:
             sessionId: this.sessionId, turnId: this.turnId, message,
           });
         });
-        return alignRetainedReasoningIdentity(
-          convertToLlm(this.dropDuplicateToolCalls(reminder ? [...messages, reminder] : messages)),
-          this.reasoningReplayIdentity(),
-        );
+        return this.modelRequestMessages(this.dropDuplicateToolCalls(reminder ? [...messages, reminder] : messages));
       },
       prepareRequest: async ({ context }) => {
         const declarations = this.prepareToolDeclarations(context);
@@ -2554,6 +2645,7 @@ Delegation rules:
     const sorted = [...skills].sort((left, right) => left.id.localeCompare(right.id));
     const directory = this.remoteWorkspace ? undefined : visualizationsDir ?? undefined;
     if (pluginSkillsDigest(this.pluginSkills) === pluginSkillsDigest(sorted) && this.visualizationsDir === directory) return;
+    this.invalidateCacheWarming();
     this.pluginSkills = sorted;
     this.visualizationsDir = directory;
     this.rebuildToolCatalog();
@@ -2655,6 +2747,44 @@ Delegation rules:
     return this.agentUsesTranscriptSystemMessages()
       ? systemPromptContent(this.agent.state.messages)
       : this.agent.state.systemPrompt;
+  }
+
+  private cacheWarmingPrefix(messageCount: number): string | undefined {
+    const model = this.agent.state.model;
+    if (!model || this.agent.state.messages.length < messageCount) return;
+    try {
+      // The reply is outside the original request. Rebuild only its input,
+      // without persisting transcript rows or running extension hooks.
+      const messages = this.agent.state.messages.slice(0, messageCount);
+      const context = requestTranscript(model, normalizeContext({
+        messages: this.modelRequestMessages(dedupeToolCallMessages(messages).messages),
+      }));
+      const tools = this.declaredTools().map(toToolDeclaration);
+      return createHash("sha256").update(JSON.stringify([
+        this.provider.id, this.provider.authKind, model.provider, model.id, model.api, model.baseUrl, model.compat,
+        this.agent.state.systemPrompt, context, tools,
+      ])).digest("hex");
+    } catch {
+      return undefined;
+    }
+  }
+
+  private cacheWarmingInstructionSourcesMatch(): Promise<boolean> {
+    if (this.remoteWorkspace) return Promise.resolve(false);
+    const root = this.workspaceRoot ?? this.projectPath;
+    return matchesCacheWarmingInstructions(
+      root, this.projectInstructionPath, this.projectPath, this.projectInstructions, this.customSystemPrompt,
+    );
+  }
+
+  private modelRequestMessages(messages: AgentMessage[]): ReturnType<typeof convertToLlm> {
+    return alignRetainedReasoningIdentity(convertToLlm(messages), this.reasoningReplayIdentity());
+  }
+
+  private hasOpaqueCachePrefixHooks(): boolean {
+    const runner = this.extensionRunner;
+    return runner !== undefined && (runner.hasHandlers("before_agent_start") || runner.hasHandlers("context") ||
+      runner.hasHandlers("before_provider_headers") || runner.hasHandlers("before_provider_request"));
   }
 
   private composeSystemPrompt(): string {
@@ -4720,19 +4850,20 @@ Delegation rules:
    */
   private async resolveSubagentModel(
     key: string,
+    signal?: AbortSignal,
+    dispatchEpoch = this.turnEpoch,
   ): Promise<RuntimeProviderConfig | undefined> {
+    if (signal?.aborted) return undefined;
     const grants = this.subagentOverrideProviders;
     const cached = grants[key];
     if (cached) return cached;
     try {
-      const result = await (this.host as any).call(
-        "provider.resolveSubagentModel",
-        { key },
-      );
-      // A late response cannot authorize work in a newer turn or after disposal.
-      if (this.disposed || grants !== this.subagentOverrideProviders) return undefined;
-      if (result && typeof result === "object" && "modelId" in result) {
-        const provider = result as RuntimeProviderConfig;
+      const result = await this.host.call<RuntimeProviderConfig | null>("provider.resolveSubagentModel", { key });
+      // A late response cannot add a grant after its Task call was cancelled.
+      if (signal?.aborted || this.disposed || this.runCancelled || this.turnHadError ||
+          dispatchEpoch !== this.turnEpoch || grants !== this.subagentOverrideProviders) return undefined;
+      if (result && typeof result.id === "string" && typeof result.modelId === "string") {
+        const provider = result;
         const pinned = this.subagentProviders[key];
         if (pinned && pinned.id !== provider.id) {
           // Another account's opt-in must use its exact provider-id key.
@@ -4928,10 +5059,14 @@ Delegation rules:
       // Set in `rebuildToolCatalog`, which owns every execution mode; repeated
       // here so the intent survives a tool built outside that path.
       executionMode: "parallel",
-      execute: async (toolCallId, params) => {
+      execute: async (toolCallId, params, signal) => {
         if (!this.subagentsEnabled) return this.subagentToolError(toolCallId, "Subagents are disabled for this turn.");
         const dispatchEpoch = this.turnEpoch;
         const requested = isRecord(params) ? String(params.agent ?? "") : "";
+        const cancelled = () => signal?.aborted || this.disposed || this.runCancelled ||
+          this.turnHadError || this.turnEpoch !== dispatchEpoch;
+        const parentEnded = () => this.subagentToolError(toolCallId, "The parent turn ended before delegation could start.");
+        if (cancelled()) return parentEnded();
         const definition = this.subagents.find(
           (candidate) => candidate.name === normalizeSubagentName(requested),
         );
@@ -4973,11 +5108,9 @@ Delegation rules:
               ? this.subagentProviders[modelOverride]
               : this.subagentOverrideProviders[modelOverride];
             if (!provider) {
-              try {
-                provider = await this.resolveSubagentModel(modelOverride);
-              } catch {
-                // Resolution failed; fall through to the error below.
-              }
+              const resolution = this.resolveSubagentModel(modelOverride, signal, dispatchEpoch);
+              provider = await (signal ? waitForOperation(resolution, signal) : resolution).catch(() => undefined);
+              if (cancelled()) return parentEnded();
             }
           }
           if (!provider) {
@@ -5025,9 +5158,7 @@ Delegation rules:
         // its own worktree, keyed by its chain so a resume reuses it.
         const worktreeKey = this.delegateNeedsWorktree(declaredToolNames) ? delegationId : undefined;
         const controller = new AbortController();
-        if (this.disposed || this.runCancelled || this.turnHadError || this.turnEpoch !== dispatchEpoch) {
-          return this.subagentToolError(toolCallId, "Parent turn changed while preparing delegation.");
-        }
+        if (cancelled()) return parentEnded();
         const thinkingLevel: SubagentThinkingLevel =
           definition.thinkingLevel === "omit"
             ? "omit"
@@ -5566,7 +5697,7 @@ Delegation rules:
     this.closeSteeringAdmission();
     this.retainPendingSteering();
     this.abortRunningDelegations();
-    this.delegationWaitTargets = undefined;
+    this.endDelegationWait();
     this.clearAgentActivity();
   }
 
@@ -5637,6 +5768,7 @@ Delegation rules:
         ? this.agentActivity.since
         : Date.now();
     this.setAgentActivity(waitingSubagentsActivity(targets, since));
+    this.idleCacheWarming.setWaiting(true);
   }
 
   private refreshDelegationWait(): void {
@@ -5659,6 +5791,10 @@ Delegation rules:
   }
 
   private endDelegationWait(): void {
+    if (this.delegationWaitTargets) {
+      this.cacheWarmingAttempt++;
+      this.idleCacheWarming.setWaiting(false);
+    }
     this.delegationWaitTargets = undefined;
     if (this.agentActivity?.phase === "waiting-subagents") {
       this.clearAgentActivity();
@@ -7312,12 +7448,13 @@ Delegation rules:
     // Rules are scoped to the file currently being accessed. Rebuild the
     // complete chain so sibling-directory rules never leak into one another
     // and edits to an existing instruction file take effect immediately.
-    (apply ?? ((instructions) => this.applyProjectInstructions(instructions)))(
-      resolved.fallback ? this.baseProjectInstructions : resolved.instructions,
-    );
+    const instructions = resolved.fallback ? this.baseProjectInstructions : resolved.instructions;
+    if (apply) apply(instructions);
+    else this.applyProjectInstructions(instructions, resolved.fallback ? undefined : path);
   }
 
-  private applyProjectInstructions(resolved: ProjectInstructions | undefined): void {
+  private applyProjectInstructions(resolved: ProjectInstructions | undefined, path?: string): void {
+    this.projectInstructionPath = path;
     this.projectInstructions = resolved;
     this.setAgentSystemPrompt(this.composeSystemPrompt());
   }
@@ -9068,6 +9205,7 @@ Delegation rules:
         errorCode: "AGENT_BUSY",
       });
     }
+    this.invalidateCacheWarming();
     try {
       const ok = await this.runCompaction("manual", false);
       if (!ok) {
@@ -9897,6 +10035,7 @@ Delegation rules:
         errorCode: "TURN_NOT_FOUND",
       });
     }
+    this.invalidateCacheWarming();
     return this.trackTurnOperation(durableTurnId, () =>
       this.executeApprovedPlanTurn(execution, durableTurnId),
     );
@@ -10005,14 +10144,27 @@ Delegation rules:
     if (this.disposed) throw new Error("runtime disposed");
     this.assertNotRunning();
     const turnId = durableTurnId?.trim() || randomUUID();
-    return this.trackTurnOperation(turnId, async () => {
-      try { return await this.promptTurn(input, userMessageId, turnId); }
-      finally {
-        // The run claim belongs to this turn only.
-        this.modeState.endTurn();
-        await this.batchPlanner.drain();
+    this.invalidateCacheWarming();
+    this.cacheWarmingTurnId = typeof input === "string" ||
+      (input.cacheWarmingEligible !== false && !input.sessionMessage &&
+        (!input.modeTurn || input.modeTurn.origin === "user"))
+      ? turnId : undefined;
+    try {
+      const result = await this.trackTurnOperation(turnId, async () => {
+        try { return await this.promptTurn(input, userMessageId, turnId); }
+        finally {
+          // The run claim belongs to this turn only.
+          this.modeState.endTurn();
+          await this.batchPlanner.drain();
+        }
+      });
+      if (this.cacheWarmingTurnId === turnId && !this.runCancelled && !this.turnHadError) {
+        this.idleCacheWarming.settle();
       }
-    });
+      return result;
+    } finally {
+      if (this.cacheWarmingTurnId === turnId) this.cacheWarmingTurnId = undefined;
+    }
   }
 
   /** Execute the ordinary Host Read for explicit composer references before model input. */
@@ -10246,6 +10398,7 @@ Delegation rules:
   private withExtensionProviderHooks(
     options: SimpleStreamOptions,
     model: Model<any>,
+    notePayloadReplacement: () => void,
   ): SimpleStreamOptions {
     const runner = this.extensionRunner;
     if (!runner) return options;
@@ -10260,6 +10413,7 @@ Delegation rules:
         const base = await options.onPayload?.(payload, payloadModel);
         const current = base ?? payload;
         const replaced = await runner.emitBeforeProviderRequest(current, { contextRequestId });
+        if (replaced != null) notePayloadReplacement();
         return replaced ?? base;
       };
     }
@@ -10424,6 +10578,7 @@ Delegation rules:
   }
 
   abort(): Promise<void> {
+    this.invalidateCacheWarming();
     return this.aborting ??= this.abortTurn().finally(() => { this.aborting = undefined; });
   }
 
@@ -10572,6 +10727,7 @@ Delegation rules:
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.finishRunClock();
+    this.invalidateCacheWarming();
     const runner = this.extensionRunner;
     this.extensionRunner = undefined;
     const closingExtensions = runner?.dispose();

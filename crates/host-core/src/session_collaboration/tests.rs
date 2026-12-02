@@ -162,6 +162,18 @@ fn turn_bound_result_and_callback_are_durable_and_exactly_once() {
         Some(message.id.as_str())
     );
     assert!(!receipt.notify_on_completion);
+    // The receipt is a readable report a model can act on, not an encoded envelope.
+    assert_eq!(
+        receipt.content,
+        "Child · completed\nAuthoritative final result"
+    );
+    assert!(!receipt.content.contains(&message.id));
+    assert!(!receipt.content.contains(&turn));
+    assert!(
+        !receipt.content.contains("\"result\""),
+        "{}",
+        receipt.content
+    );
     let result = handle(
         &db,
         "session.collaboration.result",
@@ -451,12 +463,12 @@ fn a_claim_that_loses_the_race_returns_conflict_and_rolls_back() {
 }
 
 #[test]
-fn a_parent_may_run_more_workers_than_the_old_fixed_cap_but_workers_cannot_recurse() {
+fn parent_worker_limit_and_nested_worker_restriction_are_enforced() {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open(&dir.path().join("pi.sqlite")).unwrap();
     let parent = session(&db, "Parent");
     let mut children = Vec::new();
-    for index in 0..10 {
+    for index in 0..4 {
         let created = spawn(
             &db,
             &json!({
@@ -468,9 +480,11 @@ fn a_parent_may_run_more_workers_than_the_old_fixed_cap_but_workers_cannot_recur
         .unwrap();
         children.push(created["sessionId"].as_str().unwrap().to_string());
     }
-    // The host records who created each worker and leaves the ceiling to the
-    // orchestrating plugin instead of refusing the fifth one.
-    assert_eq!(children.len(), 10);
+    let limit = spawn(&db, &json!({
+        "sourceSessionId":parent,"pluginId":"pi.session-orchestrator",
+        "content":"Fifth worker","idempotencyKey":"worker-4","notifyOnCompletion":true
+    })).unwrap_err();
+    assert!(limit.to_string().starts_with("LIMIT_EXCEEDED"));
     for child in &children {
         assert_eq!(
             sessions::session_mode(&db, child).unwrap().as_deref(),
@@ -527,9 +541,15 @@ fn a_restart_reports_an_interrupted_delivery_to_its_sender_once() {
             |row| row.get(0),
         )
         .unwrap();
-    assert!(content.contains("\"status\":\"interrupted\""), "{content}");
-    assert!(content.contains("\"result\":null"), "{content}");
+    assert!(
+        content.contains(" · interrupted\nExecution interrupted by application restart"),
+        "{content}"
+    );
+    assert!(!content.contains("(none)"));
+    assert!(!content.contains("\"status\""), "{content}");
     recover(&db).unwrap();
     assert_eq!(receipt(&db), 1);
     assert_eq!(turn_count(&db, &child), 1);
 }
+
+mod completion_batches;

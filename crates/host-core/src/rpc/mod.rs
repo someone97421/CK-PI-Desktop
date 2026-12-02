@@ -11,6 +11,7 @@ mod scheduled_rpc;
 mod scheduled_settings;
 mod scheduled_tools;
 mod session_display;
+mod session_turn_admission;
 mod todos;
 mod window_corner_rpc;
 mod worktree_rpc;
@@ -27,6 +28,8 @@ mod market_browse_rpc_tests;
 mod plugin_reviews_rpc_tests;
 #[cfg(test)]
 mod review_rpc_tests;
+#[cfg(test)]
+mod turn_permission_tests;
 #[cfg(test)]
 mod visualization_tests;
 
@@ -58,6 +61,7 @@ use crate::sessions::{self, UiMessage};
 use crate::state::{AppState, HOST_VERSION, PROTOCOL_VERSION};
 use crate::tools::{self, ToolsExecuteParams};
 use crate::transcripts::{self, CompactionRecord};
+use crate::turn_permissions;
 use crate::turn_queue;
 use crate::visualizations;
 use crate::workspace::{self, ContainedRoots, ToolRoot};
@@ -101,6 +105,25 @@ struct CacheModelsParams {
     complete: bool,
     provider_id: String,
     models: Vec<DiscoveredModelInput>,
+    endpoint: Option<ModelDiscoveryEndpoint>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelDiscoveryEndpoint {
+    base_url: String,
+    api_style: String,
+}
+
+impl ModelDiscoveryEndpoint {
+    fn matches(&self, db: &crate::db::Database, provider_id: &str) -> rusqlite::Result<bool> {
+        db.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM providers WHERE id = ?1
+             AND COALESCE(base_url, '') = ?2 AND COALESCE(api_style, '') = ?3)",
+            rusqlite::params![provider_id, self.base_url, self.api_style],
+            |row| row.get(0),
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -894,7 +917,7 @@ fn permission_parent_param(params: &Value) -> Result<Option<String>, JsonRpcErro
 /// exactly the same side data as deleting one session.
 fn drop_session_side_data(st: &AppState, id: &str) {
     st.background_tasks.stop_session_running(id);
-    scratch::remove_session_dir(&st.data_dir, id);
+    scratch::retire_session_dir(&st.data_dir, id);
     visualizations::remove_session_dir(&st.data_dir, id);
     review::remove_session(&st.data_dir, id);
     st.hashline.drop_session(id);
@@ -1321,6 +1344,16 @@ fn validate_settings_value(value: &Value) -> Result<(), JsonRpcError> {
                 "INVALID_PARAMS",
             ));
         }
+    }
+    if object
+        .get("foregroundCacheWarmingEnabled")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err(rpc_err(
+            1002,
+            "foregroundCacheWarmingEnabled must be a boolean",
+            "INVALID_PARAMS",
+        ));
     }
     if let Some(threshold_value) = object.get("largePasteThreshold") {
         let Some(threshold) = threshold_value.as_i64() else {
@@ -2607,7 +2640,7 @@ async fn handle_request(
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             Ok(json!({ "ok": true }))
         }
-        "review.turns" | "review.changes" | "review.context" => {
+        "review.turns" | "review.changes" | "review.context" | "review.sessionFiles" => {
             let request = review::query::Request::parse(method, params)
                 .map_err(|error| rpc_err(1002, error.to_string(), "INVALID_PARAMS"))?;
             let st = state.lock().await;
@@ -2878,7 +2911,18 @@ async fn handle_request(
         }
         "providers.listModels" => {
             let provider_id = params.get("providerId").and_then(|v| v.as_str());
+            let endpoint: Option<ModelDiscoveryEndpoint> =
+                serde_json::from_value(params.get("endpoint").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| rpc_err(1002, e.to_string(), "INVALID_PARAMS"))?;
             let st = state.lock().await;
+            if let Some(endpoint) = endpoint {
+                if !endpoint
+                    .matches(&st.db, provider_id.unwrap_or_default())
+                    .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
+                {
+                    return Ok(json!({ "models": [] }));
+                }
+            }
             let models = providers::list_models(&st.db, provider_id)
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             Ok(json!({ "models": models }))
@@ -2887,6 +2931,14 @@ async fn handle_request(
             let input: CacheModelsParams = serde_json::from_value(params)
                 .map_err(|e| rpc_err(1002, e.to_string(), "INVALID_PARAMS"))?;
             let st = state.lock().await;
+            if let Some(endpoint) = input.endpoint {
+                if !endpoint
+                    .matches(&st.db, &input.provider_id)
+                    .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
+                {
+                    return Ok(json!({ "cached": 0, "models": [] }));
+                }
+            }
             let cached = providers::cache_discovered_models(
                 &st.db,
                 &input.provider_id,
@@ -2953,9 +3005,10 @@ async fn handle_request(
             if let Some(project) = isolated_project.as_deref() {
                 worktree_rpc::ensure_local_project(&st.db, project)?;
             }
+            // A child started during a ceiling-bound parent turn starts no broader.
             let permission_mode = if let Some(parent_id) = permission_parent {
                 Some(
-                    sessions::session_permission_mode(&st.db, &parent_id)
+                    turn_permissions::inherited_mode(&st.db, &parent_id)
                         .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
                         .ok_or_else(|| rpc_err(1007, "parent session not found", "NOT_FOUND"))?,
                 )
@@ -3783,21 +3836,8 @@ async fn handle_request(
         }
 
         "session.beginTurn" => {
-            let session_id = params
-                .get("sessionId")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| rpc_err(1002, "sessionId required", "INVALID_PARAMS"))?;
             let st = state.lock().await;
-            let provider = params.get("providerId").and_then(Value::as_str);
-            let model = params.get("modelId").and_then(Value::as_str);
-            let turn_id = match params.get("sessionMessageId").and_then(Value::as_str) {
-                Some(message_id) => crate::session_collaboration::begin_turn(
-                    &st.db, session_id, message_id, provider, model,
-                ),
-                None => sessions::begin_turn(&st.db, session_id, provider, model),
-            }
-            .map_err(session_collaboration_rpc_err)?;
-            Ok(json!({ "turnId": turn_id }))
+            session_turn_admission::begin(&st.db, &params)
         }
         "session.recordUsage" => {
             let session_id = params
@@ -3868,7 +3908,7 @@ async fn handle_request(
                 } else if message.starts_with("session not found") {
                     rpc_err(1007, message, "SESSION_NOT_FOUND")
                 } else {
-                    rpc_err(1000, message, "INTERNAL")
+                    session_collaboration_rpc_err(e)
                 }
             })?;
             Ok(json!({ "entry": entry }))
@@ -4581,43 +4621,18 @@ async fn handle_request(
                     if st.shutting_down {
                         return Err(rpc_err(1001, "host is shutting down", "HOST_SHUTTING_DOWN"));
                     }
-                    // Effective permission mode (D115): per-session override
-                    // unless it is `inherit`, then the global settings default,
-                    // then `auto`. A subagent's tool call carries its own scope
-                    // (ADR 0089), which resolves the call under that mode
-                    // instead; external-path gating and the contract modes'
-                    // hard deny are untouched by the override.
-                    let session_pm = sessions::session_permission_mode(&st.db, &p.session_id)
-                        .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
-                        .filter(|m| m != "inherit");
-                    let effective_pm = match session_pm {
-                        Some(m) => m,
-                        None => st
-                            .db
-                            .get_setting("app")
-                            .ok()
-                            .flatten()
-                            .and_then(|s| {
-                                s.get("defaultPermissionMode")
-                                    .and_then(|v| v.as_str())
-                                    .map(str::to_string)
-                            })
-                            .filter(|m| sessions::is_valid_permission_mode(m) && m != "inherit")
-                            .unwrap_or_else(|| "auto".to_string()),
-                    };
-                    let effective_pm = match p.permission_scope.as_deref() {
-                        Some(scope)
-                            if sessions::is_valid_permission_mode(scope) && scope != "inherit" =>
-                        {
-                            scope.to_string()
-                        }
-                        _ => effective_pm,
-                    };
-                    // Resolve the tool root from the persisted session instead of
-                    // the mutable global workspace. This keeps background turns
-                    // isolated when the renderer switches between project tabs.
-                    // The session's project remains the containment root for all
-                    // known sessions.
+                    // Effective permission mode (D115): the session mode, or a
+                    // subagent's own scope (ADR 0089), then the ceiling of the
+                    // turn the call belongs to. External-path gating and the
+                    // contract modes' hard deny are untouched by either.
+                    let effective_pm = turn_permissions::effective_tool_mode(
+                        &st.db,
+                        &p.session_id,
+                        p.turn_id.as_deref(),
+                        p.permission_scope.as_deref(),
+                        &authorization,
+                    )
+                    .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
                     let ws = match crate::session_worktrees::delegate::tool_root(
                         &st.db,
                         &p.session_id,
@@ -4724,6 +4739,7 @@ async fn handle_request(
                         let (req, rx) = st.permissions.create_request_with_risk_and_shell(
                             crate::permissions::PermissionRequestParams {
                                 session_id: &p.session_id,
+                                turn_id: p.turn_id.as_deref(),
                                 tool_call_id: &p.tool_call_id,
                                 tool_name: &p.tool_name,
                                 args_preview: p.args.clone(),
@@ -4757,19 +4773,7 @@ async fn handle_request(
                 }
                 if !cancelled {
                     if let Some(req) = request_opt {
-                        let mut permission_params = json!({
-                            "requestId": req.request_id,
-                            "sessionId": req.session_id,
-                            "toolCallId": req.tool_call_id,
-                            "toolName": req.tool_name,
-                            "risk": req.risk,
-                            "argsPreview": req.args_preview,
-                            "reason": req.reason
-                        });
-                        if let Some(shell_id) = req.command_shell_id.as_deref() {
-                            permission_params["commandShellId"] = json!(shell_id);
-                        }
-                        emit_notification(&tx, "permissions.request", permission_params).await;
+                        emit_notification(&tx, "permissions.request", json!(req)).await;
                         tracing::info!(
                             request_id = %req.request_id,
                             tool = %req.tool_name,
@@ -5385,26 +5389,14 @@ async fn handle_request(
             else {
                 return Err(rpc_err(1007, "session not found", "SESSION_NOT_FOUND"));
             };
-            let session_pm = sessions::session_permission_mode(&st.db, session_id)
-                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
-                .filter(|value| value != "inherit");
-            let effective_pm = session_pm
-                .or_else(|| {
-                    st.db
-                        .get_setting("app")
-                        .ok()
-                        .flatten()
-                        .and_then(|settings| {
-                            settings
-                                .get("defaultPermissionMode")
-                                .and_then(|value| value.as_str())
-                                .filter(|value| {
-                                    sessions::is_valid_permission_mode(value) && *value != "inherit"
-                                })
-                                .map(str::to_string)
-                        })
-                })
-                .unwrap_or_else(|| "auto".into());
+            let effective_pm = turn_permissions::effective_tool_mode(
+                &st.db,
+                session_id,
+                params.get("turnId").and_then(Value::as_str),
+                None,
+                &authorization,
+            )
+            .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             let args = params.get("args").cloned().unwrap_or_else(|| json!({}));
             let workspace_path = resolve_tool_workspace_for_call(&st, session_id, &args)?;
             let external_path_permission =
@@ -10389,7 +10381,7 @@ mod tests {
                 "sessionId": session.id, "turnId": "yielding-turn", "toolCallId": "yielding-bash",
                 "toolName": "Bash", "mode": "agent", "yieldAfterInitialWait": true, "timeoutMs": 30_000,
                 "expectedCommandShellId": shell_id,
-                "expectedCommandShellDialect": tools::shell::dialect_for_id(&shell_id),
+                "expectedCommandShellDialect": crate::tools::shell::dialect_for_id(&shell_id),
                 "args": { "command": "printf before; sleep 25; printf after > late.txt" },
             }), tx.clone(),
         )).await.unwrap().unwrap();
@@ -11759,22 +11751,27 @@ mod tests {
         .await
         .unwrap();
         let provider_id = created["provider"]["id"].as_str().unwrap();
+        let endpoint = json!({ "baseUrl": "http://localhost:11434/v1", "apiStyle": "" });
 
         let cached = handle_request(
             state.clone(),
             "providers.cacheModels",
             json!({
                 "providerId": provider_id,
+                "endpoint": endpoint,
                 "models": [
                     {
                         "modelId": "model-a",
                         "displayName": "Model A",
-                        "capabilities": ["text"]
+                        "capabilities": ["text"],
+                        "contextWindow": 500000,
+                        "reportedContextWindow": 500000
                     },
                     {
                         "modelId": "model-b",
                         "displayName": "Model B",
-                        "capabilities": ["text", "reasoning"]
+                        "capabilities": ["text", "reasoning"],
+                        "contextWindow": 128000
                     }
                 ]
             }),
@@ -11785,16 +11782,48 @@ mod tests {
         assert_eq!(cached["cached"], 2);
 
         let listed = handle_request(
-            state,
+            state.clone(),
             "providers.listModels",
-            json!({ "providerId": provider_id }),
-            tx,
+            json!({ "providerId": provider_id, "endpoint": endpoint }),
+            tx.clone(),
         )
         .await
         .unwrap();
         assert_eq!(listed["models"].as_array().unwrap().len(), 2);
         assert_eq!(listed["models"][1]["modelId"], "model-b");
         assert_eq!(listed["models"][1]["capabilities"][1], "reasoning");
+        assert_eq!(listed["models"][0]["reportedContextWindow"], 500000);
+        assert_eq!(listed["models"][1]["contextWindow"], 128000);
+        assert!(listed["models"][1].get("reportedContextWindow").is_none());
+
+        handle_request(
+            state.clone(),
+            "providers.update",
+            json!({ "id": provider_id, "baseUrl": "http://localhost:11435/v1" }),
+            tx.clone(),
+        )
+        .await
+        .unwrap();
+        let rejected = handle_request(
+            state.clone(),
+            "providers.cacheModels",
+            json!({ "providerId": provider_id, "endpoint": endpoint, "models": [
+                { "modelId": "stale", "displayName": "Stale", "reportedContextWindow": 500000 }
+            ] }),
+            tx.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rejected["cached"], 0);
+        let stale_read = handle_request(
+            state,
+            "providers.listModels",
+            json!({ "providerId": provider_id, "endpoint": endpoint }),
+            tx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(stale_read["models"], json!([]));
     }
 
     #[tokio::test]
@@ -12049,6 +12078,20 @@ mod image_generation_settings_tests {
 #[cfg(test)]
 mod update_settings_tests {
     use super::*;
+
+    #[test]
+    fn foreground_cache_warming_settings_require_boolean() {
+        for value in [json!(null), json!("true"), json!(1), json!([]), json!({})] {
+            assert!(
+                validate_settings_value(&json!({"foregroundCacheWarmingEnabled": value})).is_err()
+            );
+        }
+        for enabled in [true, false] {
+            assert!(
+                validate_settings_value(&json!({"foregroundCacheWarmingEnabled": enabled})).is_ok()
+            );
+        }
+    }
 
     #[test]
     fn validates_update_preference_and_reminder_version() {

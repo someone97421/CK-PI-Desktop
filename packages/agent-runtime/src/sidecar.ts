@@ -66,6 +66,9 @@ function nativeProjectPaths(params: { projectPaths?: unknown } | undefined): str
 }
 
 const runtimes: RuntimeMap = new Map();
+let cacheWarmingSessionId: string | undefined;
+let cacheWarmingEnabled = false;
+let cacheWarmingWaitAllowed = false;
 const hostProxy = new ParentHostProxy();
 const testRuntimeIds = new WeakMap<DesktopAgentRuntime, string>();
 function testRuntimeIdentity(sessionId: string) {
@@ -400,6 +403,9 @@ async function runtimeFor(
     onEvent: (envelope: AgentEventEnvelope) => notify("agent.event", envelope),
   });
   runtimes.set(sessionId, runtime);
+  runtime.setCacheWarmingForeground(sessionId === cacheWarmingSessionId);
+  runtime.setCacheWarmingEnabled(cacheWarmingEnabled);
+  runtime.setCacheWarmingWaitAllowed(cacheWarmingWaitAllowed);
   // Load failures are diagnostics, never a failed prompt (spec 16 §4.4).
   await runtime.loadTrustedExtensions().catch(() => undefined);
   void runtime.initSubagentPersistence().catch(() => undefined);
@@ -499,6 +505,38 @@ async function handle(method: string, params: any): Promise<unknown> {
     case "agent.testRuntimeIdentity": {
       return testRuntimeIdentity(String(params.sessionId ?? ""));
     }
+    case "agent.setCacheWarmingSession": {
+      const sessionId = typeof params?.sessionId === "string" ? params.sessionId : undefined;
+      const wantsWait = params?.waitAllowed === true;
+      const enabled = typeof params?.enabled === "boolean" ? params.enabled
+        : cacheWarmingEnabled || wantsWait || sessionId !== undefined;
+      const waitAllowed = enabled && wantsWait;
+      const next = enabled ? sessionId : undefined;
+      if (cacheWarmingEnabled !== enabled) {
+        cacheWarmingEnabled = enabled;
+        for (const runtime of runtimes.values()) runtime.setCacheWarmingEnabled(enabled);
+      }
+      if (cacheWarmingWaitAllowed !== waitAllowed) {
+        cacheWarmingWaitAllowed = waitAllowed;
+        for (const runtime of runtimes.values()) runtime.setCacheWarmingWaitAllowed(waitAllowed);
+      }
+      if (next !== cacheWarmingSessionId) {
+        if (cacheWarmingSessionId) runtimes.get(cacheWarmingSessionId)?.setCacheWarmingForeground(false);
+        cacheWarmingSessionId = next;
+        if (next) runtimes.get(next)?.setCacheWarmingForeground(true);
+      }
+      return { ok: true };
+    }
+    case "agent.invalidateCacheWarming": {
+      if (params?.all === true) {
+        for (const runtime of runtimes.values()) runtime.invalidateCacheWarming();
+      } else if (typeof params?.sessionId === "string") {
+        runtimes.get(params.sessionId)?.invalidateCacheWarming();
+      } else if (typeof params?.providerId === "string") {
+        for (const runtime of runtimes.values()) runtime.invalidateCacheWarming(params.providerId);
+      }
+      return { ok: true };
+    }
     case "agent.prompt": {
       const sessionId = String(params.sessionId);
       const content = String(params.content ?? "");
@@ -523,19 +561,10 @@ async function handle(method: string, params: any): Promise<unknown> {
         typeof params.userMessageId === "string" && params.userMessageId
           ? params.userMessageId
           : undefined;
-      // A `permissionMode` override on `agent.prompt` is the per-turn ceiling
-      // from spec §7.3 (R1 leftover). The sidecar accepts it so callers do not
-      // have to guard the field, but tool-approval enforcement still consults
-      // the session's stored mode inside host-core. Once host-core
-      // `session.beginTurn` accepts a per-turn override, this record will drive
-      // the enforcement gate; until then it stays a documented stub.
-      if (typeof params.permissionMode === "string" && params.permissionMode) {
-        // Log-only stub: observable in the sidecar log without affecting
-        // execution. Deliberately omitted from user-visible events.
-        void params.permissionMode;
-      }
+      // Host-core enforces the permission ceiling recorded on the durable turn.
       const prompt: RuntimePrompt = {
         text: content,
+        cacheWarmingEligible: params.cacheWarmingEligible === true,
         mcpServerIds: parseMcpServerIds(params.mcpServerIds),
         mcpToolNames: parseMcpToolNames(params.mcpToolNames),
         attachments,

@@ -29,6 +29,7 @@ import { WorkPanel } from "../../components/workpanel/WorkPanel";
 import { useCopyTex } from "../../hooks/use-copy-tex";
 import { api } from "../../lib/api";
 import { PortalVisibilityProvider } from "../../lib/portal-visibility";
+import { useAppStore } from "../../stores/app-store";
 import { CollapsedTitlebarActions, RoutePending } from "./chrome";
 import { useAppShellRuntime } from "./useAppShellRuntime";
 
@@ -45,6 +46,11 @@ const PullRequestsPage = lazy(() =>
 const ScheduledPage = lazy(() =>
   import("../../pages/ScheduledPage").then((module) => ({
     default: module.ScheduledPage,
+  })),
+);
+const PluginPage = lazy(() =>
+  import("../plugin-pages/PluginPage").then((module) => ({
+    default: module.PluginPage,
   })),
 );
 const PluginsPage = lazy(() =>
@@ -100,6 +106,7 @@ export function AppShell() {
     sidebarToggleShortcut,
     workPanelToggleTooltip,
   } = useAppShellRuntime();
+  const pluginViewRef = useAppStore((s) => s.pluginViewRef);
   const [toastAnchor, setToastAnchor] = useState<HTMLElement | null>(null);
   const chatVisible = page !== "settings" && (compact ? compactLayer === "chat" : !workPanelMaximized);
   const panelVisible = page !== "settings" && (compact ? compactLayer === "workpanel" : presentedWorkPanelOpen || workPanelExiting);
@@ -286,6 +293,10 @@ export function AppShell() {
                   ) : page === "plugins" ? (
                     <div className="route-surface route-page">
                       <PluginsPage />
+                    </div>
+                  ) : page === "pluginView" ? (
+                    <div className="route-surface route-page">
+                      <PluginPage viewRef={pluginViewRef} searchOpen={searchOpen || !chatVisible} />
                     </div>
                   ) : null}
                 </Suspense>

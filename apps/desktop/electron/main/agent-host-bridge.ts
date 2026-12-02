@@ -15,6 +15,7 @@ import {
   createHostQueueStore,
   createHostSessionPort,
   listPendingToolRequests,
+  sessionMessageIdForPrompt,
 } from "@pi-desktop/host-runtime";
 import type {
   AgentEventEnvelope,
@@ -95,10 +96,12 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
   const runtime: RuntimePort = {
     prepareTurn: options.prepareSessionForTurn,
     async prompt(request: TurnStartRequest) {
+      const dispatchId = sessionMessageIdForPrompt(request);
       try {
         await options.prepareSessionForTurn?.(request.sessionId);
-        const summary = await sessions.get(request.sessionId);
         const modeOrigin = request[TRUSTED_MODE_ORIGIN];
+        // Host-core applies the durable ceiling against the live session mode.
+        const summary = request.permissionCeiling ? null : await sessions.get(request.sessionId);
         if (
           summary &&
           summary.permissionMode !== request.effectivePermissionMode
@@ -117,22 +120,24 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
         const promptRequest = {
           sessionId: request.sessionId,
           content: request.content,
-          ...(request.sessionMessageId ? { sessionMessageId: request.sessionMessageId } : {}),
+          ...(dispatchId ? { sessionMessageId: dispatchId } : {}),
           ...(request.userMessageId ? { messageId: request.userMessageId } : {}),
           ...(request.voiceOrigin ? { voiceOrigin: request.voiceOrigin } : {}),
           ...(request.attachments ? { attachments: request.attachments } : {}),
+          ...(request.permissionCeiling ? { permissionMode: request.permissionCeiling } : {}),
         };
         const result = (await options.invoke(options.channels.agentPrompt, [
           modeOrigin ? modeContinuationRequest(promptRequest, modeOrigin) : promptRequest,
           request.submittedAt,
-          request.effectivePermissionMode,
+          request.permissionCeiling ? undefined : request.effectivePermissionMode,
         ])) as { accepted?: boolean; turnId: string };
         return { turnId: result.turnId };
       } catch (error) {
-        if (request.sessionMessageId) {
+        if (dispatchId) {
           try {
             await requireHost().call("session.collaboration.fail", {
-              messageId: request.sessionMessageId,
+              sessionId: request.sessionId,
+              messageId: dispatchId,
               error: error instanceof Error ? error.message : String(error),
             });
           } catch (persistenceError) {
@@ -152,15 +157,14 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
      * Alt+Enter uses, so admission, attachments, and persistence are unchanged.
      */
     async steer(request: TurnSteerRequest) {
+      if (request.sessionMessageId !== undefined) return { accepted: false };
       try {
         const result = (await options.invoke(options.channels.agentSteer, [
           {
             sessionId: request.sessionId,
             expectedTurnId: request.turnId,
             content: request.content,
-            ...((request.userMessageId ?? request.sessionMessageId)
-              ? { messageId: request.userMessageId ?? request.sessionMessageId }
-              : {}),
+            ...(request.userMessageId ? { messageId: request.userMessageId } : {}),
             ...(request.voiceOrigin ? { voiceOrigin: request.voiceOrigin } : {}),
             ...(request.attachments ? { attachments: request.attachments } : {}),
           },
@@ -335,14 +339,7 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
       return agentHost.queueEntries(sessionId).map(toQueueSummary);
     },
     async remove(turnId: string): Promise<void> {
-      const turn = agentHost.getTurn(turnId);
-      const entry = agentHost.queueEntries(turn.sessionId).find((candidate) => candidate.turn.id === turnId);
-      if (entry?.sessionMessageId) {
-        await requireHost().call("session.collaboration.cancel", {
-          sessionId: turn.sessionId,
-          messageId: entry.sessionMessageId,
-        });
-      }
+      // Host queue removal cancels every remaining receipt in the same transaction.
       await forIpc(() => agentHost.cancelTurn(DESKTOP_PRINCIPAL, turnId));
     },
     async cancelSessionMessage(sessionId: string, messageId: string): Promise<boolean> {

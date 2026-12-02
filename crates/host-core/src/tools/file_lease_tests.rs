@@ -179,6 +179,7 @@ async fn two_coordinated_blocking_writes_overlap_and_retain_cancelled_lease() {
                 hashline: None,
                 visualization_root: None,
             },
+            None,
             Some(Arc::new(permit)),
             Some(resources),
         )));

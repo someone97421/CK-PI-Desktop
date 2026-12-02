@@ -162,6 +162,7 @@ async function login(vendor) {
   return result;
 }
 const first = await login("openai");
+assert.equal(authorization.searchParams.get("agent_name_hint"), "this-is-a-agent");
 oauth = new VendorOAuth(deps);
 const second = await login("openai");
 assert.notEqual(first, second);

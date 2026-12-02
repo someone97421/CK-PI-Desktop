@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import {
   KEYBOARD_SHORTCUTS,
   isActiveInProject,
+  isSubagentStyle,
   isThemeColorScheme,
   keybindingDisplayParts,
   keybindingMatchesEvent,
@@ -44,6 +45,7 @@ import { useStartupWatchdog } from "./useStartupWatchdog";
 import { useTraySessions } from "./useTraySessions";
 import { webProjectionEnabled } from "../../lib/web-projection";
 import { useCompactHistory } from "./useCompactHistory";
+import { usePluginPageGuard } from "../plugin-pages/use-plugin-page-guard";
 
 const MODIFIER_ONLY_KEYS = new Set([
   "Alt",
@@ -78,6 +80,7 @@ export function useAppShellRuntime() {
       useAppStore.getState().setPage("chat", { record: false });
     }
   }, [page, settings?.scheduledTasksEnabled]);
+  usePluginPageGuard();
   const workPanelOpen = useAppStore((s) => s.workPanelOpen);
   const workPanelWidth = useAppStore((s) => s.workPanelWidth);
   const subagentPanelOpen = Boolean(
@@ -360,7 +363,7 @@ export function useAppShellRuntime() {
 
   useEffect(() => {
     const pageHidesWorkPanel =
-      page === "settings" || page === "plugins" || page === "scheduled";
+      page === "settings" || page === "plugins" || page === "scheduled" || page === "pluginView";
     const shouldPresent =
       ready && !pageHidesWorkPanel && (workPanelOpen || subagentPanelOpen);
     const request = ++workPanelReservationRequest.current;
@@ -513,7 +516,7 @@ export function useAppShellRuntime() {
   useEffect(() => {
     const viewingSessionId = page === "chat" ? activeSessionId ?? null : null;
     void api
-      .setNotificationViewingSession(viewingSessionId)
+      .setNotificationViewingSession(viewingSessionId, page !== "settings")
       .catch(() => undefined);
   }, [activeSessionId, page]);
 
@@ -567,7 +570,7 @@ export function useAppShellRuntime() {
     // renderer store or the shell keeps painting the previous preference.
     return api.onSettingsChanged((patch) => {
       const style = patch.subagentStyle;
-      const stylePatch = style === "bar" || style === "transcript" ? { subagentStyle: style } as const : undefined;
+      const stylePatch = isSubagentStyle(style) ? { subagentStyle: style } : undefined;
       if (patch.theme === undefined && !stylePatch) return;
       const current = useAppStore.getState().settings;
       if (!current) return;
@@ -1025,7 +1028,7 @@ export function useAppShellRuntime() {
             break;
           case "openWorkPanel": {
             const p = useAppStore.getState().page;
-            if (p !== "settings" && p !== "plugins" && p !== "scheduled") {
+            if (p !== "settings" && p !== "plugins" && p !== "scheduled" && p !== "pluginView") {
               if (compactNav.current.compact) togglePresentedWorkPanel();
               else useAppStore.getState().toggleWorkPanel();
             }

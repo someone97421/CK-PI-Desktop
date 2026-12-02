@@ -9,7 +9,6 @@ import type {
   AppSettings,
   AppVersionInfo,
   AskToolResolution,
-  ContextCompactionMark,
   Mode,
   ModelInfo,
   OnboardingState,
@@ -33,6 +32,7 @@ import type {
 import type { SettingsTabId } from "../lib/settings-search";
 import type { TranscriptSearchTarget, TranscriptView } from "../lib/transcript-reading";
 import type { TranscriptReadingPosition } from "../lib/transcript-reading-position";
+import type { TranscriptCompactionMark } from "../lib/transcript-compaction";
 import type {
   ProjectMeta,
   ProjectSort,
@@ -179,7 +179,7 @@ export type AppState = {
   /** Latest terminal outcome per session for compact sidebar feedback. */
   sessionOutcomes: Record<string, SidebarSessionOutcome>;
   /** Every checkpoint a session has installed, oldest first. */
-  sessionCompactions: Record<string, (ContextCompactionMark & { summary?: string; contextUsageMessageId?: string })[]>;
+  sessionCompactions: Record<string, TranscriptCompactionMark[]>;
   providers: ProviderPublic[];
   recentModels: RecentModel[];
   rememberModel: (model: { providerId?: string; modelId?: string }) => void;
@@ -212,14 +212,15 @@ export type AppState = {
   toasts: ToastItem[];
   notifications: AppNotification[];
   unreadNotificationCount: number;
-  page: "chat" | "pulls" | "scheduled" | "plugins" | "settings";
+  page: "chat" | "pulls" | "scheduled" | "plugins" | "settings" | "pluginView";
+  pluginViewRef: string | null;
   /** Tab ids come from the shared settings index. */
   settingsTab: SettingsTabId;
   /** Pending row anchor (i18n key) to flash after landing on a settings tab. */
   settingsAnchor: string | null;
   /** Bumped by every setSettingsTab so a same-tab navigation is observable. */
   settingsTabNonce: number;
-  navStack: Array<{ page: AppState["page"]; sessionId?: string; draftId?: string }>;
+  navStack: Array<{ page: AppState["page"]; sessionId?: string; draftId?: string; pluginViewRef?: string }>;
   navIndex: number;
   error?: string | null;
   errorCode?: string | null;
@@ -390,6 +391,13 @@ export type AppState = {
   handleAgentEvent: (envelope: AgentEventEnvelope) => void;
   handlePlansChanged: (event: PlanningStateEvent) => void;
   setPage: (page: AppState["page"], opts?: { record?: boolean }) => void;
+  /** Show a sidebar plugin view as the center page, recorded in history. */
+  openPluginPage: (ref: string) => void;
+  /**
+   * Forget plugin pages whose view is no longer offered; leaves a stale page
+   * that is on screen for the conversation.
+   */
+  dropStalePluginPages: (liveRefs: ReadonlySet<string>) => void;
   setSettingsTab: (tab: AppState["settingsTab"]) => void;
   setSettingsAnchor: (key: string | null) => void;
   navBack: () => void;

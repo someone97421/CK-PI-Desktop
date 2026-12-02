@@ -36,6 +36,7 @@
 | COMPAT-020 | 保留 | 子代理旧执行记录的模型调用次数 | 2026-11-27 |
 | COMPAT-022 | 保留 | Gemini 音视频共用原视频传输配置 | 2026-12-01 |
 | COMPAT-021 | 保留 | 工具参数别名及旧转录中的路径 | 2026-11-28 |
+| COMPAT-023 | 保留 | 上游数据库 schema 33→36、旧队列与回报 | 2026-12-02 |
 
 ## 仍需跟踪
 
@@ -184,3 +185,9 @@
 ### COMPAT-022：Gemini 音视频共用原视频传输配置
 
 模型绑定继续读写 `videoTransport`，缺省为 `base64`。Gemini 的 `url` 同时适用于已启用的音频和视频，Chat Completions 的该配置用于视频。仅在引入带迁移的新绑定格式后考虑改名。入口与断言见 `packages/shared/src/media-input.ts`、`packages/agent-runtime/src/media-provider.test.ts`。
+
+### COMPAT-023　数据库 schema 33→36
+
+沿用上游 `5145ff846`、`5ad6880f7`、`917bfc92b` 的迁移。`crates/host-core/src/db/repositories.rs` 按 `user_version` 顺序调用各步，每步先备份、再用事务升级。34 新增端点报告的模型窗口，旧记录保留已有窗口值，来源未知。35 为旧排队项回填入队时的权限上限，已完成的轮次保留原值。36 为每条历史完成回报建立同 ID 的单成员批次，保留投递身份，新回报才参与合批。新库直接初始化到 36，protocol 为 11。
+
+旧安装包回退须使用升级前的业务目录备份，并另存升级后新增的记录。支持旧库跨版本升级期间保留此迁移链。断言见 `db::model_discovery_migration`、`db::turn_permission_ceiling_migration` 和 `session_collaboration::tests::completion_batches`。

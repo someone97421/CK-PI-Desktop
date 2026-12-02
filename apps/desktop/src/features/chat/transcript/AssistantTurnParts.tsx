@@ -13,7 +13,7 @@ import { isGenUiRemoteOwner } from "../gen-ui/gen-ui-source";
 import { ActivityGroup } from "./ActivityGroup";
 import { AssistantErrorMessage } from "./shared";
 import { useRenderBlocks, type RenderBlock } from "./render-blocks";
-import { CompactionRow } from "./AssistantTurn";
+import { CompactionRow } from "./CompactionRow";
 import { MessageRow } from "./MessageRow";
 import { EMPTY_ASSISTANT_CITATIONS } from "../../../lib/assistant-citations";
 

@@ -15,6 +15,9 @@ class FakeHost implements RuntimeHostLink {
   private turnCounter = 0;
   messages = new Map<string, UiMessage[]>();
   failAppend = false;
+  /** Answer `session.beginTurn` like a Host that predates the turn ceiling. */
+  ignoreCeiling = false;
+  delivery?: { content: string; origin: NonNullable<UiMessage["sessionMessage"]> };
   session: Record<string, unknown> = { id: "s1", mode: "agent", permissionMode: "ask", providerId: "p1", modelId: "m1" };
 
   async call<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
@@ -27,7 +30,11 @@ class FakeHost implements RuntimeHostLink {
         return { session: { ...this.session, id: params.id, messages: this.messages.get(String(params.id)) ?? [] } } as T;
       case "session.beginTurn":
         this.turnCounter += 1;
-        return { turnId: `turn-${this.turnCounter}` } as T;
+        return {
+          turnId: `turn-${this.turnCounter}`,
+          ...(params.sessionMessageId && this.delivery ? { sessionMessage: this.delivery } : {}),
+          ...(params.permissionCeiling && !this.ignoreCeiling ? { permissionCeiling: params.permissionCeiling } : {}),
+        } as T;
       case "session.appendMessage": {
         if (this.failAppend) throw Object.assign(new Error("disk full"), { errorCode: "INTERNAL" });
         const list = this.messages.get(String(params.sessionId)) ?? [];
@@ -368,6 +375,31 @@ describe("RuntimeService prompt lifecycle", () => {
     expect(host.messages.get("s1")?.[0]?.id).toBe(userRow.id);
   });
 
+  it("persists and sends the frozen Host delivery, even if the queued preview is stale", async () => {
+    const { host, service, sidecar } = build();
+    const sources = ["Layout", "Keyboard"].map((sourceTitle, i) => ({
+      sourceTitle, sourceSessionId: `worker-${i}`, messageId: `receipt-${i}`, replyToMessageId: `task-${i}`,
+    }));
+    const origin = { ...sources[0]!, targetSessionId: "s1", kind: "completion" as const, completionSources: sources };
+    host.delivery = { content: "Layout · completed\nChecked.\n\nKeyboard · failed\nFocus missing.", origin };
+    await service.prompt({ sessionId: "s1", sessionMessageId: "dispatch", content: "stale preview", effectivePermissionMode: "ask", principal: owner });
+    expect(host.calls.find(c => c.method === "session.beginTurn")?.params.sessionMessageId).toBe("dispatch");
+    expect(host.messages.get("s1")).toEqual([expect.objectContaining({ content: host.delivery.content, sessionMessage: origin })]);
+    expect(sidecar.calls.find(c => c.method === "agent.prompt")?.params).toMatchObject({ content: host.delivery.content, sessionMessage: origin });
+    await service.dispose();
+  });
+
+  it("closes a turn missing its claimed input without persisting or running the preview", async () => {
+    const { host, service, sidecar } = build();
+    await expect(service.prompt({ sessionId: "s1", sessionMessageId: "dispatch", content: "not authoritative", effectivePermissionMode: "ask", principal: owner }))
+      .rejects.toMatchObject({ errorCode: "CONFLICT" });
+    expect(host.calls.find(c => c.method === "session.endTurn")?.params).toMatchObject({ turnId: "turn-1", status: "error" });
+    expect(host.messages.has("s1")).toBe(false);
+    expect(sidecar.calls.some(c => c.method === "agent.prompt")).toBe(false);
+    expect(service.isBusy("s1")).toBe(false);
+    await service.dispose();
+  });
+
   it("keeps a client-chosen UUID as the durable user row id", async () => {
     const { host, service } = build();
     const id = "6f1c1e2a-3b4d-4c5e-8f6a-7b8c9d0e1f2a";
@@ -411,26 +443,20 @@ describe("RuntimeService prompt lifecycle", () => {
     expect(host.calls.find((call) => call.method === "session.endTurn")?.params).toMatchObject({ status: "error" });
   });
 
-  it("refuses a per-turn ceiling that differs from the session's stored mode before any turn state", async () => {
-    // The sidecar's `agent.prompt` override is a stub and host-core has no
-    // per-turn parameter, so a narrowed ceiling would silently run at the
-    // session's stored `auto` mode. The gate must fire before beginTurn and
-    // appendMessage: no turn record, no transcript row, no runtime prompt.
+  it("records and checks the durable permission ceiling before starting the sidecar", async () => {
     const { host, sidecar, service } = build();
     host.session.permissionMode = "auto";
-    await expect(
-      service.prompt({ sessionId: "s1", content: "hello", effectivePermissionMode: "ask", principal: owner }),
-    ).rejects.toMatchObject({ errorCode: "FORBIDDEN" });
-    expect(host.calls.some((call) => call.method === "session.beginTurn")).toBe(false);
+    const request = { sessionId: "s1", content: "hello", effectivePermissionMode: "ask", permissionCeiling: "ask", principal: owner } as const;
+    host.ignoreCeiling = true;
+    await expect(service.prompt(request)).rejects.toMatchObject({ errorCode: "PERMISSION_CEILING_UNAVAILABLE" });
     expect(host.calls.some((call) => call.method === "session.appendMessage")).toBe(false);
     expect(sidecar.calls.some((call) => call.method === "agent.prompt")).toBe(false);
-  });
-
-  it("normalizes a non-canonical stored mode to ask so a matching ask ceiling starts", async () => {
-    const { host, sidecar, service } = build();
-    host.session.permissionMode = "inherit";
-    await service.prompt({ sessionId: "s1", content: "hello", effectivePermissionMode: "ask", principal: owner });
-    expect(sidecar.calls.some((call) => call.method === "agent.prompt")).toBe(true);
+    expect(host.calls.find((call) => call.method === "session.endTurn")?.params).toMatchObject({ status: "error" });
+    host.ignoreCeiling = false;
+    await service.prompt(request);
+    expect(host.calls.filter((call) => call.method === "session.beginTurn").at(-1)?.params.permissionCeiling).toBe("ask");
+    expect(sidecar.calls.find((call) => call.method === "agent.prompt")?.params).not.toHaveProperty("permissionMode");
+    await service.dispose();
   });
 
   it("records an abort before the cancel request so a late agent_end cannot restate it as completed", async () => {

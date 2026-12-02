@@ -519,12 +519,14 @@ test("every transcript surface that names a file opens that item", () => {
   // 本地图片及其占位按钮共享 Markdown 菜单。
   assert.match(markdown, /openFileMenu\(event, \{ path: localRef, baseDir \}\)/);
   assert.match(markdown, /onContextMenu=\{onLocalContextMenu\}/);
-  // A local image that cannot be shown inline keeps a chip, and both carry the
-  // menu only when local tools are allowed and the reference resolved to a file.
-  assert.match(
-    markdown,
-    /const onLocalContextMenu =\s*localToolsAllowed && localRef && openFileMenu/,
-  );
+  // A local image that cannot be shown inline keeps a chip. File actions need
+  // local tools and a resolved file; a loaded image also offers to copy the
+  // picture itself, listed before the file actions.
+  assert.match(markdown, /const copyItems: ContextMenuItem\[\] = dataUrl/);
+  assert.match(markdown, /id: "copy-image"/);
+  assert.match(markdown, /id: "download-image"/);
+  assert.match(markdown, /copyImageDataUrlToClipboard\(dataUrl\)/);
+  assert.match(markdown, /\.\.\.leadingItems,/);
 });
 
 test("HTTP URLs keep their own menu instead of the file open submenu", () => {

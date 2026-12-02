@@ -1,5 +1,5 @@
 export const PROTOCOL_VERSION = 11 as const;
-export const SCHEMA_VERSION = 33 as const;
+export const SCHEMA_VERSION = 36 as const;
 export { APP_ID, APP_NAME, APP_SLUG, APP_REPOSITORY, APP_VERSION, APP_DISPLAY_VERSION,
   APP_BUILD_TIME, APP_BUILD_TIMEZONE, APP_LEGACY_LOCK_NAME } from "./app-build.js";
 
@@ -148,9 +148,12 @@ export const IPC = {
     sessionSearch: "pi-desktop/session/search",
     sessionSearchContext: "pi-desktop/session/searchContext",
     sessionGet: "pi-desktop/session/get",
+    sessionGitContext: "pi-desktop/session/gitContext",
+    sessionContextFiles: "pi-desktop/session/contextFiles",
     sessionCollaboration: "pi-desktop/session/collaboration",
     sessionStorage: "pi-desktop/session/storage",
     sessionCleanScratch: "pi-desktop/session/clean-scratch",
+    sessionCollaborationList: "pi-desktop/session/collaboration/list",
     sessionUsageCost: "pi-desktop/session/usageCost",
     /** Validate and select a durable session from a reviewed host operation. */
     sessionOpen: "pi-desktop/session/open",
@@ -386,6 +389,8 @@ export const IPC = {
     pluginViews: "pi-desktop/plugin/views",
     pluginInlineViews: "pi-desktop/plugin/inline-views",
     pluginInlineView: "pi-desktop/plugin/inline-view",
+    pluginContextCardsRead: "pi-desktop/plugin/contextCards/read",
+    pluginContextCardAction: "pi-desktop/plugin/contextCards/action",
     pluginViewOpen: "pi-desktop/plugin/view/open",
     remotePluginView: "pi-desktop/remotePluginView",
     pluginViewClose: "pi-desktop/plugin/view/close",

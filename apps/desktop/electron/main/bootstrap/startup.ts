@@ -110,6 +110,7 @@ export type StartupDependencies = {
   dispatchApplicationMenuCommand: (command: AppMenuCommand) => void;
   dispatchNativeMenuAction: (action: NativeMenuAction) => void;
   prewarmPluginLauncher: () => void;
+  prewarmBuiltinViews: () => void;
   registerIpc: () => IpcInvoker;
   bootBackends: () => Promise<void>;
   planUiProbe: { install: () => void };
@@ -127,6 +128,7 @@ export type StartupDependencies = {
   applyPreventScreenSleep: (settings?: { preventScreenSleep?: unknown } | null) => void;
   applyKeepAwakeWhileRunning: (settings?: { keepAwakeWhileRunning?: unknown } | null) => void;
   applyTemporaryWorkspaceContextMenu: (settings?: { temporaryWorkspaceContextMenu?: unknown } | null) => Promise<void>;
+  applyForegroundCacheWarming: (settings?: { foregroundCacheWarmingEnabled?: unknown } | null) => void;
   applyPluginLauncherShortcut: (keybindings?: KeybindingOverrides) => void;
   applyToggleWindowShortcut: (keybindings?: KeybindingOverrides) => void;
   ensureWindow: (showOnReady?: boolean) => Promise<boolean>;
@@ -190,6 +192,7 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
       applyPreventScreenSleep,
       applyKeepAwakeWhileRunning,
       applyTemporaryWorkspaceContextMenu,
+      applyForegroundCacheWarming,
       applyPluginLauncherShortcut,
       applyToggleWindowShortcut,
       ensureWindow,
@@ -421,6 +424,7 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
           preventScreenSleep?: unknown;
           keepAwakeWhileRunning?: unknown;
           temporaryWorkspaceContextMenu?: unknown;
+          foregroundCacheWarmingEnabled?: unknown;
         } | null;
         applyApplicationMenuSettings(stored);
         applyDeveloperMode(stored);
@@ -428,6 +432,7 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
         applyPreventScreenSleep(stored);
         applyKeepAwakeWhileRunning(stored);
         await applyTemporaryWorkspaceContextMenu(stored);
+        applyForegroundCacheWarming(stored);
         storedStartupAnimationSettings = stored;
         silentStartup = stored?.silentStartup === true;
         await applyNetworkProxyFromAppSettings(stored);
@@ -435,7 +440,6 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
         await applyTemporaryWorkspaceContextMenu();
         // Keep the OS-locale menu until settings can be read again, while
         // retaining the historical default launcher fallback for this failure.
-        applyPluginLauncherShortcut();
         applyPluginLauncherShortcut();
         applyToggleWindowShortcut();
       }
@@ -468,6 +472,10 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
       }
     }
     await ensureWindow(!launchHidden);
+    if (!bootError && getMainWindow()) {
+      try { deps.prewarmBuiltinViews(); }
+      catch { logger.app("plugin", "warn", "bundled view prewarm unavailable"); }
+    }
     if (process.env.PI_DESKTOP_MCP_CONTROL === "1") {
       try {
         state.mcpControl = new McpControlServer({
