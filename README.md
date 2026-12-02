@@ -160,13 +160,14 @@ type TaskResumeInput = {
 | --- | --- |
 | 产品身份 | 中文名「这是一个助手」，英文名及可执行程序名 `this-is-a-agent`，独立应用 ID `com.someone97421.this-is-a-agent`，独立图标、缓存、安装包和更新源 |
 | 数据目录 | 继续复用 `~/.pi-desktop` 业务数据，同时隔离 Electron / Chromium 缓存、日志和崩溃报告；支持 `PI_DESKTOP_DATA_DIR` |
-| 模型与上下文 | 内置供应商聊天元数据采用 models.dev；保留模型绑定、配置导入导出、独立压缩模型和用户填写的上下文窗口；支持模型发现状态、Gemini 原生音视频与可选原生搜索 |
-| 聊天与审查 | 保留引用、批注、侧边对话、文件审查卡和多级过程显示；任务抽屉汇总本轮消耗，展开可按模型查看用量 |
+| 模型与上下文 | 内置供应商聊天元数据采用 models.dev；保留模型绑定、配置导入导出、独立压缩模型和用户填写的上下文窗口；支持模型发现状态、Gemini 原生思考等级与音视频传输回退、可选原生搜索 |
+| 聊天与审查 | 保留引用、批注、侧边对话、会话上下文卡、任务级过程抽屉与文件审查卡；默认使用对话拓扑展示子代理；任务抽屉汇总本轮消耗，展开可按模型查看用量；Plan 待审批时支持直接发送修改意见 |
+| 消息与队列 | 保留“立即发送”当前轮引导与持久化回执，支持待发送队列排序与编辑 |
 | 工作模式 | 使用阶段运行引擎；Goal 支持运行中调整目标与预算、暂停收尾和移除运行，桌面与远控提供相应入口 |
 | 工作区与外观 | 临时会话可选独立目录，Windows/macOS 文件管理器提供临时会话入口；固定 275px 折叠侧栏、分区系统字体字重和浅深配色 |
-| 浏览器与远控 | 内置 Browse CLI 与 MCP；Chrome 侧栏及远控网页复用主程序界面，支持页面引用、文件预览和下载 |
-| 独立扩展 | 局域网远程控制、Windows/macOS 桌面控制、Codex 宠物和任务文件审查增强以可选插件提供 |
-| 语言与版本 | 只维护简体中文和 English；构建版本使用北京时间 `YYYYMMDD-HHMMSS`，当前数据库 schema 为 33、转录格式为 2、宿主 protocol 为 11 |
+| 浏览器与远控 | 内置 Browse CLI 与 MCP；Chrome 侧栏及远控网页复用主程序界面，支持页面引用、文件预览/下载、粘贴上传及打开插件原生面板 |
+| 插件生态 | 随包内置浏览器、文件管理器、终端、子代理观测、局域网远控，以及默认关闭的会话自动命名、Codex 宠物和追问（`ck.follow-up`）插件；桌面控制与任务文件审查增强以可选插件提供 |
+| 语言与版本 | 只维护简体中文和 English；构建版本使用北京时间 `YYYYMMDD-HHMMSS`（内部 SemVer `YYMM.DDHH.MMSS`），当前数据库 schema 为 36、转录格式为 2、宿主 protocol 为 11 |
 
 ## 快速开始
 
@@ -205,13 +206,20 @@ pnpm build:pi-host
 
 ## 内置与可选插件
 
-桌面应用随包提供浏览器、文件管理器、终端和子代理观测插件。聊天生图和改图使用「设置 → 模型」中配置的生图模型。仓库 [`plugins/`](plugins/) 下提供可选的桌面控制、局域网远程控制、Codex 宠物和任务文件审查插件，安装包通过应用插件页面导入。
+桌面应用随包内置以下插件：
+
+- **基础能力**：浏览器（`pi.browser`）、文件管理器（`pi.file-manager`）、终端（`pi.terminal`）、子代理观测（`local.subagent-observer`）
+- **局域网与浏览器协作**：[局域网远程控制](plugins/lan-remote-control/README.md)（`local.lan-remote-control`，默认启用，提供本机/局域网网页与 Chrome 侧栏连接）
+- **可选内置体验**（默认关闭，可在插件页一键启用）：[Codex 宠物](plugins/codex-pet/README.md)（`local.codex-pet`）、会话自动命名（`net.aiuo.session-title`）、追问建议气泡（`ck.follow-up`，源码见 [`plugins/next-reply/`](plugins/next-reply/)）
+
+仓库 [`plugins/`](plugins/) 下还提供以下独立可选插件源码，可打包为 `.piplug` 后通过应用插件页面导入：
 
 - [Computer Use（Win）](plugins/computer-use-win/README.md)
 - [Computer Use（Mac）](plugins/computer-use-mac/README.md)
-- [局域网远程控制](plugins/lan-remote-control/README.md)
-- [Codex 宠物](plugins/codex-pet/README.md)
 - [任务文件审查增强](plugins/file-review/README.md)
+- [ZCode Pool](plugins/zcode-pool/README.md)
+
+聊天生图和改图统一通过「设置 → 模型」中配置的生图模型与内置 `GenerateImages` 工具提供。
 
 ## 浏览器扩展与侧栏聊天
 
@@ -232,8 +240,10 @@ pnpm build:pi-host
 | [`packages/plugin-sdk/`](packages/plugin-sdk/) | 插件运行时接口 |
 | [`packages/plugin-devkit/`](packages/plugin-devkit/) | 插件检查和打包工具 |
 | [`packages/shared/`](packages/shared/) | 共享类型、协议和应用常量 |
+| [`packages/i18n/`](packages/i18n/) | 简体中文与英文多语言资源 |
+| [`packages/voice-runtime/`](packages/voice-runtime/) | 语音运行时基础模块 |
 | [`crates/host-core/`](crates/host-core/) | Rust 数据库、迁移和宿主能力 |
-| [`plugins/`](plugins/) | 独立插件源码和资源 |
+| [`plugins/`](plugins/) | 内置扩展及独立可选插件源码与资源 |
 | [`scripts/`](scripts/) | 开发、构建、图标和产物管理脚本 |
 | [`docs/`](docs/) | 本 fork 的决策、进度和同步记录 |
 
