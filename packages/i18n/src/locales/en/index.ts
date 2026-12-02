@@ -81,7 +81,7 @@ export const en = {
   app: {
     name: "this-is-a-agent",
     shellName: "this-is-a-agent",
-    tagline: "Local AI coding partner",
+    tagline: "Local AI assistant",
     starting: "Starting this-is-a-agent…",
     loadingView: "Loading view…",
     uiCrashed: "Something went wrong with the interface",

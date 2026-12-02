@@ -667,10 +667,6 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
                   settings={settings}
                   saveSettings={saveSettings}
                 />
-                <SettingsRow title={t("settings.sessionContextDefaultOpen")} description={t("settings.sessionContextDefaultOpenDesc")}>
-                  <SettingsToggle checked={settings.sessionContextDefaultOpen !== false} label={t("settings.sessionContextDefaultOpen")}
-                    onChange={() => void saveSettings({ sessionContextDefaultOpen: settings.sessionContextDefaultOpen === false })} />
-                </SettingsRow>
                 <SettingsRow title={t("settings.foregroundCacheWarming")} description={t("settings.foregroundCacheWarmingDesc")}>
                   <SettingsToggle checked={settings.foregroundCacheWarmingEnabled === true} label={t("settings.foregroundCacheWarming")}
                     onChange={() => void saveSettings({ foregroundCacheWarmingEnabled: settings.foregroundCacheWarmingEnabled !== true })} />

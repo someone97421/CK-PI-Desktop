@@ -1517,6 +1517,11 @@
     gap: 8px;
   }
 
+  .settings-row-copy {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
   .settings-row-control {
     width: 100%;
     max-width: none;
@@ -4396,16 +4401,21 @@
 }
 
 .app-shell[data-compact-layout="true"] .settings-row {
-  flex-wrap: wrap;
-  gap: 10px 16px;
+  flex-direction: column;
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  gap: 10px;
 }
 
 .app-shell[data-compact-layout="true"] .settings-row-copy {
-  flex-basis: 160px;
+  flex: 0 0 auto;
+  width: 100%;
 }
 
 .app-shell[data-compact-layout="true"] .settings-row-control {
+  width: 100%;
   max-width: 100%;
+  justify-content: flex-start;
 }
 
 .app-shell[data-compact-layout="true"] .settings-card-heading-row {

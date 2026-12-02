@@ -1,5 +1,8 @@
 "use strict";
 
+const fs = require("node:fs/promises");
+const path = require("node:path");
+
 const {
   DEFAULT_PREFERENCE,
   buildSystemPrompt,
@@ -12,10 +15,10 @@ const {
 } = require("./engine.cjs");
 
 const SETTINGS_KEY = "nextReply";
+const CACHE_FILE_NAME = "suggestions-cache.json";
 const MAX_TRACKED_SESSIONS = 64;
 const MESSAGE_FETCH_LIMIT = 200;
 const MESSAGE_CONTENT_LIMIT = 12000;
-
 function emptySessionState(seq = 0) {
   return {
     status: "idle",
@@ -36,6 +39,90 @@ function createPlugin(pi) {
   let desiredCommandLocale = "zh-CN";
   let commandUpdate = Promise.resolve();
   const sessionStates = new Map();
+  let cacheFilePath = null;
+  let cacheWriteChain = Promise.resolve();
+
+  async function resolveCacheFilePath() {
+    if (cacheFilePath !== null) return cacheFilePath;
+    if (typeof pi?.plugin?.getDataPath !== "function") return "";
+    try {
+      const dir = await pi.plugin.getDataPath();
+      cacheFilePath = typeof dir === "string" && dir.trim()
+        ? path.join(dir.trim(), CACHE_FILE_NAME)
+        : "";
+      return cacheFilePath;
+    } catch {
+      return "";
+    }
+  }
+
+  async function restorePersistedSuggestions() {
+    const filePath = await resolveCacheFilePath();
+    if (!filePath) return;
+    try {
+      const raw = await fs.readFile(filePath, "utf8");
+      const parsed = JSON.parse(raw);
+      const entries = parsed && typeof parsed === "object" && parsed.sessions && typeof parsed.sessions === "object"
+        ? Object.entries(parsed.sessions)
+        : [];
+      for (const [sessionId, item] of entries.slice(-MAX_TRACKED_SESSIONS)) {
+        if (typeof sessionId !== "string" || !sessionId.trim() || !item || typeof item !== "object") continue;
+        const anchorMessageId = typeof item.anchorMessageId === "string" ? item.anchorMessageId.trim() : "";
+        const suggestions = Array.isArray(item.suggestions)
+          ? item.suggestions.filter((s) => typeof s === "string" && s.trim()).map((s) => s.trim())
+          : [];
+        if (!anchorMessageId || !suggestions.length) continue;
+        if (sessionStates.has(sessionId)) continue;
+        sessionStates.set(sessionId, {
+          status: "ready",
+          turnId: typeof item.turnId === "string" && item.turnId.trim() ? item.turnId.trim() : null,
+          anchorMessageId,
+          suggestions,
+          updatedAt: typeof item.updatedAt === "number" && Number.isFinite(item.updatedAt) ? item.updatedAt : 0,
+          generationSeq: 0,
+        });
+      }
+    } catch (error) {
+      if (error && error.code !== "ENOENT") {
+        console.error(
+          "[ck.follow-up] failed to restore cached suggestions",
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    }
+  }
+
+  function schedulePersistSuggestions() {
+    const snapshot = {};
+    for (const [sessionId, state] of sessionStates.entries()) {
+      if (state.status !== "ready" || !state.anchorMessageId || !state.suggestions.length) continue;
+      snapshot[sessionId] = {
+        turnId: state.turnId,
+        anchorMessageId: state.anchorMessageId,
+        suggestions: state.suggestions,
+        updatedAt: state.updatedAt,
+      };
+    }
+    const serialized = JSON.stringify({ version: 1, sessions: snapshot });
+    cacheWriteChain = cacheWriteChain
+      .catch(() => undefined)
+      .then(async () => {
+        const filePath = await resolveCacheFilePath();
+        if (!filePath) return;
+        const dir = path.dirname(filePath);
+        await fs.mkdir(dir, { recursive: true });
+        const tmpPath = `${filePath}.tmp`;
+        await fs.writeFile(tmpPath, serialized, "utf8");
+        await fs.rename(tmpPath, filePath);
+      })
+      .catch((error) => {
+        console.error(
+          "[ck.follow-up] failed to persist cached suggestions",
+          error instanceof Error ? error.message : String(error),
+        );
+      });
+    return cacheWriteChain;
+  }
 
   function getSessionState(sessionId) {
     let state = sessionStates.get(sessionId);
@@ -55,11 +142,13 @@ function createPlugin(pi) {
   function clearSessionSuggestions(sessionId) {
     if (!sessionId) return;
     const prev = getSessionState(sessionId);
+    const hadReady = prev.status === "ready" && prev.suggestions.length > 0;
     const nextSeq = prev.generationSeq + 1;
     sessionStates.set(sessionId, {
       ...emptySessionState(nextSeq),
       updatedAt: Date.now(),
     });
+    if (hadReady) void schedulePersistSuggestions();
   }
 
   async function readSettings() {
@@ -193,12 +282,14 @@ function createPlugin(pi) {
         updatedAt: Date.now(),
         generationSeq: seq,
       });
+      void schedulePersistSuggestions();
     } catch (error) {
       if (!isStale()) {
         sessionStates.set(sessionId, {
           ...emptySessionState(seq),
           updatedAt: Date.now(),
         });
+        void schedulePersistSuggestions();
       }
       console.error(
         "[ck.follow-up] suggestion generation failed",
@@ -259,6 +350,7 @@ function createPlugin(pi) {
     loaded = true;
     lifecycle += 1;
     await readSettings();
+    await restorePersistedSuggestions();
     pi.events.on("session:turnStarted", onTurnStarted);
     pi.events.on("session:userMessagePersisted", onUserMessagePersisted);
     pi.events.on("session:turnEnded", onTurnEnded);
@@ -276,6 +368,7 @@ function createPlugin(pi) {
     loaded = false;
     lifecycle += 1;
     sessionStates.clear();
+    await cacheWriteChain;
     pi.events.off("session:turnStarted", onTurnStarted);
     pi.events.off("session:userMessagePersisted", onUserMessagePersisted);
     pi.events.off("session:turnEnded", onTurnEnded);

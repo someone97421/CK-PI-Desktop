@@ -3,7 +3,7 @@
   "id": "ck.follow-up",
   "name": "追问",
   "description": "每轮对话完成后自动生成方向明显不同的追问推荐气泡，点击即填入输入框。",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "CK-PI-Desktop",
   "license": "LGPL-3.0-or-later",
   "categories": [

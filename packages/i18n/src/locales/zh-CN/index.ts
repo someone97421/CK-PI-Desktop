@@ -83,7 +83,7 @@ export const zhCN = {
   app: {
     name: "这是一个助手",
     shellName: "这是一个助手",
-    tagline: "本地 AI 编程助手",
+    tagline: "本地 AI 助手",
     starting: "正在启动这是一个助手…",
     loadingView: "正在加载页面…",
     uiCrashed: "界面出现了问题",

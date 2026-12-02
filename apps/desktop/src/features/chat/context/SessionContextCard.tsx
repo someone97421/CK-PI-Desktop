@@ -36,12 +36,10 @@ function OwnedToggle({ session, pane }: { session: SessionSummary; pane: HTMLEle
   const { t } = useTranslation();
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
-  const defaultOpen = useAppStore(state => state.settings?.sessionContextDefaultOpen !== false);
-  const [entryDefaultOpen] = useState(defaultOpen);
-  const [manual, setManual] = useState<boolean | null>(null);
-  const visible = manual ?? entryDefaultOpen;
+  const [open, setOpen] = useState(false);
+  const visible = open;
   const close = useCallback((restore: boolean) => {
-    setManual(false);
+    setOpen(false);
     if (restore) trigger.current?.focus({ preventScroll: true });
   }, []);
   const [visited, setVisited] = useState(false);
@@ -49,9 +47,9 @@ function OwnedToggle({ session, pane }: { session: SessionSummary; pane: HTMLEle
   return <>
     <TooltipButton ref={trigger} type="button" className="ct-icon-btn session-context-toggle" tooltip={t("chat.contextCard.title")}
       aria-expanded={visible} aria-controls={visible ? id : undefined} aria-haspopup="dialog"
-      onClick={() => visible ? close(true) : setManual(true)}><IconListChecks size={15} /></TooltipButton>
+      onClick={() => visible ? close(true) : setOpen(true)}><IconListChecks size={15} /></TooltipButton>
     {(visible || visited) && createPortal(<SessionContextCard session={session} id={id} trigger={trigger} visible={visible}
-      focusOnOpen={manual === true} onClose={close} />, pane)}
+      focusOnOpen={open} onClose={close} />, pane)}
   </>;
 }
 

@@ -15,6 +15,8 @@ const PHASE_RANK: Record<StartupPhase, number> = {
   stalled: 2,
 };
 
+const AUTO_RETRY_DELAYS_MS = [1500, 3000, 5000] as const;
+
 export type StartupWatchdogState = {
   /** Where the wait for the first state currently is. */
   phase: StartupPhase;
@@ -46,16 +48,27 @@ export function useStartupWatchdog(ready: boolean): StartupWatchdogState {
   const [retrying, setRetrying] = useState(false);
   const retryingRef = useRef(false);
   const startedAtRef = useRef(clockNow());
+  const autoRetriesRef = useRef(0);
 
   useEffect(() => {
     if (ready) {
       // The initial state arrived: the wait is over, however it looked.
+      autoRetriesRef.current = 0;
       retryingRef.current = false;
       setRetrying(false);
       setPhase("starting");
       return;
     }
     if (readFailed) {
+      const autoRetryIndex = autoRetriesRef.current;
+      if (autoRetryIndex < AUTO_RETRY_DELAYS_MS.length) {
+        autoRetriesRef.current = autoRetryIndex + 1;
+        const delayMs = AUTO_RETRY_DELAYS_MS[autoRetryIndex];
+        const timer = setTimeout(() => {
+          void useAppStore.getState().bootstrap();
+        }, delayMs);
+        return () => clearTimeout(timer);
+      }
       setPhase("stalled");
       retryingRef.current = false;
       setRetrying(false);
