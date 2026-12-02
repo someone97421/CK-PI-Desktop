@@ -32,6 +32,7 @@ import {
   type PluginSummary,
 } from "@pi-desktop/shared";
 import { composerDraftBridge } from "../../features/chat/composer/plugins/draft-bridge";
+import { rendererResourceUrl } from "../../lib/renderer-resource-url";
 import { PluginRendererError } from "../renderer-error";
 import { pluginLayers } from "../renderer-layers/layer-stack";
 import { slotRegistry, type SlotRegistry } from "../renderer-slots/registry";
@@ -291,7 +292,7 @@ export function rendererLoadSpecs(
 
 /** The app window's loader. */
 export const rendererModules = new RendererModuleLoader({
-  importModule: (url) => import(/* @vite-ignore */ url),
+  importModule: (url) => import(/* @vite-ignore */ rendererResourceUrl(url)),
   registry: slotRegistry,
   injectStyle: injectPluginStyle,
   openLayer: (pluginId) => pluginLayers.open(pluginId),

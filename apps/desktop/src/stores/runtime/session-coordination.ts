@@ -33,6 +33,25 @@ import type { SessionRuntime } from "./session-runtime";
 import type { StoreAccess } from "../slices/types";
 import { switchWorkPanelSession } from "../slices/work-panel-slice";
 
+export function isPlanConfigurationBlockedError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return typeof error === "string" && error.includes("PLAN_CONFIGURATION_BLOCKED");
+  }
+  const candidate = error as {
+    code?: unknown;
+    errorCode?: unknown;
+    data?: { errorCode?: unknown };
+    message?: unknown;
+  };
+  return (
+    candidate.errorCode === "PLAN_CONFIGURATION_BLOCKED" ||
+    candidate.code === "PLAN_CONFIGURATION_BLOCKED" ||
+    candidate.data?.errorCode === "PLAN_CONFIGURATION_BLOCKED" ||
+    (typeof candidate.message === "string" &&
+      candidate.message.includes("PLAN_CONFIGURATION_BLOCKED"))
+  );
+}
+
 export type PersistSessionOptions = {
   intent?: number;
   projectPath?: string | null;
@@ -114,6 +133,10 @@ export function createSessionCoordination({
             },
           }));
         } catch (error) {
+          if (isPlanConfigurationBlockedError(error)) {
+            failed = true;
+            break;
+          }
           get().showToast(
             error instanceof Error ? error.message : String(error),
             { variant: "error" },

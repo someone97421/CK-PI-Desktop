@@ -49,6 +49,7 @@ import {
 } from "../../lib/session-transcript";
 import { sessionReadLooksEmpty } from "../../lib/session-transcript-read";
 import { transcriptViewMessages } from "../../lib/transcript-reading";
+import { isPlanConfigurationBlockedError } from "../runtime/session-coordination";
 import type {
   AppState,
   DraftSessionConfiguration,
@@ -840,13 +841,34 @@ export function createSessionSlice({
         },
       })));
       runtime.sessionConfigurationFlushes.set(sessionId, write);
+      let deferred = false;
       try {
         await write;
+      } catch (error) {
+        if (isPlanConfigurationBlockedError(error)) {
+          deferred = true;
+          const newer = runtime.pendingSessionConfigurations.get(sessionId);
+          const merged = newer
+            ? runtime.mergeSessionConfiguration(payload, newer)
+            : payload;
+          runtime.pendingSessionConfigurations.set(sessionId, merged);
+          set((state) => ({
+            sessions: state.sessions.map((session) =>
+              session.id === sessionId
+                ? applyOptimisticSessionConfiguration(session, merged)
+                : session,
+            ),
+          }));
+          return;
+        }
+        throw error;
       } finally {
         if (runtime.sessionConfigurationFlushes.get(sessionId) === write) {
           runtime.sessionConfigurationFlushes.delete(sessionId);
         }
-        await flushPendingSessionConfiguration(sessionId);
+        if (!deferred) {
+          await flushPendingSessionConfiguration(sessionId);
+        }
       }
     },
   };
