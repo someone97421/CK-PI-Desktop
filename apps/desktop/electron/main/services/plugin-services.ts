@@ -1,4 +1,4 @@
-import { dialog, globalShortcut, ipcMain, shell, type BrowserWindow } from "electron";
+import { dialog, globalShortcut, ipcMain, session, shell, type BrowserWindow } from "electron";
 import { basename, extname, join, relative } from "node:path";
 import { realpath, stat } from "node:fs/promises";
 import { resolveRealOpenablePath } from "@pi-desktop/host-runtime";
@@ -62,7 +62,8 @@ import { McpOAuthManager } from "../mcp-oauth";
 import { PluginPanelHost } from "../plugin-panel-host";
 import { PluginViewHost } from "../plugin-view-host";
 import { SESSION_SCOPED_EVENTS, sessionEventScopeFilter } from "../plugin-session-scope";
-import { BrowserPane } from "../browser-view";
+import { BROWSER_PARTITION, BrowserPane } from "../browser-view";
+import { createChromeCookieSyncer } from "../browser-cookie-sync";
 import { BrowserBackingHost } from "../browser-backing-host";
 import { BrowserHost, BROWSER_PLUGIN_ID } from "../browser-host";
 import { OAUTH_AUTH_KIND, type VendorOAuth } from "../oauth";
@@ -870,8 +871,15 @@ export function createPluginServices({
     };
   });
   const browserBackingHost = new BrowserBackingHost();
+  const chromeCookieSyncer = createChromeCookieSyncer({
+    getCookieStore: () => session.fromPartition(BROWSER_PARTITION).cookies,
+  });
   const browserHost = new BrowserHost({
     createPane: (onState, onOpenUrl) => new BrowserPane(onState, onOpenUrl, browserBackingHost),
+    syncCookies: ({ url, force, scope }) =>
+      scope === "all" || !url
+        ? chromeCookieSyncer.syncAll()
+        : chromeCookieSyncer.syncForUrl(url, { force }),
     onOpenUrl: (url, sessionId) => {
       void (async () => {
         const settings = await getHost()?.call<AppSettings>("settings.get");
@@ -971,6 +979,7 @@ export function createPluginServices({
       setVisible: (pluginId, visible) => browserHost.setGuestVisible(pluginId, visible),
       getState: (sessionId, tabId) => browserHost.getStateForPlugin(sessionId, tabId),
       openExternal: (sessionId, tabId) => browserHost.openExternal(sessionId, tabId),
+      syncCookies: (input, sessionId, tabId) => browserHost.syncCookies(input, sessionId, tabId),
       snapshot: (sessionId, tabId) => browserHost.snapshot(sessionId, tabId),
       screenshot: (input, sessionId, tabId) => browserHost.screenshot(input, sessionId, tabId),
       click: (uid, sessionId, tabId) => browserHost.click(uid, sessionId, tabId),

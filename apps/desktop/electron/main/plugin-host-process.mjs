@@ -530,6 +530,7 @@ function buildApi() {
       setVisible: (visible) => call("browser.setVisible", [visible]),
       getState: () => call("browser.getState"),
       openExternal: () => call("browser.openExternal"),
+      syncCookies: (input) => call("browser.syncCookies", [input ?? {}]),
       snapshot: () => call("browser.snapshot"),
       screenshot: (input) => call("browser.screenshot", [input ?? {}]),
       click: (input) => call("browser.click", [input]),

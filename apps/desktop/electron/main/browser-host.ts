@@ -1,11 +1,11 @@
 import type { BrowserWindow, WebContents } from "electron";
 import type { BrowserState } from "@pi-desktop/shared";
 import type { BrowserPane } from "./browser-view";
+import type { BrowserCookieSyncResult } from "./browser-cookie-sync";
 import { BrowserCdp } from "./browser-cdp";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-
 export const BROWSER_PLUGIN_ID = "pi.browser";
 export const BROWSER_VIEW_ID = "browser";
 const BROWSER_REVEAL_TIMEOUT_MS = 5_000;
@@ -77,6 +77,23 @@ function asRect(value: unknown): BrowserRect | null {
   return { x, y, width, height };
 }
 
+function resolveHttpSyncTarget(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^file:/i.test(trimmed) || /^(?:\/|[a-zA-Z]:[\\/]|\\\\|\.{1,2}\/)/.test(trimmed)) return null;
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
+  const hasHostPort =
+    /^(?:localhost|(?:[a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+):\d+(?:[/?#]|$)/i.test(trimmed);
+  const candidate = hasScheme && !hasHostPort ? trimmed : `http://${trimmed}`;
+  try {
+    const url = new URL(candidate);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
 export type BrowserHostDeps = {
   createPane: (onState: (state: BrowserState) => void, onOpenUrl: (url: string) => void) => BrowserPane;
   onOpenUrl?: (url: string, sessionId?: string) => void;
@@ -86,6 +103,7 @@ export type BrowserHostDeps = {
   onState: (state: BrowserState) => void;
   onPresentationState?: (state: BrowserState) => void;
   onRevealView?: (sessionId: string, tabId?: string, location?: BrowserNavigateInput) => void;
+  syncCookies?: (input: { url?: string; force?: boolean; scope?: "site" | "all" }) => Promise<BrowserCookieSyncResult>;
 };
 
 type ChromeSurface = {
@@ -405,6 +423,11 @@ export class BrowserHost {
     try {
       const roots = await this.getFileRoots(page.sessionId || undefined);
       if (!current()) return null;
+      const syncUrl = resolveHttpSyncTarget(target);
+      if (syncUrl && this.deps.syncCookies) {
+        await this.deps.syncCookies({ url: syncUrl, force: false, scope: "site" }).catch(() => undefined);
+        if (!current()) return null;
+      }
       state = await page.pane.navigateAndWait(target, roots[0] ?? null);
     } catch (error) {
       if (!current()) return null;
@@ -483,6 +506,31 @@ export class BrowserHost {
     if (page.started) page.pane.openExternal();
   }
 
+  async syncCookies(
+    input: { scope?: "site" | "all"; reload?: boolean } = {},
+    sessionId?: string,
+    tabId?: string,
+  ): Promise<BrowserCookieSyncResult> {
+    this.assertPluginAvailable();
+    if (!this.deps.syncCookies) {
+      return { ok: false, scope: "all", synced: 0, skipped: 0, total: 0, error: "COOKIE_SYNC_UNAVAILABLE" };
+    }
+    let page: BrowserPage | null = null;
+    try {
+      page = this.operationPage(sessionId, tabId);
+    } catch {
+      page = this.active;
+    }
+    const rawUrl = page?.pane.getWebContents()?.getURL() || page?.state?.url || "";
+    const siteUrl = input.scope === "all" ? null : resolveHttpSyncTarget(rawUrl);
+    const result = siteUrl
+      ? await this.deps.syncCookies({ url: siteUrl, force: true, scope: "site" })
+      : await this.deps.syncCookies({ force: true, scope: "all" });
+    if (result.ok && siteUrl && page?.started && input.reload !== false) {
+      page.pane.action("reload");
+    }
+    return result;
+  }
   private currentPage(sessionId?: string, tabId?: string): BrowserPage {
     const page = this.operationPage(sessionId, tabId);
     if (!page.started) throw this.unavailableError("browser guest is not available");

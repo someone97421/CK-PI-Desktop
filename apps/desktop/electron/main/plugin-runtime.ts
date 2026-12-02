@@ -528,6 +528,11 @@ export type PluginHostServices = {
     setVisible: (pluginId: string, visible: boolean) => void;
     getState: (sessionId?: string, tabId?: string) => unknown;
     openExternal: (sessionId?: string, tabId?: string) => void;
+    syncCookies?: (
+      input?: { scope?: "site" | "all"; reload?: boolean },
+      sessionId?: string,
+      tabId?: string,
+    ) => Promise<unknown>;
     snapshot: (sessionId?: string, tabId?: string) => Promise<unknown>;
     screenshot: (
       input?: { fullPage?: boolean },
@@ -682,6 +687,7 @@ const HOST_API_ALLOWLIST = new Set([
   "browser.setVisible",
   "browser.getState",
   "browser.openExternal",
+  "browser.syncCookies",
   "browser.snapshot",
   "browser.screenshot",
   "browser.click",
@@ -2878,6 +2884,8 @@ export class PluginRuntime {
         return this.invokeBrowser(loaded, "getState", payload);
       case "browser.openExternal":
         return this.invokeBrowser(loaded, "openExternal", payload);
+      case "browser.syncCookies":
+        return this.invokeBrowser(loaded, "syncCookies", payload);
       case "browser.snapshot":
         return this.invokeBrowser(loaded, "snapshot", payload);
       case "browser.screenshot":
@@ -5359,6 +5367,11 @@ export class PluginRuntime {
       case "openExternal":
         api.openExternal();
         return { ok: true };
+      case "syncCookies":
+        return api.syncCookies({
+          scope: payload?.scope === "all" ? "all" : payload?.scope === "site" ? "site" : undefined,
+          reload: typeof payload?.reload === "boolean" ? payload.reload : undefined,
+        });
       case "snapshot":
         return api.snapshot();
       case "screenshot":
@@ -7073,6 +7086,24 @@ export class PluginRuntime {
             ok: true,
             ts: Date.now(),
           });
+        },
+        syncCookies: async (input?: { scope?: "site" | "all"; reload?: boolean }) => {
+          this.assertPermission(loaded, "browser.cdp");
+          if (!this.services.browser?.syncCookies) {
+            throw apiError("UNAVAILABLE", "browser cookie sync unavailable");
+          }
+          const result = await this.services.browser.syncCookies(
+            input,
+            this.browserSessionId(pluginId) ?? browserContext?.sessionId,
+            browserContext?.tabId,
+          );
+          this.services.audit?.({
+            pluginId,
+            api: "browser.syncCookies",
+            ok: true,
+            ts: Date.now(),
+          });
+          return result;
         },
         snapshot: async () => {
           this.assertPermission(loaded, "browser.cdp");

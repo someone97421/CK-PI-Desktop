@@ -73,6 +73,10 @@
         color: var(--muted);
       }
       .icon-btn:hover:not(:disabled) { background: color-mix(in oklab, var(--fg) 6%, transparent); }
+      .icon-btn[data-state="syncing"] svg { animation: spin 0.9s linear infinite; }
+      .icon-btn[data-state="ok"] { color: #22c55e; }
+      .icon-btn[data-state="error"] { color: #ef4444; }
+      @keyframes spin { to { transform: rotate(360deg); } }
       form.url {
         display: flex;
         flex: 1;
@@ -128,6 +132,9 @@
         <form class="url" id="form">
           <input id="url" spellcheck="false" autocapitalize="off" autocorrect="off" />
         </form>
+        <button type="button" class="icon-btn" id="sync-cookies" title="Sync Chrome cookies" aria-label="Sync Chrome cookies">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5"/><path d="M8.5 8.5v.01"/><path d="M16 15.5v.01"/><path d="M12 12v.01"/><path d="M11 17v.01"/><path d="M7 14v.01"/></svg>
+        </button>
         <button type="button" class="icon-btn" id="external" disabled title="Open externally" aria-label="Open externally">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 5h5v5"/><path d="M19 5l-9 9"/><path d="M5 9v10h10"/></svg>
         </button>
@@ -144,6 +151,7 @@
       const back = document.getElementById("back");
       const forward = document.getElementById("forward");
       const reload = document.getElementById("reload");
+      const syncCookies = document.getElementById("sync-cookies");
       const external = document.getElementById("external");
       const form = document.getElementById("form");
       const input = document.getElementById("url");
@@ -162,6 +170,12 @@
           reload: "Reload",
           stop: "Stop",
           external: "Open externally",
+          syncCookiesSite: "Sync Chrome cookies for this site (Shift+click for all)",
+          syncCookiesAll: "Sync all Chrome cookies",
+          syncCookiesRunning: "Syncing Chrome cookies…",
+          syncCookiesDone: "Synced {count} cookies from Chrome",
+          syncCookiesEmpty: "No matching Chrome cookies found",
+          syncCookiesFailed: "Cookie sync failed: {error}",
           placeholder: "Search or enter a URL",
           loadingTitle: "Loading page…",
           loadingBody: "Waiting for the website to respond. You can stop or enter another address.",
@@ -179,6 +193,12 @@
           reload: "重新加载",
           stop: "停止",
           external: "在外部打开",
+          syncCookiesSite: "同步本机 Chrome 当前网站 Cookie（按住 Shift 全量同步）",
+          syncCookiesAll: "同步本机 Chrome 全部 Cookie",
+          syncCookiesRunning: "正在同步 Chrome Cookie…",
+          syncCookiesDone: "已从 Chrome 同步 {count} 条 Cookie",
+          syncCookiesEmpty: "本机 Chrome 暂无匹配的 Cookie",
+          syncCookiesFailed: "Cookie 同步失败：{error}",
           placeholder: "搜索或输入网址",
           loadingTitle: "正在加载网页…",
           loadingBody: "正在等待网站响应，可以停止加载或输入其他地址。",
@@ -191,11 +211,19 @@
           emptyBody: "输入地址，或从对话预览 HTML 文件。",
         },
       };
-
       let navigationRequest = 0;
       let displayedContext = "";
       let navigationContext;
+      let currentHttpUrl = false;
+      let syncingCookies = false;
+      let syncFeedbackTimer = null;
       const t = (key) => copy[locale]?.[key] ?? copy.en[key] ?? key;
+
+      const updateSyncButtonTooltip = (customTitle) => {
+        const label = customTitle ?? (currentHttpUrl ? t("syncCookiesSite") : t("syncCookiesAll"));
+        syncCookies.title = label;
+        syncCookies.setAttribute("aria-label", label);
+      };
 
       const applyCopy = () => {
         back.title = t("back");
@@ -204,11 +232,11 @@
         forward.setAttribute("aria-label", t("forward"));
         external.title = t("external");
         external.setAttribute("aria-label", t("external"));
+        if (!syncingCookies && !syncCookies.dataset.state) updateSyncButtonTooltip();
         input.placeholder = t("placeholder");
         emptyTitle.textContent = t("emptyTitle");
         emptyBody.textContent = t("emptyBody");
       };
-
       const setBaseTheme = (appearance) => {
         const base = appearance?.base;
         document.documentElement.dataset.base =
@@ -240,12 +268,13 @@
         forward.disabled = !state?.canGoForward;
         reload.disabled = !started;
         external.disabled = !state?.url;
+        currentHttpUrl = /^https?:\/\//i.test(String(state?.url ?? ""));
+        if (!syncingCookies && !syncCookies.dataset.state) updateSyncButtonTooltip();
         reload.title = state?.isLoading ? t("stop") : t("reload");
         reload.setAttribute("aria-label", reload.title);
         if (contextChanged || !inputFocused) input.value = state?.url ?? "";
         reportHole();
       };
-
       const reportHole = () => {
         const rect = guest.getBoundingClientRect();
         const hole = {
@@ -274,6 +303,49 @@
       forward.addEventListener("click", () => void bridge.invoke("browser.action", { action: "forward", ...navigationContext }));
       reload.addEventListener("click", () => {
         void bridge.invoke("browser.action", { action: reload.title === t("stop") ? "stop" : "reload", ...navigationContext });
+      });
+      syncCookies.addEventListener("click", (event) => {
+        if (syncingCookies) return;
+        syncingCookies = true;
+        if (syncFeedbackTimer) {
+          clearTimeout(syncFeedbackTimer);
+          syncFeedbackTimer = null;
+        }
+        syncCookies.disabled = true;
+        syncCookies.dataset.state = "syncing";
+        updateSyncButtonTooltip(t("syncCookiesRunning"));
+        const scope = event.shiftKey || !currentHttpUrl ? "all" : "site";
+        void bridge.invoke("browser.syncCookies", { scope, reload: scope === "site", ...navigationContext })
+          .then((result) => {
+            if (result && result.ok) {
+              syncCookies.dataset.state = "ok";
+              const count = Number(result.synced ?? 0);
+              updateSyncButtonTooltip(
+                count > 0
+                  ? t("syncCookiesDone").replace("{count}", String(count))
+                  : t("syncCookiesEmpty"),
+              );
+            } else {
+              syncCookies.dataset.state = "error";
+              updateSyncButtonTooltip(
+                t("syncCookiesFailed").replace("{error}", String(result?.error ?? "unknown")),
+              );
+            }
+          })
+          .catch((error) => {
+            syncCookies.dataset.state = "error";
+            updateSyncButtonTooltip(
+              t("syncCookiesFailed").replace("{error}", String(error?.message ?? error)),
+            );
+          })
+          .finally(() => {
+            syncingCookies = false;
+            syncCookies.disabled = false;
+            syncFeedbackTimer = setTimeout(() => {
+              delete syncCookies.dataset.state;
+              updateSyncButtonTooltip();
+            }, 4000);
+          });
       });
       external.addEventListener("click", () => void bridge.invoke("browser.openExternal", navigationContext));
       input.addEventListener("focus", () => {

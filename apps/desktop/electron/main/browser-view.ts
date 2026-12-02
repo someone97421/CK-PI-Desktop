@@ -20,7 +20,7 @@ import { BrowserBackingHost } from "./browser-backing-host";
  * sibling assets refresh the preview.
  */
 
-const PARTITION = "persist:work-browser";
+export const BROWSER_PARTITION = "persist:work-browser";
 const LIVE_RELOAD_DEBOUNCE_MS = 250;
 
 export function normalizeUrl(raw: string): string | null {
@@ -493,7 +493,7 @@ export class BrowserPane {
         contextIsolation: true,
         nodeIntegration: false,
         backgroundThrottling: true,
-        partition: PARTITION,
+        partition: BROWSER_PARTITION,
       },
     });
     const surface = new View();
