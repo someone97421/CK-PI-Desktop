@@ -28,6 +28,19 @@ export const PORTABLE_SETTING_SCOPES = ["general", "ai", "media", "network"] as 
 export type PortableSettingScope = (typeof PORTABLE_SETTING_SCOPES)[number];
 export type PortableSettings = Partial<AppSettings>;
 
+const RETIRED_SETTING_KEYS = [
+  "sidebarRunningIndicators", "sidebarRunningBadge", "sidebarRunningRail", "sidebarSessionTime",
+  "showThinking", "autoCollapseThinking", "autoCollapseSettledGroups", "subagentStyle",
+  "smoothStreaming", "inlineVisualizations",
+] as const satisfies readonly (keyof AppSettings)[];
+
+export function withoutRetiredSettings<T extends object>(settings: T): T {
+  if (!RETIRED_SETTING_KEYS.some((key) => Object.hasOwn(settings, key))) return settings;
+  const result = { ...settings };
+  for (const key of RETIRED_SETTING_KEYS) Reflect.deleteProperty(result, key);
+  return result;
+}
+
 export const PORTABLE_SETTING_KEYS: Record<
   PortableSettingScope,
   readonly (keyof AppSettings)[]
@@ -85,18 +98,11 @@ const LABELS: Partial<Record<keyof AppSettings, string>> = {
   appearance: "外观配色与分区字体",
   fontScale: "界面字号比例",
   homeMediaSize: "首页媒体尺寸",
-  showThinking: "显示思考内容",
   transcriptDisplayMode: "过程展示方式",
   keybindings: "快捷键",
   linkOpenTarget: "链接打开方式",
   contextUsageDisplay: "上下文用量展示",
   chatContentMaxWidth: "聊天内容宽度",
-  smoothStreaming: "流式文本平滑显示",
-  inlineVisualizations: "内嵌可视化",
-  sidebarRunningIndicators: "侧栏运行标记",
-  sidebarRunningBadge: "项目运行数量徽标",
-  sidebarRunningRail: "项目活动轨道",
-  sidebarSessionTime: "会话最后回复时间",
   radialMenu: "环形菜单",
 };
 

@@ -1,4 +1,4 @@
-import { fileHostingWriteError, isAppearanceSettings, normalizeAppearance, normalizeFileHostingSettings } from "@pi-desktop/shared";
+import { fileHostingWriteError, isAppearanceSettings, normalizeAppearance, normalizeFileHostingSettings, withoutRetiredSettings } from "@pi-desktop/shared";
 import { resolveLocale } from "@pi-desktop/i18n";
 import type { ReviewContextLines, ReviewContextResult, ReviewTurnsPage, ReviewChangesPage } from "@pi-desktop/shared";
 type ClipboardDirectoryPaste = {
@@ -479,18 +479,13 @@ function isTranscriptDisplayModeValue(value: unknown): value is TranscriptDispla
 
 export function normalizeSettings(settings: AppSettings): AppSettings {
   return {
-    ...settings,
+    ...withoutRetiredSettings(settings),
     language: !settings.language || settings.language === "auto" ? "auto" : resolveLocale(settings.language),
-    sidebarRunningIndicators: settings.sidebarRunningIndicators !== false,
-    sidebarRunningBadge: settings.sidebarRunningBadge !== false,
-    sidebarRunningRail: settings.sidebarRunningRail === true,
     keepCommandsExpanded: settings.keepCommandsExpanded !== false,
     scheduledTasksEnabled: settings.scheduledTasksEnabled !== false,
     transcriptDisplayMode: isTranscriptDisplayModeValue(settings.transcriptDisplayMode)
       ? settings.transcriptDisplayMode
       : "fully-folded",
-    autoCollapseSettledGroups: settings.autoCollapseSettledGroups !== false,
-    autoCollapseThinking: settings.autoCollapseThinking !== false,
     sessionContextDefaultOpen: settings.sessionContextDefaultOpen !== false,
     // The default mode stays a builtin; user modes are chosen per session.
     defaultMode: normalizeBuiltinMode((settings as { defaultMode?: unknown }).defaultMode),
@@ -522,7 +517,8 @@ export function normalizeSettings(settings: AppSettings): AppSettings {
   };
 }
 
-export function validateSettingsWrite(settings: AppSettings): AppSettings {
+export function validateSettingsWrite(input: AppSettings): AppSettings {
+  const settings = withoutRetiredSettings(input);
   const fileHostingProblem = fileHostingWriteError(settings.fileHosting);
   if (fileHostingProblem) {
     throw Object.assign(new Error(fileHostingProblem), { errorCode: "INVALID_PARAMS" });
@@ -540,34 +536,10 @@ export function validateSettingsWrite(settings: AppSettings): AppSettings {
     });
   }
   if (
-    Object.prototype.hasOwnProperty.call(settings, "showThinking") &&
-    typeof settings.showThinking !== "boolean"
-  ) {
-    throw Object.assign(new Error("showThinking is invalid"), {
-      errorCode: "INVALID_PARAMS",
-    });
-  }
-  if (
     Object.prototype.hasOwnProperty.call(settings, "transcriptDisplayMode") &&
     !isTranscriptDisplayModeValue(settings.transcriptDisplayMode)
   ) {
     throw Object.assign(new Error("transcriptDisplayMode is invalid"), {
-      errorCode: "INVALID_PARAMS",
-    });
-  }
-  if (
-    Object.prototype.hasOwnProperty.call(settings, "autoCollapseSettledGroups") &&
-    typeof settings.autoCollapseSettledGroups !== "boolean"
-  ) {
-    throw Object.assign(new Error("autoCollapseSettledGroups is invalid"), {
-      errorCode: "INVALID_PARAMS",
-    });
-  }
-  if (
-    Object.prototype.hasOwnProperty.call(settings, "autoCollapseThinking") &&
-    typeof settings.autoCollapseThinking !== "boolean"
-  ) {
-    throw Object.assign(new Error("autoCollapseThinking is invalid"), {
       errorCode: "INVALID_PARAMS",
     });
   }
@@ -593,11 +565,6 @@ export function validateSettingsWrite(settings: AppSettings): AppSettings {
     infiniteProviderRetry?: unknown;
     temporaryWorkspaceContextMenu?: unknown;
     jevEnabled?: unknown;
-    smoothStreaming?: unknown;
-    sidebarRunningIndicators?: unknown;
-    sidebarRunningBadge?: unknown;
-    sidebarRunningRail?: unknown;
-    sidebarSessionTime?: unknown;
     updatePreference?: unknown;
     lastNotifiedUpdateVersion?: unknown;
     networkProxy?: unknown;
@@ -668,22 +635,6 @@ export function validateSettingsWrite(settings: AppSettings): AppSettings {
       errorCode: "INVALID_PARAMS",
     });
   }
-  if (
-    Object.prototype.hasOwnProperty.call(value, "smoothStreaming") &&
-    typeof value.smoothStreaming !== "boolean"
-  ) {
-    throw Object.assign(new Error("smoothStreaming is invalid"), {
-      errorCode: "INVALID_PARAMS",
-    });
-  }
-  if (
-    Object.prototype.hasOwnProperty.call(value, "inlineVisualizations") &&
-    typeof value.inlineVisualizations !== "boolean"
-  ) {
-    throw Object.assign(new Error("inlineVisualizations is invalid"), {
-      errorCode: "INVALID_PARAMS",
-    });
-  }
   if (Object.prototype.hasOwnProperty.call(value, "startupAnimation")) {
     const startupAnimation = value.startupAnimation;
     if (
@@ -702,10 +653,6 @@ export function validateSettingsWrite(settings: AppSettings): AppSettings {
     }
   }
   for (const key of [
-    "sidebarRunningIndicators",
-    "sidebarRunningBadge",
-    "sidebarRunningRail",
-    "sidebarSessionTime",
     "macosWindowTranslucency",
     "keepCommandsExpanded",
   ] as const) {

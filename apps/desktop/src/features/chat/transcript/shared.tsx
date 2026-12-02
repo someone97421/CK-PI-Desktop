@@ -23,7 +23,6 @@ import { ContextMenu } from "../../../components/ContextMenu";
 import { ImageHoverCard, type ImageHoverAnchor } from "../../../components/ImageHoverCard";
 import { useDisclosureAnchorNotifier } from "../../../lib/disclosure-anchor-context";
 import { isThinkingActive } from "../../../lib/turn-process";
-import { resolveShowThinking } from "../../../lib/thinking-visibility";
 import { TranscriptSearchContext } from "../../../lib/transcript-search-context";
 import { disclosureKey, useAutomaticDisclosure } from "./disclosure";
 export { useAutomaticDisclosure } from "./disclosure";
@@ -733,9 +732,6 @@ export const ThinkingRow = memo(function ThinkingRow({
     onUserInteraction?.();
     collapseDisclosure();
   }, [collapseDisclosure, onUserInteraction]);
-  const compact = useAppStore(
-    (state) => !resolveShowThinking(state.settings),
-  );
   const text = thinkingText(message);
   const thinkingActive = isThinkingActive(message, streaming);
   const proseRef = useRef<HTMLDivElement>(null);
@@ -749,19 +745,7 @@ export const ThinkingRow = memo(function ThinkingRow({
     if (prose && thinkingActive && followThinkingRef.current) {
       prose.scrollTop = prose.scrollHeight;
     }
-  }, [text, open, thinkingActive, compact]);
-  if (compact) {
-    return thinkingActive ? (
-      <div className="tool-row thinking thinking-compact" role="status">
-        <span className="tool-row-icon" aria-hidden>
-          <IconSparkles size={15} />
-        </span>
-        <span className="tool-row-name">
-          <TextShimmer text={t("chat.thinking", { defaultValue: "Thinking" })} />
-        </span>
-      </div>
-    ) : null;
-  }
+  }, [text, open, thinkingActive]);
   const summary = text.replace(/\s+/g, " ").trim();
   return (
     <div className={`tool-row thinking ${open ? "open" : ""}`}>

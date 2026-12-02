@@ -1,7 +1,6 @@
 import { SubagentStopButton } from "./SubagentStopButton";
 import { subagentExecutionIdentity } from "./SubagentSupervision";
-import { activityGroupStartsOpen } from "../../../lib/activity-group-folding";
-import { activityTimingInputs, cachedVisibleActivityItems } from "../../../lib/transcript-activity-summary";
+import { activityTimingInputs } from "../../../lib/transcript-activity-summary";
 import { reuseReferences } from "../../../lib/transcript-summary";
 import { ActivityItems } from "./ActivityItems";
 import { DisclosureScope, disclosureKey } from "./disclosure";
@@ -21,14 +20,12 @@ import type {
   AgentActivityAgent,
   ProposalKind,
 } from "@pi-desktop/shared";
-import {
-  PROVIDER_RETRY_MAX_RETRIES,
-  resolveSubagentStyle,
-} from "@pi-desktop/shared";
+import { PROVIDER_RETRY_MAX_RETRIES } from "@pi-desktop/shared";
 import type {
   AssistantActivityItem,
 } from "../../../lib/assistant-turns";
 import {
+  isCompletedSubagentReceipt,
   messageThinking as thinkingText,
   subagentRunsEqual,
 } from "../../../lib/assistant-turns";
@@ -51,7 +48,7 @@ import {
   getToolAction,
   getToolSummary,
 } from "../../../lib/tool-display";
-import { IconChevronRight, IconCircleAlert, IconSparkles, IconWorkflow } from "../../../components/icons";
+import { IconChevronRight, IconCircleAlert, IconWorkflow } from "../../../components/icons";
 import {
   DisclosureCollapseRail,
   TOOL_RUNNING_KEYS,
@@ -59,11 +56,6 @@ import {
 } from "./shared";
 import { TranscriptSearchContext } from "../../../lib/transcript-search-context";
 import { useAppStore } from "../../../stores/app-store";
-import { resolveShowThinking } from "../../../lib/thinking-visibility";
-import {
-  resolveAutoCollapseSettledGroups,
-  resolveAutoCollapseThinking,
-} from "../../../lib/transcript-folding";
 import { resolveTranscriptDisplayMode } from "../../../lib/transcript-display-mode";
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
@@ -158,8 +150,6 @@ type ActivityGroupProps = {
   items: ActivityItem[];
   embedded?: boolean;
   isActive: boolean;
-  /** The owning assistant turn is still running. */
-  turnActive: boolean;
   endedAt?: string;
   /** Last activity chunk of this assistant turn. */
   isLast?: boolean;
@@ -196,7 +186,6 @@ function activityGroupPropsEqual(
   if (
     previous.embedded !== next.embedded ||
     previous.isActive !== next.isActive ||
-    previous.turnActive !== next.turnActive ||
     previous.endedAt !== next.endedAt ||
     previous.isLast !== next.isLast ||
     previous.runtimeActivity !== next.runtimeActivity ||
@@ -225,25 +214,16 @@ export const ActivityGroup = memo(function ActivityGroup({
   items,
   embedded: _embedded = false,
   isActive,
-  turnActive,
   endedAt,
   isLast = false,
   runtimeActivity,
   turnDelegationStatuses,
   turnDelegationTimings,
 }: ActivityGroupProps) {
-  const showThinking = useAppStore((state) => resolveShowThinking(state.settings));
-  const hideThinking = !showThinking;
   const displayMode = useAppStore((state) => resolveTranscriptDisplayMode(state.settings));
-  const collapseSettledGroups = useAppStore((state) => resolveAutoCollapseSettledGroups(state.settings));
-  const preferPresenceBar = useAppStore((state) => state.settings?.subagentStyle === "bar");
-  const collapseThinking = useAppStore((state) => resolveAutoCollapseThinking(state.settings));
   const { t } = useTranslation();
   const detailsId = useId();
-  const subagentStyle = useAppStore((state) => resolveSubagentStyle(state.settings));
-  const inlineTopology = subagentStyle !== "rows";
-  const delegateCards = subagentStyle === "rows";
-  const rawDelegateItems = useMemo(() => inlineTopology ? items.filter(isDelegationActivityItem) : [], [inlineTopology, items]);
+  const rawDelegateItems = useMemo(() => items.filter(isDelegationActivityItem), [items]);
   const delegatesRef = useRef(rawDelegateItems);
   const delegateItems = reuseReferences(delegatesRef.current, rawDelegateItems);
   delegatesRef.current = delegateItems;
@@ -286,31 +266,14 @@ export const ActivityGroup = memo(function ActivityGroup({
     }
     return { sessionId, expectedExecutions };
   }, [delegateItems, delegationStatuses, activeSessionId]);
-  const presenceOwnsLiveTopology = preferPresenceBar && topologyLive &&
-    Boolean(stopTargets.sessionId && stopTargets.sessionId === activeSessionId);
-  const runningOperation = turnActive && items.some((item) =>
-    (item.kind === "tool" && item.message.toolStatus === "running") ||
-    (item.kind === "hostedSearch" && item.round.status === "searching"),
-  );
-  // Single cards sit in an ordinary group; it stays open while any of them
-  // still runs, the same way the topology card does.
-  const cardsLive = delegateCards && items.some((item) =>
-    isDelegationActivityItem(item) && subagentOutcome(item.message, delegationStatuses) === "running");
-  const live = hasSubagentTopology ? topologyLive : isActive || cardsLive;
+  const live = hasSubagentTopology ? topologyLive : isActive;
   const searchTarget = useContext(TranscriptSearchContext);
   const revealRequest = useMemo(() => searchTarget && items.some((item) => item.message.id === searchTarget.messageId)
     ? searchTarget.requestId : undefined, [items, searchTarget]);
-  const visibleItems = useMemo(() => cachedVisibleActivityItems(items, hideThinking, isActive), [items, hideThinking, isActive]);
   const first = items[0];
-  // 自动规则只决定默认值；子任务拓扑保持展开，回执不覆盖用户的展开选择或外层显示模式。
-  // 其余已完成的活动组遵循 `autoCollapseSettledGroups`。
-  const automaticallyOpen = activityGroupStartsOpen({
-    subagentTopology: hasSubagentTopology,
-    groupActive: live || runningOperation,
-    collapseSettled: collapseSettledGroups,
-  }) && !presenceOwnsLiveTopology;
+  const receiptsOnly = items.every(item => isCompletedSubagentReceipt(item.message));
   const disclosure = useAutomaticDisclosure(
-    automaticallyOpen,
+    !receiptsOnly,
     revealRequest,
     disclosureKey("activity", first?.message.id ?? "", first?.kind ?? "", first?.kind === "hostedSearch" ? first.round.id : ""),
   );
@@ -339,39 +302,20 @@ export const ActivityGroup = memo(function ActivityGroup({
   );
   const elapsed = formatToolDuration(elapsedSeconds);
   const lastItem = items[items.length - 1];
-  const thinkingNow =
-    isActive &&
-    lastItem?.kind === "thinking" &&
-    lastItem.message.status === "streaming";
-  const onlyThinking = useMemo(() => items.every((item) => item.kind === "thinking"), [items]);
-  const label = hasSubagentTopology
-    ? t(
-        live
-          ? "chat.subagentsWorking"
-          : subagentSummary.issues > 0
-            ? "chat.subagentsFinishedWithIssues"
-            : subagentSummary.warnings > 0
-              ? "chat.subagentsFinishedWithWarnings"
-              : "chat.subagentsFinished",
-        // A card is now drawn for a lone delegation too, so the aggregate line
-        // has to be able to say "Subagent working" and not only the plural.
-        { count: subagentSummary.total },
-      )
-    : isActive
-      ? t(thinkingNow || onlyThinking ? "chat.thinkingFor" : "chat.processingFor", {
-          time: elapsed,
-        })
-      : onlyThinking
-        ? elapsedSeconds > 0
-          ? t("chat.thoughtFor", { time: elapsed })
-          : // History reloads keep no end timestamp for pure-thinking groups.
-            t("chat.thinking", { defaultValue: "Thinking" })
-        : t("chat.processedFor", { time: elapsed });
+  const label = t(
+    live
+      ? "chat.subagentsWorking"
+      : subagentSummary.issues > 0
+        ? "chat.subagentsFinishedWithIssues"
+        : subagentSummary.warnings > 0
+          ? "chat.subagentsFinishedWithWarnings"
+          : "chat.subagentsFinished",
+    { count: subagentSummary.total },
+  );
   const runtimeStatus = runtimeActivity ? runActivityLabel(runtimeActivity, t as Translate) : "";
   const currentDetail = useMemo(() =>
-    live && !runtimeStatus && lastItem && !(hideThinking && lastItem.kind === "thinking")
-      ? activityItemDetail(lastItem) : "",
-  [live, runtimeStatus, lastItem, hideThinking]);
+    live && !runtimeStatus && lastItem ? activityItemDetail(lastItem) : "",
+  [live, runtimeStatus, lastItem]);
   const tail = live && !open ? currentDetail : "";
 
   useEffect(() => {
@@ -387,12 +331,9 @@ export const ActivityGroup = memo(function ActivityGroup({
     items={items}
     isLast={isLast}
     isActive={isActive}
-    live={live}
     delegateItems={delegateItems}
-    delegateCards={delegateCards}
     delegationStatuses={delegationStatuses}
     delegationTimings={delegationTimings}
-    collapseThinking={collapseThinking}
     onUserInteraction={claimDisclosure}
   />;
 
@@ -401,7 +342,7 @@ export const ActivityGroup = memo(function ActivityGroup({
 
   if (!hasSubagentTopology) {
     return (
-      <ProcessActivityGroup items={visibleItems} active={isActive} disclosure={disclosure} preview={tail}>
+      <ProcessActivityGroup items={items} active={isActive} disclosure={disclosure} preview={tail}>
         {renderedItems}
       </ProcessActivityGroup>
     );
@@ -409,7 +350,7 @@ export const ActivityGroup = memo(function ActivityGroup({
 
   return (
     <div
-      className={`tool-activity-group ${hasSubagentTopology ? "has-subagents" : ""} ${
+      className={`tool-activity-group has-subagents ${
         open ? "open" : ""
       } ${live ? "active" : ""}${
         runtimeActivity ? ` phase-${runtimeActivity.phase}` : ""
@@ -424,17 +365,12 @@ export const ActivityGroup = memo(function ActivityGroup({
         onClick={toggleDisclosure}
       >
         <span className="tool-activity-icon" aria-hidden>
-          {hasSubagentTopology ? (
-            <IconWorkflow size={15} />
-          ) : (
-            <IconSparkles size={14} />
-          )}
+          <IconWorkflow size={15} />
         </span>
         <span className={`tool-activity-label ${live ? "running" : ""}`}>
           {label}
         </span>
         {live ? <span className="activity-marker" aria-hidden /> : null}
-        {hasSubagentTopology ? (
           <span className="subagent-activity-metrics">
             {t("chat.subagentCount", { count: subagentSummary.total })}
             <span aria-hidden> · </span>
@@ -445,11 +381,6 @@ export const ActivityGroup = memo(function ActivityGroup({
             <span aria-hidden> · </span>
             {elapsed}
           </span>
-        ) : items.length > 1 ? (
-          <span className="tool-activity-count">
-            {t("chat.processingSteps", { count: items.length })}
-          </span>
-        ) : null}
         <span className="tool-activity-caret" aria-hidden>
           <IconChevronRight size={12} />
         </span>

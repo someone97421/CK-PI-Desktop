@@ -460,7 +460,6 @@ const {
   activeUserSubagentDocuments,
   disabledBuiltinSubagents,
   disabledBuiltinSkills,
-  runtimeDisabledBuiltinSkills,
   loadUserSkillBody,
   resolveEffectiveCommandShell,
   resolveAgentRuntimeLaunch,
@@ -919,9 +918,7 @@ const sidecarRuntime = createSidecarRuntime({
   sessionProjects,
   loadUserSkillBody,
   activeUserSkills,
-  // Runtime consumers honor the inline-visualization switch; the Skills page
-  // keeps reading the raw host state above.
-  disabledBuiltinSkills: runtimeDisabledBuiltinSkills,
+  disabledBuiltinSkills,
   pluginActiveInProject,
   currentNetworkProxy,
 });
@@ -1114,7 +1111,6 @@ function registerIpc() {
     refreshUserMcp,
     describeError,
     activeUserSubagentDocuments,
-    runtimeDisabledBuiltinSkills,
     disabledBuiltinSubagents,
     disabledBuiltinSkills,
     pluginViews,

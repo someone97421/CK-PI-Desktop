@@ -3,8 +3,7 @@ import type { AgentActivity } from "@pi-desktop/shared";
 import { ReviewChangeCard } from "../../../components/ReviewChangeCard";
 import { reuseReadonlyMap, type AssistantTurnEntry } from "../../../lib/assistant-turns";
 import { collectDelegationStatuses, collectDelegationTimings, type SubagentOutcome } from "../../../lib/subagent-topology";
-import { resolveShowThinking } from "../../../lib/thinking-visibility";
-import { cachedVisibleProcessSteps } from "../../../lib/transcript-activity-summary";
+import { countProcessSteps } from "../../../lib/transcript-activity-summary";
 import { resolveTranscriptDisplayMode } from "../../../lib/transcript-display-mode";
 import { getAssistantTurnSummary, reuseReferences } from "../../../lib/transcript-summary";
 import { segmentTurnProcess } from "../../../lib/turn-process";
@@ -28,7 +27,6 @@ export const AssistantTurnBody = memo(function AssistantTurnBody({
   const task = entry.task;
   const settledTask = task && task.status !== "running" ? task : undefined;
   const summary = getAssistantTurnSummary(entry);
-  const showThinking = useAppStore((state) => resolveShowThinking(state.settings));
   const turnProcessActive = !settledTask && isActive;
   // Child execution receipts can arrive before the parent Task update.
   const delegationItemsRef = useRef(summary.toolItems);
@@ -58,10 +56,9 @@ export const AssistantTurnBody = memo(function AssistantTurnBody({
       activePart = processTail;
     }
   }
-  const processOwnsActiveTail = activePart !== undefined && process.includes(activePart);
   const visibleSteps = useMemo(
-    () => cachedVisibleProcessSteps(process, !showThinking, turnProcessActive && processOwnsActiveTail),
-    [process, showThinking, turnProcessActive, processOwnsActiveTail],
+    () => countProcessSteps(process),
+    [process],
   );
   const toolsRef = useRef(summary.tools);
   const tools = reuseReferences(toolsRef.current, summary.tools);

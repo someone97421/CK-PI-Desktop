@@ -8,13 +8,11 @@ import type {
 import { remoteProjectCollapseKey } from "../../lib/remote-project-catalog";
 import {
   projectRunSummaryIsLive,
-  resolveSidebarRunningAffordances,
   summarizeProjectRuns,
 } from "../../lib/sidebar-project-runs";
 import { useAppStore } from "../../stores/app-store";
 import {
   ProjectRunBadge,
-  ProjectRunCount,
   ProjectRunRail,
 } from "../ProjectRunIndicator";
 import { IconChevronDown, IconFolder, IconNewProject } from "../icons";
@@ -30,10 +28,6 @@ export function RemoteProjectGroups({
 }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState<string | null>(null);
-  const settings = useAppStore((state) => state.settings);
-  // Remote groups carry the same running affordances as local projects, so a
-  // collapsed host group does not hide live work either.
-  const runAffordances = resolveSidebarRunningAffordances(settings);
   const runningSessions = useAppStore((state) => state.runningSessions);
   const pendingPermissions = useAppStore((state) => state.pendingPermissions);
   // The same collapse state and persistence as local project groups; the
@@ -61,20 +55,15 @@ export function RemoteProjectGroups({
       {groups.map(({ project, sessions }) => {
         const runSummary = summarizeProjectRuns(sessions, runningSessions, pendingPermissions);
         const runIsLive = projectRunSummaryIsLive(runSummary);
-        const showRunBadge = runAffordances.badge && runIsLive;
-        const showRunRail = runAffordances.rail && runIsLive;
-        // Same exclusivity rule as the local sidebar: one set of numbers, owned by
-        // the badge while it is on and by the rail when it is off.
-        const showRunCount = runAffordances.railCount && runIsLive;
         const collapseKey = remoteProjectCollapseKey(project.key);
         const collapsed = projectCollapsed[collapseKey] ?? false;
         return (
           <section
-            className={`sidebar-session-group project-group ${runIsLive ? "has-running-sessions" : ""} ${showRunRail ? "has-run-rail" : ""} ${collapsed ? "is-collapsed" : ""}`}
+            className={`sidebar-session-group project-group ${runIsLive ? "has-running-sessions has-run-rail" : ""} ${collapsed ? "is-collapsed" : ""}`}
             key={project.key}
             data-sidebar-project-group={project.key}
           >
-            {showRunRail ? <ProjectRunRail summary={runSummary} /> : null}
+            {runIsLive ? <ProjectRunRail summary={runSummary} /> : null}
             <div
               className="sidebar-session-group-header"
               onClick={(event) => {
@@ -105,8 +94,7 @@ export function RemoteProjectGroups({
                 <span>
                   {project.label} · {project.hostLabel}
                 </span>
-                {showRunBadge ? <ProjectRunBadge summary={runSummary} /> : null}
-                {showRunCount ? <ProjectRunCount summary={runSummary} /> : null}
+                {runIsLive ? <ProjectRunBadge summary={runSummary} /> : null}
               </Button>
               <TooltipButton
                 tooltip={t("nav.newTask")}

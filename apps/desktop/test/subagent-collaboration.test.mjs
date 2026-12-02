@@ -139,6 +139,31 @@ test("配置导入兼容旧文件，保留间隔并拒绝字符串或零", async
   for (const value of [0, -1, 2.5, "6"]) assert.throws(() => transfer.parseFile(file({ reportIntervalSteps: value })), /汇报间隔/);
 });
 
+test("配置文件忽略退役外观字段并保留现行设置", async () => {
+  const appearance = await loadSource("../electron/main/config-transfer-appearance.ts", {
+    "@pi-desktop/i18n": { resolveLocale: value => value },
+  });
+  const transfer = await loadSource("../electron/main/config-transfer.ts", {
+    "./config-transfer-appearance": appearance,
+  }, {}, "\nexport { parseFile };\n");
+  const retired = {
+    sidebarRunningIndicators: "old", sidebarRunningBadge: false, sidebarRunningRail: true,
+    sidebarSessionTime: false, showThinking: "old", autoCollapseThinking: false,
+    autoCollapseSettledGroups: false, subagentStyle: "rows", smoothStreaming: false,
+    inlineVisualizations: true,
+  };
+  const retained = { theme: "dark", transcriptDisplayMode: "flat", macosWindowTranslucency: false };
+  for (const version of [1, 2]) {
+    const file = transfer.parseFile(JSON.stringify({
+      kind: "this-is-a-agent.config", version, appearance: { ...retired, ...retained },
+    }));
+    assert.deepEqual({ ...file.appearance }, retained);
+  }
+  const exported = appearance.appearanceOf({ ...retired, ...retained });
+  for (const key of Object.keys(retired)) assert.ok(!Object.hasOwn(exported, key), key);
+  for (const [key, value] of Object.entries(retained)) assert.equal(exported[key], value);
+});
+
 test("停止入口共享 busy，pending 按会话、任务和执行隔离", async () => {
   const jsx = (type, props) => ({ type, props });
   const requests = [];

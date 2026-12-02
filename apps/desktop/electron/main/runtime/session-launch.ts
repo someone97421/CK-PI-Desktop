@@ -39,7 +39,7 @@ import {
   type RuntimeProviderConfig,
   type UserSubagentDocument,
 } from "@pi-desktop/agent-runtime";
-import { builtinSkills, effectiveDisabledBuiltinSkills, VISUALIZE_SKILL_ID } from "../builtin-skills";
+import { builtinSkills, VISUALIZE_SKILL_ID } from "../builtin-skills";
 import { prepareConfigurationGuide } from "../configuration-guide";
 import { OAUTH_AUTH_KIND, type VendorOAuth } from "../oauth";
 import {
@@ -246,33 +246,6 @@ export function createSessionLaunchRuntime({
       }
       throw error;
     }
-  }
-
-  /**
-   * Built-in ids this process treats as off for runtime consumers: the host's
-   * activation state plus the inline-visualization switch. The `/` menu and the
-   * on-demand `Skill` tool read this, so neither offers the `visualize` skill
-   * while the feature is off — and a switch takes effect without a relaunch.
-   */
-  async function runtimeDisabledBuiltinSkills(): Promise<string[]> {
-    const disabled = await disabledBuiltinSkills();
-    let visualizations = false;
-    if (runtimeState.host?.isAvailable()) {
-      try {
-        const settings = await runtimeState.host.call<{ inlineVisualizations?: boolean }>(
-          "settings.get",
-        );
-        visualizations = settings.inlineVisualizations === true;
-      } catch (error) {
-        // An unreadable switch keeps the feature off; it never turns it on.
-        if (!isHostUnavailable(error)) {
-          logger.app("plugin", "warn", "visualization switch failed", {
-            data: String(error),
-          });
-        }
-      }
-    }
-    return effectiveDisabledBuiltinSkills(disabled, visualizations);
   }
 
   /**
@@ -694,12 +667,7 @@ export function createSessionLaunchRuntime({
     // skills come first so a plugin's entry reads as a refinement of them, and
     // the user's own skills come last so they win a name clash in the model's
     // reading order.
-    // The inline-visualization switch owns the `visualize` skill: with the
-    // feature off it is withheld here, which also drops the directory below.
-    const disabledSkillIds = effectiveDisabledBuiltinSkills(
-      await disabledBuiltinSkills(),
-      settings.inlineVisualizations === true,
-    );
+    const disabledSkillIds = await disabledBuiltinSkills();
     const pluginSkills = [
       ...builtinSkills({
         workspacePath: projectPath,
@@ -944,9 +912,7 @@ export function createSessionLaunchRuntime({
         scratchDir,
         ...(configurationGuidePath ? { configurationGuidePath } : {}),
         // Remote-host tools write on that host; Main can only serve local files.
-        // The feature switch and a disabled visualize skill both withhold the
-        // directory, so the prompt never points the model at a skill it cannot
-        // load or at a card this build will not render.
+        // A disabled visualize skill also withholds the directory from the prompt.
         ...(remoteWorkspace || disabledSkillIds.includes(VISUALIZE_SKILL_ID)
           ? {}
           : { visualizationsDir: join(dataDir, GEN_UI_DIRECTORY_NAME, sessionId) }),
@@ -1012,7 +978,6 @@ export function createSessionLaunchRuntime({
     activeUserSubagentDocuments,
     disabledBuiltinSubagents,
     disabledBuiltinSkills,
-    runtimeDisabledBuiltinSkills,
     loadUserSkillBody,
     resolveEffectiveCommandShell,
     resolveAgentModel,

@@ -6,9 +6,6 @@ import { readTranscriptModule } from "./helpers/source-contracts.mjs";
 
 register(new URL("./helpers/ts-import-hooks.mjs", import.meta.url));
 
-const { activityGroupStartsOpen, thinkingRowStartsOpen } = await import(
-  "../src/lib/activity-group-folding.ts"
-);
 const {
   ACTIVITY_LABEL_MAX_BUCKETS,
   activityBucketPhrase,
@@ -35,39 +32,8 @@ function translator(catalog) {
 
 const buckets = (...pairs) => pairs.map(([id, count]) => ({ id, count }));
 
-const settled = { subagentTopology: false, groupActive: false };
-
-test("a settled group folds by default and follows the switch", () => {
-  // The old size tier is gone: a two-row group and a twenty-row group answer the
-  // same way, because the setting - not the row count - decides.
-  assert.equal(activityGroupStartsOpen({ ...settled, collapseSettled: true }), false);
-  assert.equal(
-    activityGroupStartsOpen({ ...settled, collapseSettled: false }),
-    true,
-    "turning auto-collapse off keeps every settled group open",
-  );
+test("the activity label shows at most three named buckets", () => {
   assert.equal(ACTIVITY_LABEL_MAX_BUCKETS, 3);
-});
-
-test("live work and Task topology never fold", () => {
-  for (const collapseSettled of [true, false]) {
-    assert.equal(
-      activityGroupStartsOpen({ ...settled, groupActive: true, collapseSettled }),
-      true,
-      "a group that still owns live work keeps its rows visible",
-    );
-    assert.equal(
-      activityGroupStartsOpen({ ...settled, subagentTopology: true, collapseSettled }),
-      true,
-      "Task topology keeps its released open default",
-    );
-  }
-});
-
-test("reasoning stays open only while the live turn is generating it", () => {
-  assert.equal(thinkingRowStartsOpen({ streaming: true, collapseSettled: true }), true);
-  assert.equal(thinkingRowStartsOpen({ streaming: false, collapseSettled: true }), false);
-  assert.equal(thinkingRowStartsOpen({ streaming: false, collapseSettled: false }), true);
 });
 
 test("the group label names what the group did", () => {
@@ -163,10 +129,8 @@ test("the group header states composition and count and drops the issue badge", 
   // The count token is the part that never truncates.
   assert.match(styles, /\.tool-activity-count\.tool-activity-ops\s*\{[^}]*flex:\s*none;/);
   assert.match(styles, /\.tool-activity-label\s*\{[^}]*text-overflow:\s*ellipsis;/);
-  // Both nested levels read their own switch; neither inherits the other.
-  assert.match(
-    activityGroup,
-    /activityGroupStartsOpen\(\{\s*subagentTopology: hasSubagentTopology,\s*groupActive: live \|\| runningOperation,\s*collapseSettled: collapseSettledGroups,\s*\}\)/,
-  );
-  assert.match(items, /autoOpen=\{thinkingRowStartsOpen\(\{ streaming, collapseSettled: collapseThinking \}\)\}/);
+  assert.match(activityGroup, /useAutomaticDisclosure\(\s*!receiptsOnly,\s*revealRequest/);
+  assert.match(group, /onClick=\{disclosure.toggle\}/);
+  assert.match(group, /onCollapse=\{disclosure.collapse\}/);
+  assert.match(items, /autoOpen=\{streaming\}/);
 });

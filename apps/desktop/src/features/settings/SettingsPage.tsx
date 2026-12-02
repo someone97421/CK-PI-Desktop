@@ -51,13 +51,7 @@ import { KeyboardShortcutsSection } from "../../components/settings/KeyboardShor
 import { ConfigTransferSection } from "../../components/settings/ConfigTransferSection";
 import { AppearancePanels } from "../../components/settings/AppearancePanels";
 import { AppearanceMediaSection } from "../../components/settings/AppearanceMediaSection";
-import { ShowThinkingRow } from "../../components/settings/ShowThinkingRow";
 import { TranscriptDisplayModeRow } from "../../components/settings/TranscriptDisplayModeRow";
-import { ChatSettingsSubagentStyle } from "./pages/ChatSettingsSubagentStyle";
-import {
-  AutoCollapseSettledGroupsRow,
-  AutoCollapseThinkingRow,
-} from "../../components/settings/TranscriptFoldingRows";
 import { RadialMenuSettings } from "../../components/settings/RadialMenuSettings";
 import { FontSizeRow } from "../../components/settings/FontSizeRow";
 import { LanguageRow } from "../../components/settings/LanguageRow";
@@ -517,55 +511,6 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
                 <StartupAnimationRows settings={settings} saveSettings={saveSettings} />
               </SettingsCard>
 
-              <SettingsCard title={t("settings.sidebar")}>
-                <SettingsRow
-                  title={t("settings.sidebarRunningIndicators")}
-                  description={t("settings.sidebarRunningIndicatorsDesc")}
-                >
-                  <SettingsToggle
-                    checked={settings.sidebarRunningIndicators !== false}
-                    label={t("settings.sidebarRunningIndicators")}
-                    onChange={() => void saveSettings({
-                      sidebarRunningIndicators: settings.sidebarRunningIndicators === false,
-                    })}
-                  />
-                </SettingsRow>
-                {/*
-                  The two sub-switches are gated by the master switch. They keep
-                  their stored value while disabled, so turning the master back
-                  on restores the previous choice instead of resetting it.
-                */}
-                <SettingsRow title={t("settings.sidebarRunningBadge")}>
-                  <SettingsToggle
-                    checked={settings.sidebarRunningBadge !== false}
-                    label={t("settings.sidebarRunningBadge")}
-                    disabled={settings.sidebarRunningIndicators === false}
-                    onChange={() => void saveSettings({
-                      sidebarRunningBadge: settings.sidebarRunningBadge === false,
-                    })}
-                  />
-                </SettingsRow>
-                <SettingsRow title={t("settings.sidebarRunningRail")}>
-                  <SettingsToggle
-                    checked={settings.sidebarRunningRail !== false}
-                    label={t("settings.sidebarRunningRail")}
-                    disabled={settings.sidebarRunningIndicators === false}
-                    onChange={() => void saveSettings({
-                      sidebarRunningRail: settings.sidebarRunningRail === false,
-                    })}
-                  />
-                </SettingsRow>
-                <SettingsRow title={t("settings.sidebarSessionTime")}>
-                  <SettingsToggle
-                    checked={settings.sidebarSessionTime !== false}
-                    label={t("settings.sidebarSessionTime")}
-                    onChange={() => void saveSettings({
-                      sidebarSessionTime: settings.sidebarSessionTime === false,
-                    })}
-                  />
-                </SettingsRow>
-              </SettingsCard>
-
               <SettingsCard title={t("settings.scheduledTasks")}>
                 <SettingsRow
                   title={t("settings.scheduledTasks")}
@@ -717,11 +662,7 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
                 <GoalBudgetSettingsRow settings={settings} saveSettings={saveSettings} />
                 <CommandShellRow settings={settings} saveSettings={saveSettings} />
                 <LinkOpenTargetRow settings={settings} saveSettings={saveSettings} />
-                <ShowThinkingRow settings={settings} saveSettings={saveSettings} />
-                <AutoCollapseThinkingRow settings={settings} saveSettings={saveSettings} />
                 <TranscriptDisplayModeRow settings={settings} saveSettings={saveSettings} />
-                <ChatSettingsSubagentStyle settings={settings} saveSettings={saveSettings} />
-                <AutoCollapseSettledGroupsRow settings={settings} saveSettings={saveSettings} />
                 <ContextUsageDisplayRow
                   settings={settings}
                   saveSettings={saveSettings}
@@ -762,30 +703,6 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
                   settings={settings}
                   saveSettings={saveSettings}
                 />
-                <SettingsRow
-                  title={t("settings.smoothStreaming")}
-                  description={t("settings.smoothStreamingDesc")}
-                >
-                  <SettingsToggle
-                    checked={settings.smoothStreaming !== false}
-                    label={t("settings.smoothStreaming")}
-                    onChange={() => void saveSettings({ smoothStreaming: !(settings.smoothStreaming !== false) })}
-                  />
-                </SettingsRow>
-                <SettingsRow
-                  title={t("settings.inlineVisualizations")}
-                  description={t("settings.inlineVisualizationsDesc")}
-                >
-                  <SettingsToggle
-                    checked={settings.inlineVisualizations === true}
-                    label={t("settings.inlineVisualizations")}
-                    onChange={() =>
-                      void saveSettings({
-                        inlineVisualizations: settings.inlineVisualizations !== true,
-                      })
-                    }
-                  />
-                </SettingsRow>
                 <LargePasteThresholdRow
                   settings={settings}
                   saveSettings={saveSettings}

@@ -202,9 +202,8 @@ test("rendered Markdown and file chips map source-only hits to their visible own
         ),
       );
 
-    // A settled group folds by default, the Task fan-out among them; search
-    // still reveals the group that owns the hit.
-    assert.match(group(null), /class="tool-activity-header" aria-expanded="false"/);
+    // Activity groups default open for both Task fan-out and ordinary tools.
+    assert.match(group(null), /class="tool-activity-header" aria-expanded="true"/);
     const ordinaryItems = Array.from({ length: 5 }, (_, index) => ({
       kind: "tool",
       message: {
@@ -214,7 +213,7 @@ test("rendered Markdown and file chips map source-only hits to their visible own
         toolCallId: `ordinary-call-${index}`,
       },
     }));
-    assert.match(group(null, ordinaryItems), /class="tool-activity-header" aria-expanded="false"/);
+    assert.match(group(null, ordinaryItems), /class="tool-activity-header" aria-expanded="true"/);
     assert.match(
       group({ ...focus, messageId: ordinaryItems[4].message.id, query: "" }, ordinaryItems),
       /class="tool-activity-header" aria-expanded="true"/,

@@ -109,26 +109,15 @@ test("session launch resolves Jev credentials only for opted-in Agent mode", asy
         },
       );
 
-    // Inline visualizations are opt-in: an absent setting withholds the
-    // directory, so the prompt never points the model at a card this build
-    // would not render. The catalog side is covered in visualize-skill.test.mjs
-    // — this bundle cannot resolve the packaged skill files.
-    const defaultOff = await launch("agent", false);
-    assert.equal("visualizationsDir" in defaultOff.sidecarParams, false);
+    const visualizationDirectory = join(temp, "visualizations", "session-fixture");
+    const defaultLaunch = await launch("agent", false);
+    assert.equal(defaultLaunch.sidecarParams.visualizationsDir, visualizationDirectory);
+    const legacySettings = await launch("agent", false, { inlineVisualizations: false });
+    assert.equal(legacySettings.sidecarParams.visualizationsDir, visualizationDirectory);
 
-    // The visualization directory follows the visualize skill (D671): a
-    // disabled skill must not leave the prompt pointing at it.
-    const withSkill = await launch("agent", false, { inlineVisualizations: true });
-    assert.equal(
-      withSkill.sidecarParams.visualizationsDir,
-      join(temp, "visualizations", "session-fixture"),
-    );
     disabledSkills = ["pi-desktop/visualize"];
-    const withoutSkill = await launch("agent", false, { inlineVisualizations: true });
+    const withoutSkill = await launch("agent", false);
     assert.equal("visualizationsDir" in withoutSkill.sidecarParams, false);
-    // The switch stays authoritative even when the skill is stored as enabled.
-    const switchedOff = await launch("agent", false, { inlineVisualizations: false });
-    assert.equal("visualizationsDir" in switchedOff.sidecarParams, false);
     disabledSkills = [];
     keyReads.length = 0;
 

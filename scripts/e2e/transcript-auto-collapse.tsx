@@ -68,7 +68,6 @@ export async function transcriptAutoCollapseProbe() {
     theme: "light",
     enterToSend: true,
     onboardingDismissed: true,
-    showThinking: true,
     transcriptDisplayMode: "fully-folded",
     smoothStreaming: false,
   };
@@ -236,54 +235,19 @@ export async function transcriptAutoCollapseProbe() {
       click(header());
       focusOutside();
 
-      // Settled: both nested levels fold, whatever the group's size.
-      render(`settled-${mode}`, [...reads, answer], false);
-      check(
-        mode === "flat" || !expanded(groupHeader()),
-        `${mode}: a settled group of plain tool rows folds`,
-      );
+      render(`settled-${mode}`, [thoughtDone, ...reads, answer], false);
+      check(!expanded(header()), `${mode}: the whole process starts folded`);
       click(header());
-      check(
-        mode === "flat" || !expanded(groupHeader()),
-        `${mode}: opening the process leaves the settled group folded`,
-      );
-      configure({ transcriptDisplayMode: mode, autoCollapseSettledGroups: false });
-      render(`settled-open-${mode}`, [...reads, answer], false);
-      click(header());
-      check(
-        mode === "flat" || expanded(groupHeader()),
-        `${mode}: turning auto-collapse off opens the settled group`,
-      );
-      configure({ transcriptDisplayMode: mode });
-      render(`reasoning-${mode}`, [thoughtDone, ...reads, answer], false);
-      click(header());
-      check(
-        (mode === "flat" || !expanded(groupHeader())) && !expanded(thoughtHeader()),
-        `${mode}: a settled group and the reasoning inside it both fold`,
-      );
-      // Opening the group exposes the reasoning header, still folded; the row
-      // opens only on its own request.
-      configure({ transcriptDisplayMode: mode, autoCollapseSettledGroups: false });
-      render(`reasoning-open-${mode}`, [thoughtDone, ...reads, answer], false);
-      click(header());
-      check(
-        !expanded(thoughtHeader()),
-        `${mode}: an opened group does not open the reasoning inside it`,
-      );
+      check(mode === "flat" || expanded(groupHeader()), `${mode}: settled groups default open`);
+      check(thoughtHeader() && !expanded(thoughtHeader()), `${mode}: completed reasoning stays visible but folded`);
+      if (mode !== "flat") {
+        click(groupHeader());
+        check(!expanded(groupHeader()), `${mode}: the settled group can be closed manually`);
+        click(groupHeader());
+        check(expanded(groupHeader()), `${mode}: the settled group can be opened manually`);
+      }
       click(thoughtHeader());
       check(expanded(thoughtHeader()), `${mode}: the reasoning row opens on request`);
-      configure({ transcriptDisplayMode: mode });
-
-      configure({ transcriptDisplayMode: mode, showThinking: false });
-      check(
-        container.querySelector(".tool-row.thinking") === null,
-        `${mode}: hidden completed reasoning leaves no empty row`,
-      );
-      configure({ transcriptDisplayMode: mode });
-      check(
-        container.querySelector(".tool-row.thinking .tool-row-header") !== null,
-        `${mode}: re-enabling Show thinking restores the reasoning row`,
-      );
       focusOutside();
     }
 

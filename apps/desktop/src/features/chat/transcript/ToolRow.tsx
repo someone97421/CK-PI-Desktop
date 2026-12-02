@@ -1,3 +1,4 @@
+import { isCompletedSubagentReceipt } from "../../../lib/assistant-turns";
 import { SubagentSupervision, useSubagentExecution } from "./SubagentSupervision";
 import { subagentGuidance } from "../../../lib/subagent-guidance";
 import { SubagentGuidanceMessage } from "./SubagentGuidanceMessage";
@@ -182,7 +183,7 @@ function HostToolRow({
   // 失败和拒绝只显示在行标题中，不自动展开详情。
   const revealRequest = useMessageRevealRequest(message.id);
   const disclosure = useAutomaticDisclosure(
-    autoOpen && !failed && status !== "denied",
+    autoOpen && !failed && status !== "denied" && !isCompletedSubagentReceipt(message),
     revealRequest,
     disclosureKey("tool", message.id),
   );

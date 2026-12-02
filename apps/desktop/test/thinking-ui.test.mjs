@@ -250,7 +250,6 @@ test("transcript keeps assistant thinking in a separate disclosure", () => {
   assert.match(transcriptSource, /thinking-prose[\s\S]*?Markdown source=\{text\}/);
   assert.match(transcriptSource, /CopyButton text=\{content\}/);
   assert.match(transcriptSource, /messageThinking as thinkingText/);
-  assert.match(transcriptSource, /onlyThinking = useMemo\(\(\) => items\.every/);
   assert.match(stylesSource, /\.thinking-prose/);
 });
 
@@ -274,23 +273,19 @@ test("expanded assistant activity rails collapse their disclosures", () => {
   assert.match(stylesSource, /\.disclosure-collapse-rail:focus-visible\s*\{/);
 });
 
-test("末条工具自动展开，思考行遵循自己的折叠开关", () => {
+test("末条工具自动展开，活动组默认展开而思考行完成后自动收起", () => {
   assert.match(transcriptDisclosureSource, /export function useAutomaticDisclosure\(/);
   assert.match(transcriptDisclosureSource, /revealRequest\?: number/);
   assert.match(transcriptDisclosureSource, /const currentOpen = useRef\(open\)/);
   assert.match(transcriptDisclosureSource, /const setManualOpen = useCallback/);
-  assert.match(transcriptActivityGroupSource, /useAutomaticDisclosure\(\s*automaticallyOpen/);
-  assert.match(
-    transcriptSource,
-    /const automaticallyOpen = activityGroupStartsOpen\(\{\s*subagentTopology: hasSubagentTopology,\s*groupActive: live \|\| runningOperation,\s*collapseSettled: collapseSettledGroups,\s*\}\)/,
-  );
+  assert.match(transcriptActivityGroupSource, /useAutomaticDisclosure\(\s*true,\s*revealRequest/);
   assert.match(transcriptSource, /const autoOpenLatest =\s*isLast && item === lastItem/);
   assert.match(
     transcriptSource,
-    /<ThinkingRow[\s\S]*?\n\s*autoOpen=\{thinkingRowStartsOpen\(/,
+    /<ThinkingRow[\s\S]*?\n\s*autoOpen=\{streaming\}/,
   );
   assert.match(transcriptSource, /<ToolRow[\s\S]*?autoOpen=\{autoOpenLatest\}/);
-  assert.match(transcriptToolRowSource, /const disclosure = useAutomaticDisclosure\(\s*autoOpen && !failed && status !== "denied",\s*revealRequest/);
+  assert.match(transcriptToolRowSource, /const disclosure = useAutomaticDisclosure\(\s*autoOpen && !failed && status !== "denied" && !isCompletedSubagentReceipt\(message\),\s*revealRequest/);
   assert.match(transcriptSource, /onClick=\{toggleDisclosure\}/);
   assert.match(transcriptSource, /onCollapse=\{collapseDisclosure\}/);
   assert.match(transcriptSource, /onUserInteraction=\{claimDisclosure\}/);

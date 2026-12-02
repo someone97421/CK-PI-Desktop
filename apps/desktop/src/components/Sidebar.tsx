@@ -60,12 +60,10 @@ import {
 import { SidebarSessionStatusSlot } from "../plugins/renderer-slots/sidebar-session-status";
 import {
   projectRunSummaryIsLive,
-  resolveSidebarRunningAffordances,
   summarizeProjectRuns,
 } from "../lib/sidebar-project-runs";
 import {
   ProjectRunBadge,
-  ProjectRunCount,
   ProjectRunRail,
 } from "./ProjectRunIndicator";
 import { ErrorCodes, formatSessionLink } from "@pi-desktop/shared";
@@ -249,7 +247,6 @@ export function Sidebar({
   // Project headers must answer "is anything running under here?" while the
   // group is collapsed, so both affordances are resolved once per render
   // rather than re-derived per row.
-  const runningAffordances = resolveSidebarRunningAffordances(settings);
   const prefetchSession = useAppStore((s) => s.prefetchSession);
   const selectSession = useAppStore((s) => s.selectSession);
   const newSession = useAppStore((s) => s.newSession);
@@ -349,7 +346,6 @@ export function Sidebar({
   }, []);
 
   useEffect(() => {
-    if (settings?.sidebarSessionTime === false) return;
     const refreshSessionTime = () => setSessionTimeNow(new Date());
     refreshSessionTime();
     const timer = window.setInterval(refreshSessionTime, 60_000);
@@ -358,7 +354,7 @@ export function Sidebar({
       window.clearInterval(timer);
       window.removeEventListener("focus", refreshSessionTime);
     };
-  }, [settings?.sidebarSessionTime]);
+  }, []);
 
   // Escape clears multi-select (only when no menu is open — menus consume
   // their own Escape first, so clearing happens on the next press).
@@ -2103,7 +2099,6 @@ export function Sidebar({
     temporary?: boolean;
     projectPath?: string;
     global?: boolean;
-    showLastReplyDate?: boolean;
     /** The `Remote` section heading already says these rows live on a host. */
     insideRemoteSection?: boolean;
   };
@@ -2127,7 +2122,7 @@ export function Sidebar({
       outcome: attention === "failed" ? "failed" : sessionOutcomes[session.id],
       hasPendingPermission: hasPendingPermission || attention === "permission",
     });
-    const lastReplyDate = options?.showLastReplyDate
+    const lastReplyDate = options.projectPath || options.insideRemoteSection
       ? formatSessionLastReplyDate(
           session.updatedAt,
           sessionTimeNow,
@@ -2275,15 +2270,10 @@ export function Sidebar({
       pendingPermissions,
     );
     const runIsLive = projectRunSummaryIsLive(runSummary);
-    const showRunBadge = runningAffordances.badge && runIsLive;
-    const showRunRail = runningAffordances.rail && runIsLive;
-    // Counts belong to one affordance only: the rail's figures stand in for
-    // the badge when it is switched off, so both on never prints them twice.
-    const showRunCount = runningAffordances.railCount && runIsLive;
 
     const renderProjectSessions = (sessions: typeof visibleSessions) => (
       <>
-        {renderFamilyRows(sessions, { projectPath: entry.path, showLastReplyDate: settings?.sidebarSessionTime !== false })}
+        {renderFamilyRows(sessions, { projectPath: entry.path })}
         {hiddenCount > 0 && (
           <button type="button" className="sidebar-load-more" onClick={() => expandProjectSessions(entry.key)}>
             {t("nav.loadMoreCount", { count: hiddenCount })}
@@ -2295,7 +2285,7 @@ export function Sidebar({
     return (
       <section
         key={entry.key}
-        className={`sidebar-session-group project-group ${entry.meta.archived ? "archived" : ""} ${runIsLive ? "has-running-sessions" : ""} ${showRunRail ? "has-run-rail" : ""} ${collapsedProject ? "is-collapsed" : ""} ${dropProjectKey === entry.key ? "is-drop-target" : ""} ${draggingProjectKey === entry.key ? "is-dragging" : ""} ${dropIndicator?.key === entry.key ? (dropIndicator.insertAfter ? "is-drop-after" : "is-drop-before") : ""}`}
+        className={`sidebar-session-group project-group ${entry.meta.archived ? "archived" : ""} ${runIsLive ? "has-running-sessions has-run-rail" : ""} ${collapsedProject ? "is-collapsed" : ""} ${dropProjectKey === entry.key ? "is-drop-target" : ""} ${draggingProjectKey === entry.key ? "is-dragging" : ""} ${dropIndicator?.key === entry.key ? (dropIndicator.insertAfter ? "is-drop-after" : "is-drop-before") : ""}`}
         aria-labelledby={projectId}
         data-sidebar-project-group={entry.key}
         data-current-workspace={entry.active ? "true" : undefined}
@@ -2313,7 +2303,7 @@ export function Sidebar({
           onProjectDropTargetDrop(event, entry);
         }}
       >
-        {showRunRail ? <ProjectRunRail summary={runSummary} /> : null}
+        {runIsLive ? <ProjectRunRail summary={runSummary} /> : null}
         <div
           className="sidebar-session-group-header"
           onClick={(event) => {
@@ -2387,8 +2377,7 @@ export function Sidebar({
               <IconFolder size={13} aria-hidden />
             )}
             <span>{entry.name}</span>
-            {showRunBadge ? <ProjectRunBadge summary={runSummary} /> : null}
-            {showRunCount ? <ProjectRunCount summary={runSummary} /> : null}
+            {runIsLive ? <ProjectRunBadge summary={runSummary} /> : null}
             {entry.active ? <span className="sidebar-project-active-dot" aria-label={t("project.active", { defaultValue: "Active" })} /> : null}
           </TooltipButton>
           <span id={`${projectId}-path-description`} className="sr-only">
@@ -2758,7 +2747,6 @@ export function Sidebar({
               <RemoteProjectGroups groups={remoteProjectGroups}
                 renderSessions={(sessions) => renderSessionRows(sessions, {
                   temporary: false,
-                  showLastReplyDate: settings?.sidebarSessionTime !== false,
                   insideRemoteSection: true,
                 })} />
             </>

@@ -16,7 +16,7 @@ const {
   turnHasStreamingRows,
   liveHistoryTurnId,
 } = await import("../src/lib/turn-process.ts");
-const { cachedActivitySummary, cachedVisibleProcessSteps } = await import(
+const { cachedActivitySummary, countProcessSteps } = await import(
   "../src/lib/transcript-activity-summary.ts"
 );
 
@@ -49,8 +49,7 @@ test("one turn groups thinking, tools and progress while retaining only the trai
   );
   assert.equal(visibleProcessSteps(projected.process, "detailed", false), 5);
   assert.equal(visibleProcessSteps(projected.process, "compact", false), 4);
-  assert.equal(cachedVisibleProcessSteps(projected.process, false, false), 5);
-  assert.equal(cachedVisibleProcessSteps(projected.process, true, false), 4);
+  assert.equal(countProcessSteps(projected.process), 5);
 });
 
 test("streamed text stays readable until later work establishes it as progress", () => {
@@ -577,29 +576,14 @@ test("the header count comes from the production activity summary", () => {
   );
 });
 
-test("the shared process-step helper counts message rows and hides content-backed thinking", () => {
+test("process steps count progress and both streaming and settled reasoning", () => {
   const progress = {
     kind: "message",
     message: message("progress", "assistant", "Inspecting"),
   };
   // A message-only process is still visible: the disclosure needs a non-zero
   // step count even when no activity item exists.
-  assert.equal(cachedVisibleProcessSteps([progress], true, false), 1);
-  assert.equal(cachedVisibleProcessSteps([progress], true, true), 1);
-  // A streaming assistant row with content counts its content only. The
-  // reasoning beside it is hidden by the preference, so it adds no step.
-  const streamingContentAndThinking = {
-    kind: "message",
-    message: message("answer", "assistant", "Visible answer", {
-      thinking: "Reasoning with content",
-      status: "streaming",
-    }),
-  };
-  assert.equal(
-    cachedVisibleProcessSteps([streamingContentAndThinking], true, true),
-    1,
-  );
-  // A live reasoning-only row keeps its indicator; completed reasoning does not.
+  assert.equal(countProcessSteps([progress]), 1);
   const thinkingItem = {
     kind: "thinking",
     message: message("think", "assistant", "", {
@@ -607,18 +591,10 @@ test("the shared process-step helper counts message rows and hides content-backe
       status: "streaming",
     }),
   };
-  assert.equal(
-    cachedVisibleProcessSteps([{ kind: "activity", items: [thinkingItem] }], true, true),
-    1,
-  );
-  assert.equal(
-    cachedVisibleProcessSteps(
-      [{ kind: "activity", items: [{ ...thinkingItem, message: { ...thinkingItem.message, status: "complete" } }] }],
-      true,
-      false,
-    ),
-    0,
-  );
+  assert.equal(countProcessSteps([{ kind: "activity", items: [thinkingItem] }]), 1);
+  assert.equal(countProcessSteps([
+    { kind: "activity", items: [{ ...thinkingItem, message: { ...thinkingItem.message, status: "complete" } }] },
+  ]), 1);
 });
 
 

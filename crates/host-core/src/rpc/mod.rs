@@ -984,6 +984,7 @@ fn prompt_enhancement_template_error(field: &str, value: &Value) -> Option<Strin
 fn normalize_settings_value(mut value: Value) -> Value {
     if let Some(object) = value.as_object_mut() {
         object.remove("planApprovalPermissionMode");
+        crate::config_sync::domains::remove_retired_application_settings(object);
         if object.get("defaultMode").and_then(Value::as_str) == Some("chat") {
             object.insert("defaultMode".into(), Value::String("plan".into()));
         }
@@ -991,22 +992,16 @@ fn normalize_settings_value(mut value: Value) -> Value {
             "defaultMode": "agent",
             "defaultPermissionMode": "auto",
             "language": "auto",
-            "sidebarRunningIndicators": true,
-            "sidebarRunningBadge": true,
-            "sidebarRunningRail": true,
-            "sidebarSessionTime": true,
             "networkProxy": { "mode": "system" },
             "networkPolicy": { "mode": "relaxed" },
             "keepAwakeWhileRunning": true,
             "preventScreenSleep": false,
             "temporaryWorkspaceContextMenu": cfg!(any(windows, target_os = "macos")),
             "linkOpenTarget": "external",
-            "showThinking": object.get("thinkingDisplayMode").and_then(Value::as_str) != Some("compact"),
             "contextUsageDisplay": "remaining",
             "enterToSend": true,
             "infiniteProviderRetry": false,
-            "runStatusReminderMinutes": 0,
-            "smoothStreaming": true
+            "runStatusReminderMinutes": 0
         });
         for (key, default) in defaults.as_object().unwrap() {
             object.entry(key.clone()).or_insert_with(|| default.clone());

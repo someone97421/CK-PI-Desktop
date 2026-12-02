@@ -7,9 +7,8 @@ export const CONFIG_SCOPES = ["general", "appearance", "shortcuts", "instruction
 export type ConfigScope = typeof CONFIG_SCOPES[number];
 export const APPEARANCE_KEYS = [
   "theme", "language", "fontFamily", "fontScale", "appearance", "homeMediaSize", "appDisplayName",
-  "macosWindowTranslucency", "showThinking", "transcriptDisplayMode", "linkOpenTarget", "contextUsageDisplay",
-  "chatContentMaxWidth", "smoothStreaming", "inlineVisualizations", "sidebarRunningIndicators", "sidebarRunningBadge",
-  "sidebarRunningRail", "sidebarSessionTime", "radialMenu",
+  "macosWindowTranslucency", "transcriptDisplayMode", "linkOpenTarget", "contextUsageDisplay",
+  "chatContentMaxWidth", "radialMenu",
 ] as const;
 export const CONFIG_SCOPE_LABELS: Record<ConfigScope, string> = {
   general: "通用", appearance: "外观与聊天", shortcuts: "快捷键", instructions: "全局指令",
@@ -23,7 +22,10 @@ export type ConfigExportFile = {
   ai?: PortableSettings;
   media?: PortableSettings;
   network?: PortableSettings;
-  appearance?: Pick<AppSettings, typeof APPEARANCE_KEYS[number]> & { media?: AppearanceMediaExport };
+  /** 旧文件类型兼容，运行时只处理 APPEARANCE_KEYS 和媒体。 */
+  appearance?: Pick<AppSettings, typeof APPEARANCE_KEYS[number] | "showThinking" | "smoothStreaming" |
+    "inlineVisualizations" | "sidebarRunningIndicators" | "sidebarRunningBadge" | "sidebarRunningRail" |
+    "sidebarSessionTime"> & { media?: AppearanceMediaExport };
   shortcuts?: NonNullable<AppSettings["keybindings"]>;
   instructions?: string;
   models?: {

@@ -14,6 +14,11 @@ import { toolResultPayload } from "./tool-presentation";
 import { messageContentFacts } from "./transcript-summary";
 import { compactionMarksEqual, type TranscriptCompactionMark } from "./transcript-compaction";
 
+export function isCompletedSubagentReceipt(message: UiMessage): boolean {
+  return message.role === "tool" && message.status === "complete" &&
+    (message.toolName === "TaskReport" || message.toolName === "TaskExecution");
+}
+
 export type AssistantActivityItem =
   | { kind: "thinking"; message: UiMessage }
   | {

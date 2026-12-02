@@ -117,7 +117,7 @@ export async function transcriptStatusProbe() {
             theme: "light",
             enterToSend: true,
             onboardingDismissed: true,
-            showThinking: mode,
+            ...{ showThinking: mode },
           },
           agentStatuses: {},
           pendingPlans: {},

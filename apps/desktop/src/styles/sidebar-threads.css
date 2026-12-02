@@ -442,19 +442,15 @@
    reduced-motion block at the end).
    ============================================================ */
 
-.project-run-badges,
-.project-run-count {
+.project-run-badges {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   flex: 0 0 auto;
 }
 
-/* Badge and pip share one quiet shape: a 6px dot followed by a muted figure.
-   No capsule, no outline — colour on the dot alone carries the meaning, and
-   the number stays neutral ink so it keeps contrast in every theme. */
-.project-run-badge,
-.project-run-pip {
+/* Colour on the dot carries the meaning; the number stays neutral ink. */
+.project-run-badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -465,8 +461,7 @@
   line-height: var(--leading-none, 1);
 }
 
-.project-run-badge-dot,
-.project-run-pip::before {
+.project-run-badge-dot {
   width: 6px;
   height: 6px;
   flex: 0 0 auto;
@@ -474,25 +469,18 @@
   background: var(--ds-warning);
 }
 
-.project-run-pip::before {
-  content: "";
-}
-
 /* Running breathes gently; waiting stays still so a long permission prompt
    never keeps the window repainting. */
-.project-run-badge.running .project-run-badge-dot,
-.project-run-pip.running::before {
+.project-run-badge.running .project-run-badge-dot {
   animation: project-run-breathe 1.8s ease-in-out infinite;
 }
 
-.project-run-badge.waiting .project-run-badge-dot,
-.project-run-pip.waiting::before {
+.project-run-badge.waiting .project-run-badge-dot {
   background: var(--ds-purple);
 }
 
 /* A collapsed group is where the figure matters most, so it gains ink. */
-.project-group.is-collapsed .project-run-badge,
-.project-group.is-collapsed .project-run-pip {
+.project-group.is-collapsed .project-run-badge {
   color: var(--ds-text-secondary);
 }
 
@@ -554,7 +542,6 @@
 */
 @media (prefers-reduced-motion: reduce) {
   .project-run-badge-dot,
-  .project-run-pip::before,
   .project-run-rail-pulse {
     animation: none;
   }

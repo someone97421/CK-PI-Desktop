@@ -2,7 +2,6 @@ import { app, BrowserWindow, dialog } from "electron";
 import {
   APPEARANCE_MEDIA_KINDS,
   IPC,
-  isSubagentStyle,
   type AppearanceMediaKind,
   type AppSettings,
   type ConfigScope,
@@ -21,7 +20,7 @@ import { currentSystemProxyRelayUrl } from "../network-proxy";
 import { setAutoLaunch } from "../auto-launch";
 
 const CACHE_WARMING_SETTINGS = [
-  "scheduledTasksEnabled", "inlineVisualizations", "defaultCommandShell", "jevEnabled",
+  "scheduledTasksEnabled", "defaultCommandShell", "jevEnabled",
   "runStatusReminderMinutes", "compactionProviderId", "compactionModelId",
   "defaultProviderId", "defaultModelId", "defaultMode", "language",
   "imageGeneration", "imageGenerationModels",
@@ -164,10 +163,6 @@ export function registerSettingsIpc({
           applyForegroundCacheWarming(validatedSettings);
         }
         await invalidation;
-      }
-      const style = validatedSettings?.subagentStyle;
-      if (isSubagentStyle(style)) {
-        sendToRenderer(IPC.event.settingsChanged, { subagentStyle: style });
       }
       await liveCallService?.settingsWritten(prospectiveSettings);
     } catch (error) {

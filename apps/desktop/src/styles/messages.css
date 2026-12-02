@@ -4276,13 +4276,6 @@
    width, label or caret overrides are needed now that the row claims the
    band itself (see `.tool-activity-header`). */
 
-.thinking-compact {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-block: 6px;
-}
-
 /* Provider-hosted web search round. The row reuses the tool-row idiom; only
  * the body payload needs its own rules. */
 .hosted-search-query {

@@ -115,10 +115,7 @@ test("saved prompt settings invalidate before resolving without overriding a lat
   await set({ inlineVisualizations: true });
   await set({ inlineVisualizations: true });
   await set({ inlineVisualizations: false });
-  assert.deepEqual(effects, [
-    ["agent.invalidateCacheWarming", { all: true }],
-    ["agent.invalidateCacheWarming", { all: true }],
-  ]);
+  assert.deepEqual(effects, []);
 });
 
 test("only committed classifier secret changes invalidate warming", async () => {

@@ -6,9 +6,7 @@
  * the session rows: `.sidebar-session-group-body.project.collapsed` folds to
  * `0fr` and goes `inert`, which hides every row-level status dot.
  *
- * This module owns the two decisions that rendering must not re-derive:
- * which projects have live work, and whether a given affordance is on.
- * Both are pure so they are testable without a renderer.
+ * This module classifies projects with live work independently of rendering.
  */
 
 /** Live counts for one project group, local or remote. */
@@ -29,36 +27,6 @@ export const EMPTY_PROJECT_RUN_SUMMARY: ProjectRunSummary = {
 
 /** Minimal session shape needed to classify one row. */
 export type ProjectRunSession = { id: string };
-
-/** 两种运行标记由总开关控制；总开关与子开关均缺省开启。 */
-export type SidebarRunningAffordances = {
-  /** Count capsules after the project name. */
-  badge: boolean;
-  /** Activity track down the group's left edge. */
-  rail: boolean;
-  /**
-   * The figures that accompany the rail. They restate the badge, so they only
-   * render while the badge is off: with both sub-switches on the header would
-   * otherwise print the same counts twice (`.project-run-count` is documented
-   * as the badge's stand-in, not an addition to it).
-   */
-  railCount: boolean;
-};
-
-export function resolveSidebarRunningAffordances(
-  settings?:
-    | {
-        sidebarRunningIndicators?: boolean;
-        sidebarRunningBadge?: boolean;
-        sidebarRunningRail?: boolean;
-      }
-    | null,
-): SidebarRunningAffordances {
-  const master = settings?.sidebarRunningIndicators !== false;
-  const badge = master && settings?.sidebarRunningBadge !== false;
-  const rail = master && settings?.sidebarRunningRail !== false;
-  return { badge, rail, railCount: rail && !badge };
-}
 
 /**
  * Classify one project's sessions. `runningSessions` and `pendingPermissions`

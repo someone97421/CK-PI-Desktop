@@ -10,8 +10,8 @@ const {
 } = await import("../src/lib/assistant-turns.ts");
 const { getAssistantTurnSummary, getAssistantTurnContent, messageContentFacts, reuseReferences } = await import("../src/lib/transcript-summary.ts");
 const { processContainsMessage, projectTurnProcess } = await import("../src/lib/turn-process.ts");
-const { activitySummary, visibleActivityItems } = await import("../src/lib/activity-summary.ts");
-const { cachedActivitySummary, cachedVisibleActivityItems, cachedVisibleProcessSteps, activityTimingInputs } = await import("../src/lib/transcript-activity-summary.ts");
+const { activitySummary } = await import("../src/lib/activity-summary.ts");
+const { cachedActivitySummary, countProcessSteps, activityTimingInputs } = await import("../src/lib/transcript-activity-summary.ts");
 const { collectDelegationStatuses, collectDelegationTimings, delegationTimingBounds } = await import("../src/lib/subagent-topology.ts");
 const { reconcileRenderBlocks, TRANSCRIPT_RENDER_BLOCK_SIZE } = await import("../src/features/chat/transcript/render-blocks.ts");
 
@@ -34,7 +34,7 @@ test("Responses commentary alone is progress, not thinking, an answer or an acti
     const summary = getAssistantTurnSummary(turn);
     assert.deepEqual(summary.process.map((part) => [part.kind, part.message.content]), [["message", content]]);
     assert.ok(processContainsMessage(summary.process, row.id));
-    assert.equal(cachedVisibleProcessSteps(summary.process, true, row.status === "streaming"), 1);
+    assert.equal(countProcessSteps(summary.process), 1);
     assert.deepEqual(summary.responses.map(({ message }) => [message.content, message.error, message.outputTruncated]),
       row.error || row.outputTruncated ? [["", row.error, row.outputTruncated]] : []);
     assert.equal(summary.hasContent, false);
@@ -163,7 +163,7 @@ test("same-id replacements and deferred older snapshots never share mutable fact
   assert.equal(getAssistantTurnContent(first), "before");
 });
 
-test("giant group summary/visibility updates never reread historical tool payloads or thinking content", () => {
+test("giant group summaries never reread historical tool payloads or thinking content", () => {
   let reads = 0;
   const old = Array.from({ length: 1024 }, (_, index) => index % 2 ? {
     kind: "thinking", message: { ...message(`think-${index}`, "", { thinking: "reasoning", status: "streaming" }),
@@ -175,17 +175,15 @@ test("giant group summary/visibility updates never reread historical tool payloa
   });
   const first = [...old, { kind: "thinking", message: message("tail", "", { thinking: "a", status: "streaming" }) }];
   cachedActivitySummary(first);
-  cachedVisibleActivityItems(first, true, true);
-  cachedVisibleProcessSteps([{ kind: "activity", items: first }], true, true);
+  countProcessSteps([{ kind: "activity", items: first }]);
   reads = 0;
   const second = [...old, { kind: "thinking", message: message("tail", "", { thinking: "ab", status: "streaming" }) }];
   assert.equal(cachedActivitySummary(second).tools, 512);
-  assert.equal(cachedVisibleActivityItems(second, true, true).length, 1025);
-  assert.equal(cachedVisibleProcessSteps([{ kind: "activity", items: second }], true, true), 1025);
+  assert.equal(countProcessSteps([{ kind: "activity", items: second }]), 1025);
   assert.equal(reads, 0);
 });
 
-test("activity summary and compact visibility preserve error, search and thinking semantics", () => {
+test("activity summary and step counts include tool, search and thinking rows", () => {
   const items = [
     { kind: "tool", message: message("bash", "", { toolName: "Bash", toolResult: { details: { exitCode: 1 } } }) },
     { kind: "tool", message: message("denied", "", { toolName: "Read", toolStatus: "denied" }) },
@@ -200,14 +198,8 @@ test("activity summary and compact visibility preserve error, search and thinkin
     // the row counts it always reported, and nothing else is shared any more.
     assert.equal(cached.tools, legacy.tools);
     assert.equal(cached.thinking, legacy.thinking);
-    for (const compact of [false, true]) for (const active of [false, true]) {
-      assert.deepEqual(cachedVisibleActivityItems(subset, compact, active), visibleActivityItems(subset, compact, active));
-      const parts = [{ kind: "activity", items: subset }, { kind: "message", message: message("progress", "progress") }];
-      assert.equal(
-        cachedVisibleProcessSteps(parts, compact, active),
-        1 + cachedVisibleActivityItems(subset, compact, active).length,
-      );
-    }
+    const parts = [{ kind: "activity", items: subset }, { kind: "message", message: message("progress", "progress") }];
+    assert.equal(countProcessSteps(parts), 1 + subset.length);
   }
 });
 

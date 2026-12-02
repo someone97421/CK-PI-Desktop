@@ -17,20 +17,12 @@ const { flattenCatalog } = await import(
 const copy = flattenCatalog(en);
 const t = (key) => copy[key] ?? key;
 
-test("transcript display mode is searchable from the AI preferences beside show thinking", () => {
+test("the AI preferences index transcript display and omit retired display settings", () => {
   const ai = SETTINGS_NAV.find((entry) => entry.id === "ai");
   assert.ok(ai, "AI settings entry is registered");
-  const showThinkingAt = ai.keywordKeys.indexOf("settings.showThinking");
-  assert.ok(showThinkingAt >= 0, "show thinking remains indexed");
-  assert.deepEqual(
-    ai.keywordKeys.slice(showThinkingAt, showThinkingAt + 4),
-    [
-      "settings.showThinking",
-      "settings.showThinkingDesc",
-      "settings.transcriptDisplayMode",
-      "settings.transcriptDisplayModeDesc",
-    ],
-  );
+  for (const key of ["showThinking", "subagentStyle", "autoCollapseSettledGroups", "autoCollapseThinking", "smoothStreaming", "inlineVisualizations"]) {
+    assert.ok(!ai.keywordKeys.some(entry => entry.startsWith(`settings.${key}`)));
+  }
 
   const titleHits = searchSettings("transcript display", t, {
     developerMode: false,

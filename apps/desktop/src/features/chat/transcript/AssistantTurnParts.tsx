@@ -17,21 +17,17 @@ import { CompactionRow } from "./CompactionRow";
 import { MessageRow } from "./MessageRow";
 import { EMPTY_ASSISTANT_CITATIONS } from "../../../lib/assistant-citations";
 
-/** Message bubble that optionally applies smooth text release. */
+/** Smooth streaming text unless the user prefers reduced motion. */
 const SmoothMessageBubble = memo(function SmoothMessageBubble({ message, streaming }: {
   message: UiMessage;
   streaming: boolean;
 }) {
   const { t } = useTranslation();
-  const smoothStreaming = useAppStore((s) => s.settings?.smoothStreaming !== false);
-  // Opt-in feature: an absent setting keeps cards out of the transcript.
-  const inlineVisualizations = useAppStore((s) => s.settings?.inlineVisualizations === true);
   const prefersReducedMotion = typeof window !== "undefined" &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const enabled = smoothStreaming && !prefersReducedMotion;
-  const displayContent = useSmoothText(message.content || "", streaming, enabled);
-  const showCursor = streaming && enabled && Boolean(displayContent);
-  const genUi = useGenUiSplit(displayContent, streaming, inlineVisualizations);
+  const displayContent = useSmoothText(message.content || "", streaming, !prefersReducedMotion);
+  const showCursor = streaming && !prefersReducedMotion && Boolean(displayContent);
+  const genUi = useGenUiSplit(displayContent, streaming);
   const sessionId = useSlotSessionId();
   const remote = useAppStore((s) =>
     isGenUiRemoteOwner(sessionId, s.sessions.find((session) => session.id === sessionId)),
@@ -108,7 +104,6 @@ const TurnPartBlock = memo(function TurnPartBlock({
       endedAt={part.endedAt}
       isActive={part === activePart}
       isLast={part === lastActivityPart}
-      turnActive={isActive}
       runtimeActivity={part === activePart ? runtimeActivity : undefined}
       turnDelegationStatuses={turnDelegationStatuses}
       turnDelegationTimings={turnDelegationTimings}

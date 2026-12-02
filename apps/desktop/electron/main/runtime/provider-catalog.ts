@@ -14,6 +14,7 @@ import {
   radialMenuWriteError,
   validateNetworkProxy,
   validateSpeechSettings,
+  withoutRetiredSettings,
   type CommandShellId,
   type ModelBinding,
   type SessionThinkingLevel,
@@ -184,7 +185,7 @@ export function createProviderCatalogRuntime({
       settings && typeof settings === "object" ? settings : {}
     ) as T & { defaultCommandShell?: unknown; radialMenu?: unknown };
     return {
-      ...(value as T),
+      ...withoutRetiredSettings(value),
       infiniteProviderRetry: (value as T & { infiniteProviderRetry?: unknown })
         .infiniteProviderRetry === true,
       runStatusReminderMinutes: normalizeRunStatusReminderMinutes(
@@ -205,10 +206,6 @@ export function createProviderCatalogRuntime({
         (value as T & { transcriptDisplayMode?: unknown }).transcriptDisplayMode === "fully-folded"
           ? (value as T & { transcriptDisplayMode?: unknown }).transcriptDisplayMode
           : "fully-folded",
-      autoCollapseSettledGroups:
-        (value as T & { autoCollapseSettledGroups?: unknown }).autoCollapseSettledGroups !== false,
-      autoCollapseThinking:
-        (value as T & { autoCollapseThinking?: unknown }).autoCollapseThinking !== false,
       sessionContextDefaultOpen: (value as T & { sessionContextDefaultOpen?: unknown }).sessionContextDefaultOpen !== false,
       radialMenu: normalizeRadialMenuPreferences(value.radialMenu),
       defaultCommandShell: isCommandShellId(value.defaultCommandShell)
@@ -221,7 +218,7 @@ export function createProviderCatalogRuntime({
     if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
       return settings;
     }
-    const value = settings as T & {
+    const value = withoutRetiredSettings(settings) as T & {
       defaultCommandShell?: unknown;
       infiniteProviderRetry?: unknown;
       runStatusReminderMinutes?: unknown;
@@ -239,8 +236,6 @@ export function createProviderCatalogRuntime({
       startupAnimation?: unknown;
       transcriptDisplayMode?: unknown;
       radialMenu?: unknown;
-      autoCollapseSettledGroups?: unknown;
-      autoCollapseThinking?: unknown;
       sessionContextDefaultOpen?: unknown;
     };
     const fileHostingProblem = fileHostingWriteError(value.fileHosting);
@@ -326,22 +321,6 @@ export function createProviderCatalogRuntime({
         errorCode: ErrorCodes.INVALID_PARAMS,
       });
     }
-    if (
-      Object.prototype.hasOwnProperty.call(value, "autoCollapseSettledGroups") &&
-      typeof value.autoCollapseSettledGroups !== "boolean"
-    ) {
-      throw Object.assign(new Error("autoCollapseSettledGroups is invalid"), {
-        errorCode: ErrorCodes.INVALID_PARAMS,
-      });
-    }
-    if (
-      Object.prototype.hasOwnProperty.call(value, "autoCollapseThinking") &&
-      typeof value.autoCollapseThinking !== "boolean"
-    ) {
-      throw Object.assign(new Error("autoCollapseThinking is invalid"), {
-        errorCode: ErrorCodes.INVALID_PARAMS,
-      });
-    }
     if (Object.prototype.hasOwnProperty.call(value, "sessionContextDefaultOpen") && typeof value.sessionContextDefaultOpen !== "boolean") {
       throw Object.assign(new Error("sessionContextDefaultOpen is invalid"), { errorCode: ErrorCodes.INVALID_PARAMS });
     }
@@ -409,7 +388,7 @@ export function createProviderCatalogRuntime({
       (value as T & { speech?: unknown }).speech = validateSpeechSettings(speech) ??
         (speech === undefined ? undefined : {});
     }
-    return settings;
+    return value;
   };
 
   const listRuntimeProviders = async (includeDisabled = true) => {

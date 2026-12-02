@@ -62,7 +62,14 @@ test("sidebar renders global pins once, outside project folding and history limi
       page: "chat",
       projectCollapsed: {},
       sessionView: { sort: "recent", archived: false },
-      settings: { ...useAppStore.getInitialState().settings, sidebarSessionTime: true },
+      settings: {
+        ...useAppStore.getInitialState().settings,
+        sidebarRunningIndicators: false,
+        sidebarRunningBadge: false,
+        sidebarRunningRail: false,
+        sidebarSessionTime: false,
+      },
+      runningSessions: { "collapsed-pin": true },
     };
     const render = (overrides = {}) => {
       Object.assign(useAppStore.getInitialState(), seed, overrides);
@@ -133,6 +140,8 @@ test("sidebar renders global pins once, outside project folding and history limi
       /<div class="sidebar-session-group-clip"><div class="sidebar-session-group-list">/,
     );
     assert.deepEqual(rows(collapsedGroup), ["collapsed-pin"], "unpin returns to folded history");
+    assert.match(collapsedGroup, /class="project-run-rail"/);
+    assert.equal([...collapsedGroup.matchAll(/class="project-run-badge running"/g)].length, 1);
 
     // The same three layers carry an expanded group, which is neither hidden
     // from AT nor inert.
@@ -154,7 +163,7 @@ test("sidebar renders global pins once, outside project folding and history limi
     const datedGroup =
       unpinned.match(/data-sidebar-project-group="\/dated"[\s\S]*?<\/section>/)?.[0] ?? "";
     assert.deepEqual(rows(datedGroup), ["date-row"]);
-    assert.match(datedGroup, /class="thread-item-meta(?: is-menu-open)?"[\s\S]*?class="thread-item-last-reply">Jan 1<\/span>/);
+    assert.match(datedGroup, /class="thread-item-meta(?: is-menu-open)?"[\s\S]*?class="thread-item-last-reply">A long time ago<\/span>/);
 
     // A retained project with no sessions is the empty state, and it has to sit
     // in the same list layer so the fold animates it away too.

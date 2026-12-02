@@ -53,7 +53,8 @@ test("invalid timestamps do not render a misleading date", () => {
 });
 
 test("project session rows show the date until hover or focus reveals actions", () => {
-  assert.match(sidebarSource, /sidebarSessionTime !== false/);
+  assert.doesNotMatch(sidebarSource, /\bsidebarSessionTime\b/);
+  assert.match(sidebarSource, /const lastReplyDate = options\.projectPath \|\| options\.insideRemoteSection/);
   assert.match(sidebarSource, /className=\{cx\([\s\S]*?"thread-item-meta"[\s\S]*?sessionMenu === session\.id/);
   assert.match(sidebarSource, /className="thread-item-last-reply"/);
   assert.match(

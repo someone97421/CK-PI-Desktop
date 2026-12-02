@@ -5,7 +5,6 @@ import { useTranslation } from "react-i18next";
 import {
   KEYBOARD_SHORTCUTS,
   isActiveInProject,
-  isSubagentStyle,
   isThemeColorScheme,
   keybindingDisplayParts,
   keybindingMatchesEvent,
@@ -569,16 +568,13 @@ export function useAppShellRuntime() {
     // Host-originated settings writes (plugin `app.setTheme`) must reach the
     // renderer store or the shell keeps painting the previous preference.
     return api.onSettingsChanged((patch) => {
-      const style = patch.subagentStyle;
-      const stylePatch = isSubagentStyle(style) ? { subagentStyle: style } : undefined;
-      if (patch.theme === undefined && !stylePatch) return;
+      if (patch.theme === undefined) return;
       const current = useAppStore.getState().settings;
       if (!current) return;
       useAppStore.setState({
         settings: {
           ...current,
-          ...(patch.theme === undefined ? {} : { theme: String(patch.theme) as typeof current.theme }),
-          ...stylePatch,
+          theme: String(patch.theme) as typeof current.theme,
         },
       });
     });

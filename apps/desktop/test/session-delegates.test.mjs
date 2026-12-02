@@ -3,7 +3,6 @@ import test from 'node:test';
 import { register } from 'node:module';
 register(new URL('./helpers/ts-import-hooks.mjs', import.meta.url));
 const { contextDelegates, delegateElapsedMs, delegateSpeed } = await import('../src/features/chat/context/session-delegates.ts');
-const { isSubagentStyle, resolveSubagentStyle } = await import('@pi-desktop/shared');
 
 const createdAt = '2026-11-30T00:00:00.000Z';
 const call = (id, delegationId, { status = 'running', startedAt, completedAt, resume, model } = {}) => ({
@@ -50,14 +49,4 @@ test('unrecorded time and usage are not estimated; a creating call ticks from it
   const [live] = contextDelegates([creating], true);
   assert.deepEqual([live.creating, live.status, live.model, live.runningSince],
     [true, 'running', 'requested-model', Date.parse(createdAt)]);
-});
-
-test('subagent style: topology stays the default and the retired composer bar reads as single rows', () => {
-  for (const settings of [undefined, null, {}, { subagentStyle: 'future' }, { subagentStyle: 'transcript' }]) {
-    assert.equal(resolveSubagentStyle(settings), 'transcript');
-  }
-  assert.equal(resolveSubagentStyle({ subagentStyle: 'rows' }), 'rows');
-  assert.equal(resolveSubagentStyle({ subagentStyle: 'bar' }), 'rows');
-  assert.equal(isSubagentStyle('bar'), false, 'the retired value is never written again');
-  assert.equal(isSubagentStyle('rows'), true);
 });

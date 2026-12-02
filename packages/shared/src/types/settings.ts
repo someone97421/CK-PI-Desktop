@@ -190,14 +190,15 @@ export type AppSettings = {
   fontScale?: number;
   /** Home media display size in pixels (64–500); absent means 256. */
   homeMediaSize?: number;
-  /** 仅控制思考内容展示；缺省开启，兼容旧 thinkingDisplayMode，不影响模型思考级别及过程折叠。 */
+  /** @deprecated 已退役，仅保留旧接口类型兼容。 */
   showThinking?: boolean;
   /** 普通轮次的过程展示方式；缺省全部折叠，任务级抽屉保持独立。 */
   transcriptDisplayMode?: TranscriptDisplayMode;
-  /** 已完成的普通过程分组自动折叠；缺省开启，任务拓扑与展示模式保持独立。 */
+  /** @deprecated 已退役，仅保留旧接口类型兼容。 */
   autoCollapseSettledGroups?: boolean;
+  /** @deprecated 已退役，仅保留旧接口类型兼容。 */
   subagentStyle?: SubagentStyle;
-  /** 已停止生成的思考自动折叠；缺省开启，仅影响展示。 */
+  /** @deprecated 已退役，仅保留旧接口类型兼容。 */
   autoCollapseThinking?: boolean;
   /** Open the context card on entry to a local conversation. Missing means on. */
   sessionContextDefaultOpen?: boolean;
@@ -247,24 +248,19 @@ export type AppSettings = {
    * or work panel compresses without rewriting the preference.
    */
   chatContentMaxWidth?: number;
-  /** Smoothly display incoming streaming text; absent enables it unless motion is reduced. */
+  /** @deprecated 已退役，仅保留旧接口类型兼容。 */
   smoothStreaming?: boolean;
-  /** Inline visualization generation and cards; absent keeps the feature off. */
+  /** @deprecated 已退役，仅保留旧接口类型兼容。 */
   inlineVisualizations?: boolean;
   /** Keep the display awake while the app is running; absent defaults to false. */
   preventScreenSleep?: boolean;
-  /**
-   * 侧栏项目运行标记；总开关与两个子开关均缺省开启，
-   * 总开关控制子开关是否生效。
-   */
+  /** @deprecated 已退役，仅保留旧接口类型兼容。 */
   sidebarRunningIndicators?: boolean;
-  /** 项目名旁的数量徽标；缺省开启，仅在总开关开启时生效。 */
+  /** @deprecated 已退役，仅保留旧接口类型兼容。 */
   sidebarRunningBadge?: boolean;
-  /** 项目组旁的活动轨道；缺省开启，仅在总开关开启时生效。 */
+  /** @deprecated 已退役，仅保留旧接口类型兼容。 */
   sidebarRunningRail?: boolean;
-  /**
-   * 会话行右侧的最后回复日期；缺省开启。
-   */
+  /** @deprecated 已退役，仅保留旧接口类型兼容。 */
   sidebarSessionTime?: boolean;
   /**
    * Opt-in radial context menu for the empty transcript background. Absent

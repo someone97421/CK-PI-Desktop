@@ -28,6 +28,29 @@ pub const DOMAIN_PLUGINS: &str = "plugins";
 pub const DOMAIN_AUTOMATION: &str = "automation";
 pub const DOMAIN_MEMORY: &str = "memory";
 
+const RETIRED_APPLICATION_FIELDS: &[&str] = &[
+    "sidebarRunningIndicators",
+    "sidebarRunningBadge",
+    "sidebarRunningRail",
+    "sidebarSessionTime",
+    "showThinking",
+    "autoCollapseThinking",
+    "autoCollapseSettledGroups",
+    "subagentStyle",
+    "smoothStreaming",
+    "inlineVisualizations",
+];
+
+pub(crate) fn remove_retired_application_settings(
+    object: &mut serde_json::Map<String, Value>,
+) -> bool {
+    let len = object.len();
+    for field in RETIRED_APPLICATION_FIELDS {
+        object.remove(*field);
+    }
+    object.len() != len
+}
+
 pub(crate) const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "theme",
     "language",
@@ -35,12 +58,9 @@ pub(crate) const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "fontScale",
     "appearance",
     "homeMediaSize",
-    "showThinking",
     "thinkingDisplayMode",
     "transcriptDisplayMode",
     "keepCommandsExpanded",
-    "autoCollapseSettledGroups",
-    "autoCollapseThinking",
     "sessionContextDefaultOpen",
     "enterToSend",
     "largePasteThreshold",
@@ -109,13 +129,10 @@ pub const DOMAIN_ADAPTERS: &[DomainAdapterSpec] = &[
             "fontScale",
             "appearance",
             "homeMediaSize",
-            "showThinking",
             "thinkingDisplayMode",
             "transcriptDisplayMode",
             "enterToSend",
             "keepCommandsExpanded",
-            "autoCollapseSettledGroups",
-            "autoCollapseThinking",
             "sessionContextDefaultOpen",
             "keybindings",
             "display bindings",
@@ -583,13 +600,27 @@ pub fn snapshot_digest(snapshot: &LocalSnapshot) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Remove retired domains from decoded revisions and local recovery state.
+/// Remove retired domains and settings from decoded revisions and local recovery state.
 /// Resource references are projected with the retained entities, after remote
 /// readers have validated the complete authenticated manifest.
 pub(crate) fn retain_supported_entities(manifest: &mut RevisionManifest) {
     manifest
         .entities
         .retain(|entity| adapter_for(&entity.domain).is_some());
+    for entity in &mut manifest.entities {
+        if entity.domain != DOMAIN_APPLICATION
+            || !entity
+                .payload
+                .as_object_mut()
+                .is_some_and(remove_retired_application_settings)
+        {
+            continue;
+        }
+        // Conflict candidates keep the digest used to identify the original pair.
+        if !entity.entity_id.ends_with(":local") && !entity.entity_id.ends_with(":remote") {
+            refresh_digest(entity);
+        }
+    }
     manifest.resource_ids = manifest
         .entities
         .iter()
@@ -642,15 +673,15 @@ mod tests {
     fn adapter_registry_covers_every_portable_domain() {
         assert_eq!(DOMAIN_ADAPTERS.len(), ALL_DOMAINS.len());
         assert!(!PORTABLE_APPLICATION_FIELDS.contains(&"defaultPermissionMode"));
-        // The reasoning-display boolean, its legacy fallback, the transcript
-        // display mode and the deprecated command-folding preference are portable,
-        // and each is advertised by the application adapter.
-        assert!(PORTABLE_APPLICATION_FIELDS.contains(&"showThinking"));
+        // These existing display settings remain portable.
         assert!(PORTABLE_APPLICATION_FIELDS.contains(&"transcriptDisplayMode"));
         assert!(PORTABLE_APPLICATION_FIELDS.contains(&"thinkingDisplayMode"));
         assert!(PORTABLE_APPLICATION_FIELDS.contains(&"keepCommandsExpanded"));
         let application = adapter_for(DOMAIN_APPLICATION).expect("application adapter");
-        assert!(application.exportable_fields.contains(&"showThinking"));
+        for field in RETIRED_APPLICATION_FIELDS {
+            assert!(!PORTABLE_APPLICATION_FIELDS.contains(field));
+            assert!(!application.exportable_fields.contains(field));
+        }
         assert!(application
             .exportable_fields
             .contains(&"transcriptDisplayMode"));
@@ -668,6 +699,43 @@ mod tests {
             assert!(!adapter.activation_policy.is_empty());
             assert!(!adapter.recovery_policy.is_empty());
         }
+    }
+
+    #[test]
+    fn old_application_revisions_drop_retired_fields_before_comparison() {
+        let current = entity(
+            DOMAIN_APPLICATION,
+            "application",
+            "Application preferences",
+            json!({ "theme": "dark" }),
+            false,
+            false,
+            false,
+            Vec::new(),
+        );
+        let mut old = current.clone();
+        for field in RETIRED_APPLICATION_FIELDS {
+            old.payload[*field] = json!("old");
+        }
+        refresh_digest(&mut old);
+        let mut candidate = old.clone();
+        candidate.entity_id = "application:local".into();
+        let candidate_digest = candidate.digest.clone();
+        let mut manifest = RevisionManifest {
+            format: String::new(),
+            version: 1,
+            revision_id: String::new(),
+            parents: Vec::new(),
+            created_at: String::new(),
+            entities: vec![old, candidate],
+            resource_ids: Vec::new(),
+        };
+
+        retain_supported_entities(&mut manifest);
+
+        assert_eq!(manifest.entities[0], current);
+        assert_eq!(manifest.entities[1].payload, current.payload);
+        assert_eq!(manifest.entities[1].digest, candidate_digest);
     }
 
     #[test]

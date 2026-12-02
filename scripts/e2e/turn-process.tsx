@@ -5,7 +5,6 @@ import { I18nextProvider } from "react-i18next";
 import { en } from "@pi-desktop/i18n";
 import { applyMessageUpdate, type AppSettings, type UiMessage } from "@pi-desktop/shared";
 import { AssistantTurn } from "../../apps/desktop/src/features/chat/transcript/AssistantTurn";
-import { ShowThinkingRow } from "../../apps/desktop/src/components/settings/ShowThinkingRow";
 import { TranscriptDisplayModeRow } from "../../apps/desktop/src/components/settings/TranscriptDisplayModeRow";
 import { buildTranscriptEntries } from "../../apps/desktop/src/lib/assistant-turns";
 import { TranscriptSearchContext } from "../../apps/desktop/src/lib/transcript-search-context";
@@ -167,7 +166,7 @@ export async function turnProcessProbe() {
   const mixed = [intro, read, grep, bash1, bash2, edit, answer];
   const contiguous = [read, grep, bash1, bash2, edit, answer];
   try {
-    setSettings({ smoothStreaming: false, showThinking: false });
+    setSettings({ smoothStreaming: false });
     const progress = "Checking references.";
     const markdown = "**Ready.**";
     const marked = { type: "text" as const, length: progress.length,
@@ -275,8 +274,13 @@ export async function turnProcessProbe() {
     const foldedGroupLabel =
       completedGroupHeader?.querySelector(".tool-activity-label")?.textContent ?? "";
     check(
+      visible(row("read")) && completedGroupHeader?.getAttribute("aria-expanded") === "true",
+      "opening the process reveals activity groups and their tool rows",
+    );
+    click(completedGroupHeader ?? null);
+    check(
       !visible(row("read")) && completedGroupHeader?.getAttribute("aria-expanded") === "false",
-      "opening the process reveals the folded activity group, not its tool rows",
+      "manually closing the activity group hides its tool rows",
     );
     check(
       foldedGroupLabel.includes(i18n.t("chat.activityBucket.search")) &&
@@ -435,23 +439,18 @@ export async function turnProcessProbe() {
       "failure remains visible",
     );
 
-    flushSync(() =>
-      useAppStore.setState({
-        settings: { ...settings, showThinking: false },
-      }),
-    );
-    render(messages, false, null, "compact-group");
+    render(messages, false, null, "completed-group");
     check(
       container.querySelectorAll(".turn-process").length === 1,
       "one process per turn",
     );
     check(
       header()?.getAttribute("aria-expanded") === "false" && !visible(process()),
-      "compact completed process starts collapsed",
+      "the completed process starts collapsed",
     );
     check(
       container.querySelector('[data-message-id="edit"]')?.classList.contains("open") !== true,
-      "compact keeps tool payloads collapsed",
+      "the collapsed process keeps tool payloads collapsed",
     );
     check(
       header()?.textContent?.includes("2 tools"),
@@ -463,11 +462,11 @@ export async function turnProcessProbe() {
       "expanding reveals intermediate progress",
     );
     check(
-      process()?.querySelectorAll(".tool-row").length === 2,
-      "compact expanding retains both tools without thinking",
+      process()?.querySelectorAll(".tool-row").length === 3,
+      "expanding reveals both tools and the reasoning row",
     );
-    render(messages, true, null, "compact-group");
-    render(messages, false, null, "compact-group");
+    render(messages, true, null, "completed-group");
+    render(messages, false, null, "completed-group");
     check(
       header()?.getAttribute("aria-expanded") === "true",
       "manual disclosure survives active-to-complete transition",
@@ -507,7 +506,7 @@ export async function turnProcessProbe() {
       "thinking-transition",
     );
     check(
-      !header() &&
+      processLabel() === i18n.t("chat.processRunning") &&
         visible(container.querySelector('[data-message-id="live-thought"]')),
       "answer streaming ends the thinking label even when reasoning is retained",
     );
@@ -523,8 +522,8 @@ export async function turnProcessProbe() {
       "thinking-transition",
     );
     check(
-      !header(),
-      "a later answer takes precedence over an earlier streaming thought",
+      header() && visible(container.querySelector('[data-message-id="separate-answer"]')),
+      "a later answer stays visible alongside the earlier reasoning process",
     );
 
     render([streaming, read], true, null, "stream-compact");
@@ -695,20 +694,12 @@ export async function turnProcessProbe() {
       ".process-activity-group.grouped",
     )?.querySelector<HTMLElement>(".tool-activity-header");
     check(
-      settledThinkingGroupHeader?.getAttribute("aria-expanded") === "false" &&
+      settledThinkingGroupHeader?.getAttribute("aria-expanded") === "true" &&
         settledThinkingHeaders.length === 2 &&
         settledThinkingHeaders.every((header) => header.getAttribute("aria-expanded") === "false") &&
-        container.textContent?.includes("Earlier reasoning remains available.") === false &&
-        !visible(row("read")),
-      "a settled process settles both its group and its reasoning",
-    );
-    // Opening the group restores each reasoning row's own answer: the rows stay
-    // folded until the reader opens them, and tool payloads stay folded too.
-    click(settledThinkingGroupHeader ?? null);
-    check(
-      settledThinkingGroupHeader?.getAttribute("aria-expanded") === "true" &&
-        settledThinkingHeaders.every((header) => header.getAttribute("aria-expanded") === "false"),
-      "opening the group does not expand the reasoning inside it",
+        !container.querySelector(".thinking-prose") &&
+        visible(row("read")),
+      "completed reasoning folds inside the open activity group",
     );
     click(settledThinkingHeaders[0] ?? null);
     check(
@@ -734,27 +725,9 @@ export async function turnProcessProbe() {
     )?.querySelector<HTMLElement>(".tool-activity-header");
     click(processHeaders()[0] ?? null);
     check(
-      largeGroupHeader?.getAttribute("aria-expanded") === "false",
-      "a settled group folds whatever its size",
+      largeGroupHeader?.getAttribute("aria-expanded") === "true",
+      "a settled group stays open whatever its size",
     );
-    // The switch is the only tier: turning auto-collapse off opens every settled
-    // group, including a five-row one.
-    setSettings({ autoCollapseSettledGroups: false });
-    render(
-      [...largeGroup, thinkingAnswer],
-      false,
-      null,
-      "large-completed-activity-group-open",
-    );
-    click(processHeaders()[0] ?? null);
-    const openedLargeGroupHeader = row("large-group-0")?.closest<HTMLElement>(
-      ".process-activity-group.grouped",
-    )?.querySelector<HTMLElement>(".tool-activity-header");
-    check(
-      openedLargeGroupHeader?.getAttribute("aria-expanded") === "true",
-      "turning auto-collapse off leaves settled groups open",
-    );
-    setSettings();
 
     // The header reports the turn's outcome, never the item it is working on.
     render(mixed, false, null, "completed-header");
@@ -823,83 +796,6 @@ export async function turnProcessProbe() {
       "the transcript-display row saves the selected mode",
     );
 
-
-    // The Settings row is a boolean Show thinking toggle.
-    let saved: Partial<AppSettings> | undefined;
-    flushSync(() =>
-      root.render(
-        <I18nextProvider i18n={i18n}>
-          <ShowThinkingRow
-            settings={settings}
-            saveSettings={async (patch) => {
-              saved = patch;
-              useAppStore.setState({ settings: { ...settings, ...patch } });
-            }}
-          />
-        </I18nextProvider>,
-      ),
-    );
-    click(container.querySelector<HTMLElement>('[role="switch"]'));
-    check(
-      saved?.showThinking === false,
-      "settings control hides thinking independently of process folding",
-    );
-
-    render(
-      [intro, { ...read, toolStatus: "error", isError: true }],
-      true,
-      null,
-      "compact-error",
-    );
-    check(
-      header()?.getAttribute("aria-expanded") === "true" && visible(process()),
-      "compact mode reveals an active tool failure",
-    );
-
-    const thought = message("thought", "assistant", "", {
-      thinking: "hidden thinking words",
-      status: "streaming",
-    });
-    render([thought], true, null, "compact");
-    check(
-      Boolean(header()) && !container.textContent?.includes("hidden thinking words"),
-      "compact live thinking has status without reasoning text",
-    );
-    check(
-      visible(container.querySelector(".thinking-compact")),
-      "compact live thinking remains indicator-only when expanded",
-    );
-    render([{ ...thought, status: "complete" }], false, null, "compact");
-    check(
-      !header() && !container.querySelector(".thinking"),
-      "completed compact thinking leaves no empty process or thought block",
-    );
-    render([{ ...thought, content: "Started answer" }], true, null, "compact");
-    check(
-      !container.querySelector(".thinking") &&
-        visible(container.querySelector('[data-message-id="thought"]')),
-      "compact thinking ends as soon as answer text starts",
-    );
-    render(messages, false, null, "compact-tools");
-    check(
-      header()?.getAttribute("aria-expanded") === "false" && !visible(process()),
-      "compact completed process starts collapsed",
-    );
-    click(header());
-    check(
-      !container.querySelector(".thinking") &&
-        process()?.querySelectorAll(".tool-row").length === 2,
-      "compact keeps tools and progress accessible",
-    );
-    flushSync(() =>
-      useAppStore.setState({
-        settings: { ...settings, showThinking: true },
-      }),
-    );
-    check(
-      Boolean(container.querySelector(".thinking")),
-      "mode changes update mounted history",
-    );
     check(
       messages[0].thinking === "reasoning detail",
       "presentation never deletes reasoning data",

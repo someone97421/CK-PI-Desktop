@@ -6,6 +6,7 @@ import {
   portableSettingLabel,
   PORTABLE_SETTING_KEYS,
   PORTABLE_SETTING_SCOPES,
+  withoutRetiredSettings,
 } from "./config-transfer-settings.js";
 
 const settings: AppSettings = {
@@ -38,6 +39,19 @@ describe("可迁移应用设置", () => {
       unknown: "ignored",
     }, "general")).toEqual({ enterToSend: false });
     expect(parsePortableSettings(Object.create({ enterToSend: false }), "general")).toEqual({});
+  });
+
+  it("忽略退休设置的值并保留同一份旧配置中的其他字段", () => {
+    const retired = {
+      sidebarRunningIndicators: false, sidebarRunningBadge: "old", sidebarRunningRail: true,
+      sidebarSessionTime: null, showThinking: "old", autoCollapseThinking: false,
+      autoCollapseSettledGroups: true, subagentStyle: "rows", smoothStreaming: false,
+      inlineVisualizations: true,
+    };
+    const input = Object.freeze({ ...retired, enterToSend: false });
+    expect(withoutRetiredSettings(input)).toEqual({ enterToSend: false });
+    expect(input).toEqual({ ...retired, enterToSend: false });
+    expect(parsePortableSettings(input, "general")).toEqual({ enterToSend: false });
   });
 
   it("导出已确认的有效默认值并保留平台相关字段缺失", () => {

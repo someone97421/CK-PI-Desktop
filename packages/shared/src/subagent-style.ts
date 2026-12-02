@@ -1,11 +1,9 @@
-import type { SubagentStyle } from "./types/settings.js";
-
-export function isSubagentStyle(value: unknown): value is SubagentStyle {
-  return value === "transcript" || value === "rows" || value === "bar";
+/** 当前桌面支持的子代理显示方式。 */
+export function isSubagentStyle(value: unknown): value is "transcript" {
+  return value === "transcript";
 }
 
-/** Older or unknown settings retain the topology; nothing is written back. */
-export function resolveSubagentStyle(settings?: { readonly subagentStyle?: unknown } | null): SubagentStyle {
-  const style = settings?.subagentStyle;
-  return isSubagentStyle(style) ? style : "transcript";
+/** @deprecated 桌面固定显示对话拓扑，保留旧调用签名。 */
+export function resolveSubagentStyle(_settings?: { readonly subagentStyle?: unknown } | null): "transcript" {
+  return "transcript";
 }

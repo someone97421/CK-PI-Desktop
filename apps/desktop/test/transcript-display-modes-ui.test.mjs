@@ -39,13 +39,13 @@ test("command-first and fully-folded use distinct process segmentation", () => {
 
 test("reasoning rows start open only while they are still streaming", () => {
   assert.doesNotMatch(activityGroupSource, /thinkingDefaultOpen/);
-  assert.match(activityItemsSource, /<ThinkingRow[\s\S]*?\n\s*autoOpen=\{thinkingRowStartsOpen\(/);
+  assert.match(activityItemsSource, /<ThinkingRow[\s\S]*?\n\s*autoOpen=\{streaming\}/);
 });
 
 test("thinking collapsed state uses the whole-run TextShimmer, not a spinner", () => {
   assert.match(thinkingRowSource, /import \{ TextShimmer \} from "\.\/TextShimmer"/);
   assert.match(thinkingRowSource, /active=\{thinkingActive && !open\}/);
-  assert.match(thinkingRowSource, /thinking-compact[\s\S]*?<TextShimmer/);
+  assert.doesNotMatch(thinkingRowSource, /thinking-compact/);
   assert.doesNotMatch(thinkingRowSource, /tool-row-name running/);
   assert.match(shimmerSource, /text-shimmer-base/);
   assert.match(shimmerSource, /text-shimmer-peak/);
