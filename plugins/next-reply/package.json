@@ -1,0 +1,7 @@
+{
+  "name": "pi-next-reply-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Built-in next-reply suggestion bubbles plugin for CK-PI-Desktop",
+  "main": "main.js"
+}

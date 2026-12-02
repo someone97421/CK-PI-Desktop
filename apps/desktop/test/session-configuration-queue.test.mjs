@@ -207,9 +207,6 @@ test("prompt paths recheck the immutable ceiling after applying pending config u
   assert.ok(prompt.indexOf("acquireSessionOperation(req.sessionId)") < prompt.indexOf("sessionConfiguration.flush(req.sessionId, true)"));
   assert.ok(prompt.indexOf("sessionConfiguration.flush(req.sessionId, true)") < prompt.indexOf("expectedPermissionMode !== effectivePermissionMode"));
   assert.ok(prompt.indexOf("expectedPermissionMode !== effectivePermissionMode") < prompt.indexOf('"session.beginTurn"'));
-  const bridge = readFileSync(new URL("../electron/main/agent-host-bridge.ts", import.meta.url), "utf8");
-  assert.match(bridge, /request\.submittedAt,\s+request\.effectivePermissionMode,/);
-  assert.match(bridge, /confirm the session settings and resubmit this message/);
 });
 
 for (const [mode, expected] of [["goal", "goal"], ["chat", "plan"]]) {

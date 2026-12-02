@@ -158,12 +158,10 @@ type SessionState = {
 
 type IdempotencyEntry = { turnId: string; inputHash: string; sessionId: string; userMessageId?: string; voiceOrigin?: VoiceOrigin };
 
-/** One queue entry whose steering outcome is still being proven. */
-type SteeringTransfer = {
+/** One already-accepted steering transfer awaiting durable queue removal. */
+type AcceptedSteeringTransfer = {
   sessionId: string;
-  expectedTurnId: string;
-  messageId: string;
-  accepted?: { accepted: boolean; turnId: string };
+  turnId: string;
 };
 
 const MAX_IDEMPOTENCY_ENTRIES = 2000;
@@ -177,10 +175,10 @@ const MAX_TURNS_PER_SESSION = 200;
  * the messaging integration are callers of this one object.
  */
 export class AgentHost {
-  // Process-local quarantine: neither the drain nor a repeated request may
-  // replay an input whose runtime acknowledgement or durable deletion is
-  // uncertain. A session with an entry here is paused for queue mutations.
-  private readonly steeringTransfers = new Map<string, SteeringTransfer>();
+  /** Per-entry in-flight lock while a steering call is awaiting the runtime. */
+  private readonly steeringInFlight = new Set<string>();
+  /** Entries already accepted by the runtime whose durable removal is retrying. */
+  private readonly acceptedSteers = new Map<string, AcceptedSteeringTransfer>();
   /** Durable transfer journal mirrored from the runtime (see `ports.ts`). */
   private readonly steeringReceipts = new Map<string, SteeringReceiptView>();
   readonly hub: EventHub;
@@ -756,8 +754,10 @@ export class AgentHost {
     return this.withAdmission(state.id, async () => {
       await this.refreshSteeringReceipts();
       await this.recoverAcceptedTransfers(state.id);
-      this.assertQueueNotTransferring(state.id);
       const turn = state.turns.get(turnId)!;
+      if (this.steeringInFlight.has(turn.id)) {
+        throw racpError("CONFLICT", "the queued turn is currently being steered");
+      }
       if (turn.status !== "queued") {
         throw racpError("CONFLICT", "only a queued turn can be prioritized");
       }
@@ -774,10 +774,8 @@ export class AgentHost {
    * deliver the entry into the turn that is already live instead of stopping
    * it and waiting for the boundary (fork restore of 6820b56).
    *
-   * The transfer is quarantined while its outcome is unknown. Neither the
-   * queue drain nor a second request may consume or replay that input, and the
-   * entry is only removed after the runtime acknowledged it, so a failed
-   * delivery keeps the message exactly where it was.
+   * Only this entry is guarded while the steering call is in flight; a failed
+   * or refused delivery leaves the message queued without locking the session.
    */
   async steerQueuedTurn(
     principal: Principal,
@@ -790,13 +788,11 @@ export class AgentHost {
       if (state.id !== sessionId || !expectedTurnId) {
         throw racpError("INVALID_ARGUMENT", "queue session or target turn mismatch");
       }
-      // The durable journal is the authority across restarts: a pending
-      // receipt is an unknown outcome, so its input is never re-dispatched.
+      if (this.steeringInFlight.has(queuedTurnId)) {
+        throw racpError("CONFLICT", "steering transfer is already in progress");
+      }
       await this.refreshSteeringReceipts();
       const receipt = this.steeringReceipts.get(queuedTurnId);
-      if (receipt?.state === "pending") {
-        throw racpError("CONFLICT", "Steering outcome is unknown; queue is paused. Do not resend this input.");
-      }
       if (receipt?.state === "accepted") {
         // Nothing is steered again: only the durable steps are retried.
         await this.settleReceipt(receipt);
@@ -804,17 +800,19 @@ export class AgentHost {
         void this.drain(sessionId);
         return { accepted: true, turnId: receipt.turnId ?? expectedTurnId };
       }
+      const alreadyAccepted = this.acceptedSteers.get(queuedTurnId);
+      if (alreadyAccepted) {
+        await this.settleReceipt({
+          queuedTurnId,
+          sessionId,
+          state: "accepted",
+          turnId: alreadyAccepted.turnId,
+        });
+        this.completeTransferredTurn(state, queuedTurnId, alreadyAccepted.turnId);
+        void this.drain(sessionId);
+        return { accepted: true, turnId: alreadyAccepted.turnId };
+      }
       await this.recoverAcceptedTransfers(sessionId);
-      const previous = this.steeringTransfers.get(queuedTurnId);
-      if (previous && previous.expectedTurnId !== expectedTurnId) {
-        throw racpError("CONFLICT", "queued input already belongs to another turn");
-      }
-      // A previous attempt whose outcome is unknown must not be replayed: the
-      // input may already be inside the turn.
-      if (previous && !previous.accepted) {
-        throw racpError("CONFLICT", "Steering outcome is unknown; queue is paused. Do not resend this input.");
-      }
-      if (!previous) this.assertQueueNotTransferring(sessionId);
       const record = this.queue.find(queuedTurnId);
       if (!record || state.turns.get(queuedTurnId)?.status !== "queued") {
         throw racpError("CONFLICT", "input is no longer queued");
@@ -831,72 +829,74 @@ export class AgentHost {
         throw racpError("CONFLICT", "the active turn changed");
       }
       const caller = turnPermissionPolicy(session.permissionMode, this.policy, principal, false);
-      // Runtime-observed Desktop turns use the live session mode without a ceiling.
-      const activeMode = active.principalSubject === undefined ? session.permissionMode : active.effectivePermissionMode;
-      if (record.effectivePermissionMode !== activeMode || caller.effectivePermissionMode !== activeMode ||
-          record.permissionCeiling !== active.permissionCeiling || caller.permissionCeiling !== active.permissionCeiling) {
-        throw racpError("FORBIDDEN", "queued permission mode differs from the active turn or caller ceiling");
+      const hasCeiling =
+        record.permissionCeiling !== undefined ||
+        active.permissionCeiling !== undefined ||
+        caller.permissionCeiling !== undefined;
+      if (hasCeiling) {
+        // Runtime-observed Desktop turns use the live session mode without a ceiling.
+        const activeMode = active.principalSubject === undefined ? session.permissionMode : active.effectivePermissionMode;
+        if (record.effectivePermissionMode !== activeMode || caller.effectivePermissionMode !== activeMode ||
+            record.permissionCeiling !== active.permissionCeiling || caller.permissionCeiling !== active.permissionCeiling) {
+          throw racpError("FORBIDDEN", "queued permission mode differs from the active turn or caller ceiling");
+        }
       }
       if (record.startGoal) throw racpError("CONFLICT", "Goal input needs its own turn");
-      const transfer: SteeringTransfer =
-        previous ?? { sessionId, expectedTurnId, messageId: record.userMessageId ?? globalThis.crypto.randomUUID() };
-      this.steeringTransfers.set(queuedTurnId, transfer);
+      const messageId = record.userMessageId ?? globalThis.crypto.randomUUID();
+      this.steeringInFlight.add(queuedTurnId);
+      let acceptedTurnId: string | undefined;
       try {
-        if (!transfer.accepted) {
-          const result = await this.runtime.steer({
-            sessionId,
-            turnId: expectedTurnId,
-            content: record.content,
-            // The identity is created once and reused by every retry: Main
-            // journals it, the runtime deduplicates it, and the transcript echo
-            // keeps the same outbox key.
-            sessionMessageId: transfer.messageId,
-            ...(record.voiceOrigin ? { voiceOrigin: record.voiceOrigin } : {}),
-            ...(record.attachments ? { attachments: record.attachments } : {}),
-            queuedTurnId,
-            principal: { subject: record.principalSubject, roles: ["controller"] },
-          });
-          if (!result.accepted || (result.turnId !== undefined && result.turnId !== expectedTurnId)) {
-            throw new Error("Unexpected steering acknowledgement");
-          }
-          transfer.accepted = { accepted: true, turnId: result.turnId ?? expectedTurnId };
-          // Main journaled this as accepted before it answered, so the durable
-          // echo and the queue deletion may be retried on their own.
-          this.steeringReceipts.set(queuedTurnId, {
-            queuedTurnId,
-            sessionId,
-            state: "accepted",
-            turnId: transfer.accepted.turnId,
-          });
+        const result = await this.runtime.steer({
+          sessionId,
+          turnId: expectedTurnId,
+          content: record.content,
+          userMessageId: messageId,
+          ...(record.voiceOrigin ? { voiceOrigin: record.voiceOrigin } : {}),
+          ...(record.attachments ? { attachments: record.attachments } : {}),
+          queuedTurnId,
+          principal: { subject: record.principalSubject, roles: ["controller"] },
+        });
+        if (!result.accepted || (result.turnId !== undefined && result.turnId !== expectedTurnId)) {
+          await this.completeReceipt(queuedTurnId).catch(() => undefined);
+          this.steeringReceipts.delete(queuedTurnId);
+          throw racpError("CONFLICT", "The active turn did not accept steering; the message remains queued.");
         }
+        acceptedTurnId = result.turnId ?? expectedTurnId;
+        this.acceptedSteers.set(queuedTurnId, { sessionId, turnId: acceptedTurnId });
+        // Main journaled this as accepted before it answered, so the durable
+        // echo and the queue deletion may be retried on their own.
+        this.steeringReceipts.set(queuedTurnId, {
+          queuedTurnId,
+          sessionId,
+          state: "accepted",
+          turnId: acceptedTurnId,
+        });
         await this.settleReceipt({
           queuedTurnId,
           sessionId,
           state: "accepted",
-          turnId: transfer.accepted.turnId,
+          turnId: acceptedTurnId,
         });
       } catch (error) {
-        if (!transfer.accepted && (error as { steeringRejected?: boolean }).steeringRejected) {
-          // The runtime proved the input never landed: release the entry
-          // instead of pausing the queue behind it.
-          this.steeringTransfers.delete(queuedTurnId);
+        if (!acceptedTurnId) {
+          await this.completeReceipt(queuedTurnId).catch(() => undefined);
           this.steeringReceipts.delete(queuedTurnId);
-        } else {
-          throw racpError(
-            "CONFLICT",
-            "Steering transfer is unresolved; the queue is paused and the input is retained. Do not resend it.",
-          );
+          throw error;
         }
-        throw error;
+        throw racpError(
+          "CONFLICT",
+          "Steering was accepted but removing the queued entry failed; retry or delete it.",
+        );
+      } finally {
+        this.steeringInFlight.delete(queuedTurnId);
       }
-      this.steeringTransfers.delete(queuedTurnId);
-      await this.completeReceipt(queuedTurnId);
+      this.acceptedSteers.delete(queuedTurnId);
+      await this.completeReceipt(queuedTurnId).catch(() => undefined);
       this.steeringReceipts.delete(queuedTurnId);
-      this.completeTransferredTurn(state, queuedTurnId, transfer.accepted?.turnId ?? expectedTurnId);
+      this.completeTransferredTurn(state, queuedTurnId, acceptedTurnId);
       // queued drain still goes through admission after this transfer finishes.
-
       void this.drain(sessionId);
-      return transfer.accepted;
+      return { accepted: true, turnId: acceptedTurnId };
     });
   }
 
@@ -924,16 +924,17 @@ export class AgentHost {
     this.notifyQueue(state.id);
   }
 
-  /**
-   * Read the durable transfer journal when the runtime keeps one. A read
-   * failure keeps the previous view: dropping it could release a pending input.
-   */
+  /** Read the durable transfer journal when the runtime keeps one. */
   private async refreshSteeringReceipts(): Promise<void> {
     const read = this.runtime.steeringReceipts;
     if (!read) return;
-    const receipts = await read();
-    this.steeringReceipts.clear();
-    for (const entry of receipts) this.steeringReceipts.set(entry.queuedTurnId, entry);
+    try {
+      const receipts = await read();
+      this.steeringReceipts.clear();
+      for (const entry of receipts) this.steeringReceipts.set(entry.queuedTurnId, entry);
+    } catch {
+      // Keep the queue operable even if the optional journal could not be read.
+    }
   }
 
   /**
@@ -949,7 +950,7 @@ export class AgentHost {
     }
     await this.completeReceipt(receipt.queuedTurnId);
     this.steeringReceipts.delete(receipt.queuedTurnId);
-    this.steeringTransfers.delete(receipt.queuedTurnId);
+    this.acceptedSteers.delete(receipt.queuedTurnId);
   }
 
   private async completeReceipt(queuedTurnId: string): Promise<void> {
@@ -957,13 +958,23 @@ export class AgentHost {
   }
 
   /**
-   * Retry the durable steps of every accepted transfer of this session, without
-   * steering anything again. A failure keeps the receipt for the next pass.
+   * Retry the durable steps of accepted transfers and clear stale pending
+   * receipts so a failed transfer never pauses the session queue.
    */
   private async recoverAcceptedTransfers(sessionId: string): Promise<void> {
-    if (!this.runtime.settleSteeringReceipt) return;
     for (const receipt of [...this.steeringReceipts.values()]) {
-      if (receipt.sessionId !== sessionId || receipt.state !== "accepted") continue;
+      if (receipt.sessionId !== sessionId) continue;
+      if (receipt.state === "pending") {
+        if (this.steeringInFlight.has(receipt.queuedTurnId)) continue;
+        try {
+          await this.completeReceipt(receipt.queuedTurnId);
+        } catch {
+          // Best-effort cleanup of stale pending receipts.
+        }
+        this.steeringReceipts.delete(receipt.queuedTurnId);
+        continue;
+      }
+      if (!this.runtime.settleSteeringReceipt) continue;
       try {
         await this.settleReceipt(receipt);
       } catch {
@@ -971,25 +982,6 @@ export class AgentHost {
       }
     }
   }
-
-  /**
-   * True while one queue entry of this session awaits its steering outcome.
-   * A pending receipt counts even after a restart; an accepted one does not,
-   * because its durable steps are retried instead of blocking the queue.
-   */
-  private hasSteeringTransfer(sessionId: string): boolean {
-    if ([...this.steeringTransfers.values()].some((entry) => entry.sessionId === sessionId)) return true;
-    return [...this.steeringReceipts.values()].some(
-      (entry) => entry.sessionId === sessionId,
-    );
-  }
-
-  private assertQueueNotTransferring(sessionId: string): void {
-    if (this.hasSteeringTransfer(sessionId)) {
-      throw racpError("CONFLICT", "Queue is paused for an unresolved steering transfer");
-    }
-  }
-
 
   /**
    * Swap a queued turn with its adjacent plain-queue neighbour. A promoted
@@ -1008,7 +1000,9 @@ export class AgentHost {
       const turn = state.turns.get(turnId)!;
       await this.refreshSteeringReceipts();
       await this.recoverAcceptedTransfers(state.id);
-      this.assertQueueNotTransferring(state.id);
+      if (this.steeringInFlight.has(turn.id)) {
+        throw racpError("CONFLICT", "the queued turn is currently being steered");
+      }
       if (turn.status !== "queued") {
         throw racpError("CONFLICT", "only a queued turn can be reordered");
       }
@@ -1269,11 +1263,10 @@ export class AgentHost {
       await this.refreshSteeringReceipts();
       await this.recoverAcceptedTransfers(sessionId);
       while (true) {
-        // An unresolved steering transfer owns its entry: it must not be
-        // shifted and executed as its own turn before the acknowledgement.
-        if (this.hasSteeringTransfer(sessionId)) return;
         const state = this.state(sessionId);
         if (this.queue.isHeld(sessionId) || this.isOccupied(state)) return;
+        const head = this.queue.peek(sessionId);
+        if (head && this.steeringInFlight.has(head.id)) return;
         const record = await this.queue.shift(sessionId);
         if (!record) return;
         const turn = this.ensureTurn(state, record.id);
@@ -1363,12 +1356,17 @@ export class AgentHost {
   private async cancelQueued(state: SessionState, turn: TurnRecord): Promise<RacpTurn> {
     await this.refreshSteeringReceipts();
     await this.recoverAcceptedTransfers(state.id);
-    this.assertQueueNotTransferring(state.id);
+    if (this.steeringInFlight.has(turn.id)) {
+      throw racpError("CONFLICT", "the queued turn is currently being steered");
+    }
     if (turn.status !== "queued") {
       if (turn.status === "canceled") return this.toRacpTurn(state, turn);
       throw racpError("CONFLICT", "only a queued turn can be canceled");
     }
     const removed = await this.queue.remove(state.id, turn.id);
+    this.acceptedSteers.delete(turn.id);
+    this.steeringReceipts.delete(turn.id);
+    await this.completeReceipt(turn.id).catch(() => undefined);
     if (removed || turn.status === "queued") {
       turn.status = "canceled";
       turn.queuePosition = undefined;

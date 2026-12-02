@@ -19,6 +19,10 @@ export const BUILTIN_PLUGIN_SOURCES = [
     enabledByDefault: false,
     assets: ["ui", "shared", "pets", "README.md"], browserEntries: [], rendererEntry: "renderer/index.js",
   },
+  {
+    id: "ck.follow-up", directory: "next-reply", enabledByDefault: false,
+    assets: ["panel"], browserEntries: [], rendererEntry: "renderer/index.js",
+  },
 ];
 
 export async function prepareBuiltinPlugins(root) {
@@ -71,7 +75,7 @@ export async function prepareBuiltinPlugins(root) {
       await rm(destination, { recursive: true, force: true });
       await cp(join(staging, plugin.id), destination, { recursive: true });
     }
-    console.log("已准备内置插件：浏览器连接默认启用；会话标题与 Codex 宠物默认关闭");
+    console.log("已准备内置插件：浏览器连接默认启用；会话标题、Codex 宠物和追问默认关闭");
   } finally {
     await rm(staging, { recursive: true, force: true });
   }

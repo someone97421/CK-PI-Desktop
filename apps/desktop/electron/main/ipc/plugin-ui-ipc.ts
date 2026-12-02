@@ -274,6 +274,14 @@ export function registerPluginUiIpc({
       if (!(loaded.permissions.has("ui.panel"))) {
         throw new Error("PERMISSION_DENIED: ui.panel");
       }
+      if (typeof request === "string" && pluginId === "local.codex-pet") {
+        await pluginPanels.openWidgetWindow(
+          pluginId,
+          { id: "settings", query: { surface: "settings" }, width: 760, height: 680 },
+          () => plugins.getLoaded(pluginId) === loaded,
+        );
+        return { ok: true };
+      }
       const htmlPath = resolveInsidePluginRoot(loaded.path, manifest.ui.panel);
       if (!htmlPath) throw new Error("plugin panel must stay inside the plugin");
       const launch =

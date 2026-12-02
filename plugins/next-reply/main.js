@@ -1,0 +1,353 @@
+"use strict";
+
+const {
+  DEFAULT_PREFERENCE,
+  buildSystemPrompt,
+  buildUserPrompt,
+  extractRounds,
+  normalizeSettings,
+  parseSuggestions,
+  resolveThinkingLevel,
+  selectModel,
+} = require("./engine.cjs");
+
+const SETTINGS_KEY = "nextReply";
+const MAX_TRACKED_SESSIONS = 64;
+const MESSAGE_FETCH_LIMIT = 200;
+const MESSAGE_CONTENT_LIMIT = 12000;
+
+function emptySessionState(seq = 0) {
+  return {
+    status: "idle",
+    turnId: null,
+    anchorMessageId: null,
+    suggestions: [],
+    updatedAt: 0,
+    generationSeq: seq,
+  };
+}
+
+function createPlugin(pi) {
+  let loaded = false;
+  let lifecycle = 0;
+  let settings = normalizeSettings();
+  let commandLocale = null;
+  let commandLocaleRevision = 0;
+  let desiredCommandLocale = "zh-CN";
+  let commandUpdate = Promise.resolve();
+  const sessionStates = new Map();
+
+  function getSessionState(sessionId) {
+    let state = sessionStates.get(sessionId);
+    if (!state) {
+      state = emptySessionState(0);
+      sessionStates.set(sessionId, state);
+      if (sessionStates.size > MAX_TRACKED_SESSIONS) {
+        const oldestKey = sessionStates.keys().next().value;
+        if (oldestKey !== undefined && oldestKey !== sessionId) {
+          sessionStates.delete(oldestKey);
+        }
+      }
+    }
+    return state;
+  }
+
+  function clearSessionSuggestions(sessionId) {
+    if (!sessionId) return;
+    const prev = getSessionState(sessionId);
+    const nextSeq = prev.generationSeq + 1;
+    sessionStates.set(sessionId, {
+      ...emptySessionState(nextSeq),
+      updatedAt: Date.now(),
+    });
+  }
+
+  async function readSettings() {
+    const stored = await pi.plugin.getSettings();
+    settings = normalizeSettings(stored?.[SETTINGS_KEY]);
+    return settings;
+  }
+
+  function normalizeLocale(value) {
+    return String(value || "zh-CN").toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+  }
+
+  async function currentLocale() {
+    try {
+      const appearance = await pi.app.getAppearance();
+      return normalizeLocale(appearance?.locale);
+    } catch {
+      return desiredCommandLocale;
+    }
+  }
+
+  function onTurnStarted(payload) {
+    if (!loaded) return;
+    const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId.trim() : "";
+    if (!sessionId) return;
+    clearSessionSuggestions(sessionId);
+  }
+
+  function onUserMessagePersisted(payload) {
+    if (!loaded) return;
+    const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId.trim() : "";
+    if (!sessionId) return;
+    clearSessionSuggestions(sessionId);
+  }
+
+  async function onTurnEnded(payload) {
+    if (!loaded) return;
+    const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId.trim() : "";
+    const turnId = typeof payload?.turnId === "string" ? payload.turnId.trim() : "";
+    if (!sessionId) return;
+
+    if (payload?.reason !== "completed") {
+      clearSessionSuggestions(sessionId);
+      return;
+    }
+
+    const prev = getSessionState(sessionId);
+    const seq = prev.generationSeq + 1;
+    const ownerLifecycle = lifecycle;
+    sessionStates.set(sessionId, {
+      status: "generating",
+      turnId: turnId || null,
+      anchorMessageId: null,
+      suggestions: [],
+      updatedAt: Date.now(),
+      generationSeq: seq,
+    });
+
+    const isStale = () =>
+      !loaded ||
+      lifecycle !== ownerLifecycle ||
+      sessionStates.get(sessionId)?.generationSeq !== seq;
+
+    try {
+      const [current, sessionInfo, messagePage, models] = await Promise.all([
+        readSettings(),
+        pi.session.get({ sessionId }),
+        pi.session.listMessages({
+          sessionId,
+          limit: MESSAGE_FETCH_LIMIT,
+          order: "desc",
+          contentLimit: MESSAGE_CONTENT_LIMIT,
+        }),
+        pi.models.list(),
+      ]);
+      if (isStale()) return;
+
+      const chronological = Array.isArray(messagePage?.items)
+        ? [...messagePage.items].reverse()
+        : [];
+      const { rounds, anchorMessageId } = extractRounds(chronological, current.rounds);
+      if (!rounds.length || !anchorMessageId) {
+        sessionStates.set(sessionId, {
+          ...emptySessionState(seq),
+          updatedAt: Date.now(),
+        });
+        return;
+      }
+
+      sessionStates.set(sessionId, {
+        status: "generating",
+        turnId: turnId || null,
+        anchorMessageId,
+        suggestions: [],
+        updatedAt: Date.now(),
+        generationSeq: seq,
+      });
+
+      const sessionModelKey =
+        sessionInfo?.providerId && sessionInfo?.modelId
+          ? `${sessionInfo.providerId}/${sessionInfo.modelId}`
+          : "";
+      const model = selectModel(models, current.modelKey, sessionModelKey);
+      if (!model) {
+        sessionStates.set(sessionId, {
+          ...emptySessionState(seq),
+          updatedAt: Date.now(),
+        });
+        return;
+      }
+
+      const completion = await pi.agent.complete({
+        modelKey: model.key,
+        thinkingLevel: resolveThinkingLevel(current.thinkingLevel, model),
+        system: buildSystemPrompt(current.preference, current.count),
+        messages: [
+          {
+            role: "user",
+            content: buildUserPrompt(rounds, current.count),
+          },
+        ],
+      });
+      if (isStale()) return;
+
+      const suggestions = parseSuggestions(completion?.text, current.count);
+      sessionStates.set(sessionId, {
+        status: suggestions.length ? "ready" : "idle",
+        turnId: turnId || null,
+        anchorMessageId: suggestions.length ? anchorMessageId : null,
+        suggestions,
+        updatedAt: Date.now(),
+        generationSeq: seq,
+      });
+    } catch (error) {
+      if (!isStale()) {
+        sessionStates.set(sessionId, {
+          ...emptySessionState(seq),
+          updatedAt: Date.now(),
+        });
+      }
+      console.error(
+        "[ck.follow-up] suggestion generation failed",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+
+  async function onSettingsChanged() {
+    try {
+      await readSettings();
+    } catch (error) {
+      console.error(
+        "[ck.follow-up] settings reload failed",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+
+  function queueConfigureCommand(locale) {
+    desiredCommandLocale = locale;
+    commandUpdate = commandUpdate
+      .catch(() => undefined)
+      .then(async () => {
+        while (loaded && commandLocale !== desiredCommandLocale) {
+          const nextLocale = desiredCommandLocale;
+          if (commandLocale) await pi.commands.unregister("follow-up.configure");
+          if (!loaded) return;
+          await pi.commands.register({
+            id: "follow-up.configure",
+            title: nextLocale === "zh-CN" ? "追问：设置" : "Follow-Up: Settings",
+            keywords: ["follow-up", "next", "reply", "suggestion", "追问", "推荐", "气泡"],
+            category: nextLocale === "zh-CN" ? "追问" : "Follow-Up",
+            run: () =>
+              pi.ui.openPanel({
+                title: nextLocale === "zh-CN" ? "追问" : "Follow-Up",
+              }),
+          });
+          commandLocale = nextLocale;
+        }
+      })
+      .catch((error) => {
+        console.error(
+          "[ck.follow-up] command update failed",
+          error instanceof Error ? error.message : String(error),
+        );
+      });
+    return commandUpdate;
+  }
+
+  async function onAppearanceChanged(appearance) {
+    commandLocaleRevision += 1;
+    await queueConfigureCommand(normalizeLocale(appearance?.locale));
+  }
+
+  async function onLoad() {
+    if (loaded) return;
+    loaded = true;
+    lifecycle += 1;
+    await readSettings();
+    pi.events.on("session:turnStarted", onTurnStarted);
+    pi.events.on("session:userMessagePersisted", onUserMessagePersisted);
+    pi.events.on("session:turnEnded", onTurnEnded);
+    pi.events.on("plugin:settingsChanged", onSettingsChanged);
+    pi.events.on("appearance:changed", onAppearanceChanged);
+
+    const rev = commandLocaleRevision;
+    const locale = await currentLocale();
+    if (rev === commandLocaleRevision) desiredCommandLocale = locale;
+    await queueConfigureCommand(desiredCommandLocale);
+  }
+
+  async function onUnload() {
+    if (!loaded) return;
+    loaded = false;
+    lifecycle += 1;
+    sessionStates.clear();
+    pi.events.off("session:turnStarted", onTurnStarted);
+    pi.events.off("session:userMessagePersisted", onUserMessagePersisted);
+    pi.events.off("session:turnEnded", onTurnEnded);
+    pi.events.off("plugin:settingsChanged", onSettingsChanged);
+    pi.events.off("appearance:changed", onAppearanceChanged);
+    await commandUpdate;
+    if (commandLocale) {
+      await pi.commands.unregister("follow-up.configure");
+      commandLocale = null;
+    }
+  }
+
+  async function onRendererCall(method, args) {
+    if (method === "suggestions.get") {
+      const sessionId = typeof args?.sessionId === "string" ? args.sessionId.trim() : "";
+      if (!sessionId) {
+        return {
+          status: "idle",
+          turnId: null,
+          anchorMessageId: null,
+          suggestions: [],
+          updatedAt: 0,
+        };
+      }
+      const state = sessionStates.get(sessionId);
+      if (!state) {
+        return {
+          status: "idle",
+          turnId: null,
+          anchorMessageId: null,
+          suggestions: [],
+          updatedAt: 0,
+        };
+      }
+      return {
+        status: state.status,
+        turnId: state.turnId,
+        anchorMessageId: state.anchorMessageId,
+        suggestions: state.suggestions,
+        updatedAt: state.updatedAt,
+      };
+    }
+    throw Object.assign(new Error(`Unsupported renderer method: ${method}`), {
+      code: "PLUGIN_CALL_NO_HANDLER",
+    });
+  }
+
+  async function onPanelInvoke(channel, payload) {
+    if (channel === "panel/state" || channel === "settings.load") {
+      const [current, models, locale] = await Promise.all([
+        readSettings(),
+        pi.models.list(),
+        currentLocale(),
+      ]);
+      return {
+        settings: current,
+        defaultPreference: DEFAULT_PREFERENCE,
+        models,
+        locale,
+      };
+    }
+    if (channel === "panel/save" || channel === "settings.save") {
+      const next = normalizeSettings(payload);
+      await pi.plugin.setSettings({ [SETTINGS_KEY]: next });
+      settings = next;
+      return { settings: next };
+    }
+    throw Object.assign(new Error("Unsupported panel operation"), { code: "UNSUPPORTED" });
+  }
+
+  return { onLoad, onUnload, onRendererCall, onPanelInvoke };
+}
+
+const plugin = createPlugin(global.pi);
+module.exports = { ...plugin, createPlugin };

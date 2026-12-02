@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "id": "ck.follow-up",
+  "name": "追问",
+  "description": "每轮对话完成后自动生成方向明显不同的追问推荐气泡，点击即填入输入框。",
+  "version": "0.1.0",
+  "author": "CK-PI-Desktop",
+  "license": "LGPL-3.0-or-later",
+  "categories": [
+    "productivity"
+  ],
+  "enabledByDefault": false,
+  "engines": {
+    "piDesktop": ">=2610.610.2408"
+  },
+  "main": "main.js",
+  "renderer": "renderer/index.js",
+  "rendererActions": [
+    "plugin.call",
+    "composer.insertText"
+  ],
+  "rendererCallMethods": [
+    "suggestions.get"
+  ],
+  "activationEvents": [
+    "onStartup"
+  ],
+  "permissions": [
+    "ui.panel",
+    "agent.complete",
+    "models.list",
+    "session.read.all",
+    "session.observe",
+    "renderer.extension"
+  ],
+  "i18n": {
+    "en": {
+      "name": "Follow-Up",
+      "description": "Generate distinct, actionable follow-up suggestion bubbles after each completed turn and insert them into the composer on click.",
+      "safetyNotes": "After each completed turn, this plugin reads the last N user turns and main assistant final replies and sends them to the selected model through the plugin completion API to generate follow-up bubbles. It never auto-sends messages."
+    },
+    "zh-CN": {
+      "name": "追问",
+      "description": "每轮对话完成后自动生成方向明显不同的追问推荐气泡，点击即填入输入框。",
+      "safetyNotes": "每轮对话完成后，插件会读取最近 N 轮用户消息与主 Agent 的最终回复，通过插件补全 API 发送给所选模型生成追问气泡；点击仅填入输入框，不会自动发送。"
+    }
+  },
+  "safetyNotes": "每轮对话完成后，插件会读取最近 N 轮用户消息与主 Agent 的最终回复，通过插件补全 API 发送给所选模型生成追问气泡；点击仅填入输入框，不会自动发送。",
+  "ui": {
+    "panel": "panel/index.html",
+    "width": 600,
+    "height": 680,
+    "title": {
+      "en": "Follow-Up",
+      "zh-CN": "追问"
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "follow-up.configure",
+        "title": "追问：设置",
+        "category": "追问",
+        "keywords": [
+          "follow-up",
+          "next",
+          "reply",
+          "suggestion",
+          "追问",
+          "推荐",
+          "气泡"
+        ]
+      }
+    ]
+  }
+}

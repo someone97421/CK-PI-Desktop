@@ -1153,6 +1153,9 @@ fn plugin_message(record: MessageRecord, content_limit: usize, imported: bool) -
     if content_truncated {
         result["contentTruncated"] = Value::Bool(true);
     }
+    if let Some(parent_id) = message.parent_tool_call_id {
+        result["parentToolCallId"] = Value::String(parent_id);
+    }
     if message.role == "tool" {
         result["tool"] = json!({
             "name": message.tool_name,

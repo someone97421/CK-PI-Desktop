@@ -1556,6 +1556,15 @@ fn resolve_tool_workspace(
                 Err(error) => return Err(worktree_rpc::to_rpc(error)),
             }
             if let Some(project_path) = summary.project_path {
+                if !project_path.starts_with(crate::db::REMOTE_PROJECT_PREFIX) {
+                    if let Ok(Some(group)) = state.db.stored_project_group_for_path(&project_path) {
+                        if !group.primary_path.trim().is_empty()
+                            && !group.primary_path.starts_with(crate::db::REMOTE_PROJECT_PREFIX)
+                        {
+                            return Ok(Some(group.primary_path));
+                        }
+                    }
+                }
                 return Ok(Some(project_path));
             }
             if let Some(path) = summary.temporary_workspace_path {
@@ -8615,6 +8624,42 @@ mod tests {
         assert_eq!(
             crate::workspace::simple_canonicalize(Path::new(&fallback)).unwrap(),
             crate::workspace::simple_canonicalize(&primary).unwrap()
+        );
+    }
+
+    #[test]
+    fn tool_workspace_follows_updated_project_group_primary_root() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let root_a = data_dir.path().join("root-a");
+        let root_b = data_dir.path().join("root-b");
+        fs::create_dir_all(&root_a).unwrap();
+        fs::create_dir_all(&root_b).unwrap();
+        let state = AppState::open(data_dir.path()).unwrap();
+        let paths = vec![
+            root_a.to_string_lossy().into_owned(),
+            root_b.to_string_lossy().into_owned(),
+        ];
+        let group = state
+            .db
+            .create_project_group("Grouped project", &paths)
+            .unwrap();
+        let session = sessions::create_session(
+            &state.db,
+            Some("Grouped task".into()),
+            Some("agent".into()),
+            None,
+            None,
+            Some(root_a.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+        state
+            .db
+            .update_project_group(&group.id, "Grouped project", &paths, Some(&paths[1]))
+            .unwrap();
+        let resolved = resolve_tool_workspace(&state, &session.id).unwrap().unwrap();
+        assert_eq!(
+            crate::workspace::simple_canonicalize(Path::new(&resolved)).unwrap(),
+            crate::workspace::simple_canonicalize(&root_b).unwrap()
         );
     }
 

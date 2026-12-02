@@ -51,14 +51,14 @@ function start(bridge, principal, admission) {
   });
 }
 
-test("the Desktop principal sends the expected session mode through prompt IPC", async () => {
+test("the Desktop principal lets local turns follow live session permissions", async () => {
   const { bridge, prompts } = fixture();
   const result = await start(bridge, DESKTOP_PRINCIPAL);
   assert.equal(result.turn.effectivePermissionMode, "auto");
   assert.deepEqual(prompts, [{
     request: { sessionId: "s1", content: "hi" },
     submittedAt: undefined,
-    expectedPermissionMode: "auto",
+    expectedPermissionMode: undefined,
   }]);
 });
 

@@ -101,22 +101,7 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
         await options.prepareSessionForTurn?.(request.sessionId);
         const modeOrigin = request[TRUSTED_MODE_ORIGIN];
         // Host-core applies the durable ceiling against the live session mode.
-        const summary = request.permissionCeiling ? null : await sessions.get(request.sessionId);
-        if (
-          summary &&
-          summary.permissionMode !== request.effectivePermissionMode
-        ) {
-          throw new RacpError(
-            "FORBIDDEN",
-            "会话权限已变化，请确认设置后重新提交消息",
-            {
-              details: {
-                sessionPermissionMode: summary.permissionMode,
-                effectivePermissionMode: request.effectivePermissionMode,
-              },
-            },
-          );
-        }
+        // Local desktop turns have no ceiling and follow the session's live mode.
         const promptRequest = {
           sessionId: request.sessionId,
           content: request.content,
@@ -129,7 +114,7 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
         const result = (await options.invoke(options.channels.agentPrompt, [
           modeOrigin ? modeContinuationRequest(promptRequest, modeOrigin) : promptRequest,
           request.submittedAt,
-          request.permissionCeiling ? undefined : request.effectivePermissionMode,
+          undefined,
         ])) as { accepted?: boolean; turnId: string };
         return { turnId: result.turnId };
       } catch (error) {

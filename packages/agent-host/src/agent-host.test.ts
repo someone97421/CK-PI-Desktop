@@ -1037,6 +1037,8 @@ describe("AgentHost queue extras", () => {
     expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);
     expect(steers).toHaveLength(1);
     expect(steers[0]).toMatchObject({ sessionId: "s1", turnId: "rt_1", content: "guide", attachments });
+    expect(steers[0]?.userMessageId).toBeTruthy();
+    expect(steers[0]?.sessionMessageId).toBeUndefined();
     expect(host.queueEntries("s1")).toEqual([]);
     expect(host.getTurn("rt_1").status).toBe("running");
     expect(runtime.stops).toEqual([]);
@@ -1059,29 +1061,31 @@ describe("AgentHost queue extras", () => {
     expect(host.queueEntries("s1")).toHaveLength(1);
   });
 
-  it("quarantines an unknown steering result against cancel, prioritize, drain and a resend", async () => {
+  it("keeps a failed steering attempt queued without blocking cancel, prioritize, retry, or drain", async () => {
     const store = new MemoryQueueStore();
     const { host, runtime } = build({ queueStore: store });
     host.ingest(envelope("s1", "rt_1", { type: "agent_start" }));
-    const queued = await host.startTurn(owner, {
-      sessionId: "s1", admission: "queue", input: { text: "guide" }, context: { requestId: "q" },
+    const first = await host.startTurn(owner, {
+      sessionId: "s1", admission: "queue", input: { text: "first" }, context: { requestId: "q1" },
+    });
+    const second = await host.startTurn(owner, {
+      sessionId: "s1", admission: "queue", input: { text: "second" }, context: { requestId: "q2" },
     });
     const failing = vi.fn(async () => { throw new Error("RPC timeout"); });
     (runtime as RuntimePort).steer = failing;
-    const request = { sessionId: "s1", queuedTurnId: queued.turn.id, expectedTurnId: "rt_1" };
-    await expect(host.steerQueuedTurn(owner, request)).rejects.toMatchObject({ code: "CONFLICT" });
-    // The outcome is unknown: the input must not be replayed or consumed.
-    await expect(host.steerQueuedTurn(owner, request)).rejects.toMatchObject({ code: "CONFLICT" });
-    await expect(host.cancelTurn(owner, queued.turn.id)).rejects.toMatchObject({ code: "CONFLICT" });
-    await expect(host.prioritizeTurn(owner, queued.turn.id)).rejects.toMatchObject({ code: "CONFLICT" });
+    const request = { sessionId: "s1", queuedTurnId: first.turn.id, expectedTurnId: "rt_1" };
+    await expect(host.steerQueuedTurn(owner, request)).rejects.toThrow("RPC timeout");
+    // A failed steering attempt never bricks the session queue.
+    await host.prioritizeTurn(owner, second.turn.id);
+    await host.cancelTurn(owner, first.turn.id);
+    expect(host.queueEntries("s1").map((entry) => entry.content)).toEqual(["second"]);
     host.ingest(envelope("s1", "rt_1", { type: "agent_end", messageIds: [] }));
     await host.attach(owner, { sessionId: "s1" });
     host.kick("s1");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.waitFor(() => expect(runtime.prompts.map((prompt) => prompt.content)).toEqual(["second"]));
     expect(failing).toHaveBeenCalledTimes(1);
-    expect(runtime.prompts).toEqual([]);
-    expect(await store.listAll()).toHaveLength(1);
-    expect(host.queueEntries("s1")).toHaveLength(1);
+    expect(await store.listAll()).toEqual([]);
+    expect(host.queueEntries("s1")).toEqual([]);
   });
 
   it("holds the drain and cancellation while the steering acknowledgement is in flight", async () => {
@@ -1126,6 +1130,21 @@ describe("AgentHost queue extras", () => {
     // The accepted acknowledgement is reused: the input is not steered twice.
     expect(steers).toHaveLength(1);
     expect(await store.listAll()).toEqual([]);
+    expect(host.queueEntries("s1")).toEqual([]);
+  });
+
+  it("allows local owner steering even after toggling the session permission mode", async () => {
+    const { host, runtime, sessions } = build();
+    sessions.summaries.set("s1", summary("s1", "ask"));
+    host.ingest(envelope("s1", "rt_1", { type: "agent_start" }));
+    const queued = await host.startTurn(owner, {
+      sessionId: "s1", admission: "queue", input: { text: "guide after toggle" }, context: { requestId: "q-perm" },
+    });
+    sessions.summaries.set("s1", summary("s1", "auto"));
+    await expect(
+      host.steerQueuedTurn(owner, { sessionId: "s1", queuedTurnId: queued.turn.id, expectedTurnId: "rt_1" }),
+    ).resolves.toEqual({ accepted: true, turnId: "rt_1" });
+    expect(runtime.steers).toHaveLength(1);
     expect(host.queueEntries("s1")).toEqual([]);
   });
 

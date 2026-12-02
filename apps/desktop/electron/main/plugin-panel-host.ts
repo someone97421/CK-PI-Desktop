@@ -1143,7 +1143,7 @@ export class PluginPanelHost {
    * plugin) went away in the meantime is abandoned, because a window nobody can
    * reach is a window nobody can close.
    */
-  private async openWidgetWindow(
+  async openWidgetWindow(
     pluginId: string,
     payload: Record<string, unknown>,
     isCallerAlive: () => boolean,

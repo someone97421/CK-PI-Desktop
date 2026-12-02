@@ -180,9 +180,9 @@ test("bundled plugins are packaged and located at runtime", () => {
   assert.match(hostProcessSource, /join\(process\.resourcesPath \|\| "", "plugins"\)/);
 });
 
-test("三个内置插件保留原 ID 和完整资源，浏览器连接默认启用", () => {
+test("内置插件保留各自 ID 和完整资源，浏览器连接默认启用", () => {
   assert.deepEqual(BUILTIN_PLUGIN_SOURCES.map((plugin) => plugin.id), [
-    "net.aiuo.session-title", "local.lan-remote-control", "local.codex-pet",
+    "net.aiuo.session-title", "local.lan-remote-control", "local.codex-pet", "ck.follow-up",
   ]);
   for (const plugin of BUILTIN_PLUGIN_SOURCES) {
     const source = resolve("../../plugins", plugin.directory);

@@ -95,6 +95,8 @@ export function InstalledPluginsPanel({
                   >
                     {group.rows.map((plugin) => {
                       const broken = group.id === "attention";
+                      const isSettingsPanel =
+                        plugin.id === "local.codex-pet" || plugin.id === "ck.follow-up";
                       const canOpenPanel = plugin.enabled && Boolean(plugin.ui?.panel);
                       const menuOpen = rowMenu === plugin.id;
                       const update = plugin.updateAvailable;
@@ -196,14 +198,15 @@ export function InstalledPluginsPanel({
                                   ? t("plugins.updating")
                                   : t("plugins.updateTo", { version: update.version })}
                               </Button>
-                            ) : canOpenPanel ? (
+                            ) : null}
+                            {canOpenPanel ? (
                               <Button
                                 variant="secondary"
                                 size="sm"
                                 onClick={() => void run(() => api.openPluginPanel(plugin.id))}
                               >
-                                <IconPanel size={14} />
-                                {t("plugins.openPanel")}
+                                {isSettingsPanel ? <IconSettings size={14} /> : <IconPanel size={14} />}
+                                {t(isSettingsPanel ? "plugins.openSettings" : "plugins.openPanel")}
                               </Button>
                             ) : null}
                             {plugin.enabled && plugin.settings?.length ? (
