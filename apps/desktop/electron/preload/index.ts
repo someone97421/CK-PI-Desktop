@@ -3,6 +3,7 @@ import { IPC, IPC_WHITELIST } from "@pi-desktop/shared/protocol";
 // Narrow subpath, not the package barrel: the preload is a single bundled file
 // for a sandboxed renderer, so it must not pull the whole shared surface in.
 import { decodeStartupAnimationArgument } from "@pi-desktop/shared/startup-animation";
+import { PLUGIN_REFERENCE_OFFER, PLUGIN_REFERENCE_RESULT } from "@pi-desktop/shared/plugin-reference";
 
 const LOCALE_ARGUMENT_PREFIX = "--pi-desktop-locale=";
 
@@ -13,7 +14,7 @@ function readOsLocale(): string | undefined {
 }
 
 function assertChannel(channel: string) {
-  if (!IPC_WHITELIST.has(channel)) {
+  if (!IPC_WHITELIST.has(channel) && channel !== PLUGIN_REFERENCE_OFFER && channel !== PLUGIN_REFERENCE_RESULT) {
     throw new Error(`IPC channel not allowed: ${channel}`);
   }
 }

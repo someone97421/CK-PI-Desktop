@@ -1,3 +1,5 @@
+import { PLUGIN_REFERENCE_OFFER, PLUGIN_REFERENCE_RESULT } from "@pi-desktop/shared";
+import type { FileHostingTestInput, FileHostingTestResult } from "@pi-desktop/shared";
 import { fileHostingWriteError, isAppearanceSettings, normalizeAppearance, normalizeFileHostingSettings, withoutRetiredSettings } from "@pi-desktop/shared";
 import { resolveLocale } from "@pi-desktop/i18n";
 import type { ReviewContextLines, ReviewContextResult, ReviewTurnsPage, ReviewChangesPage } from "@pi-desktop/shared";
@@ -517,7 +519,7 @@ export function normalizeSettings(settings: AppSettings): AppSettings {
   };
 }
 
-export function validateSettingsWrite(input: AppSettings): AppSettings {
+export function validateSettingsWrite<T extends Partial<AppSettings>>(input: T): T {
   const settings = withoutRetiredSettings(input);
   const fileHostingProblem = fileHostingWriteError(settings.fileHosting);
   if (fileHostingProblem) {
@@ -937,7 +939,7 @@ export const api = {
     invoke<void>(IPC.invoke.storageClearCache, input),
   removeStorageBackup: (input: { language: string }) =>
     invoke<void>(IPC.invoke.storageRemoveBackup, input),
-  setSettings: (settings: AppSettings) =>
+  setSettings: (settings: Partial<AppSettings>) =>
     invoke(IPC.invoke.settingsSet, validateSettingsWrite(settings)),
   /** The directory conversations and settings live in, plus its origin. */
   getDataDirectory: () =>
@@ -999,6 +1001,9 @@ export const api = {
   configSyncDisconnect: () => invoke<ConfigSyncState>(IPC.invoke.configSyncDisconnect),
   testNetworkProxy: (settings: unknown) =>
     invoke<{ ok: boolean; error?: string }>(IPC.invoke.networkProxyTest, settings),
+  testFileHosting: (input: FileHostingTestInput) =>
+    invoke<FileHostingTestResult>(IPC.invoke.fileHostingTest, input),
+  clearFileHostingCache: () => invoke<{ ok: true }>(IPC.invoke.fileHostingClearCache),
   /** Installed system font families (Electron main, cached briefly). */
   listSystemFonts: () => invoke<string[]>(IPC.invoke.systemFontsList),
   getFontMetadata: (family: string) => invoke<FontMetadata>(IPC.invoke.fontMetadata, family),
@@ -2072,6 +2077,10 @@ export const api = {
    */
   onComposerFileLines: (listener: (payload: { sessionId: string; reference: import("@pi-desktop/shared").FileLineReference }) => void) =>
     window.piDesktop?.on?.(IPC.event.composerFileLines, (payload) => listener(payload as Parameters<typeof listener>[0])) ?? (() => {}),
+  onPluginComposerReferences: (listener: (event: import("@pi-desktop/shared").PluginReferenceOffer) => void) =>
+    window.piDesktop?.on(PLUGIN_REFERENCE_OFFER, (payload) => listener(payload as Parameters<typeof listener>[0])) ?? (() => {}),
+  pluginComposerReferencesResult: (answer: import("@pi-desktop/shared").PluginReferenceAnswer) =>
+    invoke<{ ok: boolean }>(PLUGIN_REFERENCE_RESULT, answer),
   /** Shell-only composer target, offer and clear messages. */
   onPluginComposerSuggestion: (listener: (event: ComposerSuggestionMessage) => void) => {
     if (!window.piDesktop?.on) return () => undefined;

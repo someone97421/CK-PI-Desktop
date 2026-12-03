@@ -1,0 +1,316 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { register, stripTypeScriptTypes } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+register(new URL("./helpers/ts-import-hooks.mjs", import.meta.url));
+const { IPC } = await import("@pi-desktop/shared");
+const { createMcpControlController, mcpControlRendererEvent } = await import("../electron/main/mcp-control.ts");
+const { createRemoteMcpControl, REMOTE_CONNECTOR_PLUGIN_ID } = await import("../electron/main/remote-mcp-control.ts");
+const { connectorQueueKey } = await import("../electron/main/runtime/user-message-provenance.ts");
+const pluginContext = { pluginId: "local.lan-remote-control" };
+const storage = {
+  isEncryptionAvailable: () => true,
+  encryptString: (value) => Buffer.from(value, "utf8").reverse(),
+  decryptString: (value) => Buffer.from(value).reverse().toString("utf8"),
+};
+
+async function fixture(t, options = {}) {
+  const dataDir = options.dataDir ?? await mkdtemp(join(tmpdir(), "pi-connector-test-"));
+  if (!options.dataDir) t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const invoke = options.invoke ?? (() => { throw new Error("unexpected IPC"); });
+  const events = [];
+  const controller = createMcpControlController({
+    channels: IPC.invoke,
+    invoke,
+    invokeRemoteConnector: createRemoteMcpControl({ dataDir, safeStorage: storage, getHost: () => null, getBridge: () => null, ...options, invokeIpc: invoke }),
+    onOperationComplete: (...args) => events.push(mcpControlRendererEvent(...args)),
+  });
+  const send = (operation, args) => controller.invoke({ operation, args, source: "plugin", pluginContext });
+  const call = (name, input, actorId = "account-a") => send("connector/call", [name, input, actorId]);
+  return { controller, dataDir, events, call, send };
+}
+
+test("only the connector plugin reaches encrypted storage", async (t) => {
+  const { controller, dataDir, send } = await fixture(t);
+  const operation = "connector/credentials/read";
+  await assert.rejects(controller.invoke({ operation, source: "mcp", pluginContext }), { code: "PERMISSION_DENIED" });
+  await assert.rejects(controller.invoke({ operation, source: "plugin", pluginContext: { pluginId: "other" } }), { code: "PERMISSION_DENIED" });
+  assert.equal(await send(operation, []), null);
+  const json = '{"refreshToken":"sensitive-test-value"}';
+  assert.deepEqual(await send("connector/credentials/write", [json]), { ok: true });
+  assert.equal(await send(operation, []), json);
+  assert.ok(!(await readFile(join(dataDir, "remote-connector-credentials.enc"), "utf8")).includes("sensitive-test-value"));
+  const unavailable = await fixture(t, { safeStorage: { ...storage, isEncryptionAvailable: () => false } });
+  await assert.rejects(unavailable.send(operation, []), { code: "SECURE_STORAGE_UNAVAILABLE" });
+});
+
+test("idempotency shares concurrent results, rejects changed arguments, and remains actor scoped", async (t) => {
+  let prompts = 0;
+  const { call, events } = await fixture(t, { invoke: async (channel) => {
+    assert.equal(channel, IPC.invoke.agentPrompt);
+    return { accepted: true, turnId: `run-${++prompts}` };
+  } });
+  const input = { sessionId: "s1", prompt: "run", idempotencyKey: "key" };
+  const [first, retry] = await Promise.all([call("send_prompt", input), call("send_prompt", { idempotencyKey: "key", prompt: "run", sessionId: "s1" })]);
+  assert.deepEqual(first, { status: "accepted", sessionId: "s1", runId: "run-1" });
+  assert.deepEqual(retry, first);
+  await assert.rejects(call("send_prompt", { ...input, prompt: "different" }), { code: "CONFLICT" });
+  assert.equal((await call("send_prompt", input, "other-actor")).runId, "run-2");
+  assert.deepEqual(events, [{ reason: "plugin.prompt" }, { reason: "plugin.prompt" }]);
+});
+
+test("creation and direct-send receipts survive a controller restart", async (t) => {
+  const prompt = "prompt text must not be stored";
+  const idempotencyKey = "raw-connector-number";
+  const actor = "raw-connector-actor";
+  let mutations = 0;
+  const { dataDir, call } = await fixture(t, { invoke: async (channel, [request]) => {
+    const id = `s-${++mutations}`;
+    if (channel === IPC.invoke.sessionCreate) return { session: { id, title: request.title, apiKey: "private-test-key" } };
+    assert.equal(channel, IPC.invoke.agentPrompt);
+    return { accepted: true, turnId: "durable-run" };
+  } });
+  const createArgs = { title: "session title", idempotencyKey };
+  const regular = await call("create_session", createArgs, actor);
+  const temporary = await call("create_temporary_session", createArgs, actor);
+  const sendArgs = { sessionId: regular.sessionId, prompt, idempotencyKey };
+  const sent = await call("send_prompt", sendArgs, actor);
+  const restarted = await fixture(t, { dataDir });
+  assert.deepEqual(await restarted.call("create_session", createArgs, actor), regular);
+  assert.deepEqual(await restarted.call("create_temporary_session", createArgs, actor), temporary);
+  assert.deepEqual(await restarted.call("send_prompt", sendArgs, actor), sent);
+  await assert.rejects(restarted.call("send_prompt", { ...sendArgs, prompt: "changed" }, actor), { code: "CONFLICT" });
+  assert.equal(mutations, 3);
+  const raw = await readFile(join(dataDir, "remote-connector-receipts.json"), "utf8");
+  for (const secret of [prompt, idempotencyKey, actor, "private-test-key"]) assert.equal(raw.includes(secret), false);
+  assert.equal(Object.values(JSON.parse(raw)).every(({ status }) => status === "result"), true);
+});
+
+test("pending receipts survive interruption and block replay and changed arguments", async (t) => {
+  const input = { sessionId: "s1", prompt: "run once", idempotencyKey: "pending-key" };
+  const { dataDir, call } = await fixture(t, { invoke: async () => { throw new Error("transport interrupted"); } });
+  await assert.rejects(call("send_prompt", input), /transport interrupted/);
+  const raw = await readFile(join(dataDir, "remote-connector-receipts.json"), "utf8");
+  const [entry] = Object.values(JSON.parse(raw));
+  assert.equal(entry.status, "pending");
+  assert.equal(Object.hasOwn(entry, "result"), false);
+  const restarted = await fixture(t, { dataDir });
+  await assert.rejects(restarted.call("send_prompt", input), { code: "IDEMPOTENCY_RESULT_UNKNOWN", message: /结果待确认/ });
+  await assert.rejects(restarted.call("send_prompt", { ...input, prompt: "changed" }), { code: "CONFLICT" });
+});
+
+test("unavailable receipt storage blocks the requested mutation", async (t) => {
+  const root = await fixture(t);
+  const dataDir = join(root.dataDir, "not-a-directory");
+  await writeFile(dataDir, "blocked");
+  let invoked = false;
+  const { call } = await fixture(t, { dataDir, invoke: async () => { invoked = true; } });
+  await assert.rejects(call("create_session", { idempotencyKey: "k" }), { code: "IDEMPOTENCY_STORAGE_UNAVAILABLE" });
+  assert.equal(invoked, false);
+});
+
+test("message pagination binds the cursor to the session and keeps reasoning and credentials out", async (t) => {
+  const { call } = await fixture(t, { invoke: async (channel, [input]) => {
+    assert.equal(channel, IPC.invoke.sessionGet);
+    return { session: { id: "s1", messageStart: 5, hasMoreBefore: !input.messageBefore, messages: [
+      { id: "a", role: "assistant", content: "hello <thinking>hidden</thinking> password=hush", thinking: "hidden" },
+      { id: "system", role: "user", content: "private", modelSystem: {} },
+    ] } };
+  } });
+  const page = await call("list_messages", { sessionId: "s1" });
+  assert.equal(page.hasMore, true);
+  assert.equal(page.messages.length, 1);
+  assert.equal(page.messages[0].content, "hello  password=[已隐藏]");
+  assert.equal((await call("list_messages", { sessionId: "s1", cursor: page.nextCursor })).nextCursor, null);
+  await assert.rejects(call("list_messages", { sessionId: "s2", cursor: page.nextCursor }), { code: "INVALID_PARAMS" });
+});
+
+test("artifact IDs cannot read an arbitrary path or a link outside scratch", async (t) => {
+  let scratch;
+  const { call, dataDir } = await fixture(t, {
+    invoke: async () => ({ session: { id: "s1" } }),
+    getHost: () => ({ call: async (method) => method === "artifacts.list" ? { artifacts: [] } : { path: scratch } }),
+  });
+  scratch = join(dataDir, "scratch", "s1");
+  await mkdir(scratch, { recursive: true });
+  const privateFile = join(dataDir, "private.txt");
+  await writeFile(privateFile, "private");
+  await writeFile(join(scratch, "document.txt"), "visible");
+  if (process.platform !== "win32") await symlink(privateFile, join(scratch, "outside.txt"));
+  const { artifacts } = await call("list_artifacts", { sessionId: "s1" });
+  assert.deepEqual(artifacts.map(({ name }) => name), ["document.txt"]);
+  assert.equal((await call("read_artifact", { sessionId: "s1", artifactId: artifacts[0].artifactId })).content, "dmlzaWJsZQ==");
+  await assert.rejects(call("read_artifact", { sessionId: "s1", artifactId: privateFile }), { code: "NOT_FOUND" });
+});
+
+test("a queue receipt follows its durable run and live waiting states", async (t) => {
+  let persisted = null;
+  let pendingInputs = [];
+  let pendingApprovals = [];
+  const { call } = await fixture(t, {
+    invoke: async () => ({ id: "queued-id" }),
+    getHost: () => ({ call: async () => persisted }),
+    getBridge: () => ({
+      queue: { list: () => [{ id: "queued-id", sessionId: "s1", content: "work", position: 1 }] },
+      agentHost: {
+        getTurn: () => ({ sessionId: "s1", status: "queued", queuePosition: 1 }),
+        runtimeTurnId: () => persisted?.runId ?? "queued-id",
+        snapshotForDesktop: async () => ({ activeTurn: { id: "queued-id", status: "running" }, pendingInputs, pendingApprovals }),
+      },
+    }),
+  });
+  const receipt = await call("enqueue_prompt", { sessionId: "s1", prompt: "work", idempotencyKey: "q" });
+  const { queueItemId } = receipt;
+  assert.equal(receipt.runId, null);
+  assert.equal((await call("list_queue", { sessionId: "s1" })).entries[0].queueItemId, queueItemId);
+  const lookup = () => call("get_run_status", { sessionId: "s1", queueItemId });
+  assert.equal((await lookup()).status, "queued");
+  persisted = { sessionId: "s1", runId: "durable-run", queueItemId, status: "running" };
+  pendingInputs = [{ turnId: "queued-id" }];
+  assert.equal((await lookup()).status, "waiting_input");
+  pendingApprovals = [{ turnId: "durable-run" }];
+  assert.equal((await lookup()).status, "waiting_approval");
+  persisted.status = "completed";
+  assert.deepEqual(await lookup(), persisted);
+  await assert.rejects(call("get_run_status", { sessionId: "s1", runId: "durable-run", queueItemId }), { code: "INVALID_PARAMS" });
+});
+
+test("connector snapshots use runtime turn IDs while queued turns keep their queue IDs", async () => {
+  const startup = await readFile(new URL("../electron/main/bootstrap/startup.ts", import.meta.url), "utf8");
+  const runtime = await readFile(new URL("../electron/main/plugin-runtime.ts", import.meta.url), "utf8");
+  assert.equal([...runtime.matchAll(/await capture\(sessionId, pluginId\)/g)].length, 3);
+
+  // Run the startup callback without importing Electron or starting a window.
+  const callback = startup.match(/desktopSessionSnapshot: (async \(sessionId, pluginId\) => \{[\s\S]*?\n      \}),/)?.[1];
+  assert.ok(callback);
+  const raw = {
+    activeTurn: { id: "logical-active" },
+    queuedTurns: [{ id: "still-queued" }],
+    items: [{ turnId: "logical-active" }, { turnId: "already-durable" }],
+    activeItems: [{ turnId: "logical-active" }],
+    pendingInputs: [{ turnId: "logical-active" }],
+    pendingApprovals: [{ turnId: "logical-active" }],
+  };
+  const state = { agentHostBridge: { agentHost: {
+    snapshotForDesktop: async () => raw,
+    runtimeTurnId(sessionId, id) {
+      assert.equal(sessionId, "s1");
+      if (id === "logical-active") return "durable-active";
+      if (id === "already-durable") throw Object.assign(new Error("history"), { code: "NOT_FOUND" });
+      assert.fail(`unexpected lookup of ${id}`);
+    },
+  } } };
+  const capture = new Function("state", "REMOTE_CONNECTOR_PLUGIN_ID", "connectorQueueKey", `return ${stripTypeScriptTypes(callback)}`)(state, REMOTE_CONNECTOR_PLUGIN_ID, connectorQueueKey);
+  assert.deepEqual(await capture("s1", REMOTE_CONNECTOR_PLUGIN_ID), {
+    activeTurn: { id: "durable-active", queueItemId: "queue:logical-active" },
+    queuedTurns: [{ id: "still-queued", queueItemId: "queue:still-queued" }],
+    items: [{ turnId: "durable-active" }, { turnId: "already-durable" }],
+    activeItems: [{ turnId: "durable-active" }],
+    pendingInputs: [{ turnId: "durable-active" }],
+    pendingApprovals: [{ turnId: "durable-active" }],
+  });
+  assert.equal(await capture("s1", "another-plugin"), raw);
+  assert.equal(raw.activeTurn.id, "logical-active");
+});
+
+async function workspaceFixture(t) {
+  const root = await mkdtemp(join(tmpdir(), "pi-connector-workspace-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dataDir = join(root, "data");
+  const workspace = join(root, "project");
+  const isolated = join(root, "isolated");
+  const scratch = join(dataDir, "scratch", "s1");
+  await Promise.all([workspace, isolated, scratch].map((path) => mkdir(path, { recursive: true })));
+  const summary = { id: "s1", projectPath: workspace };
+  const result = await fixture(t, {
+    dataDir,
+    invoke: async (channel) => { assert.equal(channel, IPC.invoke.sessionGet); return { session: summary }; },
+    getHost: () => ({ call: async (method) => {
+      if (method === "worktree.location") return { path: isolated };
+      assert.equal(method, "session.getScratchPath");
+      return { path: scratch };
+    } }),
+  });
+  return { ...result, root, workspace, isolated, scratch, summary };
+}
+
+test("工作区目录包含隐藏文件并分页，UTF-8 续读保留原文和完整字符", async (t) => {
+  const { call, workspace } = await workspaceFixture(t);
+  const text = '\ufeffA中🦖文\n<thinking>源码标签</thinking> password="example"';
+  await Promise.all([
+    writeFile(join(workspace, "README.md"), text),
+    writeFile(join(workspace, ".hidden"), "hidden"),
+    mkdir(join(workspace, "src")),
+  ]);
+  const page = await call("list_workspace_files", { sessionId: "s1", limit: 2 });
+  assert.deepEqual(page.entries.map(({ name }) => name), [".hidden", "README.md"]);
+  assert.equal(page.nextOffset, 2);
+  const next = await call("list_workspace_files", { sessionId: "s1", offset: page.nextOffset });
+  assert.deepEqual(next.entries, [{ name: "src", path: "src", type: "directory" }]);
+  assert.equal(next.nextOffset, null);
+  let offset = 0;
+  let joined = "";
+  do {
+    const part = await call("read_workspace_file", { sessionId: "s1", path: "README.md", offset, maxBytes: 4 });
+    joined += part.content;
+    assert.equal(part.bytesRead, Buffer.byteLength(part.content));
+    if (part.nextOffset !== null) assert.ok(part.nextOffset > offset);
+    offset = part.nextOffset;
+  } while (offset !== null);
+  assert.equal(joined, text);
+  await writeFile(join(workspace, "empty"), "");
+  assert.equal((await call("read_workspace_file", { sessionId: "s1", path: "empty" })).nextOffset, null);
+});
+
+test("二进制和超过 1 MiB 的工作区文件可按字节续读", async (t) => {
+  const { call, workspace } = await workspaceFixture(t);
+  const content = Buffer.alloc(1024 * 1024 + 5, 255);
+  await writeFile(join(workspace, "data.bin"), content);
+  const input = { sessionId: "s1", path: "data.bin" };
+  await assert.rejects(call("read_workspace_file", input), { code: "INVALID_ENCODING" });
+  const first = await call("read_workspace_file", { ...input, encoding: "base64", maxBytes: 1024 * 1024 });
+  const last = await call("read_workspace_file", { ...input, encoding: "base64", offset: first.nextOffset });
+  assert.equal(first.nextOffset, 1024 * 1024);
+  assert.equal(last.nextOffset, null);
+  assert.deepEqual(Buffer.concat([Buffer.from(first.content, "base64"), Buffer.from(last.content, "base64")]), content);
+  await assert.rejects(call("read_workspace_file", { ...input, offset: content.length + 1 }), { code: "INVALID_PARAMS" });
+  await assert.rejects(call("read_workspace_file", { ...input, maxBytes: 1024 * 1024 + 1 }), { code: "INVALID_PARAMS" });
+  await assert.rejects(call("read_workspace_file", { sessionId: "s1", path: "." }), { code: "UNSUPPORTED" });
+});
+
+test("工作区读取不越过根目录、链接和应用内部数据边界", async (t) => {
+  const { call, root, workspace, dataDir, summary } = await workspaceFixture(t);
+  await writeFile(join(root, "outside.txt"), "outside");
+  await writeFile(join(workspace, "inside.txt"), "inside");
+  await writeFile(join(dataDir, "remote-connector-credentials.enc"), "private");
+  await assert.rejects(call("read_workspace_file", { sessionId: "s1", path: "../outside.txt" }), { code: "FORBIDDEN" });
+  if (process.platform !== "win32") {
+    await symlink(join(root, "outside.txt"), join(workspace, "outside-link"));
+    await symlink(join(workspace, "inside.txt"), join(workspace, "inside-link"));
+    await assert.rejects(call("read_workspace_file", { sessionId: "s1", path: "outside-link" }), { code: "FORBIDDEN" });
+    assert.equal((await call("read_workspace_file", { sessionId: "s1", path: "inside-link" })).content, "inside");
+  }
+  summary.projectPath = root;
+  await assert.rejects(call("list_workspace_files", { sessionId: "s1", path: "data" }), { code: "FORBIDDEN" });
+  await assert.rejects(call("read_workspace_file", { sessionId: "s1", path: "data/remote-connector-credentials.enc" }), { code: "FORBIDDEN" });
+  summary.remoteWorkspace = { path: workspace };
+  await assert.rejects(call("list_workspace_files", { sessionId: "s1" }), { code: "UNSUPPORTED" });
+});
+
+test("工作区文件跟随独立工作副本、临时工作区及无项目会话", async (t) => {
+  const { call, workspace, isolated, scratch, summary } = await workspaceFixture(t);
+  await Promise.all([[workspace, "project"], [isolated, "isolated"], [scratch, "scratch"]].map(([path, content]) => writeFile(join(path, "file.txt"), content)));
+  const read = () => call("read_workspace_file", { sessionId: "s1", path: "file.txt" });
+  assert.equal((await read()).content, "project");
+  summary.worktree = {};
+  assert.equal((await read()).content, "isolated");
+  delete summary.worktree;
+  delete summary.projectPath;
+  summary.temporaryWorkspacePath = scratch;
+  assert.equal((await read()).content, "scratch");
+  delete summary.temporaryWorkspacePath;
+  assert.equal((await read()).content, "scratch");
+});

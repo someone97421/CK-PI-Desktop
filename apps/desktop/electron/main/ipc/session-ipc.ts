@@ -31,7 +31,7 @@ import type { PluginRuntime } from "../plugin-runtime";
 import { readSessionCollaboration } from "../services/session-collaboration";
 import { localNativeProjectPaths, searchSessionsAcrossSources } from "../services/session-search";
 import type { IpcRegistrar } from "./types";
-import type { SessionConfigurationQueue } from "../runtime/session-configuration";
+import { CONNECTOR_MODEL_CONFIGURATION, type SessionConfigurationQueue } from "../runtime/session-configuration";
 import type { SubagentSnapshotStore } from "../runtime/subagent-snapshot-store";
 import { getActiveRemoteHostsBoot } from "../bootstrap/remote-hosts.js";
 import { SessionStorageService, type StorageSession } from "../services/session-storage";
@@ -776,13 +776,14 @@ export function registerSessionIpc({
     async (
       id: string,
       config: {
-        mode: Mode;
+        mode?: Mode;
         deferUntilIdle?: boolean;
         providerId?: string;
         modelId?: string;
         thinkingLevel?: SessionThinkingLevel;
         permissionMode?: "inherit" | "ask" | "accept-edits" | "auto";
         fastMode?: boolean;
+        [CONNECTOR_MODEL_CONFIGURATION]?: true;
       },
     ) => {
       rejectNativeMutation(id, "configuration");
@@ -791,11 +792,17 @@ export function registerSessionIpc({
       try {
         const { providers, defaults } = await sessionCapabilityContext();
         const mode = config.mode === "chat" ? "plan" : config.mode;
-        if (!isModeId(mode)) throw Object.assign(new Error("工作模式无效"), { errorCode: ErrorCodes.INVALID_ARGUMENT });
-        const modeSnapshot = await modeCatalog.snapshotFor(mode);
-        const result = sessionConfiguration
-          ? await sessionConfiguration.configure(id, { ...config, mode })
-          : await host.call<{ session?: RuntimeSession | null }>("session.configure", { id, ...config, mode, modeSnapshot });
+        if (!isModeId(mode) && !(mode === undefined && config[CONNECTOR_MODEL_CONFIGURATION])) {
+          throw Object.assign(new Error("工作模式无效"), { errorCode: ErrorCodes.INVALID_ARGUMENT });
+        }
+        let result: { session?: RuntimeSession | null; queued?: boolean };
+        if (sessionConfiguration) {
+          result = await sessionConfiguration.configure(id, { ...config, mode });
+        } else {
+          if (mode === undefined) throw new Error("session configuration unavailable");
+          const modeSnapshot = await modeCatalog.snapshotFor(mode);
+          result = await host.call("session.configure", { id, ...config, mode, modeSnapshot });
+        }
         if (!result.session) return result;
         const session = enriched(result.session, providers, defaults);
         if (!sessionConfiguration) {

@@ -1,3 +1,5 @@
+import { clearFileHostingCache, configureFileHostingSecrets, testFileHosting } from "./public-file-hosting.js";
+import { fileHostingWriteError, isFileHostingHostId, normalizeFileHostingSettings } from "@pi-desktop/shared";
 import { mediaCapabilitiesForProvider } from "./provider-binding.js";
 import { parseMcpServerIds, parseMcpToolNames } from "./mcp-tool-selection.js";
 /**
@@ -70,6 +72,10 @@ let cacheWarmingSessionId: string | undefined;
 let cacheWarmingEnabled = false;
 let cacheWarmingWaitAllowed = false;
 const hostProxy = new ParentHostProxy();
+configureFileHostingSecrets(async (secretRef) => {
+  const result = await hostProxy.call<{ value: string | null }>("fileHosting.readSecret", { secretRef }, 10_000);
+  return result.value;
+});
 const testRuntimeIds = new WeakMap<DesktopAgentRuntime, string>();
 function testRuntimeIdentity(sessionId: string) {
   if (process.env.PI_DESKTOP_PLAN_UI_PROBE !== "1") {
@@ -463,6 +469,15 @@ function classifiedRuntimeError(err: unknown) {
 
 async function handle(method: string, params: any): Promise<unknown> {
   switch (method) {
+    case "fileHosting.test": {
+      if (!isFileHostingHostId(params?.hostId)) throw new Error("未知文件托管平台");
+      const problem = fileHostingWriteError(params?.settings);
+      if (problem) throw new Error(problem);
+      return testFileHosting({ hostId: params.hostId, settings: normalizeFileHostingSettings(params.settings) });
+    }
+    case "fileHosting.clearCache":
+      clearFileHostingCache();
+      return { ok: true };
     case "sidecar.configure": {
       // Main owns host-core; sidecar only keeps config metadata.
       if (params && typeof params === "object" && "networkProxy" in params) {

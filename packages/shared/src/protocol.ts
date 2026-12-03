@@ -226,6 +226,8 @@ export const IPC = {
     configSyncChangePassword: "pi-desktop/configSync/changePassword",
     configSyncDisconnect: "pi-desktop/configSync/disconnect",
     networkProxyTest: "pi-desktop/network/testProxy",
+    fileHostingTest: "pi-desktop/fileHosting/test",
+    fileHostingClearCache: "pi-desktop/fileHosting/clearCache",
     commandShellList: "pi-desktop/commandShell/list",
     secretsSet: "pi-desktop/secrets/set",
     secretsDelete: "pi-desktop/secrets/delete",

@@ -27,6 +27,7 @@ import {
   APP_VERSION,
   IPC,
   IPC_WHITELIST,
+  PLUGIN_REFERENCE_OFFER,
   isActiveInProject,
   type ActivationScope,
   type AgentEventEnvelope,
@@ -547,7 +548,7 @@ function sendToRenderer(channel: string, payload: unknown) {
     });
     foregroundCacheWarming.notePluginChanged(payload);
   }
-  if (!IPC_WHITELIST.has(channel)) return;
+  if (!IPC_WHITELIST.has(channel) && channel !== PLUGIN_REFERENCE_OFFER) return;
   const window = mainState.mainWindow;
   if (
     !window ||
@@ -1019,6 +1020,7 @@ function registerIpc() {
     /** The shell answers a composer suggestion through the same invoke list. */
     settleComposerSuggestion: (answer: ComposerSuggestionAnswer) =>
       pluginServices.composerSuggestion.settle(answer),
+    settleComposerReferences: pluginServices.composerReferences.settle,
     dropPluginFile: pluginServices.dropPluginFile,
     getPluginLauncherWindow: () => mainState.pluginLauncherWindow,
     togglePluginLauncher,

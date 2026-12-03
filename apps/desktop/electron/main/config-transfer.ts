@@ -1,3 +1,4 @@
+import { mergeFileHostingSettings } from "@pi-desktop/shared";
 import { promises as fs } from "node:fs";
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -300,7 +301,11 @@ export async function importConfig({ host, saveSettings, appearanceMedia, valida
     for (const key of Object.keys(values) as (keyof AppSettings)[]) {
       const value = values[key];
       if (isDeepStrictEqual(settings[key], value)) continue;
-      add(`${CONFIG_SCOPE_LABELS[scope]} · ${portableSettingLabel(key)}`, settings[key] !== undefined, () => {
+      add(`${CONFIG_SCOPE_LABELS[scope]} · ${portableSettingLabel(key)}`, settings[key] !== undefined, async () => {
+        if (key === "fileHosting") {
+          const current = await host.call<AppSettings>("settings.get");
+          return saveSettings({ fileHosting: mergeFileHostingSettings(current.fileHosting, value) });
+        }
         const patch = remapMediaProviders({ [key]: value }, resolveProvider);
         return saveSettings(patch);
       });

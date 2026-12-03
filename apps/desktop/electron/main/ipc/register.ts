@@ -85,6 +85,7 @@ export type RegisterIpcDependencies = {
   ) => void;
   /** The shell's answer to a composer suggestion it was offered (ADR 0333). */
   settleComposerSuggestion: (answer: ComposerSuggestionAnswer) => boolean;
+  settleComposerReferences: (answer: import("@pi-desktop/shared").PluginReferenceAnswer) => boolean;
   dropPluginFile: (payload: unknown) => Promise<import("@pi-desktop/shared").ComposerPastedFile | null>;
   activeUserSubagentDocuments: (...args: any[]) => Promise<any>;
   disabledBuiltinSubagents: () => Promise<string[]>;
@@ -142,6 +143,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     setCacheWarmingViewingSession,
     setActivePluginSession,
     settleComposerSuggestion,
+    settleComposerReferences,
     dropPluginFile,
     getPluginLauncherWindow,
     togglePluginLauncher,
@@ -623,6 +625,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     getPluginPanelTheme,
     setActivePluginSession,
     settleComposerSuggestion,
+    settleComposerReferences,
     dropPluginFile,
   });
   const remotePluginView = createRemotePluginViewHandler({ plugins, pluginPanels, getHost, pluginActiveInProject });

@@ -1,3 +1,5 @@
+import './mcp.js';
+
 const find = (id) => document.getElementById(id);
 const port = find("port");
 const username = find("username");
@@ -28,7 +30,7 @@ function notify(message, tone = "success") {
 }
 function syncControls() {
   const unavailable = !bridge || busy;
-  for (const button of document.querySelectorAll("button")) button.disabled = unavailable;
+  for (const button of find("access-panel").querySelectorAll("button")) button.disabled = unavailable;
   port.disabled = unavailable || !latestState;
   username.disabled = unavailable || !latestState;
   password.disabled = unavailable;

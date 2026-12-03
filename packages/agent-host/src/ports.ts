@@ -56,6 +56,7 @@ export type TurnStartRequest = {
   /** Durable Host ceiling, when the admitting principal is bound by one. */
   permissionCeiling?: RacpPermissionMode;
   idempotencyKey?: string;
+  queueId?: string;
   principal: Principal;
 };
 

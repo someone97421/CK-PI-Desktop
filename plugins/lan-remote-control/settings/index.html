@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>局域网远控 V2</title>
   <link rel="stylesheet" href="access.css">
+  <link rel="stylesheet" href="mcp.css">
   <script type="module" src="access.js"></script>
 </head>
 <body>
@@ -14,6 +15,11 @@
       <div class="identity"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="13" rx="3"/><path d="M8 21h8M12 17v4m-4-10 3 3 5-5"/></svg></span><div><p class="eyebrow">这是一个助手 <span>／ V2</span></p><h1>局域网远控</h1></div></div>
       <span class="header-label">连接控制台</span>
     </header>
+    <div role="tablist" aria-label="连接设置" class="settings-tabs">
+      <button id="access-tab" role="tab" type="button" aria-selected="true" aria-controls="access-panel">远程访问</button>
+      <button id="mcp-tab" role="tab" type="button" aria-selected="false" aria-controls="mcp-panel" tabindex="-1">MCP 连接器</button>
+    </div>
+    <div id="access-panel" role="tabpanel" aria-labelledby="access-tab">
     <section class="panel" aria-labelledby="extension-title">
       <div class="section-heading"><h2 id="extension-title">Chrome 扩展</h2><span class="section-tag">浏览器侧栏</span></div>
       <div class="rows">
@@ -58,6 +64,36 @@
       <div id="devices" class="rows"><p class="empty hint">正在读取设备…</p></div>
     </section>
     <footer class="console-footer"><output id="feedback" class="hint" role="status" aria-live="polite" aria-atomic="true"></output><button id="refresh" class="text-button" type="button" disabled>刷新状态</button></footer>
+    </div>
+    <div id="mcp-panel" role="tabpanel" aria-labelledby="mcp-tab" hidden>
+      <section class="panel service-panel" aria-labelledby="mcp-title">
+        <div class="section-heading"><h2 id="mcp-title">连接设置</h2><output id="mcp-state" class="badge">读取中</output></div>
+        <div class="rows">
+          <label class="list-row">启用 MCP 连接器<input class="switch" role="switch" type="checkbox" name="enabled" disabled></label>
+          <label class="list-row">允许局域网连接<input class="switch" role="switch" type="checkbox" name="allowLan" disabled></label>
+          <label class="list-row">启用 OAuth 授权<input class="switch" role="switch" type="checkbox" name="oauthEnabled" disabled></label>
+        </div>
+        <form id="mcp-external" class="mcp-form">
+          <label for="mcp-base">OAuth 对外基础地址</label>
+          <input id="mcp-base" type="url" placeholder="https://mcp.example.com" aria-describedby="mcp-base-hint" disabled><button disabled>保存</button>
+        </form>
+        <p class="hint" id="mcp-base-hint">请填写客户端可访问的基础地址；使用公网域名时，需自行配置反向代理。</p>
+      </section>
+      <section class="panel" aria-labelledby="mcp-endpoint-title">
+        <div class="section-heading"><h2 id="mcp-endpoint-title">连接地址</h2><span class="section-tag">与远控共用端口</span></div>
+        <div id="mcp-endpoints" class="rows"><p class="hint">正在读取地址…</p></div>
+      </section>
+      <section class="panel" aria-labelledby="mcp-key-title">
+        <div class="section-heading"><h2 id="mcp-key-title">访问 Key <span id="mcp-key-count" class="count">—</span></h2></div>
+        <form id="mcp-create" class="mcp-form"><label class="sr-only" for="mcp-name">Key 名称</label><input id="mcp-name" required placeholder="Key 名称" autocomplete="off" disabled><button class="primary" disabled>生成 Key</button></form>
+        <div id="mcp-keys" class="rows"><p class="hint">正在读取 Key…</p></div>
+      </section>
+      <section class="panel" aria-labelledby="mcp-client-title">
+        <div class="section-heading"><h2 id="mcp-client-title">授权客户端 <span id="mcp-client-count" class="count">—</span></h2></div>
+        <div id="mcp-grants" class="rows"><p class="hint">正在读取客户端…</p></div>
+      </section>
+      <footer class="console-footer"><output id="mcp-feedback" class="hint" role="status"></output><button id="mcp-refresh" class="text-button" type="button" disabled>刷新状态</button></footer>
+    </div>
   </main>
 </body>
 </html>

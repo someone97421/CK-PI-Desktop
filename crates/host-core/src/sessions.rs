@@ -4838,6 +4838,126 @@ pub fn session_count(db: &Database) -> Result<i64> {
 
 // ---- turns ------------------------------------------------------------------
 
+pub(crate) fn connector_turn_status(db: &Database, session_id: &str, turn_id: &str) -> Result<Option<Value>> {
+    Ok(db.conn().query_row(
+        "SELECT status, started_at, ended_at, error_code FROM turns WHERE session_id = ?1 AND id = ?2",
+        params![session_id, turn_id],
+        |row| Ok(json!({
+            "sessionId": session_id, "runId": turn_id, "status": row.get::<_, String>(0)?,
+            "startedAt": ms_to_ts(row.get(1)?),
+            "endedAt": row.get::<_, Option<i64>>(2)?.map(ms_to_ts),
+            "errorCode": row.get::<_, Option<String>>(3)?,
+        })),
+    ).optional()?)
+}
+
+fn connector_queue_namespace(session_id: &str) -> String {
+    format!("connector-queue:{session_id}")
+}
+
+pub(crate) fn connector_record_queue_run(db: &Database, session_id: &str, queue_item_id: &str, turn_id: &str) -> Result<()> {
+    db.kv_set(&connector_queue_namespace(session_id), queue_item_id, &json!(turn_id))
+}
+
+pub(crate) fn connector_queue_run(db: &Database, session_id: &str, queue_item_id: &str) -> Result<Option<Value>> {
+    let Some(value) = db.kv_get(&connector_queue_namespace(session_id), queue_item_id)? else { return Ok(None); };
+    if value == "canceled" || value == "failed" {
+        return Ok(Some(json!({ "sessionId": session_id, "queueItemId": queue_item_id, "status": value, "runId": null })));
+    }
+    let mut status = connector_turn_status(db, session_id, value.as_str().ok_or_else(|| anyhow!("invalid connector queue receipt"))?)?;
+    if let Some(status) = status.as_mut() { status["queueItemId"] = json!(queue_item_id); }
+    Ok(status)
+}
+
+pub(crate) fn connector_queue_key_for_run(db: &Database, session_id: &str, turn_id: &str) -> Result<Option<String>> {
+    Ok(db.conn().query_row("SELECT key FROM kv WHERE ns = ?1 AND value_json = ?2",
+        params![connector_queue_namespace(session_id), json!(turn_id).to_string()], |row| row.get(0)).optional()?)
+}
+
+pub(crate) fn connector_record_queue_terminal(db: &Database, session_id: &str, queue_item_id: &str, status: &str) -> Result<()> {
+    db.conn().execute(
+        "INSERT OR IGNORE INTO kv (ns, key, value_json, updated_at) VALUES (?1, ?2, ?3, ?4)",
+        params![connector_queue_namespace(session_id), queue_item_id, json!(status).to_string(), now_ms()],
+    )?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectorWorkQuery {
+    pub start: i64,
+    pub end: i64,
+    pub session_id: Option<String>,
+    pub project_id: Option<i64>,
+    pub after: Option<(i64, String, i64)>,
+    pub limit: i64,
+}
+
+pub(crate) fn connector_work_updates(db: &Database, query: ConnectorWorkQuery) -> Result<Value> {
+    let limit = query.limit.clamp(1, 100);
+    let (time, session, seq) = query.after.unwrap_or((i64::MIN, String::new(), 0));
+    let mut stmt = db.conn().prepare_cached(
+        "SELECT m.created_at, m.session_id, m.seq, m.id, m.turn_id, m.role, substr(m.text, 1, 8000), s.title, s.project_id, p.path
+         FROM messages m JOIN sessions s ON s.id = m.session_id LEFT JOIN projects p ON p.id = s.project_id
+         WHERE m.created_at >= ?1 AND m.created_at < ?2
+           AND (m.created_at, m.session_id, m.seq) > (?3, ?4, ?5)
+           AND s.deleted_at IS NULL
+           AND (?6 IS NULL OR m.session_id = ?6) AND (?7 IS NULL OR s.project_id = ?7)
+           AND m.role IN ('user', 'assistant') AND m.text IS NOT NULL AND m.streaming = 0
+         ORDER BY m.created_at, m.session_id, m.seq LIMIT ?8",
+    )?;
+    let rows = stmt.query_map(params![query.start, query.end, time, session, seq, query.session_id, query.project_id, limit + 1], |row| {
+        let timestamp: i64 = row.get(0)?;
+        let session_id: String = row.get(1)?;
+        let seq: i64 = row.get(2)?;
+        let item = json!({
+            "createdAt": ms_to_ts(timestamp), "sessionId": session_id, "messageId": row.get::<_, String>(3)?,
+            "runId": row.get::<_, Option<String>>(4)?, "role": row.get::<_, String>(5)?,
+            "text": row.get::<_, String>(6)?, "sessionTitle": row.get::<_, String>(7)?,
+            "projectId": row.get::<_, Option<i64>>(8)?.map(|id| id.to_string()), "projectPath": row.get::<_, Option<String>>(9)?,
+        });
+        Ok(((timestamp, session_id, seq), item))
+    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let has_more = rows.len() > limit as usize;
+    let mut page = rows.into_iter().take(limit as usize);
+    let mut after = None;
+    let items: Vec<_> = page.by_ref().map(|(key, value)| { after = Some(key); value }).collect();
+    let partial: bool = db.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages m JOIN sessions s ON s.id = m.session_id
+         WHERE m.created_at >= ?1 AND m.created_at < ?2 AND s.deleted_at IS NULL
+           AND (?3 IS NULL OR m.session_id = ?3) AND (?4 IS NULL OR s.project_id = ?4)
+           AND m.role IN ('user', 'assistant') AND m.streaming = 1)",
+        params![query.start, query.end, query.session_id, query.project_id], |row| row.get(0),
+    )?;
+    Ok(json!({ "items": items, "hasMore": has_more, "after": if has_more { after } else { None },
+        "partial": partial, "coverage": "local_host_completed_messages" }))
+}
+
+pub(crate) fn connector_subtasks(db: &Database, session_id: &str, limit: i64) -> Result<Vec<Value>> {
+    let mut stmt = db.conn().prepare_cached(
+        "SELECT id, turn_id FROM messages WHERE session_id = ?1 AND role = 'tool'
+         AND tool_name IN ('Task', 'TaskResume') ORDER BY seq DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![session_id, limit.clamp(1, 100)], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut seen = HashSet::new();
+    let mut items = Vec::new();
+    for (message_id, turn_id) in rows {
+        let Some(record) = indexed_message_record(db, session_id, &message_id)? else { continue; };
+        let message = record_to_ui(record);
+        let Some(details) = message.tool_result.as_ref().and_then(|result| result.get("details")) else { continue; };
+        let Some(id) = details.get("delegationId").and_then(Value::as_str) else { continue; };
+        if !seen.insert(id.to_string()) { continue; }
+        items.push(json!({
+            "delegationId": id, "runId": turn_id, "messageId": message_id,
+            "status": details.get("status"), "agentName": details.get("agentName"),
+            "startedAt": details.get("startedAt"), "completedAt": details.get("completedAt"),
+        }));
+    }
+    Ok(items)
+}
+
 pub fn begin_turn(
     db: &Database,
     session_id: &str,
@@ -5384,6 +5504,75 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pi-desktop-test-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         Database::open(&dir.join("test.sqlite")).unwrap()
+    }
+
+    #[test]
+    fn connector_updates_page_across_sessions_and_exclude_end_and_reasoning() {
+        let db = test_db();
+        let project_path = db.data_dir().join("project");
+        std::fs::create_dir_all(&project_path).unwrap();
+        let first = create_session(&db, None, None, None, None, Some(project_path.to_string_lossy().into_owned())).unwrap();
+        let temporary = create_session_with_mode_snapshot(
+            &db,
+            SessionCreateOptions {
+                temporary_workspace_path: Some(db.data_dir().to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            None,
+        ).unwrap();
+        let start = "2026-01-01T00:00:00Z";
+        let end = "2026-01-02T00:00:00Z";
+        append_message(&db, &first.id, &user_msg("before", "previous day", "2025-12-31T23:59:59Z"), None).unwrap();
+        append_message(&db, &first.id, &user_msg("start", "first", start), None).unwrap();
+        let mut reply = user_msg("reply", "visible", start);
+        reply.role = "assistant".into();
+        reply.thinking = Some("private reasoning".into());
+        append_message(&db, &temporary.id, &reply, None).unwrap();
+        append_message(&db, &first.id, &user_msg("end", "excluded", end), None).unwrap();
+        let query = |after| ConnectorWorkQuery {
+            start: ts_to_ms(start), end: ts_to_ms(end), session_id: None, project_id: None, after, limit: 1,
+        };
+        let one = connector_work_updates(&db, query(None)).unwrap();
+        assert_eq!(one["hasMore"], true);
+        let two = connector_work_updates(&db, query(Some(serde_json::from_value(one["after"].clone()).unwrap()))).unwrap();
+        assert_eq!(two["hasMore"], false);
+        assert!(two["after"].is_null());
+        let ids = [&one["items"][0]["messageId"], &two["items"][0]["messageId"]];
+        assert!(ids.into_iter().any(|id| id == "start"));
+        assert!(ids.into_iter().any(|id| id == "reply"));
+        assert!(!format!("{one}{two}").contains("private reasoning"));
+        assert_eq!(one["partial"], false);
+        assert_eq!(one["coverage"], "local_host_completed_messages");
+        for row in [&one["items"][0], &two["items"][0]] {
+            if row["sessionId"] == first.id {
+                assert!(row["projectId"].is_string());
+                assert!(row["projectPath"].is_string());
+            } else { assert!(row["projectId"].is_null()); }
+        }
+        db.conn().execute("UPDATE messages SET streaming = 1 WHERE session_id = ?1 AND id = 'reply'", params![temporary.id]).unwrap();
+        assert_eq!(connector_work_updates(&db, query(None)).unwrap()["partial"], true);
+    }
+
+    #[test]
+    fn connector_turn_status_is_session_bound_and_retains_terminal_state() {
+        let db = test_db();
+        let first = create_session(&db, None, None, None, None, None).unwrap();
+        let other = create_session(&db, None, None, None, None, None).unwrap();
+        let turn = begin_turn(&db, &first.id, None, None).unwrap();
+        let queue_item_id = "queue:item";
+        connector_record_queue_run(&db, &first.id, queue_item_id, &turn).unwrap();
+        assert_eq!(connector_queue_key_for_run(&db, &first.id, &turn).unwrap().as_deref(), Some(queue_item_id));
+        assert!(connector_queue_run(&db, &other.id, queue_item_id).unwrap().is_none());
+        assert_eq!(connector_turn_status(&db, &first.id, &turn).unwrap().unwrap()["status"], "running");
+        assert!(connector_turn_status(&db, &other.id, &turn).unwrap().is_none());
+        end_turn(&db, &turn, "error", Some("PROVIDER"), None, false).unwrap();
+        let terminal = connector_turn_status(&db, &first.id, &turn).unwrap().unwrap();
+        assert_eq!(terminal["status"], "error");
+        assert_eq!(terminal["errorCode"], "PROVIDER");
+        connector_record_queue_terminal(&db, &first.id, queue_item_id, "failed").unwrap();
+        let receipt = connector_queue_run(&db, &first.id, queue_item_id).unwrap().unwrap();
+        assert_eq!(receipt["runId"], turn);
+        assert_eq!(receipt["status"], "error");
     }
 
     #[test]

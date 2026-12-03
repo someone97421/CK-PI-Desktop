@@ -38,6 +38,8 @@ import {
   type McpControlController,
   type McpControlInvokeInput,
 } from "../mcp-control";
+import { createRemoteMcpControl, REMOTE_CONNECTOR_PLUGIN_ID } from "../remote-mcp-control";
+import { connectorQueueKey } from "../runtime/user-message-provenance";
 import type { ModelsDevCatalog } from "../models-dev-catalog";
 import type { AppUpdaterController } from "../updater";
 import type { HostProcess } from "../host-process";
@@ -338,6 +340,7 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
       invoke: invokeIpc,
       channels: IPC.invoke,
       invokeSessionCollaboration: deps.invokeSessionCollaboration,
+      invokeRemoteConnector: createRemoteMcpControl({ dataDir, safeStorage, getHost, getBridge: () => state.agentHostBridge, invokeIpc }),
       onOperationComplete: async (operation, result, args, source) => {
         const event = mcpControlRendererEvent(operation, result, args, source);
         if (event) {
@@ -360,9 +363,35 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
       // The live session state a subscription starts from. Read through the
       // Agent Host's desktop snapshot: tool approvals follow permissions.pending
       // rather than the separate RACP response deadline.
-      desktopSessionSnapshot: async (sessionId: string) => {
+      desktopSessionSnapshot: async (sessionId, pluginId) => {
         if (!state.agentHostBridge) throw Object.assign(new Error("agent host unavailable"), { code: "UNSUPPORTED" });
-        return state.agentHostBridge.agentHost.snapshotForDesktop(sessionId);
+        const { agentHost } = state.agentHostBridge;
+        const snapshot = await agentHost.snapshotForDesktop(sessionId);
+        if (pluginId !== REMOTE_CONNECTOR_PLUGIN_ID) return snapshot;
+
+        const runtimeId = (id: string) => {
+          try {
+            return agentHost.runtimeTurnId(sessionId, id);
+          } catch (error) {
+            // Persisted history can already use runtime IDs absent from Agent Host memory.
+            if ((error as { code?: string }).code === "NOT_FOUND") return id;
+            throw error;
+          }
+        };
+        const mapTurnId = <T extends { turnId: string }>(entry: T): T => ({ ...entry, turnId: runtimeId(entry.turnId) });
+        const activeTurn = snapshot.activeTurn;
+        const activeRuntimeId = activeTurn && runtimeId(activeTurn.id);
+        return {
+          ...snapshot,
+          ...(activeTurn && activeRuntimeId && activeRuntimeId !== activeTurn.id ? {
+            activeTurn: { ...activeTurn, id: activeRuntimeId, queueItemId: connectorQueueKey(activeTurn.id) },
+          } : {}),
+          queuedTurns: snapshot.queuedTurns.map((turn) => ({ ...turn, queueItemId: connectorQueueKey(turn.id) })),
+          items: snapshot.items.map(mapTurnId),
+          activeItems: snapshot.activeItems.map(mapTurnId),
+          pendingInputs: snapshot.pendingInputs.map(mapTurnId),
+          pendingApprovals: snapshot.pendingApprovals.map(mapTurnId),
+        };
       },
     });
     // Load the bundled model snapshot at startup without blocking the first

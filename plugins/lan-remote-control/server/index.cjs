@@ -62,6 +62,7 @@ function clientAddress(req) {
   return address.startsWith("::ffff:") ? address.slice("::ffff:".length) : address;
 }
 
+const isLocalAddress = (address) => address === "::1" || address.startsWith("127.");
 function mapListenError(error) {
   switch (error?.code) {
     case "EADDRINUSE":
@@ -116,6 +117,7 @@ function createRemoteServer(options = {}) {
     rendererUpload = null,
     rendererResource = null,
     rendererFile = null,
+    mcp = null,
     limits = {},
   } = options;
   if (typeof rendererDir !== "string" || !rendererDir.trim()) {
@@ -223,7 +225,7 @@ function createRemoteServer(options = {}) {
   }
 
   function connectionDevice(conn) {
-    return state.devices.get(conn.deviceId);
+    return state.remoteAccess || isLocalAddress(conn.address) ? state.devices.get(conn.deviceId) : null;
   }
 
   // --- websocket plumbing ---------------------------------------------------
@@ -369,10 +371,11 @@ function createRemoteServer(options = {}) {
     }
   }
 
-  function attachConnection(ws) {
+  function attachConnection(ws, req) {
     const conn = {
       id: crypto.randomUUID(),
       ws,
+      address: clientAddress(req),
       device: null,
       deviceId: null,
       alive: true,
@@ -399,6 +402,10 @@ function createRemoteServer(options = {}) {
   }
 
   function handleUpgrade(req, socket, head) {
+    if (!state.remoteAccess && !isLocalAddress(clientAddress(req))) {
+      rejectUpgrade(socket, 403, "REMOTE_DISABLED");
+      return;
+    }
     if (state.phase !== "running" || !state.wss) {
       rejectUpgrade(socket, 503, "NOT_READY");
       return;
@@ -429,6 +436,7 @@ function createRemoteServer(options = {}) {
 
 
   function authenticate(req) {
+    if (!state.remoteAccess && !isLocalAddress(clientAddress(req))) return null;
     const header = req.headers.authorization;
     if (typeof header !== "string" || !header.startsWith("Bearer ")) return null;
     const token = header.slice("Bearer ".length).trim();
@@ -761,6 +769,11 @@ function createRemoteServer(options = {}) {
         httpHelpers.sendError(res, 503, "NOT_READY", "server is not running");
         return;
       }
+      if (mcp && await mcp.handle(req, res, url)) return;
+      if (!state.remoteAccess && !isLocalAddress(clientAddress(req))) {
+        httpHelpers.sendError(res, 403, "REMOTE_DISABLED", "网页远控未开启");
+        return;
+      }
       if (pathname === "/api/health") {
         if (!isGet) {
           httpHelpers.sendError(res, 405, "METHOD_NOT_ALLOWED", "method not allowed");
@@ -942,10 +955,14 @@ function createRemoteServer(options = {}) {
       throw fail("INVALID_PARAMS", "port must be an integer between 0 and 65535");
     }
     if (remoteAccess && !state.devices.passwordConfigured) throw fail("PASSWORD_REQUIRED", "请先在电脑端设置访问账号和密码");
-    const bindAddress = remoteAccess ? "0.0.0.0" : "127.0.0.1";
+    const bindAddress = remoteAccess || mcp?.wantsLan() ? "0.0.0.0" : "127.0.0.1";
     if (state.phase === "running") {
       if (state.address === bindAddress && (listenPort === 0 || listenPort === state.port)) {
         state.preferredAddress = address;
+        if (state.remoteAccess && !remoteAccess) {
+          for (const conn of state.connections) if (!isLocalAddress(conn.address)) closeWs(conn, 4001, "remote access disabled");
+        }
+        state.remoteAccess = remoteAccess;
         return getStatus();
       }
       generation += 1;
@@ -1225,6 +1242,7 @@ function createRemoteServer(options = {}) {
     getStatus,
     createLink,
     setPassword: (password, username) => serializeLifecycle(() => setPassword(password, username)),
+    verifyCredentials: (username, password) => state.devices.verify(username, password),
     revokeDevice,
     revokeAllDevices,
     broadcastIpc,

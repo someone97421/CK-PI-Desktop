@@ -15,6 +15,7 @@ export * from "./changelog.js";
 export * from "./fork-changelog.js";
 export * from "./composer-trigger.js";
 export * from "./browser-reference.js";
+export * from "./plugin-reference.js";
 export * from "./file-line-reference.js";
 export * from "./inline-attachments.js";
 export * from "./session-link.js";

@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { IpcMainInvokeEvent } from "electron";
 import { IPC, type PluginScenicThemesDestinationMeta, type PluginViewMeta } from "@pi-desktop/shared";
+import { PLUGIN_REFERENCE_RESULT, type PluginReferenceAnswer } from "@pi-desktop/shared";
 import { normalizeThemeAssetPath, parseNetDomains, pluginThemeId, resolvePluginLocalizedString, themeAssetUrl } from "@pi-desktop/plugin-sdk";
 import type { BrowserHost } from "../browser-host";
 import { BROWSER_PLUGIN_ID, BROWSER_VIEW_ID } from "../browser-host";
@@ -47,6 +48,7 @@ export type PluginUiIpcDependencies = {
    * draft could take the line.
    */
   settleComposerSuggestion: (answer: ComposerSuggestionAnswer) => boolean;
+  settleComposerReferences: (answer: PluginReferenceAnswer) => boolean;
   dropPluginFile: (payload: unknown) => Promise<import("@pi-desktop/shared").ComposerPastedFile | null>;
 };
 
@@ -64,6 +66,7 @@ export function registerPluginUiIpc({
   getPluginPanelTheme,
   setActivePluginSession,
   settleComposerSuggestion,
+  settleComposerReferences,
   dropPluginFile,
 }: PluginUiIpcDependencies): void {
   registerPluginInlineViewIpc({ registrar, plugins, pluginActiveInProject, currentWorkspacePath, getUpdaterLocale });
@@ -161,6 +164,11 @@ export function registerPluginUiIpc({
       throw Object.assign(new Error("Plugin session context requires the main window's top frame"), { errorCode: "PERMISSION_DENIED" });
     }
   };
+  registrar.handleWithEvent(PLUGIN_REFERENCE_RESULT, async (event, answer: PluginReferenceAnswer | null) => {
+    assertShell(event);
+    if (!answer || typeof answer.requestId !== "string") return { ok: false };
+    return { ok: settleComposerReferences(answer) };
+  });
   let selectedSession: { id: string; projectPath: string | null; bootId: string | null; frame: IpcMainInvokeEvent["senderFrame"]; live: () => boolean } | null = null;
   const cards = createPluginContextCards({ plugins, selection: () => selectedSession?.live() ? selectedSession : null,
     currentWorkspacePath, pluginActiveInProject, locale: getUpdaterLocale });

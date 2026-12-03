@@ -1,0 +1,172 @@
+# MCP 连接器
+
+连接器是「局域网远控 V2」内的可选模块，和原网页共用实际监听端口，默认 `7878`。主程序需要包含本次连接器接口；安装插件本身不能给旧主程序增加宿主能力。原网页、已登录设备、Browse 和旧本机 MCP 的地址与认证不变。
+
+## 开启与地址
+
+在远控插件设置中选择 **MCP 连接器**：
+
+1. 开启 MCP 总开关。
+2. 本机访问使用面板显示的实际地址。允许局域网连接默认关闭，需要从其他设备直接访问时再开启。
+3. Key 客户端使用 `/mcp`；OAuth 客户端使用 `/mcp/oauth`。
+
+以默认端口为例：
+
+```text
+Key:   http://127.0.0.1:7878/mcp
+OAuth: http://127.0.0.1:7878/mcp/oauth
+```
+
+网页远控与 MCP 的局域网开关分别控制自己的请求。原网页开启时继续监听所有 IPv4 网卡。MCP 开启局域网而网页关闭时，仍共用同一监听器，但网卡方向的网页、网页登录和 WebSocket 请求不会因此开放。关闭 MCP 会断开 MCP 会话和事件连接，已经交给 Agent 的任务继续执行。
+
+“局域网关闭”针对直接连接的 TCP 对端。用户主动配置在本机、转发到回环地址的 HTTPS 隧道仍可访问；服务不使用 `Forwarded` 或 `X-Forwarded-*` 推断公网地址或授权。
+
+## Key
+
+在管理页填写名称并生成 Key。新 Key 只读；在该条记录上选择“读写”即可使用全部写工具。管理页可随时显示和复制完整 Key，并查看创建和最近使用时间。Key 不与域名、IP 或端口绑定。
+
+Key 及 OAuth 凭据通过主程序的系统安全存储加密保存，不放入插件普通设置或普通配置导出。系统安全存储不可用时会明确报错，不降级为明文保存。管理页是读取 Key 原文的入口；MCP 工具不提供密钥查询。
+
+### Codex
+
+在 Codex 配置中加入下面的服务器条目；实际地址以面板为准。环境变量中放完整 Key，地址里不带 Key。
+
+```toml
+[mcp_servers.pi_remote]
+url = "http://127.0.0.1:7878/mcp"
+bearer_token_env_var = "PI_REMOTE_MCP_KEY"
+```
+
+启动 Codex 的进程需能读取 `PI_REMOTE_MCP_KEY`。局域网客户端将地址改为面板显示的网卡地址；公网客户端使用自己的 HTTPS 域名。普通客户端只要支持 Streamable HTTP 和 `Authorization: Bearer <KEY>` 即可，不需要网页账号或 OAuth。
+
+权限改变后，旧 MCP 会话会失效，客户端需要重新连接并获取工具列表。服务端不会信任旧客户端缓存的写权限；即使直接调用写工具，只读凭据也会被拒绝。
+
+## OAuth 与 ChatGPT
+
+先设置原远控账号和密码，再在 MCP 管理页填写 **OAuth 对外基址**，例如：
+
+```text
+https://assistant.example.com
+```
+
+基址由用户配置。服务不会创建隧道，也不会登记或推断域名。资源标识和服务器发现端点均以该值生成。支持 HTTPS；本机调试可用回环 HTTP 地址。修改基址后，既有 OAuth 授权失效，需要重新连接；Key 不变。
+
+1. 开启 MCP 总开关和 OAuth 开关。
+2. 让已有 HTTPS 隧道或反代转发至原远控端口。
+3. 在 ChatGPT 可创建自定义 MCP 应用／连接的入口中，填入面板显示的公网 OAuth 地址，例如 `https://assistant.example.com/mcp/oauth`，选择 OAuth。
+4. 在打开的授权页输入原远控账号密码，同意只读授权。OAuth 客户端不需要本地 Key。
+5. 管理页中出现该客户端后，可以单独切到读写或撤销。
+
+支持授权码、PKCE S256、客户端回调精确匹配、资源绑定、动态客户端注册和 HTTPS 客户端元数据文档。客户端元数据列出多种认证方式时，选择本服务支持的 `none`。授权码一次性使用；访问令牌有效期一小时，刷新令牌有效期三十天，刷新时轮换。重放旧刷新令牌会使同一授权下的令牌失效。
+
+首次授权始终只读。授权请求参数、模型参数和客户端 scope 都不能代替管理页的提权操作。读取待审批状态不会替用户批准宿主工具；宿主已有运行和审批规则继续生效。
+
+ChatGPT 自身可能保留工具列表缓存或要求操作确认。这不是连接器新增的逐次审批。实际可用入口取决于账号与工作区；只有真实 ChatGPT／Dot 的无人值守只读调用成功后，才能把午夜日报从网页切到 MCP。
+
+## 同一条 HTTPS 反代
+
+不需要新增端口或隧道。如果现有隧道已经转发整个远控站点，沿用它即可。如果只转发指定路径，应补上以下路径；有基址路径前缀时，按面板地址一并转发。
+
+```text
+/mcp
+/mcp/oauth
+/oauth/authorize
+/oauth/token
+/oauth/register
+/oauth/revoke
+/.well-known/oauth-protected-resource/mcp/oauth
+/.well-known/oauth-protected-resource
+/.well-known/oauth-authorization-server
+```
+
+反代需要保留 `Authorization`、`Mcp-Session-Id`、`MCP-Protocol-Version` 和 `Last-Event-ID`。不要缓存 MCP/OAuth 响应，不要缓冲事件流。以下为 Nginx 单域名、同端口示例，只增加 MCP/OAuth 路径，原网页配置继续保留：
+
+```nginx
+location ~ ^/(mcp(/oauth)?|oauth/(authorize|token|register|revoke)|\.well-known/(oauth-protected-resource(/mcp/oauth)?|oauth-authorization-server))$ {
+    proxy_pass http://127.0.0.1:7878;
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+    proxy_set_header Connection "";
+    proxy_set_header Authorization $http_authorization;
+}
+```
+
+不要在访问日志中记录 Authorization、请求体或完整授权回调查询参数。HTTPS 证书、隧道和反代由用户维护。
+
+## 工具与运行
+
+两条入口共用同一目录、输入和返回格式。只读时不公布写工具，也不能直接调用写工具。
+
+- 项目：列表、当前项目、详情；选择已有项目、清除当前项目。
+- 会话：列表、搜索、详情、消息分页、待办、用量、改动摘要、产物清单与读取；打开、创建项目或临时会话、重命名、分支、移动。
+- 工作区文件：`list_workspace_files` 浏览目录、`read_workspace_file` 按路径分段读取，只读授权即可调用。
+- 模型：可用模型及能力、当前和待生效设置；设置下一轮模型与思考等级。
+- 运行：状态、队列、子任务、待回答和待审批；发提示、入队、调整或取消队列、回答问题、停止或中止指定轮次。
+- 日报：`list_work_updates`。
+- 进度：`subscribe_run`、`unsubscribe_run`、`get_run_events`。
+
+后台操作显式传 `projectId`／`sessionId`，只有“选择项目”“打开会话”才切换桌面焦点。临时会话真实落库且无项目归属，使用宿主独立 scratch。忙时修改模型会明确返回已排入下一轮，不修改当前轮。
+
+创建、发送、入队可传 `idempotencyKey`：同一次请求重试时沿用同一编号，避免网络重试重复办事；同一编号配不同参数会返回冲突。停止和中止必须传 `sessionId`、`runId`，不会停止另一轮。任务接受回执不代表任务完成，应继续查询状态。
+
+产物清单返回会话关联的产物 ID，`read_artifact` 使用该 ID 读取，单文件上限 1 MiB。读取未登记为产物的工作区文件，使用下面的工作区文件工具。
+
+### 直接读取工作区文件
+
+先通过 `list_sessions` 获取会话 ID。两个文件工具都使用该会话实际工作的本地目录：普通项目目录、独立工作副本、临时工作区，或者无项目会话的临时目录。无需切换桌面焦点或启动 Agent。文件路径可以是相对路径，或位于该目录内的绝对路径；指向目录外的链接和应用内部数据不可读取。SSH 远程工作区与外部原生会话暂不支持。
+
+浏览根目录，工具名 `list_workspace_files`：
+
+```json
+{"sessionId":"会话ID","path":".","limit":50}
+```
+
+返回 `entries` 中每项的 `name`、`path`、`type`（file／directory／symlink／other），包含隐藏文件，不递归展开。下一页沿用同一目录，将 `nextOffset` 传作 `offset`；`nextOffset: null` 表示结束。目录内容变化后应重新从第一页获取。
+
+读取文本，工具名 `read_workspace_file`：
+
+```json
+{"sessionId":"会话ID","path":"README.md"}
+```
+
+默认返回 UTF-8 原文，每次最多读取 64 KiB，可用 `maxBytes` 调整至 4 字节～1 MiB。返回 `content`、`encoding`、`sizeBytes`、`offset`、`bytesRead` 和 `nextOffset`。后续调用将 `nextOffset` 传作 `offset`，不要自行按字符数计算；中文和表情不会被切成乱码。文件正文不应用会话消息的字段过滤，因此源码标签、配置字段和隐藏文件也会原样提供；传输层仍隐藏连接器自身的明文凭据。
+
+二进制或非 UTF-8 文件使用 `encoding: "base64"`：
+
+```json
+{"sessionId":"会话ID","path":"assets/image.png","encoding":"base64","maxBytes":1048576}
+```
+
+每段 Base64 分别解码后按顺序拼接即可恢复文件，文件总大小不受单次 1 MiB 限制。`nextOffset: null` 表示读完。这是工具返回的文件内容，不是公开下载链接；分页期间文件若被修改，应重新读取。更新主程序和插件后，客户端需重新连接、刷新工具列表，才能发现这两个新增工具。
+
+## 进度与断线续读
+
+先初始化 MCP 会话，再调用 `subscribe_run` 指定目标，然后在相同入口、相同凭据和 `Mcp-Session-Id` 下通过 GET 打开 `text/event-stream`。服务通过 `notifications/message` 发送 `logger: "run"` 的公开进度，只发该 MCP 会话订阅的运行。
+
+事件包含 `sessionId`、`runId`、递增 `seq` 和连接器启动标识 `epoch`。也可以完全不用长连接，调用：
+
+```json
+{"sessionId":"会话ID","runId":"轮次ID","afterSeq":12,"epoch":"上次返回的epoch"}
+```
+
+将它作为 `get_run_events` 参数。返回的 `cursor` 用于下一次补读。缓存被淘汰、插件重启或游标越界时返回 `gap: true`、原因、快照和新游标，不假装中间事件完整。
+
+文本增量按 `offset` 合并；带 `reset` 的帧替换相应公开文本。快照与实时事件可能重叠，应按轮次、消息 ID 和序号去重。隐藏思考、工具原始参数及凭据不进入公开事件。
+
+## 日报查询
+
+`list_work_updates(start,end,cursor)` 使用带时区的绝对时间戳，查询区间为 `[start,end)`。以消息发生时间分页，包含旧会话当天的新消息和无项目会话。返回项目、会话、消息／结果标识、时间、公开摘录及下一页游标。
+
+例如查询北京时间 12 月 2 日：
+
+```json
+{"start":"2026-12-02T00:00:00+08:00","end":"2026-12-03T00:00:00+08:00"}
+```
+
+后续页沿用同一 start/end 并携带返回的 cursor。返回材料用于客户端整理日报，接口自身不另调用模型生成总结。读取失败或数据来源不完整时会明确标记，不能把失败当作“今天没有工作”。
+
+## 验收记录
+
+实际验证结果和外部接入阻塞见同目录 `MCP-VERIFICATION.md`。本轮不会自动修改现有午夜日报任务。

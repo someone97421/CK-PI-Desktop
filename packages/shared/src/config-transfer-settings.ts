@@ -194,14 +194,19 @@ function parseSetting(key: keyof AppSettings, value: unknown): unknown {
       }
     case "fileHosting": {
       const source = record(value, label);
-      if (fileHostingWriteError(source)) invalid(label, "格式不合法，请检查 Litterbox 开关及有效期");
-      if (!has(source, "litterbox")) return {};
-      const litterbox = record(source.litterbox, `${label}.litterbox`);
+      if (fileHostingWriteError(source)) invalid(label, "格式不合法，请检查平台顺序、开关、参数及缓存时长");
+      const normalized = normalizeFileHostingSettings(source);
+      const litterbox = has(source, "litterbox") ? record(source.litterbox, `${label}.litterbox`) : undefined;
       return {
-        litterbox: {
+        ...(has(source, "enabled") ? { enabled: normalized.enabled } : {}),
+        ...(has(source, "hosts") ? { hosts: normalized.hosts } : {}),
+        ...(has(source, "cacheHours") ? { cacheHours: normalized.cacheHours } : {}),
+        ...(has(source, "tflink") ? { tflink: normalized.tflink } : {}),
+        ...(has(source, "imgbed") ? { imgbed: normalized.imgbed } : {}),
+        ...(litterbox ? { litterbox: {
           ...(has(litterbox, "enabled") ? { enabled: litterbox.enabled } : {}),
           ...(has(litterbox, "expiration") ? { expiration: litterbox.expiration } : {}),
-        },
+        } } : {}),
       };
     }
     case "speech":

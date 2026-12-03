@@ -75,6 +75,7 @@ import type { createSessionLaunchRuntime } from "../runtime/session-launch";
 import { createPluginSessionContext } from "./plugin-session-context";
 import { createPluginProjectLister } from "./plugin-projects";
 import { createComposerSuggestionRelay } from "./composer-suggestion";
+import { createComposerReferenceRelay } from "./composer-references";
 import { createPluginModelContext } from "../runtime/plugin-model-context";
 import type { Logger } from "../logger";
 import type { PluginAppearance } from "../../shared/plugin-panel-chrome";
@@ -828,6 +829,7 @@ export function createPluginServices({
     getActiveSession: () => pluginSession.snapshot(),
     log: (message, data) => logger.app("plugin", "warn", message, { data }),
   });
+  const composerReferences = createComposerReferenceRelay(sendToRenderer);
   const pluginViews = new PluginViewHost(({ pluginId, url }) => {
     logger.app("plugin", "warn", "plugin.api", {
       pluginId,
@@ -947,6 +949,15 @@ export function createPluginServices({
      * and revealing a view stay inside the project the plugin was activated in.
      */
     isPluginActiveInProject: (pluginId) => isPluginActiveInProject(pluginId),
+    captureView: async (pluginId, input) => {
+      const selection = pluginSession.getSelectionRevision();
+      const captured = await pluginViews.capture(pluginId, input, pluginSession.snapshot()?.projectPath ?? null);
+      if (pluginSession.getSelectionRevision() !== selection) {
+        throw Object.assign(new Error("the selected session changed during capture"), { code: "SESSION_CHANGED" });
+      }
+      return captured;
+    },
+    insertComposerReferences: composerReferences.insert,
     /**
      * `pi.ui.revealView`: the runtime validated the view and the session; the
      * shell owns work-panel tabs, so it is the surface that opens the tab.
@@ -1016,6 +1027,7 @@ export function createPluginServices({
     browserHost,
     pluginSession,
     composerSuggestion,
+    composerReferences,
     dropPluginFile: fileManagerComposerDrag.drop,
     speech,
   };

@@ -75,6 +75,16 @@ fn register_contains(db: &Database) -> Result<()> {
 /// per page. On a 40k-message corpus, serving six pages that way was 11 host
 /// calls and 27.4 ms against 6 calls and 19.0 ms for one call per page.
 pub fn search(db: &Database, query: &str, offset: i64, limit: i64) -> Result<SearchPage> {
+    search_in_project(db, query, offset, limit, None)
+}
+
+pub(crate) fn search_in_project(
+    db: &Database,
+    query: &str,
+    offset: i64,
+    limit: i64,
+    project_id: Option<i64>,
+) -> Result<SearchPage> {
     let query = query.trim();
     if query.is_empty() {
         return Ok(SearchPage {
@@ -121,12 +131,13 @@ pub fn search(db: &Database, query: &str, offset: i64, limit: i64) -> Result<Sea
          FROM sessions s LEFT JOIN projects p ON p.id = s.project_id
          LEFT JOIN matched ON matched.session_id = s.id
          WHERE s.deleted_at IS NULL AND (matched.count > 0 OR metadata_match)
+           AND (?5 IS NULL OR s.project_id = ?5)
          ORDER BY s.updated_at DESC, s.id ASC LIMIT ?4 OFFSET ?3"
     );
     let mut hits = db
         .conn()
         .prepare_cached(&sql)?
-        .query_map(params![query, quoted, offset, limit as i64 + 1], |row| {
+        .query_map(params![query, quoted, offset, limit as i64 + 1, project_id], |row| {
             Ok(SessionMatch {
                 session: sessions::summary_from_row(row)?,
                 project_name: row.get(12)?,

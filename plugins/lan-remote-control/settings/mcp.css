@@ -1,0 +1,24 @@
+.settings-tabs { display: inline-grid; grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 100%; padding: 4px; margin: 0 0 16px; border-radius: 16px; background: var(--soft); border: 1px solid var(--line); }
+.settings-tabs button { background: transparent; color: var(--muted); border-color: transparent; min-height: 36px; padding: 6px 16px; }
+.settings-tabs button[aria-selected="true"] { color: var(--accent); background: var(--surface); border-color: var(--line); }
+#mcp-panel .switch { appearance: none; width: 40px; min-height: 24px; height: 24px; padding: 3px; margin: 0; border-radius: 20px; background: var(--soft); cursor: pointer; }
+#mcp-panel .switch::before { content: ''; display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--muted); transition: transform 160ms cubic-bezier(.2,.8,.2,1); }
+#mcp-panel .switch:checked { background: var(--accent); border-color: var(--accent); }
+#mcp-panel .switch:checked::before { transform: translateX(16px); background: var(--on-accent); }
+#mcp-panel .switch:disabled { cursor: not-allowed; }
+.mcp-form, .mcp-copy-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+#mcp-external { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+#mcp-external label { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
+#mcp-create { margin-bottom: 12px; }
+.mcp-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.mcp-group + .mcp-group { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.mcp-group h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.mcp-copy-row { padding: 4px 4px 4px 12px; background: var(--soft); border-radius: var(--radius); }
+.mcp-value { font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
+.mcp-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.mcp-permission { font: inherit; font-size: 12px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); min-height: 36px; padding: 6px 8px; }
+.mcp-permission:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#mcp-feedback { padding: 10px 0; }
+#mcp-feedback[data-tone="error"] { color: var(--danger); }
+#mcp-feedback[data-tone="success"] { color: var(--accent); }
+@media (prefers-reduced-motion: reduce) { #mcp-panel .switch::before { transition: none; } }

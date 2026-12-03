@@ -24,7 +24,7 @@
 | COMPAT-008 | 已移除 | `ContextWindowSource` 类型别名 | 2026-11-14 |
 | COMPAT-009 | 已移除 | `PlanProposalStatus` 类型别名 | 2026-11-14 |
 | COMPAT-010 | 保留 | 旧联网搜索消息缺少正文引用位置 | 2026-11-14 |
-| COMPAT-011 | 保留数据、移除旧界面与业务接口 | 局域网远控 V2 | 2026-11-16 |
+| COMPAT-011 | 保留数据、移除旧界面与业务接口 | 局域网远控 V2 | 2026-12-03 |
 | COMPAT-012 | 保留 | 模式运行 schema 29→33 与旧阶段调用 | 2026-11-17 |
 | COMPAT-013 | 保留 | 崩溃留下的转录 EOF 截断行 | 2026-11-17 |
 | COMPAT-014 | 已替换 | 计划审批本地权限偏好 | 2026-11-17 |
@@ -37,6 +37,8 @@
 | COMPAT-022 | 保留 | Gemini 音视频共用原视频传输配置 | 2026-12-01 |
 | COMPAT-021 | 保留 | 工具参数别名及旧转录中的路径 | 2026-11-28 |
 | COMPAT-023 | 保留 | 上游数据库 schema 33→36、旧队列与回报 | 2026-12-02 |
+| COMPAT-024 | 保留 | Litterbox 单站配置扩展为公网托管链 | 2026-12-03 |
+| COMPAT-025 | 保留 | 通用插件引用与旧浏览器引用并存 | 2026-12-03 |
 
 ## 仍需跟踪
 
@@ -91,6 +93,7 @@
 - **统一登录（2026-11-19）**：替换插件 `2.0.18` 与扩展 `0.0.20` 的专用免密路径。网页和侧栏使用 `/api/login` 提交账号和密码，共用持久化设备会话；删除 `/api/extension-session` 和扩展 ID 设置，旧值不再读取。远控开启监听 `0.0.0.0`，关闭监听 `127.0.0.1`。旧账号兜底需保留至不再支持无用户名的认证文件。回归用例覆盖旧认证文件、同一套账号密码、域名转发和监听切换。
 - **验证依据**：[网络/IPC/资源测试](../plugins/lan-remote-control/scripts/ipc.test.mjs)、[生命周期测试](../plugins/lan-remote-control/scripts/lifecycle.test.mjs)及插件投影/文件/准星回归共 62 项通过，扩展会话与侧栏 20 项、桌面内置插件配置 12 项通过，扩展类型检查与插件 2.0.15 pack 通过。桌面 typecheck 仍有原有 21 项诊断，归一行号后与修改前日志一致。新版桌面由预发布 Actions 构建，真实安装升级、手机与 Chrome 全流程验收尚未进行。最近复核 2026-11-16。
 - **浏览器历史兼容（2026-11-17）**：[历史桥接](../plugins/lan-remote-control/adapter/projection.js)继续读取 `a1704ec47` 引入的 `history.state.__piLanProjection` 与 `projects`、`chat`、`workpanel` 三层深度。新增设置目录和设置详情，记录设置入口层和可选分类意图，统一由 [Renderer 事件桥接](../apps/desktop/src/lib/web-projection.ts)恢复界面。旧记录会随浏览器历史自然淘汰，既有三层仍使用相同格式，无需单独迁移或移除读取。旧布局样式路由随布局迁入 Renderer 而移除。[投影回归用例](../plugins/lan-remote-control/scripts/projection.test.mjs)覆盖旧记录、前进后退与设置分类恢复，本轮仅静态检查。
+- **可选 MCP 连接器（2026-12-03）**：`/mcp` 与 `/mcp/oauth` 复用原实际监听端口；新增 `mcp` 设置缺失时三个开关默认关闭，原网页、设备认证文件和本机 MCP 的行为不变。网页与 MCP 各自在请求入口控制局域网范围，不互相开放。Key/OAuth 使用宿主 `safeStorage` 保存到独立 `remote-connector-credentials.enc`，不迁移或覆盖 `remote-access.json`，也不进入普通配置导出；只有授权管理面板可读取 Key 原文。宿主新增插件专用 `connector/*` 操作，旧本机 MCP 不公布它们。队列到真实轮次的对应关系使用已有 KV 表，不提升 schema/protocol；日报直接读取消息索引。`remote-connector-receipts.json` 是独立 version 1 请求回执：保存摘要与公开结果，完成记录保留七天，未确认记录保留，重启后不会自动重发未确认请求。回退旧宿主时原远控仍可用，新连接器能力明确报不支持，不把密文降级成明文。入口与验证见 [接入文档](../plugins/lan-remote-control/MCP-CONNECTOR.md)、[实际验收记录](../plugins/lan-remote-control/MCP-VERIFICATION.md)。
 
 ### COMPAT-012：模式运行 schema 29→33 与旧阶段调用
 
@@ -129,6 +132,10 @@
 - 基线 `1eeb26153` 的单文件夹项目可能只有按路径投影的旧记录，项目组指令使用既有的组级存储。
 - `project.group.update` 支持可选 `instructions`。旧调用省略字段时保留已有指令。旧单文件夹项目首次保存非空指令时沿用项目组升级流程，保留项目 ID 和会话绑定。清空后忽略该指令。没有数据库迁移。
 - `project.group.context` 继续支持按路径查询，会话运行时按 `sessionId` 查询以区分项目会话和使用相同目录的临时会话。旧调用仍受支持期间保留按路径查询。已静态核对调用链并补充旧项目升级和清空断言。
+
+### COMPAT-025：通用插件引用与旧浏览器引用并存
+
+通用插件引用使用独立的三行正文块，旧 `[浏览器引用:…]` 仍按原格式读写。旧宿主可看到引用原文。引用通过已有正文、草稿和视图定位通路保存与打开，数据库和协议版本保持不变。格式与兼容边界见 [PLUGIN-EMBEDDING.md](PLUGIN-EMBEDDING.md)。
 
 ## 已移除记录
 
@@ -190,3 +197,11 @@
 沿用上游 `5145ff846`、`5ad6880f7`、`917bfc92b` 的迁移。`crates/host-core/src/db/repositories.rs` 按 `user_version` 顺序调用各步，每步先备份、再用事务升级。34 新增端点报告的模型窗口，旧记录保留已有窗口值，来源未知。35 为旧排队项回填入队时的权限上限，已完成的轮次保留原值。36 为每条历史完成回报建立同 ID 的单成员批次，保留投递身份，新回报才参与合批。新库直接初始化到 36，protocol 为 11。
 
 旧安装包回退须使用升级前的业务目录备份，并另存升级后新增的记录。支持旧库跨版本升级期间保留此迁移链。断言见 `db::model_discovery_migration`、`db::turn_permission_ceiling_migration` 和 `session_collaboration::tests::completion_batches`。
+
+### COMPAT-024：Litterbox 单站配置扩展为公网托管链
+
+`fileHosting` 新增总开关、有序 `hosts`、`cacheHours` 和站点公开参数，旧 `litterbox.enabled/expiration` 继续可读。总开关优先取新 `enabled`，缺失时沿用旧开关，缺省关闭；未保存过平台列表时采用 tfLink → Litterbox → uguu → storage.to → tmpfiles.org → 图床小镇，开启后按此顺序回退。原 Litterbox 有效期保留。图床小镇需要本机配置 Token，tfLink 支持匿名或成对填写用户 ID 与 Token。
+
+普通设置只保存公开参数；Token 使用既有 Host 密钥存储，不随托管设置导出。旧文件局部导入合并当前托管配置，缺失项保留。公网链接缓存仍为上传进程内缓存，重启清空，与 Moonshot 文件引用分开；配置变化、凭据变化和清缓存均不会复用对应旧链接。
+
+入口为 `packages/shared/src/file-hosting.ts`、`config-transfer-settings.ts`、`packages/agent-runtime/src/public-file-hosting.ts` 和桌面设置卡片。保留旧字段直至不再支持旧托管配置导入；无数据库迁移。新增配置与回退回归用例，本轮仅做相关静态检查，未运行测试、构建或真实上传。

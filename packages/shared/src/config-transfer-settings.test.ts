@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { normalizeFileHostingSettings } from "./file-hosting.js";
 import type { AppSettings } from "./types/settings.js";
 import {
   exportPortableSettings,
@@ -90,7 +91,7 @@ describe("可迁移应用设置", () => {
     expect(exportPortableSettings(settings, "media")).toEqual({
       imageGeneration: null,
       imageGenerationModels: [],
-      fileHosting: { litterbox: { enabled: false, expiration: "24h" } },
+      fileHosting: normalizeFileHostingSettings(undefined),
       speech: {},
     });
     expect(exportPortableSettings({ ...settings, imageGeneration: image }, "media"))

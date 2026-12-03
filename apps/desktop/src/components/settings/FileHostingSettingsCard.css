@@ -1,0 +1,93 @@
+.file-hosting-settings .settings-row {
+  gap: 6px 12px;
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+
+.file-hosting-settings .settings-row-copy {
+  flex: 1 1 max-content;
+}
+
+.file-hosting-settings .settings-row-control {
+  margin-inline-start: auto;
+  max-width: 100%;
+}
+
+.file-hosting-hosts {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.file-hosting-host {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-md-plus);
+  background: var(--ds-tile);
+}
+
+.file-hosting-host[data-drop-target] {
+  outline: 1px solid var(--ds-text-primary);
+  outline-offset: -1px;
+}
+
+.file-hosting-host > .settings-row {
+  flex: 1;
+  min-width: 0;
+  padding-inline-start: 0;
+  background: transparent;
+}
+
+.file-hosting-grip {
+  display: grid;
+  flex: 0 0 32px;
+  place-items: center;
+  align-self: stretch;
+  color: var(--ds-text-secondary);
+}
+
+.file-hosting-grip[draggable="true"] {
+  cursor: grab;
+}
+
+.file-hosting-grip > svg {
+  pointer-events: none;
+}
+
+.file-hosting-actions,
+.file-hosting-result {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.file-hosting-actions {
+  justify-content: flex-end;
+}
+
+.file-hosting-actions .file-hosting-move {
+  padding-inline: 6px;
+}
+
+.file-hosting-move[aria-disabled="true"],
+.file-hosting-test[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.file-hosting-settings .settings-row-control .field-input {
+  width: 11rem;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.file-hosting-settings .settings-row-control .field-input[inputmode="numeric"] {
+  width: 5.5rem;
+}
+
+.file-hosting-parameters {
+  margin-top: 4px;
+}

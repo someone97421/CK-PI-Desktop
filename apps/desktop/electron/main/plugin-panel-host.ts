@@ -3,6 +3,7 @@ import { pathToFileURL } from "node:url";
 import { basename, join, resolve } from "node:path";
 import { catalogs, resolveLocale } from "@pi-desktop/i18n";
 import {
+  isNetSocketUrlAllowedWithGrant,
   isNetUrlAllowedWithGrant,
   THEME_ASSET_SCHEME,
 } from "@pi-desktop/plugin-sdk";
@@ -260,7 +261,7 @@ export function applyPluginEgressPolicy(
       callback({ cancel: false });
       return;
     }
-    if (isNetUrlAllowedWithGrant(details.url, grant)) {
+    if (isNetUrlAllowedWithGrant(details.url, grant) || isNetSocketUrlAllowedWithGrant(details.url, grant)) {
       callback({ cancel: false });
       return;
     }

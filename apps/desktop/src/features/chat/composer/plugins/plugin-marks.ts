@@ -42,13 +42,26 @@ export function liveChipReferences<T extends { token?: string }>(
   return live;
 }
 
+export function reservePluginMarkToken(used: Set<string>): string | undefined {
+  const first = nextChipToken();
+  let token = first;
+  while (used.has(token)) {
+    token = nextChipToken();
+    if (token === first) return undefined;
+  }
+  used.add(token);
+  return token;
+}
+
 /** A new mark reference with a fresh chip token. */
-export function createPluginMark(mark: PluginMarkInput, sessionId: string): ComposerFileReference {
-  return createFileReference("", mark.label, sessionId, {
-    kind: "file",
-    token: nextChipToken(),
-    plugin: { kind: "mark", pluginId: mark.pluginId, send: mark.send },
-  });
+export function createPluginMark(mark: PluginMarkInput, sessionId: string, token = nextChipToken()): ComposerFileReference & { token: string } {
+  return {
+    ...createFileReference("", mark.label, sessionId, {
+      kind: "file",
+      plugin: { kind: "mark", pluginId: mark.pluginId, send: mark.send },
+    }),
+    token,
+  };
 }
 
 export type PluginMarkPlacement = {

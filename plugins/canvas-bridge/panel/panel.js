@@ -1,0 +1,265 @@
+'use strict';
+const el = id => document.getElementById(id);
+const bridge = window.pluginBridge;
+const query = new URLSearchParams(location.search);
+const sessionId = query.get('piSessionId');
+const available = Boolean(bridge && sessionId);
+const form = el('connection');
+const frame = el('frame');
+const aim = el('aim');
+const layer = el('pickLayer');
+let state = { status: 'disconnected', profiles: [] };
+let embed, context, ready = false, busy = false;
+let reportFrame = 0, point, pointerId;
+let queue = Promise.resolve();
+const host = (channel, payload) => bridge.invoke(channel, { ...payload, sessionId });
+const profile = id => state.profiles.find(item => item.id === id);
+
+function hint(text = '', error = false) {
+  const target = el(el('workspace').hidden ? 'formHint' : 'canvasHint');
+  target.textContent = text;
+  target.classList.toggle('error', error);
+}
+function controls() {
+  el('fields').disabled = busy;
+  el('connect').disabled = !available || !el('address').value.trim() || busy;
+  el('credentials').hidden = form.elements.kind.value === 'local';
+  el('grab').disabled = el('capture').disabled = aim.disabled = busy || !ready;
+  el('disconnect').disabled = busy;
+  form.setAttribute('aria-busy', String(busy));
+  el('workspace').setAttribute('aria-busy', String(busy || Boolean(embed && !ready && !embed.closed)));
+}
+function run(action) {
+  queue = queue.then(async () => {
+    busy = true;
+    controls();
+    try { await action(); }
+    catch (error) { hint(error.message || String(error), true); }
+    finally { busy = false; controls(); }
+  });
+}
+function selectProfile(item) {
+  el('profiles').value = item?.id || '';
+  el('address').value = item?.address || '';
+  el('username').value = item?.username || '';
+  form.elements.kind.value = item?.kind || 'auto';
+  el('password').value = '';
+  el('password').placeholder = item?.hasPassword ? '已记住密码，留空沿用' : '输入密码';
+  controls();
+}
+el('profiles').onchange = () => selectProfile(profile(el('profiles').value));
+form.oninput = event => {
+  if ([el('address'), el('username')].includes(event.target)) {
+    el('profiles').value = '';
+    el('password').placeholder = '输入密码';
+  }
+  controls();
+};
+
+function canvasRect() {
+  const rect = context?.rect;
+  if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) return null;
+  const box = frame.getBoundingClientRect();
+  const x = Math.max(0, rect.x), y = Math.max(0, rect.y);
+  const width = Math.min(box.width, rect.x + rect.width) - x;
+  const height = Math.min(box.height, rect.y + rect.height) - y;
+  return width > 0 && height > 0 ? { x: box.x + x, y: box.y + y, width, height } : null;
+}
+function scheduleReport() {
+  if (reportFrame) return;
+  reportFrame = requestAnimationFrame(() => {
+    reportFrame = 0;
+    const current = embed, rect = canvasRect();
+    if (!current || current.closed || !context) return;
+    host('canvas.context', { channel: current.channel, context, rect }).catch(error => {
+      if (current === embed && !current.closed) hint(error.message, true);
+    });
+  });
+}
+new ResizeObserver(scheduleReport).observe(frame);
+window.addEventListener('resize', scheduleReport);
+function updateContext(value) {
+  if (!value || typeof value !== 'object') throw new Error('无法读取画布上下文');
+  context = value;
+  el('project').textContent = value.projectName || '画布';
+  if (ready && !value.nodes?.length) hint('当前画布暂无节点');
+  else if (ready && el('canvasHint').textContent === '当前画布暂无节点') hint();
+  scheduleReport();
+}
+function closeEmbed() {
+  cancelPick();
+  if (el('preview').open) el('preview').close();
+  embed?.close();
+  embed = null;
+  ready = false;
+  context = null;
+  frame.removeAttribute('src');
+}
+async function apply(next) {
+  const previous = el('profiles').value;
+  state = next;
+  el('profiles').replaceChildren(new Option('新连接', ''), ...next.profiles.map(item =>
+    new Option([item.address, item.username].filter(Boolean).join(' · '), item.id)));
+  el('historyRow').hidden = !next.profiles.length;
+  const selected = profile(next.activeProfileId || previous);
+  if (selected && (next.status === 'connected' || !el('address').value || selected.id === previous)) selectProfile(selected);
+  closeEmbed();
+  const connected = next.status === 'connected';
+  el('workspace').hidden = !connected;
+  el('setup').hidden = connected;
+  if (!connected) {
+    hint(next.error || (next.status === 'error' ? '连接失败，请检查地址和账号' : ''), next.status === 'error');
+    return;
+  }
+  el('project').textContent = '画布';
+  hint('正在打开画布…');
+  const current = new CanvasEmbed(frame, next.frameUrl, next.channel, updateContext, message => {
+    if (current !== embed) return;
+    ready = false;
+    context = null;
+    cancelPick();
+    void host('canvas.context', { channel: current.channel, context: null, rect: null }).catch(() => {});
+    hint(message, true);
+    controls();
+  }, () => {
+    if (current !== embed || current.closed) return;
+    ready = true;
+    hint(context?.nodes?.length ? '' : '当前画布暂无节点');
+    controls();
+  });
+  embed = current;
+}
+form.onsubmit = event => {
+  event.preventDefault();
+  if (busy || !available) return;
+  const kind = form.elements.kind.value;
+  const options = { kind, address: el('address').value.trim() };
+  if (el('profiles').value) options.profileId = el('profiles').value;
+  if (kind === 'local') {
+    options.username = '';
+    options.password = '';
+  } else {
+    options.username = el('username').value.trim();
+    if (el('password').value) options.password = el('password').value;
+  }
+  run(async () => { hint('正在连接画布…'); await apply(await host('canvas.connect', options)); });
+};
+el('disconnect').onclick = () => run(async () => {
+  if (embed?.port) void embed.call('disconnect').catch(() => {});
+  await apply(await host('canvas.disconnect'));
+  el('address').focus();
+});
+
+function reference(method, params) {
+  const current = embed;
+  run(async () => {
+    if (!current || current !== embed || !ready) return;
+    const result = await current.call(method, params);
+    if (!result?.nodes?.length) { hint('未抓取到节点'); return; }
+    const { inserted } = await host('canvas.reference', { channel: current.channel, result });
+    hint(inserted ? `已引用 ${result.nodes.length} 个节点` : '未插入引用', !inserted);
+  });
+}
+el('grab').onclick = () => reference('selection.grab');
+function localPoint(event) {
+  const box = frame.getBoundingClientRect();
+  return { x: event.clientX - box.left, y: event.clientY - box.top };
+}
+function showPoint(position) {
+  point = position;
+  const cursor = el('cursor');
+  cursor.hidden = point.x < 0 || point.x >= frame.clientWidth || point.y < 0 || point.y >= frame.clientHeight;
+  cursor.style.left = `${point.x}px`;
+  cursor.style.top = `${point.y}px`;
+}
+function startPick(position) {
+  layer.hidden = false;
+  aim.setAttribute('aria-pressed', 'true');
+  showPoint(position);
+}
+function cancelPick() {
+  if (layer.hidden) return;
+  layer.hidden = true;
+  aim.setAttribute('aria-pressed', 'false');
+  if (pointerId != null && aim.hasPointerCapture(pointerId)) aim.releasePointerCapture(pointerId);
+  pointerId = null;
+  point = null;
+  aim.focus();
+}
+function finishPick(position) {
+  const inside = position.x >= 0 && position.x < frame.clientWidth && position.y >= 0 && position.y < frame.clientHeight;
+  cancelPick();
+  if (inside) reference('node.grabAt', position);
+}
+aim.onpointerdown = event => {
+  if (event.button !== 0 || !event.isPrimary) return;
+  event.preventDefault();
+  aim.focus();
+  pointerId = event.pointerId;
+  aim.setPointerCapture(pointerId);
+  startPick(localPoint(event));
+};
+aim.onpointermove = event => { if (event.pointerId === pointerId) showPoint(localPoint(event)); };
+aim.onpointerup = event => { if (event.pointerId === pointerId) finishPick(localPoint(event)); };
+aim.onlostpointercapture = aim.onpointercancel = event => { if (event.pointerId === pointerId) cancelPick(); };
+aim.onclick = event => {
+  if (event.detail !== 0) return;
+  startPick({ x: Math.floor(frame.clientWidth / 2), y: Math.floor(frame.clientHeight / 2) });
+  layer.focus();
+};
+layer.onclick = event => finishPick(localPoint(event));
+layer.onkeydown = event => {
+  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); finishPick(point); return; }
+  if (event.key === 'Tab') { cancelPick(); return; }
+  const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+  if (!delta) return;
+  event.preventDefault();
+  const step = event.shiftKey ? 1 : 12;
+  showPoint({ x: Math.max(0, Math.min(frame.clientWidth - 1, point.x + delta[0] * step)), y: Math.max(0, Math.min(frame.clientHeight - 1, point.y + delta[1] * step)) });
+};
+window.addEventListener('keydown', event => { if (event.key === 'Escape') cancelPick(); });
+window.addEventListener('blur', cancelPick);
+
+el('capture').onclick = () => run(async () => {
+  const rect = canvasRect();
+  if (!ready || !rect) throw new Error('当前没有可截图的画布区域');
+  const { mimeType, data, width, height } = await host('canvas.capture', { channel: embed.channel, rect });
+  if (!data) throw new Error('没有收到有效截图');
+  const url = `data:${mimeType};base64,${data}`;
+  el('snapshot').src = el('download').href = url;
+  el('download').download = `画布截图.${mimeType.split('/')[1] || 'png'}`;
+  el('dimensions').textContent = `${width} × ${height}`;
+  el('preview').showModal();
+});
+el('closePreview').onclick = () => el('preview').close();
+el('preview').onclose = () => { el('snapshot').removeAttribute('src'); el('download').removeAttribute('href'); };
+
+function openLocation(raw) {
+  run(async () => {
+    let target;
+    try { target = JSON.parse(raw); } catch { throw new Error('无法读取画布定位信息'); }
+    if (target?.disconnected === true) { await apply(await host('canvas.state')); return; }
+    const { connectionId, projectId, nodeIds = [] } = target || {};
+    if (!connectionId || !projectId || !Array.isArray(nodeIds)) throw new Error('画布定位信息不完整');
+    if (!embed || embed.closed || state.activeProfileId !== connectionId) {
+      const saved = profile(connectionId);
+      hint('正在连接引用所在的画布…');
+      await apply(await host('canvas.connect', { profileId: connectionId, kind: saved?.kind || 'auto' }));
+    }
+    if (!embed || state.activeProfileId !== connectionId) throw new Error(state.error || '未连接到引用所在的画布');
+    const current = embed;
+    await current.ready;
+    if (context?.projectId !== projectId) await current.call('project.open', { projectId });
+    if (nodeIds.length) await current.call('node.focus', { projectId, nodeIds });
+    hint('已定位到引用');
+  });
+}
+if (available) {
+  run(async () => { hint('正在读取连接…'); await apply(await host('canvas.state')); });
+  const initial = query.get('piViewOpen');
+  if (initial) openLocation(initial);
+  bridge.on('view:open', payload => openLocation(payload.path));
+} else {
+  hint(bridge ? '请从本地会话打开画布' : '预览模式 · 请在会话中连接画布');
+}
+controls();

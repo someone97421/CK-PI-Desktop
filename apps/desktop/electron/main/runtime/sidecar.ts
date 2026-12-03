@@ -1,3 +1,4 @@
+import { FILE_HOSTING_SECRET_REFS } from "@pi-desktop/shared";
 import { resolveSessionWorkspace } from "./session-workspace";
 import { IPC, type AgentEventEnvelope, type UiMessage, type AppSettings } from "@pi-desktop/shared";
 import {
@@ -398,6 +399,14 @@ export function createSidecarRuntime({
 
   const s = new AgentSidecar((text) => logger.child("agent", text), dataDir);
   wireSidecar(s);
+  s.setProxyMethodHandler("fileHosting.readSecret", async ({ secretRef }) => {
+    const host = runtimeState.host;
+    if (runtimeState.sidecar !== s || !host) throw new Error("文件托管宿主不可用");
+    if (secretRef !== FILE_HOSTING_SECRET_REFS.tflink && secretRef !== FILE_HOSTING_SECRET_REFS.imgbed) {
+      throw new Error("未知文件托管凭据");
+    }
+    return host.call<{ value: string | null }>("secrets.getForRuntime", { secretRef });
+  });
   s.setSubagentPersistenceHandler(async (params) => {
     if (runtimeState.sidecar !== s) throw new Error("Stale subagent persistence owner");
     if (isQuitting() && !["commitSnapshot", "failExecution", "revokeExecution", "confirmEvents"].includes(String(params.operation))) {

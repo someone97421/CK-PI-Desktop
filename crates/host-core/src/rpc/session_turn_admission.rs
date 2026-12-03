@@ -43,5 +43,13 @@ pub(super) fn begin(db: &Database, params: &Value) -> Result<Value, JsonRpcError
             return Err(rpc_err(1000, message, code));
         }
     }
+    if let Some(queue_item_id) = params.get("queueItemId").and_then(Value::as_str) {
+        if let Err(error) = sessions::connector_record_queue_run(db, session, queue_item_id, &turn_id) {
+            let code = "CONNECTOR_QUEUE_RECEIPT_FAILED";
+            sessions::end_turn_settling(db, &turn_id, "error", Some(code), None, false, false)
+                .map_err(session_collaboration_rpc_err)?;
+            return Err(rpc_err(1000, error.to_string(), code));
+        }
+    }
     Ok(json!({"turnId":turn_id, "permissionCeiling":ceiling}))
 }

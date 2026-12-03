@@ -6,10 +6,10 @@ import { retainArtifacts } from '../../../scripts/artifact-retention.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repository = resolve(root, '../..');
-const buildRoot = join(root, '.build');
+const buildRoot = process.env.PI_SCRATCH_DIR ? join(process.env.PI_SCRATCH_DIR, 'lan-remote-control-build') : join(root, '.build');
 await mkdir(buildRoot, { recursive: true });
 const staging = await mkdtemp(join(buildRoot, 'plugin-'));
-const tooling = join(root, '.build', 'tools');
+const tooling = join(buildRoot, 'tools');
 const mode = process.argv.includes('--pack') ? 'pack' : process.argv.includes('--check') ? 'check' : 'build';
 
 async function copyAssets(source, destination) {
@@ -49,6 +49,9 @@ try {
   await writeFile(join(staging, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   for (const name of ['settings', 'adapter']) {
     await copyAssets(join(root, name), join(staging, name));
+  }
+  for (const name of ['README.md', 'MCP-CONNECTOR.md', 'MCP-VERIFICATION.md']) {
+    await cp(join(root, name), join(staging, name));
   }
   await build({
     entryPoints: [join(root, 'main.cjs')],

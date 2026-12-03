@@ -17,6 +17,7 @@ import { composerSuggestion, type ComposerSuggestionHandle } from "../plugins/su
 type BridgeSource = {
   ref: RefObject<HTMLDivElement | null>;
   draftKey: string;
+  loadedDraftKeyRef: RefObject<string>;
   referenceSessionId: string;
   value: string;
   valueRef: { current: string };
@@ -56,6 +57,10 @@ export function usePluginComposerBridge(source: BridgeSource): void {
           text: text(),
           references: fileReferencesRef.current,
         };
+      },
+      readForAppend() {
+        const { ref, composing, draftKey, loadedDraftKeyRef } = latest.current;
+        return ref.current?.isContentEditable && !composing && loadedDraftKeyRef.current === draftKey ? handle.read() : null;
       },
       focused() {
         const element = latest.current.ref.current;

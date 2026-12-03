@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "local.canvas-bridge",
+  "name": "画布",
+  "description": "在对话右侧连接画布，引用节点、截取视口并使用画布 Agent 工具。",
+  "version": "0.1.0",
+  "main": "main.cjs",
+  "engines": { "piDesktop": ">=2612.301.2620" },
+  "permissions": ["ui.view", "net.anyHost", "agent.tool.register", "agent.modelContext"],
+  "activationEvents": ["onStartup", "onCommand:canvas-bridge.open", "onCommand:canvas-bridge.disconnect"],
+  "contributes": {
+    "modelContext": true,
+    "views": [{ "id": "canvas", "title": { "zh-CN": "画布", "en": "Canvas" }, "entry": "panel/index.html", "placement": "workPanel", "scope": "session", "icon": "browser" }],
+    "commands": [
+      { "id": "canvas-bridge.open", "title": "打开画布", "category": "画布", "keywords": ["canvas", "画布", "NAS"] },
+      { "id": "canvas-bridge.disconnect", "title": "断开画布连接", "category": "画布", "keywords": ["canvas", "disconnect", "断开"] }
+    ]
+  }
+}

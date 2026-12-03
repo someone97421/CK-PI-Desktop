@@ -2,6 +2,10 @@ import { app, BrowserWindow, dialog } from "electron";
 import {
   APPEARANCE_MEDIA_KINDS,
   IPC,
+  fileHostingWriteError,
+  isFileHostingHostId,
+  normalizeFileHostingSettings,
+  type FileHostingTestInput,
   type AppearanceMediaKind,
   type AppSettings,
   type ConfigScope,
@@ -24,6 +28,7 @@ const CACHE_WARMING_SETTINGS = [
   "runStatusReminderMinutes", "compactionProviderId", "compactionModelId",
   "defaultProviderId", "defaultModelId", "defaultMode", "language",
   "imageGeneration", "imageGenerationModels",
+  "fileHosting",
 ] as const satisfies readonly (keyof AppSettings)[];
 
 function cacheWarmingSettingsChanged(patch: unknown, before: AppSettings, after: AppSettings): boolean {
@@ -130,6 +135,17 @@ export function registerSettingsIpc({
   handle(IPC.invoke.networkProxyTest, async (settings: unknown) => {
     return testNetworkProxy(settings);
   });
+  handle(IPC.invoke.fileHostingTest, async (input: FileHostingTestInput) => {
+    if (!isFileHostingHostId(input?.hostId)) throw new Error("未知文件托管平台");
+    const problem = fileHostingWriteError(input?.settings);
+    if (problem) throw new Error(problem);
+    if (!sidecar) throw new Error("文件托管上传进程不可用");
+    return sidecar.call("fileHosting.test", { hostId: input.hostId, settings: normalizeFileHostingSettings(input.settings) });
+  });
+  handle(IPC.invoke.fileHostingClearCache, async () => {
+    if (sidecar) await sidecar.call("fileHosting.clearCache");
+    return { ok: true };
+  });
 
   const saveSettings = async (settings: unknown) => {
     const owner = host;
@@ -189,7 +205,7 @@ export function registerSettingsIpc({
       .preventScreenSleep === "boolean") {
       applyPreventScreenSleep(validatedSettings as { preventScreenSleep: boolean });
     }
-    await applyNetworkProxyFromAppSettings(validatedSettings);
+    await applyNetworkProxyFromAppSettings(prospectiveSettings);
     if (sidecar) {
       try {
         await sidecar.call("sidecar.configure", {
@@ -202,18 +218,8 @@ export function registerSettingsIpc({
         // Sidecar will pick up PI_DESKTOP_PROXY_JSON on the next spawn.
       }
     }
-    applyApplicationMenuSettings(
-      validatedSettings as {
-        language?: unknown;
-        theme?: unknown;
-        keybindings?: unknown;
-        developerMode?: unknown;
-        // A docked plugin view follows the saved type scale (D343), so the
-        // Appearance write has to carry it to the host's view zoom.
-        fontScale?: unknown;
-      } | null,
-    );
-    applyDeveloperMode(validatedSettings as { developerMode?: unknown } | null);
+    applyApplicationMenuSettings(prospectiveSettings);
+    applyDeveloperMode(prospectiveSettings);
     return result;
   };
   handle(IPC.invoke.settingsSet, saveSettings);

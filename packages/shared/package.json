@@ -18,6 +18,10 @@
       "types": "./dist/file-line-reference.d.ts",
       "import": "./dist/file-line-reference.js"
     },
+    "./plugin-reference": {
+      "types": "./dist/plugin-reference.d.ts",
+      "import": "./dist/plugin-reference.js"
+    },
     "./theme": {
       "types": "./dist/theme.d.ts",
       "import": "./dist/theme.js"

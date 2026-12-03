@@ -1,0 +1,103 @@
+// 每个实例只服务于一个 iframe 和一个宿主分配的通道。
+class CanvasEmbed {
+  constructor(frame, url, channel, onContext, onLost, onConnected) {
+    this.frame = frame;
+    this.origin = new URL(url).origin;
+    this.channel = channel;
+    this.pending = new Map();
+    this.onContext = onContext;
+    this.onLost = onLost;
+    this.onConnected = onConnected;
+    this.newReady();
+    this.listener = event => this.handshake(event);
+    window.addEventListener('message', this.listener);
+    this.deadline = setTimeout(() => this.lose('画布没有响应，请检查连接'), 20000);
+    frame.src = url;
+  }
+
+  newReady() {
+    this.readyState = 'pending';
+    this.ready = new Promise((resolve, reject) => {
+      this.resolveReady = () => { this.readyState = 'resolved'; resolve(); };
+      this.rejectReady = error => { this.readyState = 'rejected'; reject(error); };
+    });
+    this.ready.catch(() => {});
+  }
+
+  async handshake(event) {
+    const { data } = event;
+    if (this.closed || event.source !== this.frame.contentWindow || event.origin !== this.origin ||
+        data?.type !== 'canvas-embed-ready' || data.version !== 1 || data.channel !== this.channel) return;
+    if (this.port) this.lose('画布页面已刷新，正在重新连接…');
+    if (this.readyState !== 'pending') this.newReady();
+    const { port1, port2 } = new MessageChannel();
+    this.port = port1;
+    port1.onmessage = ({ data: message }) => {
+      if (this.port !== port1) return;
+      if (message?.event === 'context') {
+        this.onContext(message.data);
+        return;
+      }
+      const task = this.pending.get(message?.id);
+      if (!task) return;
+      this.pending.delete(message.id);
+      clearTimeout(task.timer);
+      if (message.error) task.reject(new Error(message.error.message || '画布操作失败'));
+      else task.resolve(message.result);
+    };
+    port1.onmessageerror = () => { if (this.port === port1) this.lose('画布通信中断'); };
+    port1.addEventListener('close', () => { if (this.port === port1) this.lose('画布连接已断开，等待页面重新连接'); });
+    try {
+      event.source.postMessage({ type: 'canvas-embed-connect', version: 1, channel: this.channel }, this.origin, [port2]);
+      const context = await this.call('context.get');
+      if (this.port !== port1 || this.closed) return;
+      this.onContext(context);
+      clearTimeout(this.deadline);
+      this.resolveReady();
+      this.onConnected?.();
+    } catch (error) {
+      if (this.port === port1) this.lose(error.message);
+    }
+  }
+
+  call(method, params = {}) {
+    if (!this.port || this.closed) return Promise.reject(new Error('画布尚未连接'));
+    const id = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      const timeout = method === 'project.open' || method === 'node.focus' ? 20000 : 12000;
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error('画布操作响应超时，请检查项目状态'));
+      }, timeout);
+      this.pending.set(id, { resolve, reject, timer });
+      try { this.port.postMessage({ id, method, params }); }
+      catch (error) { this.lose(error.message); }
+    });
+  }
+
+  releasePort(message) {
+    clearTimeout(this.deadline);
+    const port = this.port;
+    this.port = null;
+    if (port) { port.onmessage = null; port.onmessageerror = null; port.close(); }
+    const error = new Error(message);
+    if (this.readyState === 'pending') this.rejectReady(error);
+    for (const task of this.pending.values()) {
+      clearTimeout(task.timer);
+      task.reject(error);
+    }
+    this.pending.clear();
+  }
+
+  close(message = '画布连接已关闭') {
+    this.closed = true;
+    window.removeEventListener('message', this.listener);
+    this.releasePort(message);
+  }
+
+  lose(message) {
+    if (this.closed) return;
+    this.releasePort(message);
+    this.onLost(message);
+  }
+}

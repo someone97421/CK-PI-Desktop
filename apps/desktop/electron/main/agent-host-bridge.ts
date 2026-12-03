@@ -31,6 +31,7 @@ import type {
 import { IPC, isGlobalPermissionMode } from "@pi-desktop/shared";
 import type { QueuedSteeringJournal } from "./queued-steering-receipts";
 import { modeContinuationRequest } from "./runtime/mode-runs";
+import { connectorQueueKey, markConnectorQueueRequest } from "./runtime/user-message-provenance";
 
 type IpcInvoke = (channel: string, args: readonly unknown[]) => Promise<unknown>;
 
@@ -111,6 +112,9 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
           ...(request.attachments ? { attachments: request.attachments } : {}),
           ...(request.permissionCeiling ? { permissionMode: request.permissionCeiling } : {}),
         };
+        if (request.queueId) {
+          markConnectorQueueRequest(promptRequest, request.queueId, request.idempotencyKey?.startsWith("connector:") === true);
+        }
         const result = (await options.invoke(options.channels.agentPrompt, [
           modeOrigin ? modeContinuationRequest(promptRequest, modeOrigin) : promptRequest,
           request.submittedAt,
@@ -118,6 +122,11 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
         ])) as { accepted?: boolean; turnId: string };
         return { turnId: result.turnId };
       } catch (error) {
+        if (request.queueId) {
+          await requireHost().call("session.connectorQueueTerminal", {
+            sessionId: request.sessionId, queueItemId: connectorQueueKey(request.queueId), status: "failed",
+          }).catch(() => undefined);
+        }
         if (dispatchId) {
           try {
             await requireHost().call("session.collaboration.fail", {

@@ -1,7 +1,23 @@
 export type VideoTransport = "base64" | "url" | "provider-file";
 export type LitterboxExpiration = "1h" | "12h" | "24h" | "72h";
+export type FileHostingHostId = "tflink" | "litterbox" | "uguu" | "storageto" | "tmpfiles" | "imgbed";
+export type FileHostingHost = { id: FileHostingHostId; enabled: boolean };
 export type FileHostingSettings = {
+  enabled?: boolean;
+  hosts?: FileHostingHost[];
+  cacheHours?: number;
+  tflink?: { userId: string };
+  imgbed?: { dir: string; randomPath: boolean };
   litterbox?: { enabled: boolean; expiration: LitterboxExpiration };
+};
+export type NormalizedFileHostingSettings = Required<FileHostingSettings>;
+export type FileHostingTestInput = { hostId: FileHostingHostId; settings: FileHostingSettings };
+export type FileHostingTestResult = {
+  ok: boolean;
+  elapsedMs: number;
+  error?: string;
+  cleanup?: "deleted" | "expires" | "failed";
+  cleanupError?: string;
 };
 
 export const GEMINI_INLINE_REQUEST_BYTES = 100_000_000;

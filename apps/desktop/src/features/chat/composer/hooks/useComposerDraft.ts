@@ -66,6 +66,7 @@ export type ComposerDraftController = {
   removeImage: (id: string) => void;
   ref: RefObject<HTMLDivElement | null>;
   draftKey: string;
+  loadedDraftKeyRef: RefObject<string>;
   referenceSessionId: string;
   value: string;
   setValue: Dispatch<SetStateAction<string>>;
@@ -835,6 +836,7 @@ export function useComposerDraft({
     },
     ref,
     draftKey,
+    loadedDraftKeyRef: draftKeyRef,
     referenceSessionId,
     value,
     setValue: setDraftValue,

@@ -3,6 +3,8 @@ import { validateContextCardDeclarations, type PluginContextCardContrib, type Pl
 import type { PluginLocalizedString } from "./localized-string.js";
 export * from "./context-cards.js";
 export * from "./localized-string.js";
+export * from "./plugin-reference.js";
+import type { PluginInsertReferencesInput, PluginInsertReferencesResult, PluginViewCaptureInput, PluginViewCaptureResult } from "./plugin-reference.js";
 import {
   parseFsPolicy,
   resolveFsAccess,
@@ -1554,6 +1556,8 @@ export type PluginThemeSummary = {
 export type PluginAppCapabilities = {
   sessionUserMessagePersisted?: boolean;
   composerSuggestionCandidates?: boolean;
+  viewCapture?: boolean;
+  composerInsertReferences?: boolean;
 };
 
 export type PluginComposerSuggestionTargetInput = { sessionId: string; turnId: string };
@@ -1616,7 +1620,11 @@ export type PluginHostApi = {
    * empty; the user takes it with Tab, drops it with Esc, and typing anything
    * drops it too. Never a message, never a bubble, never a send.
    */
+  views: {
+    capture(input: PluginViewCaptureInput): Promise<PluginViewCaptureResult>;
+  };
   composer: {
+    insertReferences(input: PluginInsertReferencesInput): Promise<PluginInsertReferencesResult>;
     /**
      * Offer one line for the composer of `sessionId`. Resolves
      * `{ shown: false, reason }` instead of throwing when nothing will show

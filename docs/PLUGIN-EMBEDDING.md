@@ -1,0 +1,59 @@
+# 插件视图截图与会话引用
+
+这两项能力使用已有的 `ui.view` 权限。宿主使用已加载插件的真实 ID，并检查插件在当前项目中是否启用。后台工具可调用，但传入的 `sessionId` 必须同时是工具关联的会话和桌面当前选中的本地会话。面板及停靠视图通过 `pluginBridge.invoke` 调用，远程 Web 面板不支持。后台插件可用 `pi.app.getCapabilities()` 检查 `viewCapture` 和 `composerInsertReferences`，特性标记不代表权限已经授予。
+
+## 截图
+
+- SDK `pi.views.capture(input)` 与面板 `pluginBridge.invoke("view.capture", input)` 使用同一个宿主入口。
+- `PluginViewCaptureInput` 包含 `viewId: string`、`sessionId: string` 和可选的 `rect: { x: number; y: number; width: number; height: number }`。
+- `PluginViewCaptureResult` 包含 `mimeType: "image/png"`、`data: string`（纯 Base64）及 PNG 的实际像素尺寸 `width: number`、`height: number`。
+- 目标必须是调用插件已打开、正显示的工作面板视图。窗口隐藏或最小化、切换视图或会话时，调用可能被拒绝。截图使用已有的 `webContents.capturePage`，不会打开新视图，也不触碰浏览器分区和 Cookie。
+- 矩形以插件顶层页面视口的左上角为原点，使用 CSS 像素，例如 `getBoundingClientRect()`。从 iframe 内部测量时，先换算到插件顶层视口。截图包含 iframe 已绘制的像素，宿主换算页面缩放并将裁剪范围与可见视口相交。省略 `rect` 会截取整个视口。
+
+```js
+const png = await pi.views.capture({ viewId: "board", sessionId });
+
+const { x, y, width, height } = element.getBoundingClientRect();
+const detail = await pluginBridge.invoke("view.capture", {
+  viewId: "board", sessionId, rect: { x, y, width, height },
+});
+```
+
+## 追加引用
+
+SDK `pi.composer.insertReferences(input)` 和面板 `pluginBridge.invoke("composer.insertReferences", input)` 接收 `PluginInsertReferencesInput`，包含 `sessionId: string` 及 `references: PluginReferenceInput[]`。每条引用需要非空 `label`，可传字符串 `description`、`viewId`、`location` 和 JSON 对象 `data: Record<string, unknown>`。`data` 只支持 JSON 值。
+
+调用异步返回 `PluginInsertReferencesResult`（`{ inserted: number }`）。宿主在当前会话可输入的草稿末尾按顺序追加，保留现有正文和附件。并发请求基于渲染器中的实时草稿依次追加。不需要输入事件或整稿替换所需的版本号。追加不会发送消息。会话切换、审批期间、输入法正在组字或草稿不可用时会拒绝。
+
+```js
+const input = {
+  sessionId,
+  references: [{
+    label: "设计草图",
+    description: "评审时标出的范围",
+    data: { itemId: "sample-42" },
+    viewId: "board",
+    location: "sample-42",
+  }],
+};
+
+const { inserted } = await pi.composer.insertReferences(input);
+// 在面板中调用同一功能
+await pluginBridge.invoke("composer.insertReferences", input);
+```
+
+一般错误包括 `PERMISSION_DENIED`（权限或项目范围）、`INVALID_ARGUMENT`（参数不合法）、`SESSION_CHANGED`（会话不再匹配）及 `UNSUPPORTED`（宿主或调用面不支持）。截图还会返回 `VIEW_NOT_VISIBLE` 或 `CAPTURE_FAILED`。追加可能返回 `COMPOSER_UNAVAILABLE` 或 `COMPOSER_TIMEOUT`。收到超时后请先看草稿再决定是否重试，回复有可能比写入晚到。
+
+## 持久化格式
+
+引用随用户消息持久化为三行纯文本。宿主写入头部 `pluginId`，中间一行 JSON 必须有 `version: 1` 和 `label`，可选字段与插入输入相同。SDK 导出 `PluginReference`、`serializePluginReference(pluginId, input)` 和 `pluginReferenceSpans(text)`，后者返回原文的 UTF-16 起止偏移。
+
+```text
+[插件引用:example.design]
+{"version":1,"label":"设计草图","description":"评审时标出的范围","data":{"itemId":"sample-42"},"viewId":"board","location":"sample-42"}
+[/插件引用]
+```
+
+历史和编辑界面可把有效引用还原成引用块。点击历史引用时，宿主只使用当前会话与 `pluginId`、`viewId`、`location` 打开插件自己的工作面板。省略 `viewId` 时，只在该插件恰有一个可用工作面板视图时跳转。插件卸载、视图不支持或在远程页面查看时，仍保留标签和说明。`data` 是消息正文中的普通数据，宿主不会调用其中的内容，也不会把它传给视图。`location` 通过已有视图定位机制传递，请用插件自己的位置标识。
+
+旧宿主可将该格式显示为原文。现有浏览器引用格式沿用原有读写路径。无需更改数据库 schema 或协议版本。

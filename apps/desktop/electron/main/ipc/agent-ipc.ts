@@ -23,7 +23,7 @@ import type { ComposerCommandService } from "./composer-ipc";
 import type { IpcRegistrar } from "./types";
 import type { SubagentSnapshotStore } from "../runtime/subagent-snapshot-store";
 import type { SubagentGuideRequest } from "@pi-desktop/shared";
-import { isAutomationRequest } from "../runtime/user-message-provenance";
+import { associateConnectorQueueRun, connectorQueueForRequest, isAutomationRequest, isConnectorRequest } from "../runtime/user-message-provenance";
 import type { PluginSessionUserMessagePersisted } from "@pi-desktop/plugin-sdk";
 
 import { getSessionCompactionModel, setSessionCompactionModel, type SessionCompactionModel } from "../runtime/session-compaction-models";
@@ -345,11 +345,13 @@ export function registerAgentIpc({
     // context is deliberately fail-safe.
     const requestedViewingSessionId =
       typeof req.viewingSessionId === "string" ? req.viewingSessionId.trim() : "";
-    setNotificationViewingSessionId(
-      requestedViewingSessionId && requestedViewingSessionId === req.sessionId
-        ? requestedViewingSessionId
-        : null,
-    );
+    if (!isConnectorRequest(req)) {
+      setNotificationViewingSessionId(
+        requestedViewingSessionId && requestedViewingSessionId === req.sessionId
+          ? requestedViewingSessionId
+          : null,
+      );
+    }
     if (modeOrigin && !(await modeRuns.canContinue(req.sessionId))) {
       // The run was paused, stopped or claimed meanwhile: open no durable turn.
       throw Object.assign(new Error("mode run cannot continue"), { errorCode: "MODE_CONTINUATION_SKIPPED" });
@@ -481,17 +483,20 @@ export function registerAgentIpc({
     sidecar.setProjectInstructionRoot(req.sessionId, launch.workspaceRoot ?? launch.projectPath);
 
     // beginTurn atomically claims the stable queue key and freezes its surviving receipts.
+    const queueItemId = connectorQueueForRequest(req);
     const turn = await host.call<TurnClaim>("session.beginTurn", {
       sessionId: req.sessionId,
       providerId: launch.providerId,
       modelId: launch.modelId,
       ...(sessionMessageId ? { sessionMessageId } : {}),
+      ...(queueItemId ? { queueItemId } : {}),
       ...turnCeilingParams(permissionCeiling),
     });
     const durableTurnId = String(turn?.turnId ?? "").trim();
     if (!durableTurnId) {
       throw new Error("session.beginTurn returned no turn");
     }
+    if (queueItemId) associateConnectorQueueRun(req.sessionId, durableTurnId, queueItemId);
     activeTurns.set(req.sessionId, durableTurnId);
     recordTurnStart(req.sessionId, durableTurnId);
     activeTurnUsages.delete(req.sessionId);
@@ -785,7 +790,7 @@ export function registerAgentIpc({
       turnId: result.turnId,
       data: { providerId: launch.providerId, modelId: launch.modelId },
     });
-    return result;
+    return isConnectorRequest(req) ? { ...result, turnId: durableTurnId } : result;
     } finally {
       releaseSessionOperation();
     }
@@ -1099,18 +1104,18 @@ export function registerAgentIpc({
 
   handle(IPC.invoke.agentStop, async (req: AgentStopRequest) => {
     if (!sidecar) throw new Error("sidecar unavailable");
-    const activeTurnId = activeTurns.get(req.sessionId);
-    if (req.turnId && activeTurnId !== req.turnId) {
-      return { requested: false };
+    const release = await acquireSessionOperation(req.sessionId);
+    try {
+      const activeTurnId = activeTurns.get(req.sessionId);
+      if (req.turnId && activeTurnId !== req.turnId) return { requested: false };
+      logger.app("session", "info", "prompt graceful stop requested", {
+        sessionId: req.sessionId,
+        ...(req.turnId ? { turnId: req.turnId } : {}),
+      });
+      return await sidecar.call("agent.stop", req);
+    } finally {
+      release();
     }
-    logger.app("session", "info", "prompt graceful stop requested", {
-      sessionId: req.sessionId,
-      ...(req.turnId ? { turnId: req.turnId } : {}),
-    });
-    // The runtime owns the boundary decision. Do not close the durable turn
-    // here: agent_end must arrive after the current reply/tool batch completes
-    // and finish it as a normal completed turn.
-    return sidecar.call("agent.stop", req);
   });
 
   handle(IPC.invoke.agentGetStatus, async (sessionId: string) => {

@@ -5,6 +5,7 @@ const path = require("node:path");
 const { createRemoteServer } = require("./server.cjs");
 const network = require("./server/network.cjs");
 const { createBrowseBridge } = require("./browse-bridge.cjs");
+const { createConnector, normalizeConfig } = require("./mcp/index.cjs");
 
 const SERVICE_ID = "lan-remote-control";
 const COMMAND_OPEN = "lan-remote-control.open";
@@ -12,6 +13,8 @@ const PANEL_CHANNELS = Object.freeze([
   "remote.status", "remote.refresh", "remote.start", "remote.stop",
   "remote.link", "remote.indicator", "remote.setPassword",
   "remote.revoke", "remote.revokeAll",
+  "mcp.status", "mcp.refresh", "mcp.configure", "mcp.key.create", "mcp.key.update",
+  "mcp.key.revoke", "mcp.grant.update", "mcp.grant.revoke",
 ]);
 const browse = createBrowseBridge();
 const localOperations = {
@@ -25,6 +28,7 @@ let settingsError = null;
 let initializationError = null;
 let lastError = null;
 let remote = null;
+let connector = null;
 let initializing = null;
 let subscriptionId = null;
 let rendererRoot = null;
@@ -53,7 +57,7 @@ function normalize(raw) {
   const port = Number(raw.port ?? 7878);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw fail("INVALID_PARAMS", "端口须为 1～65535 的整数");
   const bindAddress = typeof raw.bindAddress === "string" ? raw.bindAddress.trim() : "";
-  return { port, bindAddress, autoStart: raw.autoStart === true };
+  return { port, bindAddress, autoStart: raw.autoStart === true, mcp: normalizeConfig(raw.mcp) };
 }
 
 async function readSettings() {
@@ -71,6 +75,21 @@ async function persist(partial) {
     settingsError = `设置尚未保存：${error?.message || error}`;
     throw fail("SETTINGS_NOT_PERSISTED", settingsError);
   }
+}
+
+function ensureConnector() {
+  if (!connector) connector = createConnector({
+    desktop: pi.desktop,
+    config: settings.mcp,
+    getPort: () => remote?.getStatus().port ?? settings.port,
+    version: pi.plugin.getManifest().version,
+    verifyCredentials: (username, password) => remote.verifyCredentials(username, password),
+    saveConfig: async (mcp) => {
+      await pi.plugin.setSettings({ mcp });
+      settings = { ...settings, mcp };
+    },
+  });
+  return connector;
 }
 
 async function ensureRemote() {
@@ -100,6 +119,10 @@ async function ensureRemote() {
         return pi.desktop.readRendererFile(input);
       },
       localOperations,
+      mcp: {
+        handle: (req, res, url) => ensureConnector().handle(req, res, url),
+        wantsLan: () => ensureConnector().wantsLan(),
+      },
     });
     initializationError = null;
     return remote;
@@ -147,6 +170,8 @@ async function restore() {
       try { await persist(unsaved); } catch (error) { persistenceError = error; }
     }
     const server = await ensureRemote();
+    const mcp = ensureConnector();
+    if (settings.mcp?.enabled) await mcp.initialize().catch(() => {});
     if (!active || requestedEpoch !== epoch) return;
     await subscribe();
     if (!active || requestedEpoch !== epoch) { await unsubscribe(); return; }
@@ -225,6 +250,12 @@ function stop() {
 async function onPanelInvoke(channel, payload) {
   const input = payload && typeof payload === "object" ? payload : {};
   try {
+    if (channel.startsWith("mcp.")) return await serial(async () => {
+      await ensureRemote();
+      const result = await ensureConnector().panel(channel, input);
+      if (channel === "mcp.configure" && active) await restore();
+      return { ...result, status: connector.status() };
+    });
     switch (channel) {
       case "remote.status":
       case "remote.refresh":
@@ -254,16 +285,18 @@ async function onPanelInvoke(channel, payload) {
       default: throw fail("UNSUPPORTED", `不支持的设置操作：${channel}`);
     }
   } catch (error) {
-    return { ok: false, error: failure(error), status: status() };
+    return { ok: false, error: failure(error), status: channel.startsWith("mcp.") ? connector?.status() : status() };
   }
 }
 
 function onIpcEvent(event) { remote?.broadcastIpc(event); }
+function onDesktopEvent(event) { connector?.onDesktopEvent(event); }
 function onSettingsChanged() {
   void serial(async () => {
     try {
       const previous = settings;
       await readSettings();
+      if (connector) await connector.applyConfig(settings.mcp);
       if (active) {
         if (remote?.getStatus().running && previous.port !== settings.port) await remote.stop();
         await restore();
@@ -297,7 +330,11 @@ async function suspend() {
   livenessTimer = null;
   return serial(async () => {
     try { await stopListener(); }
-    finally { await browse.stop(); }
+    finally {
+      const previous = connector;
+      connector = null;
+      try { await previous?.close(); } finally { await browse.stop(); }
+    }
   });
 }
 
@@ -306,6 +343,7 @@ async function onLoad() {
   try { await readSettings(); } catch (error) { settingsError = failure(error).message; }
   try { await ensureRemote(); } catch { /* 设置页显示初始化失败的原因。 */ }
   pi.events.on("desktop:ipc-event", onIpcEvent);
+  pi.events.on("desktop:event", onDesktopEvent);
   pi.events.on("plugin:settingsChanged", onSettingsChanged);
   browse.open();
   await pi.commands.register({ id: COMMAND_OPEN, title: "局域网远控 V2", run: () => pi.ui.openPanel({ title: "局域网远控 V2" }) });
@@ -330,6 +368,7 @@ async function onLoad() {
 async function onUnload() {
   await suspend();
   pi.events.off("desktop:ipc-event", onIpcEvent);
+  pi.events.off("desktop:event", onDesktopEvent);
   pi.events.off("plugin:settingsChanged", onSettingsChanged);
   if (commandRegistered) { await pi.commands.unregister(COMMAND_OPEN); commandRegistered = false; }
   if (serviceRegistered) { await pi.services.unregister(SERVICE_ID); serviceRegistered = false; }

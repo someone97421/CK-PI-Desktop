@@ -12,7 +12,7 @@ export const BUILTIN_PLUGIN_SOURCES = [
   {
     id: "local.lan-remote-control", directory: "lan-remote-control",
     enabledByDefault: true,
-    assets: ["settings", "adapter", "README.md"], browserEntries: ["settings/access.js", "adapter/projection.js"],
+    assets: ["settings", "adapter", "README.md", "MCP-CONNECTOR.md", "MCP-VERIFICATION.md"], browserEntries: ["settings/access.js", "adapter/projection.js"],
   },
   {
     id: "local.codex-pet", directory: "codex-pet",

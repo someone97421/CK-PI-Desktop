@@ -29,6 +29,7 @@ import {
 } from "../../lib/work-panel-resize";
 import { scheduledWorkspaceCache } from "../scheduled/scheduled-workspace-cache";
 import { composerSuggestion } from "../chat/composer/plugins/suggestion-bridge";
+import { composerDraftBridge } from "../chat/composer/plugins/draft-bridge";
 import { usePluginBrowseState } from "../plugins/browse-state";
 import { subscribeRemoteInteractions } from "../../lib/remote-interactions";
 import { startModesSync } from "../modes/modes-sync";
@@ -809,6 +810,16 @@ export function useAppShellRuntime() {
         ...(event.location ? { location: event.location } : {}),
       });
     });
+    const offComposerReferences = document.documentElement.dataset.webRemote === "true" ? undefined :
+      api.onPluginComposerReferences((event) => {
+        const state = useAppStore.getState();
+        if (Date.now() >= event.expiresAt) return;
+        const current = state.page === "chat" && !state.selectingSessionId && state.activeSessionId === event.sessionId;
+        const result = current ? composerDraftBridge.insertReferences(event) : null;
+        void api.pluginComposerReferencesResult({ requestId: event.requestId, ...(result ?? (current
+          ? { code: "COMPOSER_UNAVAILABLE", message: "the active composer cannot take input" }
+          : { code: "SESSION_CHANGED", message: "the selected session changed" })) });
+      });
     // The renderer owns the composer; only it can answer a target probe or offer.
     const offComposerSuggestion = api.onPluginComposerSuggestion((event) => {
       if (event.kind === "clear") {
@@ -1067,6 +1078,7 @@ export function useAppShellRuntime() {
       offHostStatus();
       offNotificationChanged();
       offComposerSuggestion();
+      offComposerReferences?.();
       offSessionsChanged();
       offRemoteInteractions();
       offNotificationActivated();

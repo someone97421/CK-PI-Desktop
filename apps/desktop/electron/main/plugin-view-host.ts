@@ -8,7 +8,7 @@ import {
 import { join } from "node:path";
 import { builtinWindowBackground } from "@pi-desktop/shared";
 import { PLUGIN_VIEW_ACTIVATE, PLUGIN_VIEW_STANDBY_QUERY } from "../shared/plugin-view-standby";
-import type { PluginViewSelection } from "@pi-desktop/plugin-sdk";
+import type { PluginViewCaptureInput, PluginViewCaptureResult, PluginViewSelection } from "@pi-desktop/plugin-sdk";
 import { getModuleDirectory } from "./module-path";
 import { parseAllowedExternalUrl } from "./safe-open-external";
 import { PanelSenders, pageGoneWithin } from "./plugin-panel-senders";
@@ -530,6 +530,46 @@ export class PluginViewHost {
     entry.view.setBounds(this.bounds);
     this.visibleKey = key;
     this.emitSurface();
+  }
+
+  async capture(pluginId: string, input: PluginViewCaptureInput, projectPath: string | null): Promise<PluginViewCaptureResult> {
+    const key = this.visibleKey;
+    const entry = key ? this.views.get(key) : undefined;
+    const available = () => this.window && !this.window.isDestroyed() && this.window.isVisible() &&
+      !this.window.isMinimized() && this.visibleKey === key && this.bounds.width > 0 && this.bounds.height > 0;
+    if (!entry || !available() || entry.pluginId !== pluginId || entry.viewId !== input.viewId ||
+      (entry.context?.scope === "session" && entry.context.sessionId !== input.sessionId) ||
+      (entry.context?.scope === "project" && entry.context.projectPath !== projectPath) ||
+      (entry.workspacePath !== undefined && entry.workspacePath !== projectPath)) {
+      throw Object.assign(new Error("the requested view is not visible in this session"), { code: "VIEW_NOT_VISIBLE" });
+    }
+    const contents = entry.view.webContents;
+    if (contents.isDestroyed()) throw Object.assign(new Error("the view is closed"), { code: "VIEW_NOT_VISIBLE" });
+    let crop: PluginViewCaptureInput["rect"];
+    if (input.rect !== undefined) {
+      const rect = input.rect;
+      if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) || rect.width <= 0 || rect.height <= 0) {
+        throw Object.assign(new Error("rect requires finite coordinates and positive dimensions"), { code: "INVALID_ARGUMENT" });
+      }
+      const zoom = contents.getZoomFactor();
+      const x = Math.max(0, Math.floor(rect.x * zoom));
+      const y = Math.max(0, Math.floor(rect.y * zoom));
+      const right = Math.min(this.bounds.width, Math.ceil((rect.x + rect.width) * zoom));
+      const bottom = Math.min(this.bounds.height, Math.ceil((rect.y + rect.height) * zoom));
+      if (right <= x || bottom <= y) {
+        throw Object.assign(new Error("rect does not intersect the view"), { code: "INVALID_ARGUMENT" });
+      }
+      crop = { x, y, width: right - x, height: bottom - y };
+    }
+    const image = await (crop ? contents.capturePage(crop) : contents.capturePage()).catch(() => {
+      throw Object.assign(new Error("the plugin view could not be captured"), { code: "CAPTURE_FAILED" });
+    });
+    if (!available() || contents.isDestroyed() || this.views.get(entry.key) !== entry) {
+      throw Object.assign(new Error("the view changed during capture"), { code: "VIEW_NOT_VISIBLE" });
+    }
+    if (image.isEmpty()) throw Object.assign(new Error("the view returned no image"), { code: "CAPTURE_FAILED" });
+    const png = image.toPNG();
+    return { mimeType: "image/png", data: png.toString("base64"), width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
   }
 
   close(pluginId: string, viewId: string, instance?: string): void {

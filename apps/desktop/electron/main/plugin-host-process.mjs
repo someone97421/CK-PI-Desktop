@@ -127,7 +127,7 @@ function call(api, args = []) {
   const panel = panelContext.getStore();
   if (api === "workspace.get" && panel?.workspaceScope !== undefined) return Promise.resolve(panel.workspaceScope);
   if (api === "session.getActive" && panel?.remoteSession) return Promise.resolve(panel.remoteSession);
-  if (panel?.remoteSession && ["ui.openPanel", "ui.closePanel", "ui.showMainWindow", "ui.revealView", "fs.openInBrowser", "fs.requestDirectory"].includes(api)) {
+  if (panel?.remoteSession && ["views.capture", "composer.insertReferences", "ui.openPanel", "ui.closePanel", "ui.showMainWindow", "ui.revealView", "fs.openInBrowser", "fs.requestDirectory"].includes(api)) {
     return Promise.reject(Object.assign(new Error("This panel operation requires the desktop"), { code: "UNSUPPORTED" }));
   }
   const invocation = invocationContext.getStore();
@@ -349,10 +349,14 @@ function buildApi() {
       requestNotificationPermission: () => call("ui.requestNotificationPermission"),
       showNativeNotification: (input) => call("ui.showNativeNotification", [input]),
     },
+    views: {
+      capture: (input) => call("views.capture", [input]),
+    },
     // One line into the session's composer placeholder (ADR 0333). The shell
     // answers whether it went on screen, so a plugin never has to guess before
     // spending another completion.
     composer: {
+      insertReferences: (input) => call("composer.insertReferences", [input]),
       suggest: (input) => call("composer.suggest", [input ?? {}]),
       getSuggestionTarget: (input) => call("composer.getSuggestionTarget", [input]),
       suggestCandidates: (input) => call("composer.suggestCandidates", [input]),

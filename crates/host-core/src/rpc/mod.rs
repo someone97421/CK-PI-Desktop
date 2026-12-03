@@ -1168,6 +1168,33 @@ fn validate_settings_value(value: &Value) -> Result<(), JsonRpcError> {
         let Some(hosting) = hosting.as_object() else {
             return Err(rpc_err(1002, "fileHosting must be an object", "INVALID_PARAMS"));
         };
+        if hosting.get("enabled").is_some_and(|value| !value.is_boolean()) {
+            return Err(rpc_err(1002, "fileHosting.enabled must be a boolean", "INVALID_PARAMS"));
+        }
+        if hosting.get("cacheHours").is_some_and(|value| {
+            !value.as_u64().is_some_and(|hours| hours > 0 && hours <= 9_007_199_254_740_991)
+        }) {
+            return Err(rpc_err(1002, "fileHosting.cacheHours must be a positive integer", "INVALID_PARAMS"));
+        }
+        if let Some(hosts) = hosting.get("hosts") {
+            let ids = ["tflink", "litterbox", "uguu", "storageto", "tmpfiles", "imgbed"];
+            let valid = hosts.as_array().is_some_and(|hosts| {
+                hosts.len() == ids.len() && ids.iter().all(|id| {
+                    hosts.iter().filter(|host| host.get("id").and_then(Value::as_str) == Some(*id)).count() == 1
+                }) && hosts.iter().all(|host| host.get("enabled").is_some_and(Value::is_boolean))
+            });
+            if !valid {
+                return Err(rpc_err(1002, "fileHosting.hosts must contain each of the six hosts exactly once, with an enabled boolean", "INVALID_PARAMS"));
+            }
+        }
+        if hosting.get("tflink").is_some_and(|value| !value.get("userId").is_some_and(Value::is_string)) {
+            return Err(rpc_err(1002, "fileHosting.tflink.userId must be a string", "INVALID_PARAMS"));
+        }
+        if hosting.get("imgbed").is_some_and(|value| {
+            !value.get("dir").is_some_and(Value::is_string) || !value.get("randomPath").is_some_and(Value::is_boolean)
+        }) {
+            return Err(rpc_err(1002, "fileHosting.imgbed must contain dir and randomPath", "INVALID_PARAMS"));
+        }
         if let Some(litterbox) = hosting.get("litterbox") {
             let Some(litterbox) = litterbox.as_object() else {
                 return Err(rpc_err(1002, "fileHosting.litterbox must be an object", "INVALID_PARAMS"));
@@ -3839,6 +3866,60 @@ async fn handle_request(
             Ok(page)
         }
 
+        "session.connectorTurnStatus" => {
+            let session_id = params.get("sessionId").and_then(Value::as_str)
+                .ok_or_else(|| rpc_err(1002, "sessionId required", "INVALID_PARAMS"))?;
+            let st = state.lock().await;
+            if let Some(queue_item_id) = params.get("queueItemId").and_then(Value::as_str) {
+                return sessions::connector_queue_run(&st.db, session_id, queue_item_id)
+                    .map(|status| status.unwrap_or(Value::Null))
+                    .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"));
+            }
+            let turn_id = params.get("runId").and_then(Value::as_str)
+                .ok_or_else(|| rpc_err(1002, "runId required", "INVALID_PARAMS"))?;
+            let mut status = sessions::connector_turn_status(&st.db, session_id, turn_id)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
+                .ok_or_else(|| rpc_err(1007, "run not found in this session", "NOT_FOUND"))?;
+            if let Some(key) = sessions::connector_queue_key_for_run(&st.db, session_id, turn_id)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))? {
+                status["queueItemId"] = json!(key);
+            }
+            Ok(status)
+        }
+        "session.connectorQueueTerminal" => {
+            let session_id = params.get("sessionId").and_then(Value::as_str)
+                .ok_or_else(|| rpc_err(1002, "sessionId required", "INVALID_PARAMS"))?;
+            let queue_item_id = params.get("queueItemId").and_then(Value::as_str)
+                .ok_or_else(|| rpc_err(1002, "queueItemId required", "INVALID_PARAMS"))?;
+            let terminal = params.get("status").and_then(Value::as_str)
+                .filter(|value| matches!(*value, "canceled" | "failed"))
+                .ok_or_else(|| rpc_err(1002, "invalid queue terminal status", "INVALID_PARAMS"))?;
+            let st = state.lock().await;
+            sessions::connector_record_queue_terminal(&st.db, session_id, queue_item_id, terminal)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            Ok(json!({ "ok": true }))
+        }
+        "session.connectorWorkUpdates" => {
+            let query: sessions::ConnectorWorkQuery = serde_json::from_value(params)
+                .map_err(|e| rpc_err(1002, e.to_string(), "INVALID_PARAMS"))?;
+            let st = state.lock().await;
+            sessions::connector_work_updates(&st.db, query)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))
+        }
+        "session.connectorSubtasks" => {
+            let session_id = params.get("sessionId").and_then(Value::as_str)
+                .ok_or_else(|| rpc_err(1002, "sessionId required", "INVALID_PARAMS"))?;
+            let limit = params.get("limit").and_then(Value::as_i64).unwrap_or(50);
+            let st = state.lock().await;
+            if sessions::get_session_summary(&st.db, session_id)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?.is_none() {
+                return Err(rpc_err(1007, "session not found", "NOT_FOUND"));
+            }
+            let items = sessions::connector_subtasks(&st.db, session_id, limit)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            Ok(json!({ "subtasks": items }))
+        }
+
         "session.beginTurn" => {
             let st = state.lock().await;
             session_turn_admission::begin(&st.db, &params)
@@ -4038,7 +4119,12 @@ async fn handle_request(
                 .and_then(|v| v.as_i64())
                 .unwrap_or(crate::session_search::SEARCH_PAGE_SIZE);
             let st = state.lock().await;
-            let page = crate::session_search::search(&st.db, query, offset, limit)
+            let project_id = params.get("projectId").and_then(Value::as_i64);
+            let page = if project_id.is_some() {
+                crate::session_search::search_in_project(&st.db, query, offset, limit, project_id)
+            } else {
+                crate::session_search::search(&st.db, query, offset, limit)
+            }
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             Ok(json!(page))
         }

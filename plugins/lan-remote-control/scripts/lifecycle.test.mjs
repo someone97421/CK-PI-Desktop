@@ -66,6 +66,20 @@ function host(saved = {}, options = {}) {
       if (name === "node:path") return path;
       if (name === "./server.cjs") return { createRemoteServer: () => server };
       if (name === "./server/network.cjs") return { isAllowedBindAddress: () => true, listenerAddresses: () => [] };
+      if (name === "./mcp/index.cjs") return {
+        normalizeConfig: (config = {}) => ({ enabled: false, ...config }),
+        createConnector: ({ config, saveConfig }) => {
+          let current = config;
+          return {
+            initialize: async () => {}, applyConfig: async (value) => { current = value; }, close: async () => {},
+            status: () => current,
+            panel: async (channel, input) => {
+              if (channel === "mcp.configure") { const next = { ...current, ...input }; await saveConfig(next); current = next; }
+              return { ok: true, status: current };
+            },
+          };
+        },
+      };
       if (name === "./browse-bridge.cjs") return { createBrowseBridge: () => ({ open() {}, stop: async () => {}, status() {}, ensureRelay() { calls.ensureRelay++; }, mintPairingCode() {} }) };
       throw new Error(`Unexpected dependency: ${name}`);
     },
@@ -258,5 +272,19 @@ test("远控恢复失败回退本机通道，保留自动恢复意图和 IPC 订
   assert.equal((await instance.status()).running, true);
   assert.equal((await instance.status()).autoStart.pending, false);
   assert.equal(instance.calls.subscriptions, 1);
+  await instance.plugin.onUnload();
+});
+
+test("MCP 设置保存失败后不会被原远控后台重试悄悄启用", async () => {
+  const instance = host({}, { writeFails: true });
+  await instance.plugin.onLoad();
+  const result = await instance.plugin.onPanelInvoke("mcp.configure", { enabled: true });
+  assert.equal(result.ok, false);
+  assert.equal(result.status.enabled, false);
+  assert.equal((await instance.status()).settings.mcp.enabled, false);
+  instance.options.writeFails = false;
+  for (const [timer, run] of instance.timers) if (timer.delay === 30000) run();
+  await settle();
+  assert.equal(instance.saved.mcp, undefined);
   await instance.plugin.onUnload();
 });

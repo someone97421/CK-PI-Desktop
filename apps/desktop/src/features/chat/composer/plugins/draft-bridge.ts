@@ -22,6 +22,8 @@ import {
   type PluginRendererErrorCode,
 } from "@pi-desktop/plugin-sdk";
 import type { ComposerPasteFile, ComposerPastedFile } from "@pi-desktop/shared";
+import type { PluginReferenceOffer } from "@pi-desktop/shared";
+import { createPluginMark, reservePluginMarkToken } from "./plugin-marks";
 import { PluginRendererError } from "../../../../plugins/renderer-error";
 import { createFileReference, nextChipToken } from "../editor";
 import type { ComposerFileReference } from "../model";
@@ -39,6 +41,7 @@ import {
 export type ComposerDraftHandle = {
   /** The draft as the composer holds it, or `null` while input is blocked. */
   read(): LiveDraft | null;
+  readForAppend?(): LiveDraft | null;
   /** Whether the user is in the composer's input. */
   focused(): boolean;
   /** The selection in the draft text; the end of it when outside. */
@@ -135,6 +138,26 @@ export class ComposerDraftBridge {
     const { start, end } = pending ? { start: pending.caret, end: pending.caret } : handle.selection();
     const next = draft.text.slice(0, start) + text + draft.text.slice(end);
     return this.commit({ handle, draft }, next, [...draft.references], start + text.length, true);
+  }
+
+  insertReferences(input: PluginReferenceOffer): { inserted: number } | null {
+    const handle = this.handles.at(-1);
+    const read = handle?.readForAppend?.();
+    if (!handle || !read) return null;
+    const draft = this.pending?.handle === handle ? this.pending.draft : read;
+    if (draft.sessionId !== input.sessionId) return null;
+    if (!input.references.length) return { inserted: 0 };
+    const used = new Set(draft.text);
+    for (const reference of draft.references) if (reference.token) used.add(reference.token);
+    const added: ReturnType<typeof createPluginMark>[] = [];
+    for (const reference of input.references) {
+      const token = reservePluginMarkToken(used);
+      if (!token) return null;
+      added.push(createPluginMark({ ...reference, pluginId: input.pluginId }, input.sessionId, token));
+    }
+    const text = draft.text + added.map((reference) => reference.token).join("");
+    this.commit({ handle, draft }, text, [...draft.references, ...added], text.length, false);
+    return { inserted: added.length };
   }
 
   /**

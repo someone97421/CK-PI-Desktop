@@ -88,6 +88,11 @@ import {
   type PluginProviderOAuthRequest,
   type PluginProviderContrib,
   type PluginRevealViewInput,
+  serializePluginReference,
+  type PluginInsertReferencesInput,
+  type PluginInsertReferencesResult,
+  type PluginViewCaptureInput,
+  type PluginViewCaptureResult,
   type PluginProjectInfo,
   type PluginServiceContrib,
   type PluginSettingContrib,
@@ -143,6 +148,8 @@ import { DevPluginWatcher, type DevPluginWatcherDeps } from "./plugin-watcher";
 import { parseAllowedExternalUrl } from "./safe-open-external";
 import type { PluginAppearance } from "../shared/plugin-panel-chrome";
 import type { McpControlController, McpControlInvokeInput } from "./mcp-control";
+import { REMOTE_CONNECTOR_PLUGIN_ID } from "./remote-mcp-control";
+import { connectorQueueForRun } from "./runtime/user-message-provenance";
 import {
   PluginSocketError,
   type PluginSocketEvent,
@@ -436,7 +443,7 @@ export type PluginHostServices = {
    * pending asks, streaming items, queue). Absent means the snapshot calls
    * answer `UNSUPPORTED` and a new subscription reports `snapshot: null`.
    */
-  desktopSessionSnapshot?: (sessionId: string) => Promise<unknown>;
+  desktopSessionSnapshot?: (sessionId: string, pluginId?: string) => Promise<unknown>;
   invokeIpc?: (channel: string, ...args: unknown[]) => Promise<unknown>;
   getRendererRoot?: () => string;
   readRendererResource?: (url: string) => Promise<{ status: number; headers: Record<string, string>; body: string }>;
@@ -596,6 +603,8 @@ export type PluginHostServices = {
    */
   suggestComposer?: (offer: ComposerSuggestionOffer) => Promise<ComposerSuggestionOutcome>;
   /** `pi.composer.clearSuggestion`: drop this plugin's own line. */
+  captureView?: (pluginId: string, input: PluginViewCaptureInput) => Promise<PluginViewCaptureResult>;
+  insertComposerReferences?: (input: Omit<import("@pi-desktop/shared").PluginReferenceOffer, "requestId" | "expiresAt">) => Promise<PluginInsertReferencesResult>;
   clearComposerSuggestion?: (pluginId: string, sessionId?: string) => void;
   getComposerSuggestionTarget?: (pluginId: string, input: unknown) => Promise<string | null>;
   suggestComposerCandidates?: (pluginId: string, input: unknown) => Promise<PluginComposerSuggestResult>;
@@ -633,6 +642,8 @@ const HOST_API_ALLOWLIST = new Set([
   "plugin.setSettings",
   "plugin.getDataPath",
   "ui.revealView",
+  "views.capture",
+  "composer.insertReferences",
   "composer.suggest",
   "composer.clearSuggestion",
   "composer.getSuggestionTarget",
@@ -2284,6 +2295,9 @@ export class PluginRuntime {
     const scoped = !!sessionId;
     if (!scoped && event.kind !== "session.changed") return;
     const at = new Date().toISOString();
+    const payload = event.payload;
+    const turnId = payload && typeof payload === "object" && "turnId" in payload ? payload.turnId : undefined;
+    const queueItemId = typeof turnId === "string" ? connectorQueueForRun(sessionId, turnId) : undefined;
     for (const subscription of this.desktopSubscriptions.values()) {
       if (scoped && subscription.sessionId !== sessionId) continue;
       const target = this.loaded.get(subscription.pluginId);
@@ -2301,7 +2315,8 @@ export class PluginRuntime {
               sessionId: scoped ? sessionId : subscription.sessionId,
               kind: event.kind,
               at,
-              payload: event.payload ?? null,
+              payload: queueItemId && subscription.pluginId === REMOTE_CONNECTOR_PLUGIN_ID
+                ? { ...(payload as object), queueItemId } : payload ?? null,
             },
           ],
         });
@@ -2732,7 +2747,7 @@ export class PluginRuntime {
     const loaded = this.loaded.get(pluginId);
     if (!loaded) throw apiError("NOT_FOUND", `plugin not loaded: ${pluginId}`);
     if (context?.remoteSession && (channel.startsWith("browser.") ||
-      ["ui.openPanel", "ui.showMainWindow", "ui.revealView", "ui.closePanel", "fs.openInBrowser", "fs.requestDirectory", "fs.registerDropped"].includes(channel))) {
+      ["view.capture", "composer.insertReferences", "ui.openPanel", "ui.showMainWindow", "ui.revealView", "ui.closePanel", "fs.openInBrowser", "fs.requestDirectory", "fs.registerDropped"].includes(channel))) {
       throw apiError("UNSUPPORTED", "this panel operation requires a desktop view");
     }
     const forwardToPanel = () => this.sendToChild(loaded, {
@@ -2767,6 +2782,10 @@ export class PluginRuntime {
       case "ui.showMainWindow":
         await api.ui.showMainWindow();
         return { ok: true };
+      case "view.capture":
+        return api.views.capture(payload as PluginViewCaptureInput);
+      case "composer.insertReferences":
+        return api.composer.insertReferences(payload as PluginInsertReferencesInput);
       case "ui.revealView":
         await api.ui.revealView(payload as PluginRevealViewInput);
         return { ok: true };
@@ -4760,7 +4779,7 @@ export class PluginRuntime {
     for (const subscription of this.desktopSubscriptions.values()) {
       if (subscription.pluginId !== pluginId) continue;
       if (subscription.sessionId === sessionId) {
-        const snapshot = await capture(sessionId);
+        const snapshot = await capture(sessionId, pluginId);
         if (this.loaded.get(pluginId) !== loaded || !this.desktopSubscriptions.has(subscription.id)) {
           throw apiError("NOT_FOUND", "plugin subscription was closed");
         }
@@ -4794,7 +4813,7 @@ export class PluginRuntime {
     const id = `dsub${this.nextDesktopSubscription++}`;
     this.desktopSubscriptions.set(id, { id, pluginId, sessionId });
     try {
-      const snapshot = await capture(sessionId);
+      const snapshot = await capture(sessionId, pluginId);
       if (this.loaded.get(pluginId) !== loaded || !this.desktopSubscriptions.has(id)) {
         throw apiError("NOT_FOUND", "plugin subscription was closed");
       }
@@ -4866,7 +4885,7 @@ export class PluginRuntime {
     if (!capture) {
       throw apiError("UNSUPPORTED", "host api not available: desktop.getSessionSnapshot");
     }
-    const snapshot = await capture(sessionId);
+    const snapshot = await capture(sessionId, pluginId);
     this.services.audit?.({
       pluginId,
       api: "plugin.desktop.getSessionSnapshot",
@@ -5049,6 +5068,23 @@ export class PluginRuntime {
       ts: Date.now(),
     });
     return snapshot;
+  }
+
+  /**
+   * Desktop embedding calls can only address the caller's currently selected session.
+   */
+  private assertEmbeddingSession(loaded: LoadedPlugin, sessionId: unknown): asserts sessionId is string {
+    this.assertPermission(loaded, "ui.view");
+    if (!this.services.isPluginActiveInProject?.(loaded.manifest.id)) {
+      throw apiError("PERMISSION_DENIED", "plugin is not active in this project");
+    }
+    if (typeof sessionId !== "string" || !sessionId.trim() || sessionId.startsWith("remote:")) {
+      throw apiError("INVALID_ARGUMENT", "a local sessionId is required");
+    }
+    const toolSession = this.inFlightTool(loaded.manifest.id)?.sessionId;
+    if (this.services.getActiveSession?.()?.sessionId !== sessionId || (toolSession && toolSession !== sessionId)) {
+      throw apiError("SESSION_CHANGED", "the requested session is not the active session of this call");
+    }
   }
 
   /**
@@ -5944,6 +5980,8 @@ export class PluginRuntime {
         getCapabilities: async () => ({
           sessionUserMessagePersisted: loaded.permissions.has("session.observe"),
           composerSuggestionCandidates: true,
+          viewCapture: Boolean(this.services.captureView),
+          composerInsertReferences: Boolean(this.services.insertComposerReferences),
         }),
         getAppearance: async () =>
           this.services.getAppearance?.() ?? {
@@ -6188,7 +6226,32 @@ export class PluginRuntime {
         revealView: async (input?: PluginRevealViewInput) =>
           this.revealWorkPanelView(loaded, input),
       },
+      views: {
+        capture: async (input: PluginViewCaptureInput) => {
+          this.assertEmbeddingSession(loaded, input?.sessionId);
+          if (typeof input.viewId !== "string" || !input.viewId.trim()) {
+            throw apiError("INVALID_ARGUMENT", "viewId is required");
+          }
+          if (!this.services.captureView) throw apiError("UNSUPPORTED", "views.capture is unavailable");
+          return this.services.captureView(pluginId, input);
+        },
+      },
       composer: {
+        insertReferences: async (input: PluginInsertReferencesInput) => {
+          this.assertEmbeddingSession(loaded, input?.sessionId);
+          if (!Array.isArray(input.references)) throw apiError("INVALID_ARGUMENT", "references must be an array");
+          if (!this.services.insertComposerReferences) throw apiError("UNSUPPORTED", "composer.insertReferences is unavailable");
+          let references: { label: string; send: string }[];
+          try {
+            references = Array.from(input.references, (reference) => ({
+              send: serializePluginReference(pluginId, reference),
+              label: reference.label,
+            }));
+          } catch (error) {
+            throw apiError("INVALID_ARGUMENT", error instanceof Error ? error.message : "invalid plugin reference");
+          }
+          return this.services.insertComposerReferences({ pluginId, sessionId: input.sessionId, references });
+        },
         /**
          * One dismissible line in the placeholder layer of the composer the
          * user is looking at (`composer.suggest`, ADR 0333).
@@ -6270,7 +6333,8 @@ export class PluginRuntime {
           if (!controller) {
             throw apiError("UNSUPPORTED", "host api not available: desktop.listOperations");
           }
-          const operations = controller.operations;
+          const operations = controller.operations.filter((operation) =>
+            operation.channel !== "internal:remote-connector" || pluginId === REMOTE_CONNECTOR_PLUGIN_ID);
           this.services.audit?.({
             pluginId,
             api: "desktop.listOperations",
@@ -6293,6 +6357,9 @@ export class PluginRuntime {
           }
           if (!this.services.desktopControl) {
             throw apiError("UNSUPPORTED", "host api not available: desktop.invoke");
+          }
+          if (operation.startsWith("connector/") && (pluginId !== REMOTE_CONNECTOR_PLUGIN_ID || loaded.disposing || this.loaded.get(pluginId) !== loaded)) {
+            throw apiError("PERMISSION_DENIED", "connector plugin required");
           }
           if (operation === "session/create") {
             const createInput = args[0];

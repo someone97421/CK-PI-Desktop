@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { fetch as uploadFetch, FormData as UploadFormData } from "undici";
+import { uploadToPublicFileHosting } from "./public-file-hosting.js";
 import type { Api, Model, StreamOptions } from "@earendil-works/pi-ai";
 import {
   GEMINI_EXTERNAL_FILE_BYTES, LITTERBOX_MAX_FILE_BYTES, MOONSHOT_MAX_FILE_BYTES, mediaMimeType,
@@ -16,8 +16,6 @@ export type MediaTransportOptions = {
 };
 
 type ProviderFile = { id?: unknown; status?: string; expires_at?: number };
-const LITTERBOX_API = "https://litterbox.catbox.moe/resources/internals/api.php";
-const EXPIRATION_HOURS = { "1h": 1, "12h": 12, "24h": 24, "72h": 72 } as const;
 const uploads = new Map<string, ExternalMediaReference>();
 
 function remember(key: string, value: ExternalMediaReference): ExternalMediaReference {
@@ -69,31 +67,11 @@ export async function uploadVideo(
     throw new Error(`${mediaLabel}超过 Gemini 外部文件的 15MB 单文件上限。`);
   }
   const maxBytes = transport === "url" ? LITTERBOX_MAX_FILE_BYTES : MOONSHOT_MAX_FILE_BYTES;
-  if (ref.size > maxBytes) throw new Error(`${mediaLabel}超过${transport === "url" ? " Litterbox 1GB" : " Moonshot 100MiB"} 单文件上传上限。`);
+  if (ref.size > maxBytes) throw new Error(`${mediaLabel}超过${transport === "url" ? "公网 URL 传输 1GB" : " Moonshot 100MiB"} 单文件上传上限。`);
   if (transport === "url") {
-    const hosting = config.fileHosting?.litterbox;
-    if (hosting?.enabled !== true) throw new Error(`${mediaLabel}使用 URL 传输，但 Litterbox 文件托管尚未开启。请在设置 → 模型和服务 → 文件托管中开启，或改用 Base64。`);
-    const expiration = hosting.expiration ?? "24h";
-    const hours = EXPIRATION_HOURS[expiration];
-    if (!hours) throw new Error("Litterbox 文件有效期无效。");
-    const key = `litterbox:${expiration}:${ref.mimeType}:${ref.ref}`;
-    const previous = cached(key);
-    if (previous) return previous;
-    const body = new UploadFormData();
-    body.set("reqtype", "fileupload");
-    body.set("time", expiration);
-    body.set("fileToUpload", await store.blob(ref, signal), fileName(ref));
-    const startedAt = Date.now();
-    // 公共托管使用独立请求，不能继承模型的认证 headers 或 fetch 包装器。
-    const response = await uploadFetch(LITTERBOX_API, { method: "POST", body, signal });
-    if (!response.ok) throw new Error(`Litterbox ${mediaLabel}上传失败（HTTP ${response.status}）。`);
-    const text = (await response.text()).trim();
-    let url: URL;
-    try { url = new URL(text); } catch { throw new Error("Litterbox 未返回有效文件链接。"); }
-    if (url.protocol !== "https:" || url.hostname !== "litter.catbox.moe" || url.username || url.password) {
-      throw new Error("Litterbox 返回了非预期文件链接。");
-    }
-    return remember(key, { url: url.href, mimeType: ref.mimeType, size: ref.size, expiresAt: startedAt + hours * 3_600_000 });
+    return uploadToPublicFileHosting(
+      ref.ref, () => store.blob(ref, signal), fileName(ref), ref.mimeType, ref.size, config.fileHosting, signal,
+    );
   }
 
   if (model.api !== "openai-completions") throw new Error("Moonshot 文件引用仅适用于支持该扩展的 Chat Completions 接口。");

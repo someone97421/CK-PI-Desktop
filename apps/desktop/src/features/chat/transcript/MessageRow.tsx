@@ -18,6 +18,9 @@ import {
   type BrowserReference,
   type UiMessage,
 } from "@pi-desktop/shared";
+import { pluginReferenceSpans, type PluginReference } from "@pi-desktop/plugin-sdk";
+import { pluginWorkPanelTab } from "../../../lib/work-panel-tabs";
+import { MessageReferenceEdit } from "./MessageReferenceEdit";
 import { DirectoryReferenceCard } from "../DirectoryReferenceCard";
 import { useOpenChatFileRef } from "../../../hooks/use-preview-target";
 import { sessionWorkspacePath } from "../../../lib/session-workspace";
@@ -60,19 +63,33 @@ import { directionAttr } from "../../../lib/text-direction";
 import { CollapsibleUserText } from "./CollapsibleUserText";
 import { browserReferenceTooltip } from "../composer/browser-references";
 
-type BrowserReferenceSpan = ReturnType<typeof browserReferenceSpans>[number];
-type InvocationPart = { text: string; skillId?: string; agentName?: string; reference?: BrowserReference };
+type MessageReference = { kind: "browser"; reference: BrowserReference } | { kind: "plugin"; reference: PluginReference };
+type MessageReferenceSpan = MessageReference & { start: number; end: number };
+type InvocationPart = { text: string; skillId?: string; agentName?: string; reference?: MessageReference };
+
+function messageReferenceSpans(text: string): MessageReferenceSpan[] {
+  const spans: MessageReferenceSpan[] = [
+    ...browserReferenceSpans(text).map((span) => ({ ...span, kind: "browser" as const })),
+    ...pluginReferenceSpans(text).map((span) => ({ ...span, kind: "plugin" as const })),
+  ];
+  let cursor = 0;
+  return spans.sort((a, b) => a.start - b.start).filter((span) => {
+    if (span.start < cursor) return false;
+    cursor = span.end;
+    return true;
+  });
+}
 
 function skillInvocationParts(
   message: Pick<UiMessage, "command" | "skillMentions" | "agentMentions">,
-  references: readonly BrowserReferenceSpan[] = [],
+  references: readonly MessageReferenceSpan[] = [],
 ): InvocationPart[] {
   const command = message.command ?? "";
   const mentions = [
     ...(message.skillMentions ?? []).map((mention) => ({ ...mention, sigil: "/", skillId: mention.id, agentName: undefined })),
     ...(message.agentMentions ?? []).map((mention) => ({ ...mention, sigil: "@", skillId: undefined, agentName: mention.name })),
   ].filter((mention) => !references.some(({ start, end }) => mention.start < end && mention.end > start));
-  const spans = [...mentions, ...references.map((span) => ({ ...span, sigil: "", skillId: undefined, agentName: undefined }))]
+  const spans = [...mentions, ...references.map((span) => ({ start: span.start, end: span.end, reference: span, sigil: "", skillId: undefined, agentName: undefined }))]
     .sort((a, b) => a.start - b.start);
   const parts: InvocationPart[] = [];
   let cursor = 0;
@@ -116,9 +133,42 @@ function BrowserHistoryChip({ reference, ...position }: {
   );
 }
 
-function MentionInvocationText({ message, references }: { message: UiMessage; references: readonly BrowserReferenceSpan[] }) {
+function HistoryReferenceChip({ part, sessionId, ...position }: {
+  part: MessageReference;
+  sessionId: string;
+  "data-source-start"?: number;
+  "data-source-end"?: number;
+}) {
+  if (part.kind === "browser") return <BrowserHistoryChip reference={part.reference} {...position} />;
+  return <PluginHistoryChip reference={part.reference} sessionId={sessionId} {...position} />;
+}
+
+function PluginHistoryChip({ reference, sessionId, ...position }: {
+  reference: PluginReference;
+  sessionId: string;
+  "data-source-start"?: number;
+  "data-source-end"?: number;
+}) {
+  const viewId = useAppStore((state) => {
+    if (document.documentElement.dataset.webRemote === "true" || state.activeSessionId !== sessionId ||
+      state.sessions.find((session) => session.id === sessionId)?.source === "remote") return undefined;
+    const views = state.pluginViews.filter((view) => view.pluginId === reference.pluginId && view.placement !== "sidebar");
+    return reference.viewId ? views.find((view) => view.viewId === reference.viewId)?.viewId
+      : views.length === 1 ? views[0].viewId : undefined;
+  });
+  const attributes = { className: "composer-chip", "data-plugin-mark": "mark", title: reference.description || reference.label, ...position };
+  const name = <span className="composer-chip-name" dir="auto">{reference.label}</span>;
+  if (!viewId) return <span {...attributes}>{name}</span>;
+  return <button type="button" {...attributes} onClick={() => {
+    const state = useAppStore.getState();
+    if (state.activeSessionId !== sessionId || state.selectingSessionId) return;
+    state.openWorkPanelTabForSession(sessionId, { ...pluginWorkPanelTab(reference.pluginId, viewId), location: reference.location });
+  }}>{name}</button>;
+}
+
+function MentionInvocationText({ message, references, sessionId }: { message: UiMessage; references: readonly MessageReferenceSpan[]; sessionId: string }) {
   return <>{skillInvocationParts(message, references).map((part, index) => part.reference ? (
-    <BrowserHistoryChip key={index} reference={part.reference} />
+    <HistoryReferenceChip key={index} part={part.reference} sessionId={sessionId} />
   ) : part.skillId !== undefined || part.agentName !== undefined ? (
     <code key={index} className="chat-command-chip" title={part.agentName ? `@${part.agentName}` : part.skillId}
       {...(part.agentName ? { "data-agent-mention": "" } : {})}>{part.text}</code>
@@ -159,6 +209,7 @@ export const MessageRow = memo(function MessageRow({
   // resent turn re-expands the template (D123).
   const editSeed = (editableUserMessage && message.command) || requestTextWithoutAnnotations(message.content || "");
   const [editing, setEditing] = useState(false);
+  const [referenceEditSeed, setReferenceEditSeed] = useState<string | null>(null);
   const [loadingEdit, setLoadingEdit] = useState(false);
   const editRequest = useRef<AbortController | null>(null);
   useEffect(() => () => editRequest.current?.abort(), []);
@@ -190,11 +241,11 @@ export const MessageRow = memo(function MessageRow({
   // 批注前缀不显示，但选区的源位置仍指向持久化正文。
   const userSourceOffset = (message.content || "").length - visibleUserText.length;
   const commandReferences = useMemo(
-    () => isUser && message.command ? browserReferenceSpans(message.command) : [],
+    () => isUser && message.command ? messageReferenceSpans(message.command) : [],
     [isUser, message.command],
   );
   const { parts: userContentParts, paragraphText } = useMemo(() => {
-    const references = isUser ? browserReferenceSpans(visibleUserText) : [];
+    const references = isUser ? messageReferenceSpans(visibleUserText) : [];
     let paragraphText = visibleUserText;
     if (references.length) {
       // 等长遮罩保留正文偏移，同时避免把引用里的换行或路径当作段落或附件。
@@ -208,7 +259,7 @@ export const MessageRow = memo(function MessageRow({
     }
     const { parts } = splitInlineContent(paragraphText, message.attachments ?? []);
     if (!references.length) return { parts, paragraphText };
-    const displayParts: (typeof parts[number] | (typeof references[number] & { kind: "browser" }))[] = [];
+    const displayParts: (typeof parts[number] | MessageReferenceSpan)[] = [];
     let referenceIndex = 0;
     for (const part of parts) {
       if (part.kind !== "text") {
@@ -221,7 +272,7 @@ export const MessageRow = memo(function MessageRow({
         if (start < reference.start) {
           displayParts.push({ kind: "text", start, end: reference.start, text: visibleUserText.slice(start, reference.start) });
         }
-        displayParts.push({ kind: "browser", ...reference });
+        displayParts.push(reference);
         start = reference.end;
       }
       if (start < part.end) displayParts.push({ ...part, start, text: visibleUserText.slice(start, part.end) });
@@ -253,8 +304,8 @@ export const MessageRow = memo(function MessageRow({
       "data-source-start": userSourceOffset + part.start,
       "data-source-end": userSourceOffset + part.end,
     };
-    if (part.kind === "browser") {
-      return <BrowserHistoryChip key={`${keyPrefix}-${index}`} reference={part.reference} {...position} />;
+    if (part.kind === "browser" || part.kind === "plugin") {
+      return <HistoryReferenceChip key={`${keyPrefix}-${index}`} part={part} sessionId={paneSessionId} {...position} />;
     }
     if (part.kind === "text") {
       const pieces = [];
@@ -382,7 +433,9 @@ export const MessageRow = memo(function MessageRow({
     try {
       const full = await prepareUserMessageEdit(message.id, request.signal);
       if (!full || request.signal.aborted || editRequest.current !== request) return;
-      setEditValue(full.command || requestTextWithoutAnnotations(full.content || ""));
+      const seed = full.command || requestTextWithoutAnnotations(full.content || "");
+      setReferenceEditSeed(pluginReferenceSpans(seed).length ? seed : null);
+      setEditValue(seed);
       setEditing(true);
     } finally {
       unsubscribe();
@@ -457,7 +510,11 @@ export const MessageRow = memo(function MessageRow({
                   void retryEdit();
                 }}
               >
-                <textarea
+                {referenceEditSeed !== null ? (
+                  <MessageReferenceEdit seed={referenceEditSeed} sessionId={paneSessionId} label={editLabel}
+                    removeLabel={(name) => t("chat.removePluginMark", { name })} disabled={retryingEdit} onChange={setEditValue}
+                    onCancel={cancelEdit} onSubmit={() => void retryEdit()} />
+                ) : <textarea
                   className="message-edit-input selectable"
                   value={editValue}
                   rows={Math.min(12, Math.max(3, editValue.split("\n").length))}
@@ -477,7 +534,7 @@ export const MessageRow = memo(function MessageRow({
                       void retryEdit();
                     }
                   }}
-                />
+                />}
                 <div className="message-edit-actions">
                   <button
                     type="button"
@@ -503,7 +560,7 @@ export const MessageRow = memo(function MessageRow({
                     {editableUserMessage && message.command ? (
                       <>
                         {message.skillMentions?.length || message.agentMentions?.length || commandReferences.length ? (
-                          <MentionInvocationText message={message} references={commandReferences} />
+                          <MentionInvocationText message={message} references={commandReferences} sessionId={paneSessionId} />
                         ) : (
                           // Templates retain the existing whole-invocation chip.
                           <code

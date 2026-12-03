@@ -10,6 +10,7 @@ import {
 } from "./gateway-attachments";
 import { SESSION_COLLABORATION_OPERATIONS } from "./session-collaboration-control";
 import { markAutomationRequest } from "./runtime/user-message-provenance";
+import { REMOTE_CONNECTOR_OPERATIONS } from "./remote-mcp-control";
 
 /** A small JSON Schema subset used by MCP's tools/list response. */
 export type McpJsonSchema = {
@@ -44,6 +45,7 @@ export type McpControlInvokeInput = {
   confirm?: boolean;
   /** Internal origin used to keep plugin background work from stealing focus. */
   source?: "mcp" | "plugin";
+  connectorRequest?: true;
   /** Supplied only by PluginRuntime, never copied from plugin/MCP arguments. */
   pluginContext?: { pluginId: string; sessionId?: string; turnId?: string; invocationId?: string };
   signal?: AbortSignal;
@@ -790,6 +792,7 @@ export function createMcpControlController(options: {
   channels: Readonly<Record<string, string>>;
   invoke: IpcInvoke;
   invokeSessionCollaboration?: (input: McpControlInvokeInput) => Promise<unknown>;
+  invokeRemoteConnector?: (input: McpControlInvokeInput, controller: McpControlController) => Promise<unknown>;
   /**
    * Overrides the built-in staging implementation for `attachments/import`.
    * The default importer only needs the IPC invoker and the channel map, so a
@@ -808,9 +811,10 @@ export function createMcpControlController(options: {
     ?? createGatewayAttachmentImporter({ channels: options.channels, invoke: options.invoke }).import;
   const operations = [...createMcpControlOperations(options.channels),
     ...GATEWAY_ATTACHMENT_OPERATIONS,
-    ...(options.invokeSessionCollaboration ? SESSION_COLLABORATION_OPERATIONS : [])];
+    ...(options.invokeSessionCollaboration ? SESSION_COLLABORATION_OPERATIONS : []),
+    ...(options.invokeRemoteConnector ? REMOTE_CONNECTOR_OPERATIONS : [])];
   const operationById = new Map(operations.map((operation) => [operation.id, operation]));
-  return {
+  const controller: McpControlController = {
     operations,
     invoke: async (input) => {
       if (!input || typeof input.operation !== "string" || !input.operation.trim()) {
@@ -841,8 +845,11 @@ export function createMcpControlController(options: {
         const expected = operation.id === "modes/catalog" ? 0 : 1;
         if (args.length !== expected) throw Object.assign(new Error("模式操作参数数量无效"), { code: "INVALID_PARAMS" });
       }
+      if (operation.channel === "internal:remote-connector") {
+        return options.invokeRemoteConnector!({ ...input, args }, controller);
+      }
       const sanitized = args.map((value) => stripSecretMaterial(value)) as unknown[];
-      if (operation.id === "agent/prompt") markAutomationRequest(sanitized[0]);
+      if (operation.id === "agent/prompt") markAutomationRequest(sanitized[0], input.connectorRequest);
       const result = operation.channel === "internal:session-collaboration"
         ? await options.invokeSessionCollaboration!({ ...input, args: sanitized })
         : operation.channel === "internal:gateway-attachment"
@@ -852,6 +859,7 @@ export function createMcpControlController(options: {
       return result;
     },
   };
+  return controller;
 }
 
 export type McpControlServerOptions = {

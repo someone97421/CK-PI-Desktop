@@ -3,7 +3,7 @@ import type { HostProcess } from "../host-process";
 type SessionWorkspace = { projectPath?: string | null; temporaryWorkspacePath?: string | null; worktree?: unknown };
 
 export async function resolveSessionWorkspace(
-  host: HostProcess,
+  host: Pick<HostProcess, "call">,
   sessionId: string,
   session?: SessionWorkspace,
 ): Promise<{ path: string; project: boolean; isolated?: boolean; parent?: string }> {

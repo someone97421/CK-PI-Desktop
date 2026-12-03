@@ -1275,6 +1275,7 @@ export class AgentHost {
         try {
           const started = await this.runtime.prompt({
             sessionId,
+            queueId: record.id,
             content: record.content,
             submittedAt: record.createdAt,
             ...(record.startGoal ? { startGoal: true } : {}),

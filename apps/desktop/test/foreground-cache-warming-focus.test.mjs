@@ -75,7 +75,10 @@ test("saved prompt settings invalidate before resolving without overriding a lat
     .finally(() => proxyStub.deregister());
   const handlers = new Map();
   const effects = [];
-  let settings = {};
+  let settings = { networkProxy: { mode: "custom", url: "http://127.0.0.1:7890" }, networkPolicy: { mode: "relaxed" }, language: "en", developerMode: true, fontScale: 1.25 };
+  let appliedProxy;
+  let appliedMenu;
+  let appliedDeveloper;
   let releaseInvalidation;
   const invalidation = new Promise(resolve => { releaseInvalidation = resolve; });
   const host = { call: async (method, patch) => {
@@ -94,10 +97,10 @@ test("saved prompt settings invalidate before resolving without overriding a lat
     } }),
     validateSettingsWrite: value => value,
     applyForegroundCacheWarming: patch => effects.push(patch.foregroundCacheWarmingEnabled),
-    applyNetworkProxyFromAppSettings: async () => {},
-    currentNetworkProxy: () => null,
-    applyApplicationMenuSettings() {},
-    applyDeveloperMode() {},
+    applyNetworkProxyFromAppSettings: async value => { appliedProxy = value; },
+    currentNetworkProxy: () => settings.networkProxy,
+    applyApplicationMenuSettings(value) { appliedMenu = value; },
+    applyDeveloperMode(value) { appliedDeveloper = value; },
   });
   const set = handlers.get(IPC.invoke.settingsSet);
   const enable = set({ foregroundCacheWarmingEnabled: true, computerUse: { enabled: true } });
@@ -116,6 +119,14 @@ test("saved prompt settings invalidate before resolving without overriding a lat
   await set({ inlineVisualizations: true });
   await set({ inlineVisualizations: false });
   assert.deepEqual(effects, []);
+
+  await set({ fileHosting: { enabled: true } });
+  assert.deepEqual(appliedProxy.networkProxy, { mode: "custom", url: "http://127.0.0.1:7890" });
+  assert.deepEqual(appliedProxy.networkPolicy, { mode: "relaxed" });
+  assert.equal(appliedMenu.language, "en");
+  assert.equal(appliedMenu.fontScale, 1.25);
+  assert.equal(appliedDeveloper.developerMode, true);
+  assert.deepEqual(effects, [["agent.invalidateCacheWarming", { all: true }]]);
 });
 
 test("only committed classifier secret changes invalidate warming", async () => {

@@ -1,5 +1,7 @@
 import { isModeId, type Mode, type ModeDefinition, type SessionThinkingLevel } from "@pi-desktop/shared";
 
+export const CONNECTOR_MODEL_CONFIGURATION = Symbol("connector model configuration");
+
 type Session = { id?: string; mode?: string; [key: string]: unknown };
 export type SessionConfigurationPatch = {
   mode?: Mode;
