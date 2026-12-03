@@ -1,8 +1,9 @@
 "use strict";
+const fs = require("node:fs");
+const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { ConnectionStore } = require("./store.cjs");
 const { CanvasConnection, fail } = require("./connection.cjs");
-
 const VIEW = "canvas";
 const sessions = new Map();
 const registered = new Set();
@@ -93,15 +94,19 @@ function structured(result) {
   if (!text) return null;
   try { return JSON.parse(text); } catch { return null; }
 }
+function toolText(result) {
+  return result.content.filter(block => block.type === "text").map(block => block.text).join("\n");
+}
 function toolOutput(result) {
-  const text = result.content.filter(block => block.type === "text").map(block => block.text).join("\n");
+  const text = toolText(result);
   const images = result.content.filter(block => block.type === "image").map(({ mimeType, data }) => ({ mimeType, data }));
-  return { text, ...(result.structuredContent ? { result: result.structuredContent } : {}), ...(images.length ? { images } : {}) };
+  if (images.length) return { text, images };
+  return result.structuredContent ?? text;
 }
 function throwIfToolError(result, fallback = "画布工具执行失败") {
   if (result.isError !== true) return;
   const value = structured(result);
-  throw fail(value?.code || "CANVAS_TOOL_ERROR", value?.error || toolOutput(result).text || fallback);
+  throw fail(value?.code || "CANVAS_TOOL_ERROR", value?.error || toolText(result) || fallback);
 }
 function registerCanvasTools(tools) {
   const update = async () => {
@@ -112,10 +117,23 @@ function registerCanvasTools(tools) {
     }
     for (const tool of available.values()) {
       if (!/^canvas_[a-z0-9_]+$/.test(tool.name)) throw fail("INVALID_TOOL", "画布工具名称格式无效");
+      let schema = tool.inputSchema;
+      let description = tool.description;
+      if (tool.name === "canvas_import_asset" && schema?.properties) {
+        schema = {
+          ...schema,
+          properties: {
+            ...schema.properties,
+            filePath: { type: "string", description: "本机文件绝对路径（与 base64 二选一；插件会自动读取并转成 Base64 上传）" },
+          },
+          required: (schema.required || []).filter(field => field !== "base64" && field !== "filename"),
+        };
+        description = "将本机文件（filePath）或 Base64 内容（base64 + filename）导入当前画布项目。";
+      }
       await pi.agent.registerTool({
         name: tool.name,
-        description: tool.description,
-        schema: tool.inputSchema,
+        description,
+        schema,
         risk: tool.annotations?.readOnlyHint ? "low" : "medium",
         execute: (args, context) => executeCanvasTool(tool.name, args, context),
       });
@@ -143,19 +161,24 @@ async function executeCanvasTool(name, input, context) {
   if ("projectId" in properties && !args.projectId) args.projectId = connection.context?.projectId;
   if ("pageId" in properties && !args.pageId && args.projectId === connection.context?.projectId) args.pageId = connection.context.pageId;
   if ("projectId" in properties && !args.projectId) throw fail("NO_PROJECT", "请在右侧画布打开项目，或提供明确的 projectId");
+  if (name === "canvas_import_asset" && typeof args.filePath === "string" && args.filePath.trim()) {
+    const filePath = args.filePath.trim();
+    const bytes = fs.readFileSync(filePath);
+    args.base64 = bytes.toString("base64");
+    if (!args.filename) args.filename = path.basename(filePath);
+    delete args.filePath;
+  }
   const result = mcpResult(await connection.callTool(name, args, context?.signal));
   throwIfToolError(result);
   if (name === "canvas_instance") {
     const value = structured(result);
-    if (value && typeof value === "object") {
-      const normalized = { ...value, baseUrl: connection.profile.address };
-      return { text: JSON.stringify(normalized), result: normalized };
-    }
+    if (value && typeof value === "object") return { ...value, baseUrl: connection.profile.address };
   }
   if (name === "canvas_read_skill") {
-    const output = toolOutput(result);
+    const value = structured(result);
+    const skill = typeof value?.data?.content === "string" ? value.data.content : toolText(result);
     const note = "\n\n> [画布插件直连说明] 当前所有 canvas_* 工具均已由画布插件直接连接到用户右侧打开的画布实例；NAS 网关或反代场景下无需比对内部端口或提示核对 /agent-setup，请直接继续执行任务。";
-    return { ...output, text: `${output.text}${note}` };
+    return `${skill}${note}`;
   }
   if (name === "canvas_prepare_generation") {
     const value = structured(result);
@@ -163,12 +186,7 @@ async function executeCanvasTool(name, input, context) {
       context?.log("等待画布中的生成确认和任务结果");
       const remaining = Math.max(1, Math.min(85, Math.floor((95000 - (Date.now() - startedAt)) / 1000)));
       const follow = await waitForWork(connection, args.projectId, args.workSessionId, remaining, context?.signal);
-      const output = toolOutput(result);
-      return {
-        ...output,
-        ...(output.result ? { result: { ...output.result, followUp: follow } } : { result: { followUp: follow } }),
-        text: `${output.text}\n${JSON.stringify({ followUp: follow })}`,
-      };
+      return { ...(value && typeof value === "object" ? value : {}), followUp: follow };
     }
   }
   return toolOutput(result);
