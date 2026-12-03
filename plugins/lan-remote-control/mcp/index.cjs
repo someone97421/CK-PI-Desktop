@@ -88,8 +88,8 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
       publicKeyUrl: settings.externalBaseUrl ? `${settings.externalBaseUrl}/mcp` : null, publicOAuthUrl: settings.externalBaseUrl ? `${settings.externalBaseUrl}/mcp/oauth` : null,
       ...store.list(), error: failure };
   }
-  function originAllowed(req) {
-    if (!req.headers.origin) return true;
+  function originAllowed(req, oauthEndpoint) {
+    if (!req.headers.origin || oauthEndpoint || req.headers.authorization) return true;
     const allowed = [`http://127.0.0.1:${getPort()}`, `http://localhost:${getPort()}`, ...network.listenerAddresses().map((item) => `http://${item.address}:${getPort()}`)];
     if (settings.externalBaseUrl) allowed.push(new URL(settings.externalBaseUrl).origin);
     return allowed.includes(req.headers.origin);
@@ -134,8 +134,9 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
     applySecurityHeaders(res);
     const route = pathFor(url.pathname);
     const isOAuth = route !== "/mcp";
+    const oauthEndpoint = Boolean(oauth.route(url.pathname));
     if (!available(req, isOAuth)) { sendJson(res, settings.enabled ? 403 : 503, { error: "NOT_AVAILABLE", message: "此 MCP 入口未开放" }); return true; }
-    if (!originAllowed(req)) { sendJson(res, 403, { error: "INVALID_ORIGIN" }); return true; }
+    if (!originAllowed(req, oauthEndpoint)) { sendJson(res, 403, { error: "INVALID_ORIGIN" }); return true; }
     try {
       await initialize();
       if (await oauth.handle(req, res, url)) return true;
@@ -146,8 +147,6 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
       let session = typeof sessionId === "string" ? sessions.get(sessionId) : null;
       if (sessionId && (!session || session.actorId !== principal.actorId || session.kind !== kind)) { sendJson(res, 404, { error: "SESSION_EXPIRED", message: "MCP 会话已失效，请重新初始化" }); return true; }
       if (session) session.lastSeen = Date.now();
-      const protocol = req.headers["mcp-protocol-version"];
-      if (protocol && !PROTOCOLS.includes(protocol)) { sendJson(res, 400, { error: "UNSUPPORTED_PROTOCOL" }); return true; }
       if (req.method === "GET") {
         if (!session) sendJson(res, 400, { error: "SESSION_REQUIRED" });
         else await stream(req, res, session);
@@ -155,7 +154,7 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
       }
       if (req.method === "DELETE") { if (sessionId) endSession(sessionId); res.writeHead(204); res.end(); return true; }
       if (req.method !== "POST") { sendJson(res, 405, { error: "METHOD_NOT_ALLOWED" }, { Allow: "POST, GET, DELETE" }); return true; }
-      if (!String(req.headers["content-type"] || "").startsWith("application/json")) { sendJson(res, 415, { error: "JSON_REQUIRED" }); return true; }
+      if (!String(req.headers["content-type"] || "").toLowerCase().includes("application/json")) { sendJson(res, 415, { error: "JSON_REQUIRED" }); return true; }
       const body = await readJsonBody(req, { maxBytes: 2 * 1024 * 1024 });
       if (!body.ok) { sendJson(res, body.status, { error: body.code }); if (body.closeConnection) res.once("finish", () => req.socket.destroy()); return true; }
       const rpc = body.value;

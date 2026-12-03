@@ -25,8 +25,8 @@ function validateClient(value) {
   }
   const method = value.token_endpoint_auth_method ?? "none";
   if (!["none", "client_secret_post", "client_secret_basic"].includes(method)) throw fail("invalid_client_metadata", "不支持的客户端认证方式");
-  if (value.grant_types && (!Array.isArray(value.grant_types) || value.grant_types.some((type) => !["authorization_code", "refresh_token"].includes(type)))) throw fail("invalid_client_metadata", "只支持授权码与刷新令牌");
-  if (value.response_types && (!Array.isArray(value.response_types) || value.response_types.some((type) => type !== "code"))) throw fail("invalid_client_metadata", "只支持授权码响应");
+  if (value.grant_types && (!Array.isArray(value.grant_types) || !value.grant_types.includes("authorization_code"))) throw fail("invalid_client_metadata", "客户端需要支持授权码模式");
+  if (value.response_types && (!Array.isArray(value.response_types) || !value.response_types.includes("code"))) throw fail("invalid_client_metadata", "客户端需要支持 code 响应类型");
   return { client_name: typeof value.client_name === "string" ? value.client_name.slice(0, 128) : "OAuth 客户端", redirect_uris: value.redirect_uris, token_endpoint_auth_method: method, grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] };
 }
 
@@ -128,10 +128,12 @@ function createOAuth({ store, getConfig, verifyCredentials, active }) {
   }
   function form(res, ticket, item, message = "") {
     const cookiePath = `${prefix()}/oauth/authorize`;
+    const redirectOrigin = new URL(item.redirectUri).origin;
+    res.setHeader("Referrer-Policy", "same-origin");
     res.setHeader("Set-Cookie", `mcp_authorize=${ticket}; HttpOnly; SameSite=Lax; Path=${cookiePath}; Max-Age=600${base().startsWith("https:") ? "; Secure" : ""}`);
-    res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    res.setHeader("Content-Security-Policy", `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${redirectOrigin}; frame-ancestors 'none'; base-uri 'none'`);
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    res.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>授权连接 · 这是一个助手</title><style>body{font:16px system-ui;background:#f5f6f7;color:#1d2527;margin:0;padding:8vh 24px}main{max-width:400px;margin:auto;background:white;border:1px solid #dce2e2;border-radius:20px;padding:32px}h1{font-size:24px}label{display:block;margin:18px 0 6px}input{box-sizing:border-box;width:100%;font:inherit;padding:12px;border:1px solid #cbd3d2;border-radius:8px}button{font:inherit;padding:11px 18px;margin:20px 8px 0 0;border:0;border-radius:8px;cursor:pointer}button[value=allow]{background:#146b56;color:white}.hint{font-size:13px;color:#586762;line-height:1.6}.error{color:#b32929}</style><main><p class="hint">这是一个助手 · MCP 连接器</p><h1>允许 ${escape(item.client.client_name)} 连接？</h1><p class="hint">首次授权为只读。之后可在电脑的 MCP 连接器管理页切换读写或撤销。</p><p class="hint">返回地址：${escape(new URL(item.redirectUri).origin)}</p><p class="error">${escape(message)}</p><form method="post" action="${escape(`${prefix()}/oauth/authorize`)}"><input type="hidden" name="ticket" value="${escape(ticket)}"><label for="username">远控账号</label><input id="username" name="username" autocomplete="username" required><label for="password">远控密码</label><input id="password" name="password" type="password" autocomplete="current-password" required><button name="decision" value="allow">授权只读连接</button><button name="decision" value="deny" formnovalidate>取消</button></form></main></html>`);
+    res.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>授权连接 · 这是一个助手</title><style>body{font:16px system-ui;background:#f5f6f7;color:#1d2527;margin:0;padding:8vh 24px}main{max-width:400px;margin:auto;background:white;border:1px solid #dce2e2;border-radius:20px;padding:32px}h1{font-size:24px}label{display:block;margin:18px 0 6px}input{box-sizing:border-box;width:100%;font:inherit;padding:12px;border:1px solid #cbd3d2;border-radius:8px}button{font:inherit;padding:11px 18px;margin:20px 8px 0 0;border:0;border-radius:8px;cursor:pointer}button[value=allow]{background:#146b56;color:white}.hint{font-size:13px;color:#586762;line-height:1.6}.error{color:#b32929}</style><main><p class="hint">这是一个助手 · MCP 连接器</p><h1>允许 ${escape(item.client.client_name)} 连接？</h1><p class="hint">首次授权为只读。之后可在电脑的 MCP 连接器管理页切换读写或撤销。</p><p class="hint">返回地址：${escape(redirectOrigin)}</p><p class="error">${escape(message)}</p><form method="post" action="${escape(`${prefix()}/oauth/authorize`)}"><input type="hidden" name="ticket" value="${escape(ticket)}"><label for="username">远控账号</label><input id="username" name="username" autocomplete="username" required><label for="password">远控密码</label><input id="password" name="password" type="password" autocomplete="current-password" required><button name="decision" value="allow">授权只读连接</button><button name="decision" value="deny" formnovalidate>取消</button></form></main></html>`);
   }
   function prune() {
     for (const collection of [pending, codes]) for (const [key, value] of collection) if (value.until <= Date.now()) collection.delete(key);
@@ -160,12 +162,12 @@ function createOAuth({ store, getConfig, verifyCredentials, active }) {
           const found = await client(input.client_id);
           requireActive();
           if (!found.redirect_uris.includes(input.redirect_uri)) throw fail("invalid_request", "回调地址与客户端注册信息不一致");
-          if (input.response_type !== "code" || input.code_challenge_method !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(input.code_challenge || "")) throw fail("invalid_request", "授权需要授权码和 PKCE S256");
-          if (input.resource !== resource()) throw fail("invalid_target", "资源地址与 OAuth 入口不一致");
-          if (input.scope && input.scope.split(/\s+/).some((scope) => scope !== "mcp")) throw fail("invalid_scope", "不支持的授权范围");
+          if (input.response_type !== "code" || input.code_challenge_method !== "S256" || !/^[A-Za-z0-9_-]{43}=?$/.test(input.code_challenge || "")) throw fail("invalid_request", "授权需要授权码和 PKCE S256");
+          if (input.resource !== undefined && input.resource !== resource()) throw fail("invalid_target", "资源地址与 OAuth 入口不一致");
+          if (input.scope && input.scope.split(/\s+/).some((scope) => !["mcp", "openid", "offline_access"].includes(scope))) throw fail("invalid_scope", "不支持的授权范围");
           if (pending.size >= 256) throw fail("temporarily_unavailable", "待授权请求过多，请稍后重试");
           const ticket = secret("");
-          const item = { client: found, redirectUri: input.redirect_uri, resource: input.resource, state: input.state, challenge: input.code_challenge, until: Date.now() + 600_000 };
+          const item = { client: found, redirectUri: input.redirect_uri, resource: input.resource ?? resource(), state: input.state, challenge: input.code_challenge.replace(/=+$/, ""), until: Date.now() + 600_000 };
           pending.set(ticket, item);
           form(res, ticket, item);
           return true;
@@ -205,7 +207,7 @@ function createOAuth({ store, getConfig, verifyCredentials, active }) {
             const hash = typeof input.code === "string" ? digest(input.code) : "";
             const item = codes.get(hash);
             const verifier = input.code_verifier;
-            if (!item || item.until <= Date.now() || item.client.client_id !== found.client_id || item.redirectUri !== input.redirect_uri || item.resource !== input.resource || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier || "") || !equal(item.challenge, createHash("sha256").update(verifier).digest("base64url"))) throw fail("invalid_grant", "授权码、回调或 PKCE 校验失败");
+            if (!item || item.until <= Date.now() || item.client.client_id !== found.client_id || item.redirectUri !== input.redirect_uri || (input.resource !== undefined && item.resource !== input.resource) || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier || "") || !equal(item.challenge, createHash("sha256").update(verifier).digest("base64url"))) throw fail("invalid_grant", "授权码、回调或 PKCE 校验失败");
             codes.delete(hash);
             const tokens = await store.issue(item.grantId, found.client_id, item.resource);
             requireActive();

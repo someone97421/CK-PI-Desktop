@@ -7,8 +7,8 @@ function addressOf(value) {
   const raw = String(value || "").trim();
   if (!raw) throw new Error("请输入画布主机地址");
   const url = new URL(raw.includes("://") ? raw : `http://${raw}`);
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || (url.pathname !== "/" && url.pathname !== "")) {
-    throw new Error("请填写 HTTP 或 HTTPS 主机地址，包含端口，不包含账号或项目路径");
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+    throw new Error("请填写 HTTP 或 HTTPS 主机地址，不包含账号和密码");
   }
   return url.origin;
 }
