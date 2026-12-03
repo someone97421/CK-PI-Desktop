@@ -523,6 +523,7 @@ export const IPC = {
   },
   event: {
     pluginChanged: "pi-desktop/event/pluginChanged",
+    pluginContextCardsChanged: "pi-desktop/plugin/contextCards/event/changed",
     /** Progress of an install or update, while it is still running. */
     pluginInstallProgress: "pi-desktop/plugin/event/installProgress",
     /** A queued Windows Explorer temporary-workspace launch arrived after renderer readiness. */

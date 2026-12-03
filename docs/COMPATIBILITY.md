@@ -39,6 +39,7 @@
 | COMPAT-023 | 保留 | 上游数据库 schema 33→36、旧队列与回报 | 2026-12-02 |
 | COMPAT-024 | 保留 | Litterbox 单站配置扩展为公网托管链 | 2026-12-03 |
 | COMPAT-025 | 保留 | 通用插件引用与旧浏览器引用并存 | 2026-12-03 |
+| COMPAT-026 | 保留 | 长会话分页恢复与 Pi 1.8 生图路由 | 2026-12-03 |
 
 ## 仍需跟踪
 
@@ -205,3 +206,9 @@
 普通设置只保存公开参数；Token 使用既有 Host 密钥存储，不随托管设置导出。旧文件局部导入合并当前托管配置，缺失项保留。公网链接缓存仍为上传进程内缓存，重启清空，与 Moonshot 文件引用分开；配置变化、凭据变化和清缓存均不会复用对应旧链接。
 
 入口为 `packages/shared/src/file-hosting.ts`、`config-transfer-settings.ts`、`packages/agent-runtime/src/public-file-hosting.ts` 和桌面设置卡片。保留旧字段直至不再支持旧托管配置导入；无数据库迁移。新增配置与回退回归用例，本轮仅做相关静态检查，未运行测试、构建或真实上传。
+
+### COMPAT-026　长会话恢复与 Pi 1.8
+
+桌面、sidecar 和 host-core 随同一版本部署。运行时通过 `session.restoreContext` 分页读取已有转录，远程会话历史通过 `session.historyPage` 分页。旧调用方可继续使用 `session.get`。缺失压缩锚点时恢复完整可读历史。沿用转录格式 2、schema 36 和 protocol 11。
+
+OpenRouter 生图模型使用 Pi 1.8 目录标明的接口，目录外的自定义 OpenRouter 模型沿用聊天接口。已有模型绑定和端点配置可继续使用。原生 Pi 会话采用 SDK 的身份请求头，旧 `enableInstallTelemetry` 设置不再控制该标识。

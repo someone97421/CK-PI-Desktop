@@ -15,6 +15,7 @@ import { ContextReadError } from "./ContextDialog";
 import { ContextGroup, type Group } from "./ContextGroup";
 import { ContextGroupDialog } from "./ContextGroupDialog";
 import { DelegateGroup } from "./DelegateGroup";
+import { InlineContextGroup, isOfficialCollaborationGroup } from "./InlineContextGroup";
 import { useContextPane } from "./context-pane";
 import { supportsSessionContext, useSessionContext } from "./use-session-context";
 import "../../../styles/session-context.css";
@@ -37,25 +38,24 @@ function OwnedToggle({ session, pane }: { session: SessionSummary; pane: HTMLEle
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const visible = open;
   const close = useCallback((restore: boolean) => {
     setOpen(false);
     if (restore) trigger.current?.focus({ preventScroll: true });
   }, []);
   const [visited, setVisited] = useState(false);
-  if (visible && !visited) setVisited(true);
+  if (open && !visited) setVisited(true);
   return <>
     <TooltipButton ref={trigger} type="button" className="ct-icon-btn session-context-toggle" tooltip={t("chat.contextCard.title")}
-      aria-expanded={visible} aria-controls={visible ? id : undefined} aria-haspopup="dialog"
-      onClick={() => visible ? close(true) : setOpen(true)}><IconListChecks size={15} /></TooltipButton>
-    {(visible || visited) && createPortal(<SessionContextCard session={session} id={id} trigger={trigger} visible={visible}
-      focusOnOpen={open} onClose={close} />, pane)}
+      aria-expanded={open} aria-controls={open ? id : undefined} aria-haspopup="dialog"
+      onClick={() => open ? close(true) : setOpen(true)}><IconListChecks size={15} /></TooltipButton>
+    {(open || visited) && createPortal(<SessionContextCard session={session} id={id} trigger={trigger}
+      visible={open} onClose={close} />, pane)}
   </>;
 }
 
-function SessionContextCard({ session, id, trigger, visible, focusOnOpen, onClose }: {
+function SessionContextCard({ session, id, trigger, visible, onClose }: {
   session: SessionSummary; id: string; trigger: RefObject<HTMLButtonElement | null>;
-  visible: boolean; focusOnOpen: boolean; onClose: (restore: boolean) => void;
+  visible: boolean; onClose: (restore: boolean) => void;
 }) {
   const { t } = useTranslation();
   const [list, setList] = useState<string | null>(null);
@@ -111,12 +111,16 @@ function SessionContextCard({ session, id, trigger, visible, focusOnOpen, onClos
       meta: <span className="diff-counts" aria-label={t("chat.reviewChangeCounts", file)}><span className="diff-count-add">+{file.additions}</span> <span className="diff-count-del">−{file.deletions}</span></span>,
       onSelect: () => openReview(file.snapshotIds) })),
   } : undefined;
-  const contributedGroups: Group[] = [];
-  for (const group of contributed ?? []) {
-    if (!group.items.length || actions.current.get(group) === "failed") continue;
+  const previews = new Map<string, Group>();
+  const contributedGroups = (contributed ?? []).flatMap(group => {
+    if (!group.items.length || actions.current.get(group) === "failed") return [];
     const key = JSON.stringify([group.pluginId, group.id]);
-    contributedGroups.push({ id: key, title: group.title, icon: <IconPlug size={14} />, source: group.pluginId,
-      previewCount: group.previewCount, busy: !grantsCurrent || actions.current.get(group) === "pending",
+    const busy = !grantsCurrent || actions.current.get(group) === "pending";
+    if (group.layout === "inlineList" || isOfficialCollaborationGroup(group)) {
+      return [<InlineContextGroup key={key} group={group} busy={busy} onAction={item => void run(group, item)} />];
+    }
+    const preview: Group = { id: key, title: group.title, icon: <IconPlug size={14} />, source: group.pluginId,
+      previewCount: group.previewCount, busy,
       // A declared group action is the plugin's own complete destination, so
       // All goes there; groups without one keep the host's data-only list.
       ...(group.onAction
@@ -125,21 +129,23 @@ function SessionContextCard({ session, id, trigger, visible, focusOnOpen, onClos
       rows: group.items.map(item => ({ id: item.id, title: item.title, detail: item.detail,
         meta: item.status && (item.status === "idle" ? t("sessionCollaboration.statusIdle") : t(`chat.subagentStatus.${item.status}`)),
         onSelect: item.onSelect ? () => void run(group, item.id) : undefined })),
-    });
-  }
+    };
+    previews.set(key, preview);
+    return [<ContextGroup key={key} group={preview} />];
+  });
 
   const branch = git?.branch || (git?.head ? t("chat.contextCard.detached") : undefined);
   const empty = !changes && !delegates.length && !contributedGroups.length;
   return <><ContextCardSurface id={id} trigger={trigger} branch={branch} onClose={onClose}
-    hidden={!visible} focusOnOpen={focusOnOpen}>
+    hidden={!visible} focusOnOpen={visible}>
     {changes && <ContextGroup group={changes} />}
     {delegates.length > 0 && <DelegateGroup delegates={delegates} visible={visible}
       onOpen={item => showPanel(() => useAppStore.getState().openSubagentTab(item.id, item.agent || undefined))} />}
-    {contributedGroups.map(group => <ContextGroup key={group.id} group={group} />)}
+    {contributedGroups}
     {failed && <ContextReadError onRetry={retry} />}
     {empty && !branch && !failed && <p role="status" className="session-context-note">{t("chat.contextCard.empty")}</p>}
   </ContextCardSurface>
-    {list !== null && <ContextGroupDialog group={contributedGroups.find(group => group.id === list)}
+    {list !== null && <ContextGroupDialog group={previews.get(list)}
       sessionTitle={session.title} onClose={() => setList(null)} />}
   </>;
 }

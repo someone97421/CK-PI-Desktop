@@ -1773,7 +1773,7 @@ pub fn session_mode(db: &Database, id: &str) -> Result<Option<String>> {
 pub(crate) fn session_layout(
     db: &Database,
     session_id: &str,
-) -> Result<transcripts::TranscriptLayout> {
+) -> Result<std::sync::Arc<transcripts::TranscriptLayout>> {
     transcripts::layout::session_layout(db.data_dir(), session_id)
 }
 
@@ -2077,8 +2077,18 @@ pub fn get_session_with_options(
     id: &str,
     options: SessionReadOptions,
 ) -> Result<Option<SessionDetail>> {
+    Ok(get_session_with_snapshot(db, id, options, false, None)?.0)
+}
+
+pub(crate) fn get_session_with_snapshot(
+    db: &Database,
+    id: &str,
+    options: SessionReadOptions,
+    snapshot: bool,
+    expected_revision: Option<&str>,
+) -> Result<(Option<SessionDetail>, Option<String>)> {
     let Some(summary) = session_summary(db, id)? else {
-        return Ok(None);
+        return Ok((None, None));
     };
 
     let bounded = if let Some(raw_limit) = options.message_limit.filter(|limit| *limit > 0) {
@@ -2087,7 +2097,17 @@ pub fn get_session_with_options(
             db.data_dir(),
             id,
             |layout| {
-                let total = layout.message_count();
+                let window = snapshot
+                    .then(|| layout.window_revision(expected_revision))
+                    .transpose()?;
+                let total = window.as_ref().map_or_else(
+                    || layout.message_count(),
+                    |(_, end)| {
+                        layout
+                            .message_offsets
+                            .partition_point(|offset| offset < end)
+                    },
+                );
                 let before = if let Some(message_id) = options.message_around.as_deref() {
                     let Some(position) =
                         transcripts::find_message_position(db.data_dir(), id, layout, message_id)?
@@ -2102,12 +2122,13 @@ pub fn get_session_with_options(
                     }
                 };
                 let start = before.saturating_sub(limit);
-                let read = transcripts::read_transcript_window_with_layout(
+                let read = transcripts::read_transcript_snapshot_window(
                     db.data_dir(),
                     id,
                     layout,
                     start,
                     Some(before.saturating_sub(start)),
+                    window.as_ref().map(|(_, end)| *end),
                 )?;
                 Ok(Some((
                     dedupe_records(read.messages),
@@ -2116,31 +2137,42 @@ pub fn get_session_with_options(
                     Some(start > 0),
                     Some(before as i64),
                     Some(before < total),
+                    window.map(|(revision, _)| revision),
                 )))
             },
         )?)
     } else {
         None
     };
-    let (mut records, compactions, message_start, has_more_before, message_end, has_more_after) =
-        match bounded {
-            Some(Some(window)) => window,
-            Some(None) => return Ok(None),
-            None => {
-                let read = transcripts::read_transcript_with_compactions(db.data_dir(), id)?;
-                (
-                    dedupe_records(read.messages),
-                    read.compactions,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-            }
-        };
+    let (
+        mut records,
+        compactions,
+        message_start,
+        has_more_before,
+        message_end,
+        has_more_after,
+        revision,
+    ) = match bounded {
+        Some(Some(window)) => window,
+        Some(None) => return Ok((None, None)),
+        None => {
+            let read = transcripts::read_transcript_with_compactions(db.data_dir(), id)?;
+            (
+                dedupe_records(read.messages),
+                read.compactions,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+    };
     // 兼容旧历史中的重复账本，先缩减展示摘要再构造 UiMessage，避免重复克隆。
     for record in &mut records {
-        if let Some(usage) = record.meta.as_mut()
+        if let Some(usage) = record
+            .meta
+            .as_mut()
             .and_then(|meta| meta.get_mut("task"))
             .and_then(|task| task.get_mut("usage"))
             .and_then(Value::as_object_mut)
@@ -2219,18 +2251,21 @@ pub fn get_session_with_options(
         }),
         None => None,
     };
-    Ok(Some(SessionDetail {
-        summary,
-        plan_history,
-        navigation_parent,
-        message_start,
-        message_end,
-        has_more_after,
-        has_more_before,
-        messages,
-        compaction: compactions.last().cloned(),
-        compactions,
-    }))
+    Ok((
+        Some(SessionDetail {
+            summary,
+            plan_history,
+            navigation_parent,
+            message_start,
+            message_end,
+            has_more_after,
+            has_more_before,
+            messages,
+            compaction: compactions.last().cloned(),
+            compactions,
+        }),
+        revision,
+    ))
 }
 
 /// Create an independent session from the source session's current canonical
@@ -2263,11 +2298,22 @@ pub fn session_has_running_turn(db: &Database, id: &str) -> Result<bool> {
 /// stopping after one message. Message-scoped forks use this to keep later
 /// turns out of the child while preserving the same cache/runtime isolation as
 /// a full session fork.
+#[cfg(test)]
 pub fn fork_session_through(
     db: &Database,
     source_id: &str,
     title: Option<&str>,
     through_message_id: Option<&str>,
+) -> Result<ForkSessionResult> {
+    fork_session_with_display_window(db, source_id, title, through_message_id, false)
+}
+
+pub fn fork_session_with_display_window(
+    db: &Database,
+    source_id: &str,
+    title: Option<&str>,
+    through_message_id: Option<&str>,
+    display_window: bool,
 ) -> Result<ForkSessionResult> {
     let Some(source) = get_session(db, source_id)? else {
         return Ok(ForkSessionResult::NotFound);
@@ -2426,15 +2472,21 @@ pub fn fork_session_through(
         // A new or forked session starts without a worktree (ADR 0329).
         worktree: None,
     };
-    let messages = records.into_iter().map(record_to_ui).collect();
+    let total = records.len();
+    let start = display_window.then(|| total.saturating_sub(100));
+    let messages = if let Some(start) = start {
+        records.into_iter().skip(start).map(|record| record_to_ui_for_display(record, 64 * 1024)).collect()
+    } else {
+        records.into_iter().map(record_to_ui).collect()
+    };
     Ok(ForkSessionResult::Created(Box::new(SessionDetail {
         summary,
         plan_history: Vec::new(),
         navigation_parent: None,
-        message_start: None,
-        message_end: None,
-        has_more_after: None,
-        has_more_before: None,
+        message_start: start.map(|index| index as i64),
+        message_end: start.map(|_| total as i64),
+        has_more_after: start.map(|_| false),
+        has_more_before: start.map(|index| index > 0),
         messages,
         compaction: compactions.last().cloned(),
         compactions,
@@ -8379,6 +8431,28 @@ mod tests {
             grandchild.messages[0].content,
             format!("Read @\"{}\"", grandchild_file.display())
         );
+    }
+
+    #[test]
+    fn fork_display_window_keeps_older_rows_pageable() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("pi.sqlite")).unwrap();
+        let source = create_session(&db, None, None, None, None, None).unwrap();
+        for seq in 0..101 {
+            let text = seq.to_string();
+            let row = user_msg(&text, &text, "2025-05-01T00:00:00Z");
+            append_message(&db, &source.id, &row, None).unwrap();
+        }
+        let ForkSessionResult::Created(child) =
+            fork_session_with_display_window(&db, &source.id, None, None, true).unwrap()
+        else { panic!("expected forked session") };
+        assert_eq!(child.messages.len(), 100);
+        assert_eq!(child.messages[0].content, "1");
+        assert_eq!(child.has_more_before, Some(true));
+        let older = get_session_with_options(&db, &child.summary.id, SessionReadOptions {
+            message_before: child.message_start, message_limit: Some(1), ..Default::default()
+        }).unwrap().unwrap();
+        assert_eq!(older.messages[0].content, "0");
     }
 
     #[test]

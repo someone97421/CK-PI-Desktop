@@ -12,10 +12,8 @@ const nativeResponse = () => Response.json({ id: "response-1", choices: [{ messa
   content: "Two views", images: [{ image_url: { url: `data:image/png;base64,${png}` } }, { image_url: { url: `data:image/png;base64,${png}` } }],
 } }], usage: { prompt_tokens: 10, completion_tokens: 20 } });
 
-it("dispatches native OpenRouter through Pi once, preserving every image, text and usage", async () => {
-  const known = openrouterProvider().getAllModels!().find((model): model is ImageModel<string> => model.type === "image");
-  expect(known).toBeDefined();
-  const binding = createImageBinding({ ...endpoint, vendorKey: "openrouter", modelId: known!.id });
+it("keeps uncatalogued OpenRouter models on chat completions, preserving every image, text and usage", async () => {
+  const binding = createImageBinding({ ...endpoint, vendorKey: "openrouter" });
   const generate = vi.spyOn(binding.models, "generateImages");
   const transport = vi.fn<typeof fetch>().mockResolvedValue(nativeResponse());
   const operations: ImageOperationMetadata[] = [];
@@ -24,10 +22,31 @@ it("dispatches native OpenRouter through Pi once, preserving every image, text a
   expect(generate.mock.calls[0][2]).toMatchObject({ maxRetries: 0 });
   expect(transport).toHaveBeenCalledTimes(1);
   expect(String(transport.mock.calls[0][0])).toContain("/chat/completions");
-  expect(JSON.parse(String(transport.mock.calls[0][1]?.body))).toMatchObject({ model: known!.id, stream: false });
+  expect(JSON.parse(String(transport.mock.calls[0][1]?.body))).toMatchObject({ model: endpoint.modelId, stream: false });
   expect(result.map(item => item.status)).toEqual(["succeeded", "succeeded"]);
   expect(operations).toHaveLength(1);
   expect(operations[0]).toMatchObject({ text: ["Two views"], responseId: "response-1", usage: { inputTokens: 10, outputTokens: 20 } });
+});
+
+it("dispatches each catalogued OpenRouter image model to the route Pi publishes for it", async () => {
+  const catalog = openrouterProvider().getAllModels!().filter((model): model is ImageModel<string> => model.type === "image");
+  const imagesRoute = catalog.find(model => model.api === "openrouter-images");
+  const chatRoute = catalog.find(model => model.api === "openrouter-chat-images");
+  expect(imagesRoute && chatRoute).toBeDefined();
+
+  const imagesTransport = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data: [{ b64_json: png, media_type: "image/png" }] }));
+  const imagesBinding = createImageBinding({ ...endpoint, vendorKey: "openrouter", modelId: imagesRoute!.id, nativeModel: imagesRoute });
+  const imagesResults = await generateImageBatch({ binding: imagesBinding, input, signal: signal(), save, fetchImpl: imagesTransport });
+  expect(imagesResults.map(item => item.status)).toEqual(["succeeded"]);
+  expect(imagesTransport).toHaveBeenCalledTimes(1);
+  expect(String(imagesTransport.mock.calls[0][0])).toBe(`${endpoint.baseUrl}/images`);
+  expect(JSON.parse(String(imagesTransport.mock.calls[0][1]?.body))).toMatchObject({ model: imagesRoute!.id, prompt: "draw" });
+
+  const chatTransport = vi.fn<typeof fetch>().mockResolvedValue(nativeResponse());
+  const chatBinding = createImageBinding({ ...endpoint, vendorKey: "openrouter", modelId: chatRoute!.id, nativeModel: chatRoute });
+  const chatResults = await generateImageBatch({ binding: chatBinding, input, signal: signal(), save, fetchImpl: chatTransport });
+  expect(chatResults.map(item => item.status)).toEqual(["succeeded", "succeeded"]);
+  expect(String(chatTransport.mock.calls[0][0])).toBe(`${endpoint.baseUrl}/chat/completions`);
 });
 
 it("never retries native billable failures or falls back to the OpenAI adapter", async () => {
@@ -49,13 +68,17 @@ it("keeps same-vendor accounts isolated through actual Models auth resolution", 
   expect(auths.sort()).toEqual(["Bearer account-a", "Bearer account-b"]);
 });
 
-it("requires real native image capability for OAuth and resolves supported auth via the shared seam", async () => {
+it.each(["openrouter-images", "openrouter-chat-images"])("resolves OAuth for published %s models via the shared seam", async api => {
   const resolveAuth = vi.fn(async () => ({ apiKey: "oauth-fixture" }));
-  expect(() => createImageBinding({ ...endpoint, authKind: "oauth", resolveAuth })).toThrow("IMAGE_AUTH_UNSUPPORTED");
-  const known = openrouterProvider().getAllModels!().find(model => model.type === "image")!;
-  const binding = createImageBinding({ ...endpoint, vendorKey: "openrouter", modelId: known.id, nativeModel: known, authKind: "oauth", resolveAuth });
-  const transport = vi.fn<typeof fetch>().mockResolvedValue(nativeResponse());
-  await generateImageBatch({ binding, input, signal: signal(), save, fetchImpl: transport });
+  const oauth = { ...endpoint, vendorKey: "openrouter", authKind: "oauth", resolveAuth };
+  expect(() => createImageBinding(oauth)).toThrow("IMAGE_AUTH_UNSUPPORTED");
+  const known = openrouterProvider().getAllModels!().find((model): model is ImageModel<string> => model.type === "image" && model.api === api)!;
+  const binding = createImageBinding({ ...oauth, modelId: known.id, nativeModel: known });
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(api === "openrouter-chat-images"
+    ? nativeResponse()
+    : Response.json({ data: [{ b64_json: png, media_type: "image/png" }] }));
+  const results = await generateImageBatch({ binding, input, signal: signal(), save, fetchImpl: transport });
+  expect(results[0]?.status).toBe("succeeded");
   expect(resolveAuth).toHaveBeenCalledTimes(1);
   expect(new Headers(transport.mock.calls[0][1]?.headers).get("authorization")).toBe("Bearer oauth-fixture");
 });

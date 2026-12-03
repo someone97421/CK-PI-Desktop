@@ -62,6 +62,7 @@ import { getExtraMessageAttachments } from "./extra-attachments";
 import { directionAttr } from "../../../lib/text-direction";
 import { CollapsibleUserText } from "./CollapsibleUserText";
 import { browserReferenceTooltip } from "../composer/browser-references";
+import { TranscriptImageGallery } from "./transcript-image-gallery";
 
 type MessageReference = { kind: "browser"; reference: BrowserReference } | { kind: "plugin"; reference: PluginReference };
 type MessageReferenceSpan = MessageReference & { start: number; end: number };
@@ -554,7 +555,7 @@ export const MessageRow = memo(function MessageRow({
                 </div>
               </form>
             ) : isUser ? (
-              <>
+              <TranscriptImageGallery>
                 {visibleUserText || message.command ? (
                   <CollapsibleUserText messageId={message.id} dir={userTextDirection}>
                     {editableUserMessage && message.command ? (
@@ -580,12 +581,14 @@ export const MessageRow = memo(function MessageRow({
                     ) : renderUserParagraphs()}
                   </CollapsibleUserText>
                 ) : attachmentChips}
-              </>
+              </TranscriptImageGallery>
             ) : (
               <div className="prose-chat">
-                <Markdown source={displayed} assistantCitations={message.role === "assistant"
-                  ? message.hostedSearch?.citations ?? EMPTY_ASSISTANT_CITATIONS
-                  : undefined} />
+                <TranscriptImageGallery>
+                  <Markdown source={displayed} assistantCitations={message.role === "assistant"
+                    ? message.hostedSearch?.citations ?? EMPTY_ASSISTANT_CITATIONS
+                    : undefined} />
+                </TranscriptImageGallery>
               </div>
             )}
           </div>

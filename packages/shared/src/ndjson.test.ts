@@ -132,7 +132,9 @@ describe("readNdjsonLines", () => {
     const lines: string[] = [];
     const errors: Error[] = [];
     const failure = new RangeError("Invalid string length");
-    readNdjsonLines(input, (line) => lines.push(line), { onError: (error) => errors.push(error) });
+    const reader = readNdjsonLines(input, (line) => lines.push(line), {
+      onFrameError: ({ error }) => { errors.push(error); reader.close(); },
+    });
     input.write("partial");
     const join = vi.spyOn(Array.prototype, "join").mockImplementationOnce(() => { throw failure; });
     try {
@@ -149,7 +151,7 @@ describe("readNdjsonLines", () => {
   it("在完整帧之间重置预算，并保留上限内的分块帧", () => {
     const input = new FakeNdjsonInput();
     const lines: string[] = [];
-    readNdjsonLines(input, (line) => lines.push(line), { maxFrameChars: 4 });
+    readNdjsonLines(input, (line) => lines.push(line), { maxLineCodeUnits: 4 });
     input.write("ab");
     input.write("cd\n1234\nx");
     input.finish("yz");
@@ -160,16 +162,32 @@ describe("readNdjsonLines", () => {
     const input = new FakeNdjsonInput();
     const lines: string[] = [];
     const errors: Error[] = [];
-    readNdjsonLines(input, (line) => lines.push(line), {
-      maxFrameChars: 4,
-      onError: (error) => errors.push(error),
+    const reader = readNdjsonLines(input, (line) => lines.push(line), {
+      maxLineCodeUnits: 4,
+      onFrameError: ({ error }) => { errors.push(error); reader.close(); },
     });
     input.write(wire.slice(0, 2));
     input.write(wire.slice(2));
     input.finish("ignored\n");
     expect(lines).toEqual([]);
     expect(errors).toHaveLength(1);
-    expect(errors[0].message).toContain("NDJSON frame exceeds 4 characters");
+    expect(errors[0].message).toContain("JavaScript string length limit");
+    expect(input.listenerCount("data")).toBe(0);
+  });
+
+  it("detaches on close while discarding an oversized line", () => {
+    const input = new FakeNdjsonInput();
+    const failures: unknown[] = [];
+    const lines: string[] = [];
+    readNdjsonLines(input, (line) => lines.push(line), {
+      maxLineBytes: 8,
+      onFrameError: (error) => failures.push(error),
+    });
+    input.write("123456789");
+    input.destroy();
+    input.finish("discarded\nvalid\n");
+    expect(failures).toHaveLength(1);
+    expect(lines).toEqual([]);
     for (const event of ["data", "end", "close"] as const) {
       expect(input.listenerCount(event)).toBe(0);
     }
@@ -177,9 +195,24 @@ describe("readNdjsonLines", () => {
 
   it("未提供错误处理器时也先释放缓冲与监听器再抛错", () => {
     const input = new FakeNdjsonInput();
-    readNdjsonLines(input, () => {}, { maxFrameChars: 2 });
-    expect(() => input.write("abc")).toThrow("NDJSON frame exceeds");
+    readNdjsonLines(input, () => {}, { maxLineCodeUnits: 2 });
+    expect(() => input.write("abc")).toThrow("JavaScript string length limit");
     expect(() => input.finish("abc\n")).not.toThrow();
     expect(input.listenerCount("data")).toBe(0);
+  });
+
+  it("counts a split surrogate pair as four bytes", () => {
+    const input = new FakeNdjsonInput();
+    const lines: string[] = [];
+    const errors: unknown[] = [];
+    readNdjsonLines(input, (line) => lines.push(line), {
+      maxLineBytes: 5,
+      onFrameError: (error) => errors.push(error),
+    });
+    input.write("\ud83d");
+    input.write("");
+    input.finish("\ude42\n");
+    expect(lines).toEqual(["🙂"]);
+    expect(errors).toEqual([]);
   });
 });

@@ -11,8 +11,7 @@ import { randomUUID } from "node:crypto";
 import type { ModelAuth } from "@earendil-works/pi-ai";
 import { ParentHostProxy } from "./parent-host-proxy.js";
 import { visionFromModelConfig } from "./model-capabilities.js";
-import { hydrateAttachmentHistory } from "./attachment-history.js";
-import { mediaStore } from "./media-store.js";
+import { readSessionSubagentResults, restoreSessionHistory } from "./session-history-restore.js";
 import { classifyAgentError } from "./agent-errors.js";
 import { readLocalRequestErrorDetails } from "./local-request-errors.js";
 import {
@@ -51,7 +50,6 @@ import type {
   AgentEventEnvelope,
   AskToolResolution,
   SubagentDefinition,
-  ContextCompactionRecord,
   ContextCompactionSettings,
   CommandShellOption,
   ModeTurnContext,
@@ -316,51 +314,18 @@ async function runtimeFor(
     return reusable;
   }
 
-  const detail = await hostProxy.call<{
-    session?: {
-      messages?: UiMessage[];
-      compaction?: ContextCompactionRecord;
-    } | null;
-  }>("session.get", { id: sessionId });
-  if (!detail?.session) {
-    throw Object.assign(new Error("session not found while restoring history"), {
-      errorCode: "SESSION_NOT_FOUND",
-    });
-  }
-  let restoredMessages: UiMessage[] = [];
-  for (const message of detail.session.messages ?? []) {
-    try {
-      restoredMessages.push(await mediaStore.externalize(message));
-    } catch {
-      restoredMessages.push(message);
-    }
-  }
-  // The current prompt is sent separately below. Exclude its persisted row
-  // before attachment hydration so it cannot consume the history byte budget.
-  if (currentPrompt !== undefined && params.userMessageId) {
-    restoredMessages = restoredMessages.filter((message) =>
-      message.role !== "user" || message.id !== params.userMessageId,
-    );
-  }
-  const supportsVision = visionFromModelConfig(params.provider.modelConfig);
-  let history = await hydrateAttachmentHistory(restoredMessages, {
-    scratchDir: params.scratchDir,
-    projectPath: params.remoteWorkspace ? undefined : params.projectPath,
-    attachmentsDir: params.attachmentsDir,
-    supportsVision,
-    ...mediaCapabilitiesForProvider(params.provider),
+  const { history, compaction, checkpointAnchorIndex } = await restoreSessionHistory(hostProxy, sessionId, {
+    currentPrompt,
+    userMessageId: params.userMessageId,
+    hostStartedTurn: modeTurn !== undefined && modeTurn.origin !== "user",
+    attachmentContext: {
+      scratchDir: params.scratchDir,
+      projectPath: params.remoteWorkspace ? undefined : params.projectPath,
+      attachmentsDir: params.attachmentsDir,
+      supportsVision: visionFromModelConfig(params.provider.modelConfig),
+      ...mediaCapabilitiesForProvider(params.provider),
+    },
   });
-  const compaction = detail.session.compaction;
-  // Older callers without a stable message id retain the previous content match.
-  // A Host-started mode turn has no user row at all (its content is a fixed
-  // continuation notice), so nothing in the history is its prompt.
-  const hostStartedTurn = modeTurn !== undefined && modeTurn.origin !== "user";
-  if (currentPrompt !== undefined && !params.userMessageId && !hostStartedTurn) {
-    const last = history.at(-1);
-    if (last?.role === "user" && last.content === currentPrompt) {
-      history = history.slice(0, -1);
-    }
-  }
   const runtime = new DesktopAgentRuntime({
     host: hostProxy,
     ...(params.pluginModelContextEnabled === true ? {
@@ -383,6 +348,8 @@ async function runtimeFor(
     jevApiKey: params.jevApiKey,
     history,
     compaction,
+    ...(compaction ? { readArchivedSubagentResults: () => readSessionSubagentResults(hostProxy, sessionId) } : {}),
+    checkpointAnchorIndex,
     compactionSettings: params.compactionSettings,
     compactionProvider,
     pluginTools,
@@ -414,7 +381,7 @@ async function runtimeFor(
   runtime.setCacheWarmingWaitAllowed(cacheWarmingWaitAllowed);
   // Load failures are diagnostics, never a failed prompt (spec 16 §4.4).
   await runtime.loadTrustedExtensions().catch(() => undefined);
-  void runtime.initSubagentPersistence().catch(() => undefined);
+  void runtime.initSubagentPersistence(false).catch(() => undefined);
   if (provider.extensionAgentKey) {
     const activated = await runtime.activateTrustedExtensionAgent(
       provider.extensionAgentKey,

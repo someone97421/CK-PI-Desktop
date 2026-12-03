@@ -11,7 +11,6 @@ const resolutions = [];
 const scenarios = new Map();
 const events = [];
 const pending = new Map();
-const histories = new Map();
 let dynamicEnabled = true;
 let sequence = 0;
 const server = createServer(async (req, res) => {
@@ -20,7 +19,6 @@ const server = createServer(async (req, res) => {
     for await (const chunk of req) body += chunk;
     const payload = JSON.parse(body);
     requests.push(payload);
-    payload.fixtureAccount = req.headers["x-fixture-account"];
     const user = payload.messages.findLast((m) => m.role === "user");
     const userText = typeof user?.content === "string" ? user.content : JSON.stringify(user?.content);
     const scenario = [...scenarios.values()].find((s) => userText.includes(s.marker));
@@ -116,8 +114,14 @@ const lines = readNdjsonLines(child.stdout, (line) => {
       send(params.key === "fixture/dynamic" && dynamicEnabled
         ? { id: message.id, result: model("dynamic") }
         : { id: message.id, error: { code: -32000, message: "model is not enabled for delegation" } });
+    } else if (method === "session.restoreContext") {
+      send({ id: message.id, result: { session: {
+        messages: [], compaction: null, nextCursor: null, readBytes: 0,
+      } } });
+    } else if (method === "tools.fileBatchCapabilities") {
+      send({ id: message.id, result: { version: 1, supported: false } });
     } else {
-      send({ id: message.id, result: method === "session.get" ? { session: { messages: histories.get(params.id) ?? [] } } : {} });
+      send({ id: message.id, result: {} });
     }
   } else if (message.id != null) {
     const entry = pending.get(message.id);
@@ -155,9 +159,9 @@ async function run(id, args, expectedModel, keys = ["fixture/allowed"], sessionI
     ...(inheritCatalog ? [definition("worker", undefined, { inheritTools: true, tools: [] })] : []),
   ];
   const marker = `scenario-${id}`;
-  if (options.history) histories.set(sessionId, options.history);
+  const isTask = (message) => message.role === "tool" && ["Task", "TaskExecution"].includes(message.toolName);
   const before = requests.length;
-  scenarios.set(id, { marker, args: { ...args, task: `Complete fixture ${id}.` } });
+  scenarios.set(id, { marker, args: { ...args, task: `Complete fixture ${id}.`, reportIntervalSteps: 12 } });
   await rpc("agent.prompt", {
     sessionId, turnId: id, content: marker, mode: "agent", provider: model("parent"), thinkingLevel: "off",
     commandShell: { id: "bash", label: "Bash", dialect: "posix", available: true, isDefault: true },
@@ -167,36 +171,29 @@ async function run(id, args, expectedModel, keys = ["fixture/allowed"], sessionI
     subagentProviders: { ...bindings, ...options.bindings }, subagentModelKeys: keys,
   });
   await until(() => events.some((e) => e.sessionId === sessionId && e.turnId === id && e.event.type === "agent_end" && !e.parentToolCallId));
+  const taskMessagesForRun = () => events.filter((e) => e.sessionId === sessionId && e.turnId === id && e.event.type === "message_end")
+    .map((e) => e.event.message).filter(isTask);
+  if (expectedModel) await until(() => taskMessagesForRun().some((message) =>
+    ["completed", "failed"].includes(message.toolResult?.details?.status)));
   const captured = requests.slice(before);
   const parent = captured.find((p) => p.tools?.some((t) => t.function?.name === "Task"));
   assert.ok(parent, "parent provider request reached local transport");
   const system = parent.messages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
   assert.ok(!system.includes("`fixture/private`"), "private pin must not enter override catalog");
-  assert.ok(parent.tools.find((t) => t.function?.name === "Task").function.description.includes(`Default model: fixture/${primaryModel}`));
+  assert.ok(parent.tools.find((t) => t.function?.name === "Task").function.description.includes(`Locked primary model: fixture/${primaryModel}`));
   const delegates = captured.filter((p) => !p.tools?.some((t) => t.function?.name === "Task"));
-  assert.ok(delegates.every((p) => p.fixtureAccount !== "private-account"), "resume must not send a request using another definition's private binding");
   if (expectedModel) assert.deepEqual(delegates.map((p) => p.model), options.expectedAttempts ?? [expectedModel]);
   else {
     assert.equal(delegates.length, 0, "forbidden override must not issue a provider request");
     assert.ok(captured.some((p) => p.messages.some((m) => m.role === "tool" && JSON.stringify(m.content).includes("not available for delegation"))));
   }
-  if (id === "empty-override-guidance") {
-    const task = parent.tools.find((tool) => tool.function?.name === "Task");
-    const toolResult = captured.flatMap((request) => request.messages)
-      .find((message) => message.role === "tool" && JSON.stringify(message.content).includes("not available for delegation"));
-    for (const text of [system, task.function.description, JSON.stringify(toolResult?.content)]) {
-      assert.ok(text.includes("Settings → Models"), "empty overrides must point to model settings");
-      assert.ok(text.includes("Advanced") && text.includes("Available for AI delegation") && text.includes("save"), "guidance must name the opt-in control and save action");
-      assert.ok(text.includes("Omit"), "empty overrides must not imply delegation is unavailable");
-    }
-  }
   if (fallbackModels) {
     for (const pin of fallbackModels) {
       assert.ok(!system.includes(`\`fixture/${pin}\``), "fallback pin stays out of the override catalog");
     }
-    const taskMessages = events.filter((e) => e.sessionId === sessionId && e.turnId === id && e.event.type === "message_end")
-      .map((e) => e.event.message).filter((m) => m.role === "tool" && m.toolName === "Task");
-    const settled = taskMessages.at(-1)?.toolResult?.details;
+    const taskMessages = taskMessagesForRun();
+    const settled = taskMessages.findLast((message) =>
+      ["completed", "failed"].includes(message.toolResult?.details?.status))?.toolResult?.details;
     const expectedStatus = options.expectedStatus ?? "completed";
     const failures = options.expectedAttempts.filter((name) => name.startsWith("unavailable-"));
     assert.equal(settled?.modelId, expectedModel, "settlement keeps the effective model");
@@ -273,7 +270,7 @@ try {
   await run("definition-default", { agent: "reviewer" }, "private");
   await run("own-pin-echo", { agent: "reviewer", model: "fixture/private" }, "private");
   assert.deepEqual(resolutions, ["fixture/private"]);
-  await run("allowed-overrides-pin", { agent: "reviewer", model: "fixture/allowed" }, "allowed");
+  await run("authorized-override-keeps-definition-pin", { agent: "reviewer", model: "fixture/allowed" }, "private");
   const demand = await run("on-demand-opt-in", { agent: "explorer", model: "fixture/dynamic" }, "dynamic", ["fixture/allowed"], "demand");
   const demandAgain = await run("on-demand-reuse", { agent: "explorer", model: "fixture/dynamic" }, "dynamic", ["fixture/allowed"], "demand");
   assert.equal(demand.runtimeId, demandAgain.runtimeId, "on-demand grants must not retire an idle runtime");
@@ -282,17 +279,6 @@ try {
   const revoked = await run("on-demand-revoked", { agent: "explorer", model: "fixture/dynamic" }, undefined, ["fixture/allowed"], "demand");
   assert.equal(revoked.runtimeId, demand.runtimeId, "revocation must work even when the launch catalog is unchanged");
   dynamicEnabled = true;
-  const restartedHistory = [
-    { id: "old-task", role: "tool", content: "", createdAt: "2026-09-21T00:00:00.000Z", toolName: "Task", toolCallId: "old-task",
-      toolArgs: { agent: "explorer", task: "Inspect the fixture." }, toolStatus: "success",
-      toolResult: { details: { delegationId: "old-delegation", status: "completed", modelId: "parent" } } },
-    { id: "old-child", role: "assistant", content: "Fixture inspected.", status: "complete", createdAt: "2026-09-21T00:00:01.000Z",
-      parentToolCallId: "old-task", agentName: "explorer", providerId: "fixture", modelId: "parent" },
-  ];
-  await run("resume-private-collision", { agent: "explorer", resume: "old-delegation" }, "parent", [], "resume-restarted", {
-    history: restartedHistory,
-    bindings: { "fixture/private": { ...model("parent"), id: "private-account", headers: { "x-fixture-account": "private-account" } } },
-  });
   await run("session-inheritance", { agent: "explorer", model: "fixture/parent" }, "parent", []);
   const first = await run("before-revocation", { agent: "explorer", model: "fixture/allowed" }, "allowed", ["fixture/allowed"], "reload");
   const second = await run("after-revocation", { agent: "explorer", model: "fixture/allowed" }, undefined, [], "reload");

@@ -67,6 +67,8 @@ const HOST_PROXY_ALLOWED = new Set([
   "worktree.delegate.create",
   "worktree.delegate.settle",
   "session.get",
+  "session.restoreContext",
+  "session.subagentResultsPage",
   "session.appendMessage",
   "session.appendCompaction",
   "session.replaceMessages",
@@ -245,8 +247,8 @@ export class AgentSidecar {
     };
     this.child.stdin.on("error", failTransport);
     this.stdoutReader = readNdjsonLines(this.child.stdout, (line) => void this.onLine(line), {
-      onError: failTransport,
-      maxFrameChars: bufferConstants.MAX_STRING_LENGTH,
+      onFrameError: ({ error }) => failTransport(error),
+      maxLineCodeUnits: bufferConstants.MAX_STRING_LENGTH,
     });
   }
 

@@ -204,6 +204,7 @@ function createRuntime(
     pluginSkills: import("./plugin-skills-prompt.js").PluginSkillDef[];
     trustedExtensions: ConstructorParameters<typeof DesktopAgentRuntime>[0]["trustedExtensions"];
     readPluginModelContext: ConstructorParameters<typeof DesktopAgentRuntime>[0]["readPluginModelContext"];
+    readArchivedSubagentResults: ConstructorParameters<typeof DesktopAgentRuntime>[0]["readArchivedSubagentResults"];
     commandShell: CommandShellOption;
     jevApiKey: string;
     turnId: string;
@@ -222,6 +223,7 @@ function createRuntime(
     commandShell: overrides.commandShell ?? commandShell,
     thinkingLevel: overrides.thinkingLevel ?? "medium",
     history: overrides.history,
+    readArchivedSubagentResults: overrides.readArchivedSubagentResults,
     compaction: overrides.compaction,
     compactionSettings: overrides.compactionSettings,
     compactionStrategy: overrides.compactionStrategy,
@@ -340,6 +342,23 @@ describe("历史任务快照状态查询", () => {
       expect(delegations.has("saved-task")).toBe(true);
       expect(delegations.has("discarded-branch-task")).toBe(false);
       expect(delegations.get("saved-task")!.startedEpoch).not.toBe((runtime as any).turnEpoch);
+    } finally { await runtime.dispose(); }
+  });
+
+  it("restores compacted task receipts on demand and excludes detached snapshots", async () => {
+    const readArchivedSubagentResults = vi.fn(async () => history());
+    const runtime = createRuntime({ readArchivedSubagentResults });
+    vi.spyOn(runtime.persistenceClient, "listEntries").mockResolvedValue({
+      sessionId: "session-1", entries: [entry(), { ...entry(), delegationId: "discarded" }], totalCount: 2,
+    });
+    try {
+      await runtime.initSubagentPersistence(false);
+      expect(readArchivedSubagentResults).not.toHaveBeenCalled();
+      await expect(runtime.subagentRecallStatusAsync("saved-task")).resolves.toMatchObject({
+        status: "completed", canResume: true, snapshotVersion: 1,
+      });
+      await expect(runtime.subagentRecallStatusAsync("discarded")).resolves.toMatchObject({ canResume: false });
+      expect(readArchivedSubagentResults).toHaveBeenCalledTimes(1);
     } finally { await runtime.dispose(); }
   });
 

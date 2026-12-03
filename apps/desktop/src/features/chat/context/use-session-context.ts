@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { SessionSummary, UiMessage } from "@pi-desktop/shared";
+import { IPC, type SessionSummary, type UiMessage } from "@pi-desktop/shared";
 import { createReviewHistoryRevision } from "../../../lib/review-history";
 import { readSessionGitContext, readSessionContextFiles } from "../../../lib/session-git-context";
 import { isRemoteSession, sessionAllows } from "../../../lib/remote-session-safety";
@@ -30,19 +30,24 @@ export function useSessionContext(session: SessionSummary, messages: readonly Ui
   const [focus, setFocus] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const plugins = useAppStore(state => state.plugins);
+  const [hints, setHints] = useState<{ pluginId: string; id: string }[]>([]);
   const worktreeRevision = useWorktreeUi(state => state.behindRevision);
   useEffect(() => {
     const refresh = () => setFocus(n => n + 1);
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
   }, []);
+  useEffect(() => window.piDesktop?.on(IPC.event.pluginContextCardsChanged, payload => {
+    const changed = payload as { sessionId?: string; cards?: typeof hints } | null;
+    if (changed?.sessionId === id && Array.isArray(changed.cards)) setHints(changed.cards);
+  }), [id]);
   const revisionOf = useMemo(createReviewHistoryRevision, []);
-  const reviewRevision = useMemo(() => revisionOf(live.filter(row => row.toolName === "Write" || row.toolName === "Edit")), [live, revisionOf]);
+  const reviewRevision = useMemo(() => revisionOf(live.filter(row => row.toolName === "Write" || row.toolName === "Edit" || row.toolName === "Bash")), [live, revisionOf]);
   const shellRevision = useMemo(() => live.filter(row => row.role === "tool" && row.toolName === "Bash")
     .map(row => `${row.id}:${row.toolStatus}`).join("|"), [live]);
   const git = useMemo(() => source("git", () => readSessionGitContext(id)), [id, attempt, focus, running, shellRevision, worktreeRevision, session.worktree?.status, session.worktree?.branch]);
   const files = useMemo(() => source("review", () => readSessionContextFiles(id)), [id, attempt, reviewRevision, running]);
-  const cards = useMemo(() => source("plugins", () => readContextCards(id)), [id, attempt, plugins, running, focus]);
+  const cards = useMemo(() => source("plugins", () => readContextCards(id)), [id, attempt, plugins, running, focus, hints]);
   const read = useCallback(async () => {
     const [g, f, p] = await Promise.all([git(), files(), cards()]);
     return { git: g.value, files: f.value, contributed: p.value, failed: g.failed || f.failed || p.failed, plugins, cards };

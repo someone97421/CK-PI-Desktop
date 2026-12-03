@@ -230,6 +230,7 @@ import {
 import { normalizeLockPath, PathMutex } from "./path-lock.js";
 import { readMediaToolResult, type ToolInputCapabilities } from "./read-media.js";
 import { mediaStore } from "./media-store.js";
+import { retainedTailForContext } from "./checkpoint-retained-tail.js";
 import {
   clampOutputToContext,
   effectiveModelContextWindow,
@@ -336,7 +337,6 @@ import {
 } from "./compaction-summary-input.js";
 import {
   COMPACTION_RETAINED_TAIL_SHAPE,
-  replayRetainedTail,
   selectRecentTail,
 } from "./compaction-tail.js";
 import {
@@ -1093,8 +1093,10 @@ export type AgentRuntimeOptions = {
   /** Persisted transcript to seed the agent with (session isolation: each
    * session's agent carries only its own history). */
   history?: UiMessage[];
+  readArchivedSubagentResults?: () => Promise<UiMessage[]>;
   /** Latest host-owned checkpoint used only to rebuild model context. */
   compaction?: ContextCompactionRecord;
+  checkpointAnchorIndex?: number;
   compactionSettings?: ContextCompactionSettings;
   /**
    * Which compaction family to use. Tests set it explicitly; production reads
@@ -1253,46 +1255,6 @@ type CheckpointBuildFailure = {
 
 type CheckpointBuild = CheckpointBuildSuccess | CheckpointBuildFailure;
 
-function compactionRetentionMode(details: unknown): CompactionRetentionMode {
-  // Checkpoints written before the task-boundary fix did not record whether
-  // their retained users belonged to an in-progress turn. Treat those
-  // records as active, but still reduce them to one latest user message so a
-  // restart cannot restore a sequence of executable-looking old requests.
-  return isRecord(details) && details.retainedTailMode === "completed_turn"
-    ? "completed_turn"
-    : "active_turn";
-}
-
-/**
- * The messages a stored checkpoint replays as real context after its summary.
- *
- * A checkpoint that recorded {@link COMPACTION_RETAINED_TAIL_SHAPE} keeps the
- * whole window it stored: it is a failed compaction's only record of the range
- * behind it, so narrowing the tail back to one user message would reinstate
- * exactly the amnesia the window fixes (#827). Records written before that
- * marker existed — and every successful checkpoint — keep the older
- * normalization: at most the latest user message, and none at all once the turn
- * is complete, so a restart cannot restore a sequence of executable-looking old
- * requests.
- */
-function retainedTailForContext(
-  value: unknown,
-  details?: unknown,
-): AgentMessage[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  if (
-    isRecord(details) &&
-    details.retainedTailShape === COMPACTION_RETAINED_TAIL_SHAPE
-  ) {
-    return replayRetainedTail(value) ?? [];
-  }
-  const messages = value
-    .filter(isRecord)
-    .filter((message) => message.role === "user") as unknown as AgentMessage[];
-  if (compactionRetentionMode(details) === "completed_turn") return [];
-  const latestUser = messages.at(-1);
-  return latestUser ? [latestUser] : [];
-}
 
 function safeJson(value: unknown): string {
   try {
@@ -1831,6 +1793,8 @@ export class DesktopAgentRuntime {
   private delegations = new Map<string, DelegationRecord>();
   readonly persistenceClient: SubagentPersistenceClient;
   private readonly savedDelegationResults: Map<string, SubagentDirectoryEntry>;
+  private readArchivedSubagentResults?: () => Promise<UiMessage[]>;
+  private archivedSubagentDiscovery?: Promise<void>;
   private subagentDiscovery?: Promise<boolean>;
   private supervisionInbox = new Map<string, { delegationId: string; epoch: number; text: string; priority: number; passive?: boolean;
     reportRange?: { first: number; last: number; fromStep: number; toStep: number } }>();
@@ -2014,6 +1978,7 @@ export class DesktopAgentRuntime {
   private composedSections: Record<string, string> = {};
   private composedSystemPrompt = "";
   private activeCompaction?: ContextCompactionRecord;
+  private readonly restoredCheckpointAnchor?: { checkpointId: string; entryId: string };
   private compactionEnabled: boolean;
   private readonly compactionStrategy: CompactionStrategy;
   /**
@@ -2153,6 +2118,7 @@ export class DesktopAgentRuntime {
     this.compactionStrategy = resolveCompactionStrategy(opts.compactionStrategy);
 
     this.savedDelegationResults = subagentResultsFromHistory(opts.history ?? []);
+    this.readArchivedSubagentResults = opts.readArchivedSubagentResults;
     this.rebuildToolCatalog();
     const model = buildProviderModel(this.provider);
     this.model = model;
@@ -2163,7 +2129,18 @@ export class DesktopAgentRuntime {
     this.compactionCandidate = opts.compactionProvider;
     this.applyCompactionBinding();
 
-    this.fullEntries = this.historyToEntries(opts.history ?? [], opts.compaction?.throughMessageId);
+    let entryHistory = opts.history ?? [];
+    let boundaryId = opts.compaction?.throughMessageId;
+    if (opts.compaction && opts.checkpointAnchorIndex !== undefined) {
+      // Keep the real row ID available for the live prompt or completion.
+      boundaryId = randomUUID();
+      this.restoredCheckpointAnchor = { checkpointId: opts.compaction.id, entryId: boundaryId };
+      entryHistory = [...entryHistory];
+      entryHistory.splice(opts.checkpointAnchorIndex, 0, {
+        id: boundaryId, role: "assistant", content: "", createdAt: opts.compaction.createdAt, status: "complete",
+      });
+    }
+    this.fullEntries = this.historyToEntries(entryHistory, boundaryId);
     this.uniqueToolCalls = createToolCallIdentity(this.fullEntries.map((entry) => entry.message));
     this.activeCompaction = opts.compaction;
     const defaultSystemPromptParts = [
@@ -2262,8 +2239,8 @@ Delegation rules:
               ...options,
               maxRetries: PROVIDER_REQUEST_MAX_RETRIES,
               sessionId: this.sessionId,
-              // pi-ai only exposes onResponse after a request succeeds. Capture the
-              // failed response separately so a 429 can honor Retry-After headers,
+              // Not every pi-ai adapter reports failed responses to onResponse. Capture
+              // them at fetch so a 429 can honor Retry-After headers on every API,
               // and capture the transport cause of a rejection while the original
               // Error still exists (issue #234).
               fetch: providerRequestFetch(
@@ -2524,9 +2501,27 @@ Delegation rules:
     this.importSubagentEntries([...this.savedDelegationResults.values()]);
   }
 
-  initSubagentPersistence(): Promise<void> {
+  async initSubagentPersistence(loadArchived = true): Promise<void> {
+    if (loadArchived && this.readArchivedSubagentResults) await this.restoreArchivedSubagentResults();
     this.importSubagentEntries([...this.savedDelegationResults.values()].filter((entry) => !this.delegations.has(entry.delegationId)));
-    return this.refreshSubagentSnapshots().then(() => undefined);
+    await this.refreshSubagentSnapshots();
+  }
+
+  private restoreArchivedSubagentResults(): Promise<void> | undefined {
+    const read = this.readArchivedSubagentResults;
+    if (!read) return;
+    return this.archivedSubagentDiscovery ??= read().then((rows) => {
+      if (this.disposed) return;
+      const archived = subagentResultsFromHistory(rows);
+      for (const [id, entry] of archived) {
+        const current = this.savedDelegationResults.get(id);
+        if (!current || current.execution < entry.execution) this.savedDelegationResults.set(id, entry);
+      }
+      this.readArchivedSubagentResults = undefined;
+      this.importSubagentEntries([...this.savedDelegationResults.values()].filter((entry) => !this.delegations.has(entry.delegationId)));
+    }).catch((error: unknown) => {
+      process.stderr.write(`[agent-runtime] archived task results unavailable (${this.sessionId}): ${String(error)}\n`);
+    }).finally(() => { this.archivedSubagentDiscovery = undefined; });
   }
 
   /** 合并并发的目录查询；只有完整查询成功后，才能把缺少记录判为不可用。 */
@@ -3422,6 +3417,13 @@ Delegation rules:
       // and reintroduce the context cost delegation exists to avoid.
       if (m.parentToolCallId) continue;
       const timestamp = Date.parse(m.createdAt) || Date.now();
+      if (m.id === this.restoredCheckpointAnchor?.entryId) {
+        append(m.id, {
+          role: "assistant", content: [], api, provider: this.model.provider, model: this.model.id,
+          usage: usageToPi(undefined), stopReason: "stop", timestamp,
+        });
+        continue;
+      }
       if (m.role === "system" && m.modelSystem) {
         // An update recorded while a tool ran sits between the call and its
         // result. It keeps the carrier: Pi holds the update until the results
@@ -3578,15 +3580,18 @@ Delegation rules:
     if (isRecord(checkpoint.details) && checkpoint.details.systemMessageJson) {
       this.systemJournal.rememberCheckpoint(checkpoint.details.systemMessageJson);
     }
+    const anchorId = this.restoredCheckpointAnchor?.checkpointId === checkpoint.id
+      ? this.restoredCheckpointAnchor.entryId
+      : checkpoint.throughMessageId;
     const throughIndex = entries.findIndex(
-      (entry) => entry.id === checkpoint.throughMessageId,
+      (entry) => entry.id === anchorId,
     );
     if (throughIndex < 0) return entries;
     const compactionEntry: CompactionEntry = {
       type: "compaction",
       id: checkpoint.id,
       seq: throughIndex + 1,
-      parentId: checkpoint.throughMessageId,
+      parentId: anchorId,
       timestamp: timestampMs(checkpoint.createdAt),
       summary: (() => {
         const snapshot = this.checkpointCoordination(checkpoint);
@@ -4489,7 +4494,7 @@ Delegation rules:
       : [];
     const canDelegate = this.subagentsEnabled && this.subagents.length > 0;
     const canInspect = this.subagents.length > 0 || !this.subagentsEnabled ||
-      this.savedDelegationResults.size > 0 || this.delegations.size > 0;
+      this.savedDelegationResults.size > 0 || this.delegations.size > 0 || this.readArchivedSubagentResults !== undefined;
     const subagentTools = [
       ...(canDelegate ? [this.buildSubagentTool()] : []),
       ...jobTools,
@@ -6116,6 +6121,7 @@ Delegation rules:
       }),
       executionMode: "sequential",
       execute: async (_toolCallId, params) => {
+        if (this.readArchivedSubagentResults) await this.initSubagentPersistence();
         const all = [...this.delegations.values()].sort((left, right) => left.startedAt - right.startedAt);
         const offset = isRecord(params) && Number.isSafeInteger(params.offset) ? Math.max(0, Number(params.offset)) : 0;
         const limit = isRecord(params) && Number.isSafeInteger(params.limit) ? Math.max(1, Math.min(100, Number(params.limit))) : 100;
@@ -6341,13 +6347,14 @@ Delegation rules:
       const record = this.delegations.get(delegationId);
       return record && (!record.isColdDisk || record.run || record.resumingLock || record.stopRequested);
     };
+    if (this.readArchivedSubagentResults && !isLive()) await this.restoreArchivedSubagentResults();
     if (isLive() || !this.persistenceClient.supported) return this.subagentRecallStatus(delegationId);
     const complete = await this.refreshSubagentSnapshots();
     // 查询期间可能开始续跑或停止；始终以此刻的内存状态为准。
     const current = this.subagentRecallStatus(delegationId);
     if (isLive()) return current;
     if (current.status !== "completed" && current.status !== "failed" && current.status !== "unavailable") return current;
-    if (!complete) return { ...current, persistenceState: "pending-validation", canResume: false,
+    if (!complete || this.readArchivedSubagentResults) return { ...current, persistenceState: "pending-validation", canResume: false,
       snapshotVersion: undefined, reason: "快照状态暂时查询失败，请稍后刷新" };
     if (current.status === "unavailable") return { ...current, persistenceState: "unavailable", reason: "未找到该任务的快照记录" };
     return current;
@@ -6705,7 +6712,10 @@ Delegation rules:
       }),
       execute: async (toolCallId, params) => {
         if (!isRecord(params)) return this.subagentToolError(toolCallId, "Invalid inspection parameters.");
-        const record = isRecord(params) ? this.delegations.get(String(params.delegationId)) : undefined;
+        if (!this.delegations.has(String(params.delegationId)) && this.readArchivedSubagentResults) {
+          await this.initSubagentPersistence();
+        }
+        const record = this.delegations.get(String(params.delegationId));
         if (!record) return this.subagentToolError(toolCallId, "Subagent records not found in this session.");
         if (record.isColdDisk && !record.run) {
           const recall = this.subagentRecallStatus(record.delegationId);
@@ -8723,6 +8733,12 @@ Delegation rules:
     this.transientStatusMessages = [];
     this.coordinationConsumedVersion = coordinationVersion;
     this.coordinationSnapshotEpoch = this.turnEpoch;
+    const boundary = this.fullEntries.findIndex((entry) => entry.id === checkpoint.throughMessageId);
+    if (boundary > 1) {
+      this.fullEntries = this.fullEntries.slice(boundary - 1).map((entry, seq) => ({
+        ...entry, seq, ...(seq === 0 ? { parentId: null } : {}),
+      }));
+    }
     // A new window means both reminders are available again, matching Codex
     // resetting its `claim_*` flags when the context window turns over.
     this.contextReminderClaimed = false;

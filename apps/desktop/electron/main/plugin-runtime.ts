@@ -400,6 +400,7 @@ export type PluginHostServices = {
    */
   onPluginThemesChanged?: (pluginId: string) => void;
   onPluginSettingsChanged?: (pluginId: string) => void;
+  refreshContextCard?: (loaded: LoadedPlugin, id: unknown, sessionId: unknown) => void;
   showToast: (message: string, level?: "info" | "warn" | "error") => void;
   notify: (input: { title: string; body?: string }) => void;
   getNotificationPermission: () => PluginNotificationPermission | Promise<PluginNotificationPermission>;
@@ -3015,7 +3016,9 @@ export class PluginRuntime {
         if (this.loaded.get(loaded.manifest.id) !== loaded) {
           throw apiError("PLUGIN_UNLOADED", "Plugin host process is no longer active");
         }
-        const dispatch = () => this.dispatchHostCall(loaded, String(message.api ?? ""), message.args ?? []);
+        const dispatch = () => message.api === "ui.refreshContextCard"
+          ? this.services.refreshContextCard?.(loaded, message.args?.[0], message.args?.[1])
+          : this.dispatchHostCall(loaded, String(message.api ?? ""), message.args ?? []);
         if (typeof message.panelCallId !== "string") return dispatch();
         const workspace = loaded.pending.get(message.panelCallId)?.panelWorkspace;
         if (workspace === undefined) throw apiError("NOT_FOUND", "remote panel invocation has ended");

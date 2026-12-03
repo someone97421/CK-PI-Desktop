@@ -383,6 +383,7 @@ export function registerSessionIpc({
       try {
         result = await host.call("session.fork", {
           sessionId,
+          displayWindow: true,
           title: String(input.title ?? "").trim() || undefined,
           throughMessageId:
             String(input.throughMessageId ?? "").trim() || undefined,

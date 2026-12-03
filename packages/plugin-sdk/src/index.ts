@@ -1646,6 +1646,8 @@ export type PluginHostApi = {
     /** 恢复并聚焦主程序窗口，不创建会话（使用已有 ui.panel 权限）。 */
     showMainWindow: () => Promise<void>;
     showToast: (message: string, level?: "info" | "warn" | "error") => Promise<void>;
+    /** Invalidate one declared card for the selected local session; this does not open UI. */
+    refreshContextCard: (id: string, sessionId: string) => Promise<void>;
     notify: (input: { title: string; body?: string }) => Promise<void>;
     getNotificationPermission: () => Promise<PluginNotificationPermission>;
     requestNotificationPermission: () => Promise<PluginNotificationPermission>;

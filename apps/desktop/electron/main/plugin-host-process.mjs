@@ -340,6 +340,7 @@ function buildApi() {
       closePanel: () => call("ui.closePanel"),
       showMainWindow: () => call("ui.showMainWindow"),
       showToast: (message, level) => call("ui.showToast", [message, level]),
+      refreshContextCard: (id, sessionId) => call("ui.refreshContextCard", [id, sessionId]),
       // The work panel is the shell's own surface: the plugin names one of its
       // declared views and the subject, and the main process refuses a session
       // that stopped being the one the user is looking at.

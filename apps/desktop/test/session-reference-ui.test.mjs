@@ -105,6 +105,7 @@ const shared = load(new URL("../src/features/chat/transcript/shared.tsx", import
   "../../../lib/transcript-search-context": { TranscriptSearchContext: React.createContext(null) },
   "../../../lib/assistant-turns": { messageThinking: () => "" },
   "../../../lib/use-referenced-image-data-url": { useReferencedImageDataUrl: () => undefined },
+  "./transcript-image-gallery": { useTranscriptImageEntry: () => null },
   "../../../lib/chat-links": { isHtmlFilePath: () => false },
   "../../../lib/context-usage": {
     calculateTokenRate: () => 0,
@@ -124,6 +125,14 @@ const { MessageRow } = load(new URL("../src/features/chat/transcript/MessageRow.
   "react/jsx-runtime": jsxRuntime,
   "react-i18next": { useTranslation: () => ({ t, i18n: { language: locale } }) },
   "@pi-desktop/shared": await import("@pi-desktop/shared"),
+  "@pi-desktop/plugin-sdk": await import("@pi-desktop/plugin-sdk"),
+  "../../../lib/assistant-citations": { EMPTY_ASSISTANT_CITATIONS: [] },
+  "../../../lib/session-workspace": { sessionWorkspacePath: (session, workspace) => session?.projectPath ?? workspace },
+  "../../../lib/work-panel-tabs": {},
+  "./MessageReferenceEdit": { MessageReferenceEdit: () => null },
+  "../composer/browser-references": { browserReferenceTooltip: () => "" },
+  "./CollapsibleUserText": { CollapsibleUserText: ({ children }) =>
+    React.createElement("div", { className: "message-user-text selectable" }, children) },
   "../../../hooks/use-preview-target": { useOpenChatFileRef: () => () => {} },
   "../../../lib/text-direction": { directionAttr: () => undefined },
   "../../../lib/chat-links": { splitChatText: () => [] },
@@ -148,6 +157,7 @@ const { MessageRow } = load(new URL("../src/features/chat/transcript/MessageRow.
   "./context": { TranscriptReadOnlyContext: React.createContext(false), useActiveSessionTitle: () => "Title" },
   "../../../lib/selection-quote": { selectionMarkdownWithinRow: () => "" },
   "../../../lib/response-annotations": { requestTextWithoutAnnotations: (text) => text },
+  "./transcript-image-gallery": { TranscriptImageGallery: ({ children }) => children },
   "./TranscriptMenu": {
     useTranscriptMenu: () => () => {},
     useChatTextActions: () => ({ copyText: () => {}, selectText: () => {} }),

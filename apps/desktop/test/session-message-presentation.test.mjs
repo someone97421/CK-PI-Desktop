@@ -4,7 +4,8 @@ import test from "node:test";
 import * as React from "react";
 import * as jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
-import { splitComposerDirectoryPrompt, splitInlineContent } from "@pi-desktop/shared";
+import { browserReferenceSpans, splitComposerDirectoryPrompt, splitInlineContent } from "@pi-desktop/shared";
+import { pluginReferenceSpans } from "@pi-desktop/plugin-sdk";
 import ts from "typescript";
 import { requestTextWithoutAnnotations, responseAnnotationPrompt } from "../src/lib/response-annotations.ts";
 import { getExtraMessageAttachments } from "../src/features/chat/transcript/extra-attachments.ts";
@@ -65,7 +66,15 @@ function loadComponent(name, extras = {}) {
     },
     "./ActionBarSlots": { ActionSlotSide: () => null },
     "../../../plugins/renderer-slots/slot-message": { slotMessage: () => undefined },
-    "@pi-desktop/shared": { splitComposerDirectoryPrompt, splitInlineContent },
+    "@pi-desktop/shared": { browserReferenceSpans, splitComposerDirectoryPrompt, splitInlineContent },
+    "@pi-desktop/plugin-sdk": { pluginReferenceSpans },
+    "../../../lib/assistant-citations": { EMPTY_ASSISTANT_CITATIONS: [] },
+    "../../../lib/session-workspace": { sessionWorkspacePath: (session, workspace) => session?.projectPath ?? workspace },
+    "../../../lib/work-panel-tabs": {},
+    "./MessageReferenceEdit": { MessageReferenceEdit: () => null },
+    "../composer/browser-references": { browserReferenceTooltip: () => "" },
+    "./CollapsibleUserText": { CollapsibleUserText: ({ children }) =>
+      React.createElement("div", { className: "message-user-text selectable" }, children) },
     ...extras,
   };
   const module = { exports: {} };
@@ -80,6 +89,7 @@ const origin = loadComponent("SessionMessageOrigin");
 const { MessageRow } = loadComponent("MessageRow", {
   "./SessionMessageOrigin": origin,
   "./extra-attachments": { getExtraMessageAttachments },
+  "./transcript-image-gallery": { TranscriptImageGallery: ({ children }) => children },
 });
 const userMessage = {
   id: "incoming-row",

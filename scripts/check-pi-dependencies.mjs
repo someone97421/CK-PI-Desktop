@@ -25,7 +25,7 @@ function parseArgs(argv) {
 }
 
 const root = parseArgs(process.argv.slice(2));
-const targetVersion = "1.5.2";
+const targetVersion = "1.8.0";
 
 function readJson(path) {
   return JSON.parse(readFileSync(join(root, path), "utf8"));
@@ -37,6 +37,11 @@ function assertPin(manifestPath, section, packageName) {
   if (value !== targetVersion) {
     throw new Error(`${manifestPath} ${section}.${packageName} must be exactly ${targetVersion}; found ${value ?? "missing"}`);
   }
+}
+
+const runtimeManifest = readJson("packages/agent-runtime/package.json");
+if (runtimeManifest.dependencies?.["@earendil-works/pi-codemode"]) {
+  throw new Error("Agent Runtime must not directly depend on Pi Codemode");
 }
 
 function assertInstalled(packagePath, expectedName, { patched = false } = {}) {

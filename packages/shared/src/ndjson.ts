@@ -7,82 +7,189 @@ interface NdjsonInput {
   off(event: "end" | "close", listener: () => void): unknown;
 }
 
+const BLOCK_CODE_UNITS = 4096;
+const ERROR_PREFIX_CODE_UNITS = 2048;
+
+export type NdjsonLineReader = { close: () => void };
+export type NdjsonFrameError = {
+  kind: "limit" | "assembly";
+  /** Bounded, potentially sensitive frame prefix for correlation only. */
+  prefix: string;
+  /** UTF-8 bytes seen at detection, including LF if seen. */
+  observedBytes: number;
+  limitBytes: number;
+  observedCodeUnits: number;
+  limitCodeUnits: number;
+  error: Error;
+};
+
+type NdjsonOptions = {
+  /** UTF-8 byte limit including any CR and LF delimiters. */
+  maxLineBytes?: number;
+  /** Maximum decoded JavaScript string length, excluding CR/LF delimiters. */
+  maxLineCodeUnits?: number;
+  onFrameError?: (error: NdjsonFrameError) => void;
+};
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+// Count without encoding or allocating a second copy of the text. If a
+// surrogate pair straddles chunks, the high surrogate has already counted 3.
+function utf8Bytes(text: string, afterHighSurrogate: boolean): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes++;
+    else if (code < 0x800) bytes += 2;
+    else if (afterHighSurrogate && code >= 0xdc00 && code <= 0xdfff) bytes++;
+    else bytes += 3;
+    afterHighSurrogate = isHighSurrogate(code);
+  }
+  return bytes;
+}
+
+function framePrefix(parts: Iterable<string>): string {
+  const prefix: string[] = [];
+  let remaining = ERROR_PREFIX_CODE_UNITS;
+  for (const part of parts) {
+    prefix.push(part.slice(0, remaining));
+    remaining -= part.length;
+    if (remaining <= 0) break;
+  }
+  // Detach the small preview from any large source string backing a slice.
+  return Array.from(prefix.join("")).join("");
+}
+
 /**
  * Read LF-delimited JSON text, accepting CRLF and a final unterminated frame.
  * Unlike readline, Unicode line/paragraph separators are ordinary payload.
  * The input owns UTF-8 decoding, including characters split across byte chunks.
  */
-export type NdjsonLineReader = { close: () => void };
-
-type NdjsonReaderOptions = {
-  onError?: (error: Error) => void;
-  /** 接收端传入自身字符串容量；不把请求大小预算套用到响应。 */
-  maxFrameChars?: number;
-};
-
 export function readNdjsonLines(
   input: NdjsonInput,
   onLine: (line: string) => void,
-  options: NdjsonReaderOptions = {},
+  { maxLineBytes, maxLineCodeUnits, onFrameError }: NdjsonOptions = {},
 ): NdjsonLineReader {
-  const maxFrameChars = options.maxFrameChars ?? Number.MAX_SAFE_INTEGER;
+  for (const limit of [maxLineBytes, maxLineCodeUnits]) {
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) {
+      throw new RangeError("NDJSON line limits must be positive safe integers");
+    }
+  }
+  const limitBytes = maxLineBytes ?? Number.POSITIVE_INFINITY;
+  const limitCodeUnits = maxLineCodeUnits ?? Number.POSITIVE_INFINITY;
+  const reportFrameError = (failure: NdjsonFrameError) => {
+    if (!onFrameError) {
+      close();
+      throw failure.error;
+    }
+    onFrameError(failure);
+  };
   let closed = false;
+  let discarding = false;
+  let blocks: string[] = [];
   let fragments: string[] = [];
-  let frameChars = 0;
+  let fragmentUnits = 0;
+  let bufferedBytes = 0;
+  let afterHighSurrogate = false;
+  let bufferedCodeUnits = 0;
+  let trailingCr = false;
+
+  const resetFrame = () => {
+    blocks = [];
+    fragments = [];
+    fragmentUnits = 0;
+    bufferedBytes = 0;
+    afterHighSurrogate = false;
+    bufferedCodeUnits = 0;
+    trailingCr = false;
+  };
   const close = () => {
     if (closed) return;
     closed = true;
-    fragments = [];
-    frameChars = 0;
+    discarding = false;
+    resetFrame();
     input.off("data", onData);
     input.off("end", onEnd);
     input.off("close", close);
   };
-  const fail = (error: unknown) => {
-    close();
-    const failure = error instanceof Error ? error : new Error(String(error));
-    if (options.onError) options.onError(failure);
-    else throw failure;
-  };
-  const append = (text: string): boolean => {
-    if (text.length > maxFrameChars - frameChars) {
-      fail(new Error(`NDJSON frame exceeds ${maxFrameChars} characters`));
-      return false;
+  const buffer = (part: string) => {
+    if (!part) return;
+    // Bound the reference count even if every incoming chunk is a single byte.
+    if (part.length >= BLOCK_CODE_UNITS || fragmentUnits + part.length >= BLOCK_CODE_UNITS) {
+      if (fragments.length) blocks.push(fragments.join(""));
+      fragments = [];
+      fragmentUnits = 0;
     }
-    if (text.length) fragments.push(text);
-    frameChars += text.length;
-    return true;
+    if (part.length >= BLOCK_CODE_UNITS) {
+      blocks.push(part);
+    } else {
+      fragments.push(part);
+      fragmentUnits += part.length;
+    }
   };
-  const emit = (tail: string) => {
-    if (!append(tail)) return;
-    // 先移交并清空缓冲；拼接失败也不能污染后续帧或重复累积同一批内容。
-    const parts = fragments;
-    fragments = [];
-    frameChars = 0;
+  const accept = (part: string, hasLf: boolean, atEof = false) => {
+    const observedBytes = maxLineBytes === undefined ? 0 : bufferedBytes + utf8Bytes(part, afterHighSurrogate) + Number(hasLf);
+    const endsWithCr = part ? part.endsWith("\r") : trailingCr;
+    const units = bufferedCodeUnits + part.length;
+    const observedCodeUnits = units - Number(endsWithCr);
+    if (observedBytes > limitBytes || observedCodeUnits > limitCodeUnits) {
+      const prefix = framePrefix([...blocks, ...fragments, part]);
+      resetFrame();
+      discarding = !hasLf;
+      reportFrameError({
+        kind: "limit", prefix, observedBytes, limitBytes, observedCodeUnits, limitCodeUnits,
+        error: new RangeError(observedBytes > limitBytes
+          ? "NDJSON line exceeds the byte limit"
+          : "NDJSON line exceeds the JavaScript string length limit"),
+      });
+      return;
+    }
+    if (!hasLf && !atEof) {
+      bufferedBytes = observedBytes;
+      bufferedCodeUnits = units;
+      trailingCr = endsWithCr;
+      if (maxLineBytes !== undefined && part) afterHighSurrogate = isHighSurrogate(part.charCodeAt(part.length - 1));
+      buffer(part);
+      return;
+    }
+    const parts = [...blocks, ...fragments];
+    if (part) parts.push(part);
+    resetFrame();
+    if (endsWithCr) parts[parts.length - 1] = parts[parts.length - 1].slice(0, -1);
     let line: string;
     try {
       line = parts.join("");
     } catch (error) {
-      fail(error);
+      if (!(error instanceof RangeError)) throw error;
+      reportFrameError({
+        kind: "assembly", prefix: framePrefix(parts), observedBytes, limitBytes,
+        observedCodeUnits, limitCodeUnits, error,
+      });
       return;
     }
-    onLine(line.endsWith("\r") ? line.slice(0, -1) : line);
+    onLine(line);
   };
   const onData = (chunk: string) => {
     let start = 0;
-    while (!closed) {
+    while (!closed && start < chunk.length) {
       const end = chunk.indexOf("\n", start);
-      if (end === -1) {
-        if (start < chunk.length) append(chunk.slice(start));
+      if (discarding) {
+        if (end === -1) return;
+        discarding = false;
+      } else if (end === -1) {
+        accept(chunk.slice(start), false);
         return;
+      } else {
+        accept(chunk.slice(start, end), true);
       }
-      emit(chunk.slice(start, end));
       start = end + 1;
     }
   };
   const onEnd = () => {
     try {
-      if (!closed && fragments.length > 0) emit("");
+      if (!closed && !discarding && bufferedCodeUnits > 0) accept("", false, true);
     } finally {
       close();
     }
