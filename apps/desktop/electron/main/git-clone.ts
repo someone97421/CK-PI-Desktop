@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, lstatSync, statSync, unlinkSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
@@ -27,6 +27,13 @@ export type GitCloneRunResult = {
 
 /** Grace period before escalating a timed-out clone's process tree to SIGKILL. */
 export const GIT_CLONE_KILL_GRACE_MS = 15 * 1000;
+
+/** Signal only a POSIX process group created with detached: true. */
+export function signalDetachedGroup(child: ChildProcess, signal: NodeJS.Signals) {
+  if (!child.pid) return;
+  try { process.kill(-child.pid, signal); }
+  catch { child.kill(signal); }
+}
 
 export function runGitClone(
   cwd: string,
@@ -70,11 +77,7 @@ export function runGitClone(
         killer.unref();
         return;
       }
-      try {
-        process.kill(-child.pid, signal);
-      } catch {
-        child.kill(signal);
-      }
+      signalDetachedGroup(child, signal);
     };
     const timer = setTimeout(() => {
       timedOut = true;

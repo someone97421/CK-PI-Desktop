@@ -174,14 +174,14 @@ tool_timeout_sec = 2
   assertDenied(await call(initial, "rename_session", writeArgs));
   assert.equal(calls.length, 1);
 
-  await connector.panel("mcp.key.update", { id, permission: "write" });
+  await connector.panel("mcp.key.update", { id, permissions: { messages: true } });
   await assertCatalog(true);
   const writable = await thread();
   const renamed = resultOf(await call(writable, "rename_session", writeArgs));
   assert.deepEqual(renamed.structuredContent, { id: writeArgs.sessionId, title: writeArgs.title });
   assert.deepEqual(calls, [["list_projects", {}, id], ["rename_session", writeArgs, id]]);
 
-  await connector.panel("mcp.key.update", { id, permission: "read" });
+  await connector.panel("mcp.key.update", { id, permissions: { messages: false } });
   assertDenied(await call(writable, "rename_session", writeArgs));
   await assertCatalog(false);
   const downgraded = await thread();

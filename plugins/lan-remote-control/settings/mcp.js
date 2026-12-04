@@ -4,7 +4,7 @@ const bridge = window.pluginBridge;
 const feedback = byId('mcp-feedback');
 const base = byId('mcp-base');
 const keyName = byId('mcp-name');
-const switches = panel.querySelectorAll('[role="switch"]');
+const switches = panel.querySelectorAll('.list-row [role="switch"]');
 const tabs = [...document.querySelectorAll('.settings-tabs [role="tab"]')];
 let status = null;
 let busy = false;
@@ -46,7 +46,7 @@ function notify(text, tone = 'neutral') {
 }
 function syncControls() {
   panel.setAttribute('aria-busy', String(busy));
-  for (const node of panel.querySelectorAll('input,button,select')) node.disabled = busy || !status;
+  for (const node of panel.querySelectorAll('input,button')) node.disabled = busy || !status;
   byId('mcp-refresh').disabled = !bridge || busy;
   byId('mcp-external').querySelector('button').disabled = !status || busy || base.value.trim() === status.externalBaseUrl;
   byId('mcp-create').querySelector('button').disabled = !status || busy || !keyName.value.trim();
@@ -95,6 +95,12 @@ function endpointGroup(title, endpoints, hint) {
   return group;
 }
 const dates = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+const permissionOptions = [
+  ['read', '可读', '查看项目、会话、模型、历史消息、日报和状态；读取文件及运行事件。OAuth 可接收完成事件。'],
+  ['messages', '收发消息', '发送、排队、立即发送和答复；选择项目，管理会话、切换模型、停止或中止运行。'],
+  ['edit', '编辑', '仅可编辑项目文件。'],
+  ['terminal', '终端', '运行固定任务、查看任务输出并停止任务。'],
+];
 function record(entry, kind) {
   const isKey = kind === 'key';
   const name = entry.name || entry.clientId;
@@ -105,14 +111,25 @@ function record(entry, kind) {
   const used = entry.lastUsedAt ? dates.format(new Date(entry.lastUsedAt)) : '尚未使用';
   item.append(element('p', 'hint', `创建于 ${dates.format(new Date(entry.createdAt))} · 最近使用：${used}`));
   const actions = element('div', 'mcp-actions');
-  const permission = element('select', 'mcp-permission');
-  permission.setAttribute('aria-label', `${name} 的权限`);
-  permission.append(new Option('只读', 'read'), new Option('读写', 'write'));
-  permission.value = entry.permission;
-  permission.addEventListener('change', () => void invoke(`mcp.${kind}.update`, { id: entry.id, permission: permission.value }, '权限已更新。'));
+  for (const [flag, label, hint] of permissionOptions) {
+    const control = element('label', 'mcp-permission', label);
+    const input = element('input', 'switch');
+    input.type = 'checkbox';
+    input.setAttribute('role', 'switch');
+    input.setAttribute('aria-label', `${name} 的${label}权限`);
+    input.id = `mcp-${kind}-${entry.id}-${flag}`;
+    input.checked = entry.permissions[flag];
+    const tip = element('span', 'mcp-permission-tip', hint);
+    tip.id = `${input.id}-tip`;
+    tip.setAttribute('role', 'tooltip');
+    input.setAttribute('aria-describedby', tip.id);
+    input.addEventListener('change', () => void invoke(`mcp.${kind}.update`, { id: entry.id, permissions: { [flag]: input.checked } }, '权限已更新。'));
+    control.append(input, tip);
+    actions.append(control);
+  }
   const revoke = button('撤销', `撤销${name}`, () => void invoke(`mcp.${kind}.revoke`, { id: entry.id }, '已撤销。'));
   revoke.classList.add('revoke');
-  actions.append(permission, revoke);
+  actions.append(revoke);
   item.append(actions);
   return item;
 }
@@ -144,6 +161,7 @@ function unavailable(preview) {
 }
 async function invoke(channel, payload = {}, success = '') {
   if (!bridge || busy) return;
+  const focusedId = document.activeElement.closest('.mcp-permission') ? document.activeElement.id : null;
   busy = true;
   syncControls();
   notify('正在处理…');
@@ -160,6 +178,7 @@ async function invoke(channel, payload = {}, success = '') {
     if (status) render(); else unavailable(false);
     busy = false;
     syncControls();
+    if (focusedId && !panel.hidden && document.activeElement === document.body) byId(focusedId)?.focus({ preventScroll: true });
     if (pendingStatus && !panel.hidden) {
       pendingStatus = false;
       void invoke('mcp.status');

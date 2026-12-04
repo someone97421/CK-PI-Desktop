@@ -9,6 +9,8 @@ import { stripSecretMaterial, type McpControlController, type McpControlInvokeIn
 import { CONNECTOR_MODEL_CONFIGURATION } from "./runtime/session-configuration";
 import { connectorQueueKey } from "./runtime/user-message-provenance";
 import { resolveSessionWorkspace } from "./runtime/session-workspace";
+import { editProjectFiles, readProjectFiles } from "./remote-mcp-project-files";
+import { ProjectTasks } from "./remote-project-tasks";
 
 export const REMOTE_CONNECTOR_PLUGIN_ID = "local.lan-remote-control";
 export const REMOTE_CONNECTOR_OPERATIONS: McpControlOperation[] = [
@@ -109,7 +111,10 @@ export function createRemoteMcpControl(options: {
   getHost: () => Pick<HostProcess, "call"> | null;
   getBridge: () => AgentHostBridge | null;
   invokeIpc: (channel: string, args: readonly unknown[]) => Promise<unknown>;
+  onQuit?: (cleanup: () => void) => void;
 }) {
+  const projectTasks = new ProjectTasks(options.dataDir);
+  options.onQuit?.(() => projectTasks.shutdown());
   const credentialsPath = join(options.dataDir, credentialsName);
   const receiptsPath = join(options.dataDir, receiptsName);
   const durableInFlight = new Map<string, { fingerprint: string; result: Promise<unknown> }>();
@@ -319,6 +324,11 @@ export function createRemoteMcpControl(options: {
     };
     const model = (value: Fields) => ({ providerId: value.providerId ?? null, modelId: value.modelId ?? null, thinkingLevel: value.thinkingLevel ?? null });
     switch (tool) {
+      case "run_project_task": return projectTasks.run(await project(s("projectId")), input.taskType);
+      case "read_project_task_output": return projectTasks.read(await project(s("projectId")), s("taskId"), integer(input.cursor, "cursor", 0, Number.MAX_SAFE_INTEGER, 0));
+      case "stop_project_task": return projectTasks.stop(await project(s("projectId")), s("taskId"));
+      case "read_project_files": return readProjectFiles(requireHost(), s("projectId"), input.entries);
+      case "edit_project_files": return editProjectFiles(requireHost(), s("projectId"), input.entries);
       case "list_projects": return { projects: (await projects()).map((item) => ({ ...item, id: String(item.id), projectId: String(item.id) })) };
       case "get_project": {
         const item = await project(s("projectId"));
@@ -606,7 +616,7 @@ export function createRemoteMcpControl(options: {
     const run = async () => {
       try {
         const result = await call(tool, input, actor, control);
-        if (tool === "list_workspace_files" || tool === "read_workspace_file") return result;
+        if (["list_workspace_files", "read_workspace_file", "read_project_files", "edit_project_files"].includes(tool)) return result;
         return publicValue(stripSecretMaterial(result));
       }
       catch (error) {

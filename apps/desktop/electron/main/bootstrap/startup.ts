@@ -340,7 +340,10 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
       invoke: invokeIpc,
       channels: IPC.invoke,
       invokeSessionCollaboration: deps.invokeSessionCollaboration,
-      invokeRemoteConnector: createRemoteMcpControl({ dataDir, safeStorage, getHost, getBridge: () => state.agentHostBridge, invokeIpc }),
+      invokeRemoteConnector: createRemoteMcpControl({
+        dataDir, safeStorage, getHost, getBridge: () => state.agentHostBridge, invokeIpc,
+        onQuit: cleanup => app.once("will-quit", cleanup),
+      }),
       onOperationComplete: async (operation, result, args, source) => {
         const event = mcpControlRendererEvent(operation, result, args, source);
         if (event) {

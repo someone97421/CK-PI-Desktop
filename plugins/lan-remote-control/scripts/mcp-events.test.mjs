@@ -155,7 +155,7 @@ test("保留 16 个显式订阅时，第 17 个会话仍能发送，释放和重
   f.events.retain(scope.sessionId);
   for (let i = 2; i <= 16; i++) f.events.retain(`s${i}`);
   const tools = createTools({ desktop: f.desktop, events: f.events });
-  const auth = { actorId: "actor", permission: "write" };
+  const auth = { actorId: "actor", permissions: { messages: true } };
   const sendTo = (i) => tools.call("send_prompt", { sessionId: `s${i}`, prompt: "发送", idempotencyKey: `key-${i}` }, auth);
   await Promise.all(Array.from({ length: 16 }, (_, i) => sendTo(i + 2)));
   assert.equal(f.writes.length, 16);

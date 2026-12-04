@@ -2,6 +2,7 @@ const { publicResult } = require("./public-data.cjs");
 
 const string = (maxLength, description) => ({ type: "string", minLength: 1, maxLength, ...(description && { description }) });
 const integer = (minimum, maximum) => ({ type: "integer", minimum, maximum });
+const object = (properties, required) => ({ type: "object", properties, required, additionalProperties: false });
 const id = string(256);
 const title = string(200);
 const text = string(200000);
@@ -12,6 +13,12 @@ const page = { cursor: string(2048), ...limit };
 const offsetPage = { offset: integer(0, 100000), ...limit };
 const session = { sessionId: id };
 const project = { projectId: id };
+const projectFiles = (properties, required) => ({
+  ...project,
+  entries: { type: "array", minItems: 1, maxItems: 16, items: object({ path: string(1024, "项目根目录内的文件路径。"), ...properties }, ["path", ...required]) },
+});
+const projectTask = { ...project, taskId: id };
+const line = integer(1, Number.MAX_SAFE_INTEGER);
 const run = { ...session, runId: id };
 const writeKey = { idempotencyKey: string(256, "调用方生成的唯一请求键，重试时复用。") };
 const prompt = { ...session, prompt: text, ...writeKey };
@@ -21,16 +28,39 @@ const answer = { type: "array", items: string(8192), maxItems: 64 };
 const answers = { type: "array", minItems: 1, maxItems: 64, items: { anyOf: [answer, { type: "null" }] } };
 
 const definitions = new Map();
-function define(name, description, permission, properties = {}, required = [], extra = {}) {
-  const inputSchema = { type: "object", properties, required, additionalProperties: false, ...extra };
-  definitions.set(name, { permission, definition: { name, description, inputSchema } });
+function group(permission) {
+  return (name, description, properties = {}, required = [], { annotations, ...extra } = {}) => {
+    const inputSchema = { ...object(properties, required), ...extra };
+    definitions.set(name, { permission, definition: { name, description, inputSchema, ...(annotations && { annotations }) } });
+  };
 }
-const read = (name, description, properties, required) => define(name, description, "read", properties, required);
-const write = (name, description, properties, required, extra) => define(name, description, "write", properties, required, extra);
+const read = group("read");
+const write = group("messages"); // 已发布的项目选择、会话及运行操作
+const edit = group("edit");
+const terminal = group("terminal");
 
 read("list_projects", "列出项目。");
 read("get_current_project", "读取当前选中的项目。");
 read("get_project", "读取指定项目。", project, ["projectId"]);
+read("read_project_files", "按项目批量读取 UTF-8 文件；行号从 1 开始，包含起止行。返回逐项结果及完整文件的 SHA-256 版本，用于后续修改。",
+  projectFiles({ startLine: line, endLine: line }, []), ["projectId", "entries"],
+  { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } });
+edit("edit_project_files", "按项目批量精确替换文件内容，每项一次替换。同一文件的各项使用同一个读取版本；新文本可为空，但不会删除文件。返回逐文件结果，一个文件失败不影响其他文件。",
+  projectFiles({
+    expectedVersion: { ...string(64, "读取时返回的完整文件 SHA-256 版本。"), pattern: "^[a-f0-9]{64}$" },
+    oldText: string(8192, "需要精确匹配的原文。"),
+    newText: { ...string(8192, "替换后的文本；空字符串仅移除匹配原文。"), minLength: 0 },
+  }, ["expectedVersion", "oldText", "newText"]), ["projectId", "entries"],
+  { annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } });
+terminal("run_project_task", "启动指定项目的固定 Git 查询任务，返回任务 ID。",
+  { ...project, taskType: { type: "string", enum: ["git_status", "git_diff", "git_log"] } }, ["projectId", "taskType"],
+  { annotations: { title: "运行项目任务", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } });
+terminal("read_project_task_output", "读取指定项目任务的输出，可传入游标继续读取。",
+  { ...projectTask, cursor: integer(0, Number.MAX_SAFE_INTEGER) }, ["projectId", "taskId"],
+  { annotations: { title: "读取项目任务输出", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } });
+terminal("stop_project_task", "停止指定项目的任务；重复停止无额外影响。",
+  projectTask, ["projectId", "taskId"],
+  { annotations: { title: "停止项目任务", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } });
 write("select_project", "切换当前项目。", project, ["projectId"]);
 write("clear_current_project", "清除当前项目选择。");
 read("list_sessions", "分页列出会话，可按项目筛选。", { ...project, ...offsetPage });
@@ -104,17 +134,16 @@ function toolError(code, message) {
 
 function createTools({ desktop, events }) {
   return {
-    list(permission) {
-      if (permission !== "read" && permission !== "write") return [];
+    permissionFor: name => definitions.get(name)?.permission,
+    list(permissions) {
       return Array.from(definitions.values())
-        .filter((entry) => permission === "write" || entry.permission === "read")
+        .filter((entry) => permissions[entry.permission] === true)
         .map(({ definition }) => structuredClone(definition));
     },
     async call(name, args = {}, context) {
       const entry = definitions.get(name);
       if (!entry) throw toolError("NOT_FOUND", "未知的 MCP 工具。");
-      if (!context?.actorId || !["read", "write"].includes(context.permission) ||
-        (entry.permission === "write" && context.permission !== "write")) {
+      if (!context?.actorId || context.permissions[entry.permission] !== true) {
         throw toolError("FORBIDDEN", "当前连接没有调用该工具的权限。");
       }
       if (!valid(entry.definition.inputSchema, args)) throw toolError("INVALID_ARGUMENT", "参数不符合工具定义。");
@@ -129,7 +158,7 @@ function createTools({ desktop, events }) {
         case "enqueue_prompt": {
           await events.ensure(args.sessionId);
           const current = context.authorize ? context.authorize() : context;
-          if (current?.actorId !== context.actorId || current.permission !== "write") {
+          if (current?.actorId !== context.actorId || current.permissions[entry.permission] !== true) {
             throw toolError("FORBIDDEN", "当前连接没有调用该工具的权限。");
           }
           return desktop.invoke({ operation: "connector/call", args: [name, args, context.actorId] });

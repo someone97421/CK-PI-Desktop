@@ -23,7 +23,7 @@ OAuth: http://127.0.0.1:7878/mcp/oauth
 
 ## Key
 
-在管理页填写名称并生成 Key。新 Key 只读；在该条记录上选择“读写”即可使用全部写工具。管理页可随时显示和复制完整 Key，并查看创建和最近使用时间。Key 不与域名、IP 或端口绑定。
+在管理页填写名称并生成 Key。新 Key 仅开启「可读」，可在该条记录上分别调整四项权限。管理页可随时显示和复制完整 Key，并查看创建和最近使用时间。Key 不与域名、IP 或端口绑定。
 
 Key 及 OAuth 凭据通过主程序的系统安全存储加密保存，不放入插件普通设置或普通配置导出。系统安全存储不可用时会明确报错，不降级为明文保存。管理页是读取 Key 原文的入口；MCP 工具不提供密钥查询。
 
@@ -39,7 +39,7 @@ bearer_token_env_var = "PI_REMOTE_MCP_KEY"
 
 启动 Codex 的进程需能读取 `PI_REMOTE_MCP_KEY`。局域网客户端将地址改为面板显示的网卡地址；公网客户端使用自己的 HTTPS 域名。普通客户端只要支持 Streamable HTTP 和 `Authorization: Bearer <KEY>` 即可，不需要网页账号或 OAuth。
 
-权限改变后，旧 MCP 会话会失效，客户端需要重新连接并获取工具列表。服务端不会信任旧客户端缓存的写权限；即使直接调用写工具，只读凭据也会被拒绝。
+开关保存后，已连接会话也按最新授权列出和调用工具，无需重新登录；客户端若缓存了目录，可刷新工具列表。撤销凭据仍会断开对应连接。
 
 ## OAuth 与 ChatGPT
 
@@ -55,7 +55,7 @@ https://assistant.example.com
 2. 让已有 HTTPS 隧道或反代转发至原远控端口。
 3. 在 ChatGPT 可创建自定义 MCP 应用／连接的入口中，填入面板显示的公网 OAuth 地址，例如 `https://assistant.example.com/mcp/oauth`，选择 OAuth。
 4. 在打开的授权页输入原远控账号密码，同意只读授权。OAuth 客户端不需要本地 Key。
-5. 管理页中出现该客户端后，可以单独切到读写或撤销。
+5. 管理页中出现该授权后，可以单独调整四项权限或撤销，不影响同一客户端的其他授权。
 
 支持授权码、PKCE S256、客户端回调精确匹配、资源绑定、动态客户端注册和 HTTPS 客户端元数据文档。客户端元数据列出多种认证方式时，选择本服务支持的 `none`。授权码一次性使用；访问令牌有效期一小时，刷新令牌有效期三十天，刷新时轮换。重放旧刷新令牌会使同一授权下的令牌失效。
 
@@ -97,15 +97,12 @@ location ~ ^/(mcp(/oauth)?|oauth/(authorize|token|register|revoke)|\.well-known/
 
 ## 工具与运行
 
-两条入口共用同一目录、输入和返回格式。只读时不公布写工具，也不能直接调用写工具。
+Key 和 OAuth 的工具目录、直接调用、输入和返回格式一致。四项权限互不附带；全部关闭时工具目录为空。
 
-- 项目：列表、当前项目、详情；选择已有项目、清除当前项目。
-- 会话：列表、搜索、详情、消息分页、待办、用量、改动摘要、产物清单与读取；打开、创建项目或临时会话、重命名、分支、移动。
-- 工作区文件：`list_workspace_files` 浏览目录、`read_workspace_file` 按路径分段读取，只读授权即可调用。
-- 模型：可用模型及能力、当前和待生效设置；设置下一轮模型与思考等级。
-- 运行：状态、队列、子任务、待回答和待审批；发提示、入队、调整或取消队列、回答问题、停止或中止指定轮次。
-- 日报：`list_work_updates`。
-- 进度：`subscribe_run`、`unsubscribe_run`、`get_run_events`。
+- **可读**：项目、会话和模型信息；消息历史、日报、待办、用量、改动、产物、队列及运行状态；项目与工作区文件读取、运行事件及已有 OAuth 完成事件。不含终端输出。
+- **收发消息**：发送、排队、立即发送、调整或取消队列项、回答问题；也保留已发布的项目选择、会话打开／创建／重命名／分叉／移动、模型切换及停止／中止运行。
+- **编辑**：仅 `edit_project_files`。不会自动开启读取；单独使用时需已知文件版本和匹配原文。
+- **终端**：`run_project_task`、`read_project_task_output`、`stop_project_task`，仅限已有固定项目任务，不是任意命令终端。
 
 后台操作显式传 `projectId`／`sessionId`，只有“选择项目”“打开会话”才切换桌面焦点。临时会话真实落库且无项目归属，使用宿主独立 scratch。忙时修改模型会明确返回已排入下一轮，不修改当前轮。
 
@@ -140,6 +137,50 @@ location ~ ^/(mcp(/oauth)?|oauth/(authorize|token|register|revoke)|\.well-known/
 ```
 
 每段 Base64 分别解码后按顺序拼接即可恢复文件，文件总大小不受单次 1 MiB 限制。`nextOffset: null` 表示读完。这是工具返回的文件内容，不是公开下载链接；分页期间文件若被修改，应重新读取。更新主程序和插件后，客户端需重新连接、刷新工具列表，才能发现这两个新增工具。
+
+### 批量读取和修改项目文件
+
+有「可读」时可用 `list_projects` 获取 `projectId`，再用 `read_project_files` 读取；替换仅需「编辑」。这两个文件工具以项目目录为准，不需要会话，不切换桌面焦点，也不启动 Agent。
+
+读取 UTF-8 文件用 `read_project_files`，行号从 1 开始，包含起止行；不传行号则请求整个文件：
+
+```json
+{"projectId":"项目ID","entries":[{"path":"README.md","startLine":1,"endLine":20},{"path":"src/index.ts"}]}
+```
+
+结果在 `results` 中，顺序与 `entries` 相同。成功项含完整文件的 SHA-256 `version`、带行号的 `content`、总行数 `totalLines` 和实际 `startLine`/`endLine`。每项最多返回 100 行，单项正文最多 8192 个 UTF-16 单元，每批共同上限 32768；需要续读时用 `nextStartLine`。`truncated` 表示请求范围没显示完整；`partialLine` 表示末行本身被截短，下一页从下一行开始。空文件没有起止行。仅处理不超过 1 MiB 的普通 UTF-8 文件，不返回二进制或应用内部存储。
+
+用于精确替换时，请去掉显示用的行号，保留原有空格和换行。完整的连接器凭据会被遮蔽；`version` 针对磁盘原文件，隐藏标记不是可替换的原文。
+
+修改用 `edit_project_files`。每个条目只做一次精确文本替换，`oldText` 须非空且唯一匹配，空的 `newText` 只移除匹配文本，不删除文件。同一文件的各条替换都传入本次读取的同一个 `version`，不要自行计算中间版本：
+
+```json
+{"projectId":"项目ID","entries":[{"path":"README.md","expectedVersion":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","oldText":"旧标题","newText":"新标题"},{"path":"README.md","expectedVersion":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","oldText":"过时说明","newText":""}]}
+```
+
+每批 1～16 项，`path` 最多 1024 字符，`oldText` 和 `newText` 各最多 8192 字符。请逐项检查回执：缺失、版本不符或原文无法唯一匹配等错误会标明对应文件，不会把其他文件的成功结果变成失败。同一文件只有全部替换成功才写入；发生冲突时先重读对应文件，再按新版本修改。
+
+编辑结果按文件首次出现顺序返回，`entryIndexes` 是属于该文件的输入下标（从 0 开始）。成功项有新 `version` 和带定位行号的 `diff` 摘要，不回传整文件；失败项有 `code` 和 `message`。文件之间不构成整批事务。
+
+跨 MCP 请求的同文件写入在宿主内互斥。若本地编辑器也在写这个文件，宿主会在提交前复核；不共享宿主锁的外部进程仍可能在最后复核与原子替换之间写入。请不要对正在被其他程序持续改写的文件使用此工具。
+
+平台限制：macOS、Linux 允许解析仍留在项目内的符号链接；多重硬链接和越界路径会拒绝。Linux 需要可验证的挂载边界以及支持原子交换的文件系统。Windows 仅支持本地 NTFS，拒绝重解析点（含联接和符号链接）；编辑需要 NTFS 事务支持。无法保证边界或原子提交时不会降级为普通写入。
+
+### 运行、读取和停止项目任务
+
+三个工具均需「终端」，不创建会话。有「可读」时可从 `list_projects` 取 `projectId`，否则可直接使用已知 ID。
+
+| 工具 | 示例参数 | 权限与结果 |
+| --- | --- | --- |
+| `run_project_task` | `{"projectId":"42","taskType":"git_log"}` | 终端。立即返回 `taskId` 和 `queued`，表示已接单，**不表示 Git 已运行成功**。启动不是幂等操作。 |
+| `read_project_task_output` | `{"projectId":"42","taskId":"返回的 ID","cursor":0}` | 终端。返回 `output`、`nextCursor`、`hasMore`、`truncated`、状态与 `exitCode`。下一次使用 `nextCursor`；任务尚未结束但暂无新输出时，游标不动。 |
+| `stop_project_task` | `{"projectId":"42","taskId":"返回的 ID"}` | 终端。仅停止该项目的这一个任务，重复停止不影响其他任务。运行中先发终止信号，2 秒后仍未退出则强制结束该进程组。 |
+
+首版仅支持运行在 **macOS 桌面**上的独立本地 Git 仓库。`git_status` 按 Git 的两列状态码统计数量，不列文件名；`git_diff` 返回未暂存变更的增删统计，不含补丁；`git_log` 返回最近最多 20 次提交的短哈希和日期，不含作者或正文。`stdout` 只保留这些摘要；有 `stderr` 时只记一条诊断提示，不转发原文。客户端操作系统不限。
+
+每项目最多同时 2 个任务，整台桌面最多 4 个，满额返回 `BUSY` 且不排队。状态为 `queued`、`running`、`stopping` 或终态 `exited`（成功）、`failed`、`stopped`；失败提供 `errorCode`，进程退出才有数字退出码。期限 60 秒，原始输出上限 4 MiB，过大的未换行输出同样会终止任务。每任务最多保留 32 条摘要，每页最多 8 条；游标落后时 `truncated: true`，从 `earliestCursor` 继续。终态记录保留最多 10 分钟，桌面最多保存 64 条任务记录；重启不恢复。任务和已登记的项目绑定，项目不匹配不能读、不能停。
+
+执行使用可信的 Apple Command Line Tools Git 和固定的 `sandbox-exec` 只读策略，不继承宿主环境，不开放命令、参数数组、环境变量、交互终端、Git 写入、推送或部署。缺少隔离条件、使用链接工作树或不受支持的平台时拒绝，不退回普通 shell。项目登记不是对项目代码的执行授权：项目脚本即使名为 `test`、`typecheck`、`build`，仍可能执行有宿主权限的代码。现有项目配置没有独立的可信脚本入口，因此这些任务未开放，也不会争用共享构建输出。
 
 ## 进度与断线续读
 

@@ -4,6 +4,7 @@ mod artifacts;
 mod background_tasks;
 mod audit;
 mod config_sync;
+mod connector_project_file;
 mod data_relocation;
 mod db;
 mod file_batches;

@@ -2188,6 +2188,12 @@ async fn handle_request(
 
     match method {
         "visualizations.readFragment" => gen_ui::read_fragment(state, params).await,
+        "connector.projectFile" => crate::connector_project_file::handle(state, params)
+            .await
+            .map_err(|error| {
+                let (code, message, kind) = error.rpc_parts();
+                rpc_err(code, message, kind)
+            }),
         "tools.remoteComplete" | "tools.workspaceExecute" | "tools.workspaceAbort" => {
             remote_tools::handle(state, method, params, tx).await
         }

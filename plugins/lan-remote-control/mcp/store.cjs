@@ -6,10 +6,11 @@ const secret = (prefix) => `${prefix}${randomBytes(32).toString("base64url")}`;
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const equal = (left, right) => typeof left === "string" && typeof right === "string" && left.length === right.length && timingSafeEqual(Buffer.from(left), Buffer.from(right));
 const MAX_CLIENTS = 64;
-const empty = () => ({ version: 1, keys: [], grants: [], clients: [], tokens: [] });
+const initialPermissions = { read: true, messages: false, edit: false, terminal: false };
+const empty = () => ({ version: 2, keys: [], grants: [], clients: [], tokens: [] });
 const iso = () => new Date().toISOString();
 
-function createStore({ read, write, onChange = () => {} }) {
+function createStore({ read, write, onChange = () => {}, onPermissionsChange = () => {} }) {
   let data = empty();
   let loaded = false;
   let tail = Promise.resolve();
@@ -19,7 +20,15 @@ function createStore({ read, write, onChange = () => {} }) {
     const text = await read();
     if (text !== null && text !== undefined) {
       const value = JSON.parse(text);
-      if (value.version !== 1 || ![value.keys, value.grants, value.clients, value.tokens].every(Array.isArray)) throw fail("STORAGE_INVALID", "MCP 授权数据版本无效");
+      if (![1, 2].includes(value.version) || ![value.keys, value.grants, value.clients, value.tokens].every(Array.isArray)) throw fail("STORAGE_INVALID", "MCP 授权数据版本无效");
+      if (value.version === 1) {
+        for (const item of [...value.keys, ...value.grants]) {
+          if (item.permission !== "read" && item.permission !== "write") throw fail("STORAGE_INVALID", "未知的旧 MCP 权限");
+          item.permissions = { ...initialPermissions, messages: item.permission === "write" };
+          delete item.permission;
+        }
+        value.version = 2;
+      }
       data = value;
     }
     loaded = true;
@@ -44,10 +53,6 @@ function createStore({ read, write, onChange = () => {} }) {
       touchTimer.unref?.();
     }
   }
-  function permission(value) {
-    if (value !== "read" && value !== "write") throw fail("INVALID_PARAMS", "权限须为只读或读写");
-    return value;
-  }
   function name(value) {
     if (typeof value !== "string" || !value.trim() || value.length > 128) throw fail("INVALID_PARAMS", "请填写不超过 128 字符的名称");
     return value.trim();
@@ -66,7 +71,7 @@ function createStore({ read, write, onChange = () => {} }) {
     async createKey(input) {
       return change((next) => {
         const key = secret("pi_key_");
-        const item = { id: randomUUID(), name: name(input.name), key, hash: digest(key), permission: "read", createdAt: iso(), lastUsedAt: null };
+        const item = { id: randomUUID(), name: name(input.name), key, hash: digest(key), permissions: { ...initialPermissions }, createdAt: iso(), lastUsedAt: null };
         next.keys.push(item);
         return { ...item, hash: undefined };
       });
@@ -75,10 +80,16 @@ function createStore({ read, write, onChange = () => {} }) {
       await change((next) => {
         const item = next[kind].find((item) => item.id === input.id);
         if (!item) throw fail("NOT_FOUND", "授权不存在");
-        if (input.permission !== undefined) item.permission = permission(input.permission);
+        if (input.permissions !== undefined) {
+          if (!input.permissions || typeof input.permissions !== "object" || Array.isArray(input.permissions)) throw fail("INVALID_PARAMS", "权限须为开关");
+          for (const [flag, enabled] of Object.entries(input.permissions)) {
+            if (!Object.hasOwn(initialPermissions, flag) || typeof enabled !== "boolean") throw fail("INVALID_PARAMS", "权限开关无效");
+            item.permissions[flag] = enabled;
+          }
+        }
         if (kind === "keys" && input.name !== undefined) item.name = name(input.name);
       });
-      onChange(input.id);
+      if (input.permissions) onPermissionsChange(input.id, input.permissions);
     },
     async revoke(kind, id) {
       await change((next) => {
@@ -95,13 +106,13 @@ function createStore({ read, write, onChange = () => {} }) {
         const item = data.keys.find((item) => equal(item.hash, hash));
         if (!item) return null;
         touch(item);
-        return { actorId: item.id, permission: item.permission, expiresAt: null, kind };
+        return { actorId: item.id, permissions: item.permissions, expiresAt: null, kind };
       }
       const access = data.tokens.find((item) => item.type === "access" && equal(item.hash, hash) && item.expiresAt > Date.now());
       const item = access && data.grants.find((item) => item.id === access.grantId);
       if (!item) return null;
       touch(item);
-      return { actorId: item.id, permission: item.permission, expiresAt: access.expiresAt, kind };
+      return { actorId: item.id, permissions: item.permissions, expiresAt: access.expiresAt, kind };
     },
     client: (id) => data.clients.find((item) => item.client_id === id),
     async registerClient(metadata) {
@@ -119,7 +130,7 @@ function createStore({ read, write, onChange = () => {} }) {
     },
     async grant(client) {
       return change((next) => {
-        const item = { id: randomUUID(), clientId: client.client_id, name: client.client_name || "OAuth 客户端", permission: "read", createdAt: iso(), lastUsedAt: null };
+        const item = { id: randomUUID(), clientId: client.client_id, name: client.client_name || "OAuth 客户端", permissions: { ...initialPermissions }, createdAt: iso(), lastUsedAt: null };
         next.grants.push(item);
         return item;
       });

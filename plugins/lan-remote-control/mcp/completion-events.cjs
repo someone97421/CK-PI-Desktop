@@ -33,7 +33,7 @@ function createCompletionEvents({ store, receipts, active, readSession, send = p
     try { return await work(op.controller.signal); } finally { operations.delete(op); }
   }
   async function handle(method, params, owner, authorized) {
-    if (method === "events/list") return { events: [definition] };
+    if (method === "events/list") return { events: authorized() ? [definition] : [] };
     const target = identity(owner, params);
     // 同一订阅的创建、换密钥、取消按请求顺序提交。
     const previous = subscriptionChanges.get(target.id) ?? Promise.resolve();

@@ -114,6 +114,10 @@ function publicPage(value, projectors) {
 
 function publicResult(name, value) {
   switch (name) {
+    case "read_project_files":
+    case "edit_project_files":
+      // 源码和逐文件回执不走消息过滤，只隐藏连接器凭据。
+      return JSON.parse(JSON.stringify(value).replace(/pi_(?:key|oauth|refresh|client)_[A-Za-z0-9_-]{43}/g, "[已隐藏凭据]"));
     case "list_messages":
       return publicPage(value, { messages: publicMessage, items: (row) => row.itemType ? publicItem(row) : publicMessage(row) });
     case "list_work_updates":

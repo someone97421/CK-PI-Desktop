@@ -41,6 +41,21 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
     read: credentials?.read ?? (() => desktop.invoke({ operation: "connector/credentials/read", args: [] })),
     write: credentials?.write ?? ((value) => desktop.invoke({ operation: "connector/credentials/write", args: [value] })),
     onChange: disconnect,
+    onPermissionsChange(actorId, patch) {
+      if (patch.read === false) completion.cancel(actorId);
+      for (const request of requests) if (request.actorId === actorId && patch[request.permission] === false) request.res.destroy();
+      for (const session of sessions.values()) {
+        if (session.actorId !== actorId) continue;
+        for (const stream of session.streams) {
+          writeEvent(stream, "notifications/tools/list_changed", {});
+          if (patch.read === false) stream.res.end();
+        }
+        if (patch.read === false) {
+          for (const target of session.targets.values()) target.release();
+          session.targets.clear();
+        }
+      }
+    },
   });
   const events = createRunEvents({ desktop, onEvent: (event) => publish(event) });
   const tools = createTools({ desktop, events });
@@ -50,7 +65,7 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
     readSession: (actorId, sessionId) => {
       const grant = store.eventGrant(actorId);
       if (!grant) throw fail(-32001, "授权已失效");
-      return tools.call("get_session", { sessionId }, { actorId, permission: grant.permission });
+      return tools.call("get_session", { sessionId }, { actorId, permissions: grant.permissions });
     },
   });
   const oauth = createOAuth({ store, getConfig: () => settings, verifyCredentials, active: () => running && settings.enabled && settings.oauthEnabled && !!settings.externalBaseUrl });
@@ -177,7 +192,8 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
       if (rpc.jsonrpc !== "2.0" || typeof rpc.method !== "string" || (rpc.id !== undefined && typeof rpc.id !== "string" && typeof rpc.id !== "number")) { sendJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32600, message: "请求格式无效" } }); return true; }
       if (rpc.method.startsWith("notifications/")) { res.writeHead(202); res.end(); return true; }
       if (rpc.id === undefined) { sendJson(res, 400, { error: "REQUEST_ID_REQUIRED" }); return true; }
-      const tracked = { actorId: current.actorId, res };
+      const permission = rpc.method === "tools/call" ? tools.permissionFor(rpc.params?.name) : rpc.method.startsWith("events/") ? "read" : undefined;
+      const tracked = { actorId: current.actorId, permission, res };
       requests.add(tracked);
       try {
         let result;
@@ -188,19 +204,23 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
           session = { id, actorId: current.actorId, kind, streams: new Set(), targets: new Map(), lastSeen: Date.now() };
           sessions.set(id, session);
           res.setHeader("Mcp-Session-Id", id);
-          result = { protocolVersion: PROTOCOLS.includes(rpc.params?.protocolVersion) ? rpc.params.protocolVersion : PROTOCOLS[0], capabilities: { tools: { listChanged: true }, logging: {}, experimental: { runEvents: { subscribeTool: "subscribe_run", readTool: "get_run_events" } } }, serverInfo: { name: "this-is-a-agent-remote", version } };
-          if (kind === "oauth") result.capabilities.events = {};
+          result = { protocolVersion: PROTOCOLS.includes(rpc.params?.protocolVersion) ? rpc.params.protocolVersion : PROTOCOLS[0], capabilities: { tools: { listChanged: true }, logging: {} }, serverInfo: { name: "this-is-a-agent-remote", version } };
+          if (current.permissions.read) {
+            result.capabilities.experimental = { runEvents: { subscribeTool: "subscribe_run", readTool: "get_run_events" } };
+            if (kind === "oauth") result.capabilities.events = {};
+          }
         } else {
           if (!session) { sendJson(res, 400, { error: "SESSION_REQUIRED" }); return true; }
           switch (rpc.method) {
             case "ping": result = {}; break;
             case "logging/setLevel": result = {}; break;
-            case "tools/list": result = { tools: tools.list(current.permission) }; break;
+            case "tools/list": result = { tools: tools.list(current.permissions) }; break;
             case "tools/call": {
               const name = rpc.params?.name;
               const args = rpc.params?.arguments ?? {};
               try {
                 const output = await tools.call(name, args, { ...current, authorize: () => authorized(req, kind) });
+                if (res.destroyed) return true;
                 if (!sessions.has(session.id)) {
                   if (!res.headersSent && !res.destroyed) sendJson(res, 404, { error: "SESSION_EXPIRED", message: "MCP 会话已失效，请重新初始化" });
                   return true;
@@ -219,7 +239,7 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
             case "events/list": case "events/subscribe": case "events/unsubscribe": {
               if (kind !== "oauth") { sendJson(res, 200, { jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "不支持的方法" } }); return true; }
               try {
-                result = await completion.handle(rpc.method, rpc.params, current.actorId, () => authorized(req, kind)?.actorId === current.actorId);
+                result = await completion.handle(rpc.method, rpc.params, current.actorId, () => authorized(req, kind)?.permissions.read === true);
               } catch (error) {
                 const known = [-32602, -32015, -32001].includes(error.code);
                 if (!res.destroyed) sendJson(res, 200, { jsonrpc: "2.0", id: rpc.id, error: known

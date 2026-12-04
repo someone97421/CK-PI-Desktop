@@ -15,9 +15,10 @@
 .mcp-group h3 { margin: 0; font-size: 13px; font-weight: 600; }
 .mcp-copy-row { padding: 4px 4px 4px 12px; background: var(--soft); border-radius: var(--radius); }
 .mcp-value { font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
-.mcp-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.mcp-permission { font: inherit; font-size: 12px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); min-height: 36px; padding: 6px 8px; }
-.mcp-permission:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.mcp-actions { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.mcp-permission { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 8px; font-size: 12px; border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
+.mcp-permission-tip { display: none; position: absolute; inset-inline-start: 0; bottom: 100%; z-index: 1; width: max-content; max-width: min(100%, 32em); padding: 8px 12px; border-radius: var(--radius); color: var(--surface); background: var(--ink); pointer-events: none; }
+.mcp-permission:hover .mcp-permission-tip, .mcp-actions:not(:has(.mcp-permission:hover)) .switch:focus-visible + .mcp-permission-tip { display: block; }
 #mcp-feedback { padding: 10px 0; }
 #mcp-feedback[data-tone="error"] { color: var(--danger); }
 #mcp-feedback[data-tone="success"] { color: var(--accent); }

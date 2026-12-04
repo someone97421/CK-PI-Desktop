@@ -9,6 +9,7 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const { createConnector } = require("../mcp/index.cjs");
+const { createStore, digest } = require("../mcp/store.cjs");
 const { createRemoteServer } = require("../server/index.cjs");
 const account = { username: "operator", password: "mcp-test-password" };
 const protocolVersion = "2025-06-18";
@@ -153,11 +154,45 @@ async function assertReadOnly(root, token, sessionId, path) {
   }
 }
 
+const readOnly = { read: true, messages: false, edit: false, terminal: false };
+
+test("旧 Key 和 OAuth 按记录迁移并保留原令牌，单项修改在重载后不串权", async () => {
+  const memory = memoryCredentials();
+  const levels = ["read", "write"];
+  const legacy = {
+    version: 1, clients: [],
+    keys: levels.map(permission => ({ id: `key-${permission}`, hash: digest(`key-${permission}`), permission })),
+    grants: levels.map(permission => ({ id: `grant-${permission}`, permission })),
+    tokens: levels.map(level => ({ type: "access", grantId: `grant-${level}`, hash: digest(`token-${level}`), expiresAt: Date.now() + 3600000 })),
+    eventSubscriptions: [{ owner: "grant-read", id: "sub-1" }],
+  };
+  memory.write(JSON.stringify(legacy));
+  const store = createStore(memory);
+  await store.load();
+  for (const level of levels) {
+    const expected = { ...readOnly, messages: level === "write" };
+    assert.deepEqual(store.authorize("key", `key-${level}`).permissions, expected);
+    assert.deepEqual(store.authorize("oauth", `token-${level}`).permissions, expected);
+  }
+  await store.update("keys", { id: "key-read", permissions: { read: false, terminal: true } });
+  await store.close();
+  const saved = JSON.parse(memory.read());
+  assert.equal(saved.version, 2);
+  assert.deepEqual(saved.tokens, legacy.tokens);
+  assert.deepEqual(saved.eventSubscriptions, legacy.eventSubscriptions);
+  const reloaded = createStore(memory);
+  await reloaded.load();
+  assert.deepEqual(reloaded.authorize("key", "key-read").permissions, { ...readOnly, read: false, terminal: true });
+  assert.deepEqual(reloaded.authorize("key", "key-write").permissions, { ...readOnly, messages: true });
+  assert.deepEqual(reloaded.authorize("oauth", "token-read").permissions, readOnly);
+  await reloaded.close();
+});
+
 async function createKey(fx, name = "回归测试 Key") {
-  const { status } = await fx.panel("mcp.key.create", { name, permission: "write" });
+  const { status } = await fx.panel("mcp.key.create", { name, permissions: { messages: true, edit: true, terminal: true } });
   const key = status.keys.find((key) => key.name === name);
   assert.ok(key);
-  assert.equal(key.permission, "read");
+  assert.deepEqual(key.permissions, readOnly);
   assert.equal(typeof key.key, "string");
   return key;
 }
@@ -310,7 +345,7 @@ async function readEvent({ events }) {
 
 const timeout = { timeout: 8000 };
 
-test("MCP 默认关闭，Key 默认只读，权限变化和撤销立即废弃旧会话，网页继续可用", timeout, async (context) => {
+test("Key 默认只读，改权立即作用于原会话，撤销后断连，网页继续可用", timeout, async (context) => {
   const fx = await fixture(context);
   const root = fx.root();
   assert.equal((await fx.panel("mcp.status")).status.enabled, false);
@@ -325,9 +360,8 @@ test("MCP 默认关闭，Key 默认只读，权限变化和撤销立即废弃旧
   const readSession = await initialize(root, key.key);
   await assertReadOnly(root, key.key, readSession);
   assert.equal(fx.invocations.length, 0);
-  await fx.panel("mcp.key.update", { id: key.id, permission: "write" });
-  await rpc(root, key.key, "tools/list", { sessionId: readSession, status: 404 });
-  const writeSession = await initialize(root, key.key);
+  await fx.panel("mcp.key.update", { id: key.id, permissions: { messages: true } });
+  const writeSession = readSession;
   const writeTools = await listTools(root, key.key, writeSession);
   for (const name of ["send_prompt", "send_queue_item_now"]) assert.ok(writeTools.includes(name), name);
   fx.setToolOutput({ status: "accepted", runId: "run-a", echoed: `${key.key} ${otherKey.key}` });
@@ -339,9 +373,8 @@ test("MCP 默认关闭，Key 默认只读，权限变化和撤销立即废弃旧
   const steered = await rpc(root, key.key, "tools/call", { sessionId: writeSession, params: sendQueueItemNow });
   assert.equal(steered.body.result.structuredContent.status, "accepted");
   assert.deepEqual(fx.invocations.at(-1), { operation: "connector/call", args: [sendQueueItemNow.name, sendQueueItemNow.arguments, key.id] });
-  await fx.panel("mcp.key.update", { id: key.id, permission: "read" });
-  await rpc(root, key.key, "tools/call", { sessionId: writeSession, params: sendPrompt, status: 404 });
-  const downgraded = await initialize(root, key.key);
+  await fx.panel("mcp.key.update", { id: key.id, permissions: { messages: false } });
+  const downgraded = writeSession;
   await assertReadOnly(root, key.key, downgraded);
   const stream = await openStream(context, root, key.key, downgraded);
   await fx.panel("mcp.key.revoke", { id: key.id });
@@ -365,9 +398,8 @@ test("OAuth 用远控账号授权，检查 PKCE 和资源，刷新重放废弃�
   await assertReadOnly(root, first.access_token, sessionId, client.path);
   assert.equal(fx.invocations.length, 0);
   const grant = (await fx.panel("mcp.status")).status.grants[0];
-  await fx.panel("mcp.grant.update", { id: grant.id, permission: "write" });
-  await rpc(root, first.access_token, "tools/list", { sessionId, path: client.path, status: 404 });
-  const writable = await initialize(root, first.access_token, client.path);
+  await fx.panel("mcp.grant.update", { id: grant.id, permissions: { messages: true } });
+  const writable = sessionId;
   const writeTools = await listTools(root, first.access_token, writable, client.path);
   for (const name of ["send_prompt", "send_queue_item_now"]) assert.ok(writeTools.includes(name), name);
   const accepted = await rpc(root, first.access_token, "tools/call", { sessionId: writable, path: client.path, params: sendPrompt });
@@ -375,9 +407,8 @@ test("OAuth 用远控账号授权，检查 PKCE 和资源，刷新重放废弃�
   const steered = await rpc(root, first.access_token, "tools/call", { sessionId: writable, path: client.path, params: sendQueueItemNow });
   assert.equal(steered.body.result.structuredContent.status, "accepted");
   assert.deepEqual(fx.invocations.at(-1), { operation: "connector/call", args: [sendQueueItemNow.name, sendQueueItemNow.arguments, grant.id] });
-  await fx.panel("mcp.grant.update", { id: grant.id, permission: "read" });
-  await rpc(root, first.access_token, "tools/call", { sessionId: writable, path: client.path, params: sendPrompt, status: 404 });
-  await assertReadOnly(root, first.access_token, await initialize(root, first.access_token, client.path), client.path);
+  await fx.panel("mcp.grant.update", { id: grant.id, permissions: { messages: false } });
+  await assertReadOnly(root, first.access_token, writable, client.path);
   for (const [token, path] of [[key.key, oauthPath], [key.key, client.path], [first.access_token, keyPath], [first.refresh_token, client.path]]) {
     await rpc(root, token, "initialize", { path, status: 401 });
   }
@@ -408,6 +439,116 @@ test("OAuth 用远控账号授权，检查 PKCE 和资源，刷新重放废弃�
   await rpc(root, fresh.access_token, "tools/list", { sessionId: freshSession, path: client.path, status: 401 });
   await assertOAuthError(await refresh(root, client, fresh.refresh_token), "invalid_grant");
   await assertWebAccess(root, web);
+});
+
+test("Key 和 OAuth 共用项目文件读写权限与逐文件回执，正文不被截断且不泄露连接器凭据", timeout, async (context) => {
+  const fx = await fixture(context);
+  const root = fx.root();
+  const client = await oauthClient(fx);
+  const key = await createKey(fx);
+  const { access_token: access, refresh_token: refresh } = await authorize(root, client);
+  const [grant] = (await fx.panel("mcp.status")).status.grants;
+  const projectId = "42";
+  const projectRead = { name: "read_project_files", arguments: { projectId, entries: [{ path: "README.md" }, { path: "missing.md" }] } };
+  const source = `<thinking>源码标签</thinking>\npassword = "配置示例"\n${"字".repeat(1000)}\n`;
+  const rawSource = `${source}${key.key} ${access} ${refresh}\n`;
+  const version = createHash("sha256").update(rawSource).digest("hex");
+  const readOutput = { projectId, results: [
+    { path: "README.md", ok: true, version, content: rawSource },
+    { path: "missing.md", ok: false, code: "NOT_FOUND", message: "项目或文件不存在。" },
+  ] };
+  const publicReadOutput = { projectId, results: [
+    { ...readOutput.results[0], content: `${source}[已隐藏凭据] [已隐藏凭据] [已隐藏凭据]\n` }, readOutput.results[1],
+  ] };
+  const editOutput = { projectId, results: [
+    { path: "README.md", ok: true, entryIndexes: [0, 1], version: createHash("sha256").update("更新后").digest("hex"), diff: "@@ 1 @@\n-源码标签\n+更新后" },
+    { path: "other.md", ok: false, entryIndexes: [2], code: "CONFLICT", message: "文件版本已变更" },
+  ] };
+
+  for (const [path, token, actorId, update] of [[keyPath, key.key, key.id, "mcp.key.update"], [client.path, access, grant.id, "mcp.grant.update"]]) {
+    const sessionId = await initialize(root, token, path);
+    const call = (params) => rpc(root, token, "tools/call", { sessionId, path, params });
+    const readTools = await listTools(root, token, sessionId, path);
+    assert.ok(readTools.includes(projectRead.name));
+    assert.ok(!readTools.includes("edit_project_files"));
+    fx.setToolOutput(readOutput);
+    const { body: { result: readResult }, raw } = await call(projectRead);
+    for (const secret of [key.key, access, refresh]) assert.ok(!raw.includes(secret));
+    assert.deepEqual(readResult.structuredContent, publicReadOutput);
+    assert.deepEqual(JSON.parse(readResult.content[0].text), publicReadOutput);
+    assert.deepEqual(fx.invocations.at(-1), { operation: "connector/call", args: [projectRead.name, projectRead.arguments, actorId] });
+
+    const expectedVersion = readResult.structuredContent.results[0].version;
+    const projectEdit = { name: "edit_project_files", arguments: { projectId, entries: [
+      { path: "README.md", expectedVersion, oldText: "源码标签", newText: "更新后" },
+      { path: "README.md", expectedVersion, oldText: "配置示例", newText: "" },
+      { path: "other.md", expectedVersion: "0".repeat(64), oldText: "原文", newText: "更新后" },
+    ] } };
+    const calls = fx.invocations.length;
+    const denied = (await call(projectEdit)).body.result;
+    assert.equal(denied.isError, true);
+    assert.equal(JSON.parse(denied.content[0].text).code, "FORBIDDEN");
+    assert.equal(fx.invocations.length, calls);
+    await fx.panel(update, { id: actorId, permissions: { edit: true, read: false } });
+    const writeTools = await listTools(root, token, sessionId, path);
+    assert.deepEqual(writeTools, [projectEdit.name]);
+    assert.equal(JSON.parse((await call(projectRead)).body.result.content[0].text).code, "FORBIDDEN");
+    fx.setToolOutput(editOutput);
+    const { result } = (await call(projectEdit)).body;
+    assert.deepEqual(result.structuredContent, editOutput);
+    assert.deepEqual(JSON.parse(result.content[0].text), editOutput);
+    assert.deepEqual(fx.invocations.at(-1), { operation: "connector/call", args: [projectEdit.name, projectEdit.arguments, actorId] });
+    await fx.panel(update, { id: actorId, permissions: { edit: false } });
+    assert.equal(JSON.parse((await call(projectEdit)).body.result.content[0].text).code, "FORBIDDEN");
+    assert.deepEqual(await listTools(root, token, sessionId, path), []);
+  }
+});
+
+test("Key 和 OAuth 共用项目任务目录、参数校验与权限分派", timeout, async (context) => {
+  const fx = await fixture(context);
+  const root = fx.root();
+  const client = await oauthClient(fx);
+  const key = await createKey(fx);
+  const { access_token: access } = await authorize(root, client);
+  const [grant] = (await fx.panel("mcp.status")).status.grants;
+  const task = { projectId: "42", taskId: "task-1" };
+  const start = { name: "run_project_task", arguments: { projectId: task.projectId, taskType: "git_diff" } };
+  const output = { name: "read_project_task_output", arguments: { ...task, cursor: 0 } };
+  const stop = { name: "stop_project_task", arguments: task };
+
+  for (const [path, token, actorId, update] of [[keyPath, key.key, key.id, "mcp.key.update"], [client.path, access, grant.id, "mcp.grant.update"]]) {
+    const sessionId = await initialize(root, token, path);
+    const call = async (params) => (await rpc(root, token, "tools/call", { sessionId, path, params })).body.result;
+    const readTools = await listTools(root, token, sessionId, path);
+    assert.ok(readTools.includes("read_project_files"));
+    for (const name of [start.name, output.name, stop.name, "edit_project_files"]) assert.ok(!readTools.includes(name), name);
+    const beforeRead = fx.invocations.length;
+    for (const params of [start, output, stop]) {
+      const denied = await call(params);
+      assert.equal(denied.isError, true);
+      assert.equal(JSON.parse(denied.content[0].text).code, "FORBIDDEN");
+    }
+    assert.equal(fx.invocations.length, beforeRead);
+    const readReceipt = { ...task, output: "替身输出" };
+    await fx.panel(update, { id: actorId, permissions: { terminal: true, read: false } });
+    const writeTools = await listTools(root, token, sessionId, path);
+    assert.deepEqual(writeTools.sort(), [start.name, output.name, stop.name].sort());
+    const beforeWrite = fx.invocations.length;
+    for (const params of [start, output, stop]) {
+      assert.ok(writeTools.includes(params.name), params.name);
+      const invalid = await call({ ...params, arguments: { ...params.arguments, extra: true } });
+      assert.equal(invalid.isError, true);
+      assert.equal(JSON.parse(invalid.content[0].text).code, "INVALID_ARGUMENT");
+    }
+    assert.equal(fx.invocations.length, beforeWrite);
+    for (const [params, receipt] of [[start, { ...task, status: "running" }], [output, readReceipt], [stop, { ...task, status: "stopped" }]]) {
+      fx.setToolOutput(receipt);
+      assert.deepEqual((await call(params)).structuredContent, receipt);
+    }
+    assert.deepEqual(fx.invocations.slice(beforeWrite), [start, output, stop].map(({ name, arguments: args }) => ({ operation: "connector/call", args: [name, args, actorId] })));
+    await fx.panel(update, { id: actorId, permissions: { terminal: false } });
+    for (const params of [start, output, stop]) assert.equal(JSON.parse((await call(params)).content[0].text).code, "FORBIDDEN");
+  }
 });
 
 test("MCP 和网页远控各自控制 LAN 访问（真实网卡连接）", timeout, async (context) => {
@@ -502,11 +643,11 @@ test("连接器重建后从内存密文替身恢复 Key、OAuth grant 和刷新�
   const oldOAuthSession = await initialize(root, tokens.access_token, client.path);
   const before = (await fx.panel("mcp.status")).status;
   assert.equal(before.grants.length, 1);
-  assert.equal(before.grants[0].permission, "read");
+  assert.deepEqual(before.grants[0].permissions, readOnly);
   await fx.restart();
   assert.equal(fx.root(), root);
   const after = (await fx.panel("mcp.status")).status;
-  assert.deepEqual(after.keys.map(({ id, name, permission }) => ({ id, name, permission })), [{ id: key.id, name: key.name, permission: "read" }]);
+  assert.deepEqual(after.keys.map(({ id, name, permissions }) => ({ id, name, permissions })), [{ id: key.id, name: key.name, permissions: readOnly }]);
   assert.deepEqual(after.grants, before.grants);
   await rpc(root, key.key, "tools/list", { sessionId: oldKeySession, status: 404 });
   await rpc(root, tokens.access_token, "tools/list", { sessionId: oldOAuthSession, path: client.path, status: 404 });
@@ -519,13 +660,13 @@ test("连接器重建后从内存密文替身恢复 Key、OAuth grant 和刷新�
   await initialize(root, next.access_token, client.path);
 });
 
-test("读取请求体途中改权后，旧 MCP 会话返回明确失效", timeout, async (context) => {
+test("读取请求体途中关闭收发消息，当次调用使用新授权且不进宿主", timeout, async (context) => {
   const fx = await fixture(context);
   await fx.panel("mcp.configure", { enabled: true });
   const key = await createKey(fx);
-  await fx.panel("mcp.key.update", { id: key.id, permission: "write" });
+  await fx.panel("mcp.key.update", { id: key.id, permissions: { messages: true } });
   const sessionId = await initialize(fx.root(), key.key);
-  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: sendPrompt });
   let req;
   const response = new Promise((resolve, reject) => {
     req = request(`${fx.root()}/mcp`, { method: "POST", headers: { ...mcpHeaders(key.key, sessionId), "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) } }, (res) => {
@@ -537,11 +678,12 @@ test("读取请求体途中改权后，旧 MCP 会话返回明确失效", timeou
     req.write(body.slice(0, 10));
   });
   await new Promise((resolve) => setTimeout(resolve, 20));
-  await fx.panel("mcp.key.update", { id: key.id, permission: "read" });
+  await fx.panel("mcp.key.update", { id: key.id, permissions: { messages: false } });
   req.end(body.slice(10));
   const result = await response;
-  assert.equal(result.status, 404);
-  assert.equal(result.body.error, "SESSION_EXPIRED");
+  assert.equal(result.status, 200);
+  assert.equal(JSON.parse(result.body.result.content[0].text).code, "FORBIDDEN");
+  assert.equal(fx.invocations.length, 0);
 });
 
 test("OAuth 完成事件在 MCP 会话关闭和插件重建后继续按会话投递", timeout, async context => {
@@ -589,6 +731,11 @@ test("OAuth 完成事件在 MCP 会话关闭和插件重建后继续按会话投
   assert.equal(deliveries.length, 2);
   await call("events/subscribe", params);
   const [grant] = (await fx.panel("mcp.status")).status.grants;
+  await fx.panel("mcp.grant.update", { id: grant.id, permissions: { read: false, messages: true } });
+  assert.deepEqual((await call("events/list")).result.events, []);
+  assert.equal((await call("events/subscribe", params)).error.code, -32001);
+  await fx.turnEnded({ ...end, turnId: "after-read-disabled" });
+  assert.equal(deliveries.length, 2);
   await fx.panel("mcp.grant.revoke", { id: grant.id });
   await fx.turnEnded({ ...end, turnId: "after-revocation" });
   assert.equal(deliveries.length, 2);

@@ -33,6 +33,55 @@ async function fixture(t, options = {}) {
   return { controller, dataDir, events, call, send };
 }
 
+test("项目任务不以当前会话或调用方路径替代未登记的项目", async t => {
+  const { call } = await fixture(t, { invoke: async channel => {
+    assert.equal(channel, IPC.invoke.projectList); return { projects: [] };
+  } });
+  for (const name of ["run_project_task", "read_project_task_output", "stop_project_task"]) {
+    await assert.rejects(call(name, { projectId: "/tmp", taskId: "none", taskType: "git_status" }), { code: "NOT_FOUND" });
+  }
+});
+
+test("项目批读有界并行、保序，单项错误不泄漏本机路径", async (t) => {
+  let active = 0, peak = 0;
+  const { call } = await fixture(t, { getHost: () => ({ async call(method, { action, projectId, path }) {
+    assert.equal(method, "connector.projectFile"); assert.equal(projectId, "42"); assert.equal(action, "snapshot");
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setImmediate(resolve));
+    active--;
+    if (path === "missing") throw Object.assign(new Error("/private/data/missing"), { errorCode: "NOT_FOUND" });
+    return { identity: path, path, text: "first\r\n" + "x".repeat(9000) + "\nlast", version: "a".repeat(64) };
+  } }) });
+  const paths = ["a", "missing", "b", "c", "d", "e"];
+  const { results } = await call("read_project_files", { projectId: "42", entries: paths.map(path => ({ path, startLine: 2 })) });
+  assert.equal(peak, 4);
+  assert.deepEqual(results.map(r => r.path), paths);
+  assert.equal(results[1].code, "NOT_FOUND"); assert.doesNotMatch(JSON.stringify(results), /private\/data/);
+  assert.match(results[0].content, /^2: x/); assert.ok(results[0].content.length < 8192);
+  assert.equal(results[0].totalLines, 3); assert.equal(results[0].partialLine, true);
+  assert.equal(results[0].truncated, true); assert.equal(results[0].nextStartLine, 3);
+});
+
+test("同文件别名只提交一次；不同文件并行，冲突不重试", async (t) => {
+  let active = 0, peak = 0;
+  const requests = [];
+  const { call } = await fixture(t, { getHost: () => ({ async call(method, req) {
+    assert.equal(method, "connector.projectFile");
+    if (req.identityOnly) return { identity: req.path === "alias" ? "a" : req.path, path: req.path };
+    requests.push(req); peak = Math.max(peak, ++active);
+    await new Promise(resolve => setImmediate(resolve)); active--;
+    if (req.path === "b") throw Object.assign(new Error(), { errorCode: "CONFLICT" });
+    return { version: "b".repeat(64), numbers: [2, 3] };
+  } }) });
+  const entries = ["a", "b", "alias"].map((path, i) => ({ path, expectedVersion: "a".repeat(64), oldText: String(i), newText: "x".repeat(8000) }));
+  const { results } = await call("edit_project_files", { projectId: "42", entries });
+  assert.equal(peak, 2); assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0].replacements.map(r => r.oldText), ["0", "2"]);
+  assert.deepEqual(results.map(r => r.entryIndexes), [[0, 2], [1]]);
+  assert.equal(results[1].code, "CONFLICT"); assert.ok(results[0].diff.length < 512);
+  assert.match(results[0].diff, /@@ 2 @@/);
+});
+
 test("only the connector plugin reaches encrypted storage", async (t) => {
   const { controller, dataDir, send } = await fixture(t);
   const operation = "connector/credentials/read";
