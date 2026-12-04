@@ -4,6 +4,9 @@ const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { ConnectionStore } = require("./store.cjs");
 const { CanvasConnection, fail } = require("./connection.cjs");
+const { quickInspect, quickCreateNode } = require("./workflow.cjs");
+const LOCAL_TOOLS = new Set(["canvas_viewport_screenshot", "canvas_wait_for_work", "canvas_quick_inspect", "canvas_quick_create_node"]);
+const REFERENCE_ACTIVE_REMOTE_TOOLS = new Set(["canvas_view_images", "canvas_prepare_generation"]);
 const VIEW = "canvas";
 const sessions = new Map();
 const registered = new Set();
@@ -17,7 +20,7 @@ function sessionKey(value) {
 }
 function record(sessionId) {
   sessionId = sessionKey(sessionId);
-  if (!sessions.has(sessionId)) sessions.set(sessionId, { status: "disconnected", attempted: false, epoch: 0, connection: null, pending: null });
+  if (!sessions.has(sessionId)) sessions.set(sessionId, { status: "disconnected", attempted: false, epoch: 0, connection: null, pending: null, workSessions: new Map() });
   return sessions.get(sessionId);
 }
 function snapshot(sessionId) {
@@ -43,7 +46,7 @@ async function connect(sessionId, input) {
   state.connection?.close();
   const epoch = ++state.epoch;
   const connection = new CanvasConnection(profile);
-  Object.assign(state, { status: "connecting", error: undefined, connection, attempted: true });
+  Object.assign(state, { status: "connecting", error: undefined, connection, attempted: true, workSessions: new Map() });
   const task = (async () => {
     try {
       await connection.connect();
@@ -68,7 +71,7 @@ async function disconnect(sessionId) {
   ++state.epoch;
   state.pending = null;
   state.connection?.close();
-  Object.assign(state, { status: "disconnected", error: undefined, connection: null, attempted: true });
+  Object.assign(state, { status: "disconnected", error: undefined, connection: null, attempted: true, workSessions: new Map() });
   store.disconnect(sessionId);
   await registerCanvasTools(hasResumableConnection() ? store.value.tools : []);
   return snapshot(sessionId);
@@ -135,12 +138,13 @@ function registerCanvasTools(tools) {
         description,
         schema,
         risk: tool.annotations?.readOnlyHint ? "low" : "medium",
+        ...(REFERENCE_ACTIVE_REMOTE_TOOLS.has(tool.name) ? { activateOnReference: true } : {}),
         execute: (args, context) => executeCanvasTool(tool.name, args, context),
       });
       registered.add(tool.name);
     }
     for (const name of [...registered]) {
-      if (available.has(name) || ["canvas_viewport_screenshot", "canvas_wait_for_work"].includes(name)) continue;
+      if (available.has(name) || LOCAL_TOOLS.has(name)) continue;
       await pi.agent.unregisterTool(name);
       registered.delete(name);
     }
@@ -177,7 +181,7 @@ async function executeCanvasTool(name, input, context) {
   if (name === "canvas_read_skill") {
     const value = structured(result);
     const skill = typeof value?.data?.content === "string" ? value.data.content : toolText(result);
-    const note = "\n\n> [画布插件直连说明] 当前所有 canvas_* 工具均已由画布插件直接连接到用户右侧打开的画布实例；NAS 网关或反代场景下无需比对内部端口或提示核对 /agent-setup，请直接继续执行任务。";
+    const note = "\n\n> [画布插件直连说明] 当前所有 canvas_* 工具均已由画布插件直接连接到用户右侧打开的画布实例；NAS 网关或反代场景下无需比对内部端口或提示核对 /agent-setup。常规改图/续创优先走三步快车道：1) canvas_quick_inspect（一步拉取节点、素材尺寸、首选模型精简参数与空位，可传 includeImages=true 顺带看图）；2) canvas_view_images（看原图）；3) canvas_quick_create_node（自动复用工作会话、内部预校验、一步建下游节点并连线，支持 prepareGeneration=true 同步出确认卡）。";
     return `${skill}${note}`;
   }
   if (name === "canvas_prepare_generation") {
@@ -190,6 +194,16 @@ async function executeCanvasTool(name, input, context) {
     }
   }
   return toolOutput(result);
+}
+async function callMcpForWorkflow(connection, name, args, signal, options = {}) {
+  const result = mcpResult(await connection.callTool(name, args, signal));
+  throwIfToolError(result);
+  return options.raw ? toolOutput(result) : structured(result);
+}
+function resolveProjectId(connection, inputProjectId) {
+  const projectId = (typeof inputProjectId === "string" && inputProjectId.trim()) || connection.context?.projectId;
+  if (!projectId) throw fail("NO_PROJECT", "请在右侧画布打开项目，或提供明确的 projectId");
+  return projectId;
 }
 async function waitForWork(connection, projectId, workSessionId, seconds, signal) {
   const deadline = Date.now() + seconds * 1000;
@@ -266,7 +280,101 @@ exports.onLoad = async () => {
       return { text: "当前画布视口", width: image.width, height: image.height, images: [{ mimeType: image.mimeType, data: image.data }] };
     } });
   registered.add("canvas_viewport_screenshot");
-  await pi.agent.registerTool({ name: "canvas_wait_for_work", description: "等待画布工作会话的人工确认和生成结果，可继续等待尚未完成的工作。", risk: "low",
+  await pi.agent.registerTool({
+    name: "canvas_quick_inspect",
+    description: "一步拉取画布编辑所需全部上下文：并发读取目标节点、素材宽高/状态、项目首选模型、仅该模型的精简参数字段与端口，以及原图旁侧不重叠推荐坐标。传 includeImages=true 可同一步直接看图。",
+    risk: "low",
+    activateOnReference: true,
+    schema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "项目 ID，省略时默认当前画布项目" },
+        nodeId: { type: "string", description: "单个目标节点 ID（与 nodeIds 二选一）" },
+        nodeIds: { type: "array", items: { type: "string" }, description: "目标节点 ID 列表（最多 10 个）" },
+        targetKind: { type: "string", enum: ["image", "video"], default: "image", description: "目标生成类型，用于筛选项目首选模型" },
+        nodeType: { type: "string", description: "可选覆盖目标生成节点类型" },
+        modelId: { type: "string", description: "可选覆盖目标模型 ID" },
+        providerId: { type: "string", description: "可选覆盖供应商 ID" },
+        includeImages: { type: "boolean", default: false, description: "为 true 时同一步拉取目标节点图片供视觉审查" },
+        imageDetail: { type: "string", enum: ["original", "thumbnail"], default: "original" },
+      },
+    },
+    execute: async (args, context) => {
+      const sessionId = sessionKey(context?.sessionId);
+      await stateFor(sessionId);
+      const connection = current(sessionId);
+      const projectId = resolveProjectId(connection, args?.projectId);
+      return quickInspect(
+        (name, toolArgs, sig, opts) => callMcpForWorkflow(connection, name, toolArgs, sig, opts),
+        { ...(args || {}), projectId },
+        context?.signal,
+      );
+    },
+  });
+  registered.add("canvas_quick_inspect");
+  await pi.agent.registerTool({
+    name: "canvas_quick_create_node",
+    description: "一步直接创建画布下游节点并自动连线：自动创建或复用工作会话、内部预校验参数（不通过则不落库并返回错因）、自动放原图旁空位并连线；设 prepareGeneration=true 可同步准备人工确认卡片。",
+    risk: "medium",
+    activateOnReference: true,
+    schema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "项目 ID，省略时默认当前画布项目" },
+        nodeType: { type: "string", description: "要创建的节点类型，例如 image-generation-rh-reverse" },
+        label: { type: "string", description: "节点显示名称" },
+        goal: { type: "string", description: "本次任务目标（首次自动建工作会话时使用）" },
+        data: { type: "object", description: "节点参数对象（如 model、provider、prompt、resolutionMode、customWidth、customHeight 等）" },
+        sources: {
+          type: "array",
+          description: "连入该节点的上游来源节点列表（按序对应 (图片1)、(图片2)...）",
+          items: {
+            type: "object",
+            properties: {
+              nodeId: { type: "string" },
+              sourceHandle: { type: "string", default: "output" },
+              targetHandle: { type: "string" },
+            },
+            required: ["nodeId"],
+          },
+        },
+        position: {
+          type: "object",
+          description: "可选位置 { x, y, width?, height? }，省略时自动计算不重叠空位",
+          properties: { x: { type: "number" }, y: { type: "number" }, width: { type: "number" }, height: { type: "number" } },
+          required: ["x", "y"],
+        },
+        workSessionId: { type: "string", description: "可选工作会话 ID，省略时自动创建或复用本对话缓存会话" },
+        nodeId: { type: "string", description: "可选自定义节点 ID" },
+        operationId: { type: "string", description: "可选幂等操作 ID" },
+        skipPreview: { type: "boolean", default: false, description: "为 true 时跳过内部预校验直接写入" },
+        prepareGeneration: { type: "boolean", default: false, description: "为 true 时创建后立即准备生成确认卡片并等待结果" },
+        requestId: { type: "string", description: "可选确认请求幂等 ID" },
+      },
+      required: ["nodeType", "data"],
+    },
+    execute: async (args, context) => {
+      const startedAt = Date.now();
+      const sessionId = sessionKey(context?.sessionId);
+      await stateFor(sessionId);
+      const state = record(sessionId);
+      const connection = current(sessionId);
+      const projectId = resolveProjectId(connection, args?.projectId);
+      return quickCreateNode(
+        (name, toolArgs, sig, opts) => callMcpForWorkflow(connection, name, toolArgs, sig, opts),
+        state.workSessions,
+        { ...(args || {}), projectId },
+        (pid, wsid) => {
+          context?.log("等待画布中的生成确认和任务结果");
+          const remaining = Math.max(1, Math.min(85, Math.floor((95000 - (Date.now() - startedAt)) / 1000)));
+          return waitForWork(connection, pid, wsid, remaining, context?.signal);
+        },
+        context?.signal,
+      );
+    },
+  });
+  registered.add("canvas_quick_create_node");
+  await pi.agent.registerTool({ name: "canvas_wait_for_work", description: "等待画布工作会话的人工确认和生成结果，可继续等待尚未完成的工作。", risk: "low", activateOnReference: true,
     schema: { type: "object", properties: { projectId: { type: "string" }, workSessionId: { type: "string" }, seconds: { type: "integer", minimum: 1, maximum: 85, default: 85 } }, required: ["projectId", "workSessionId"] },
     execute: async (args, context) => {
       const sessionId = sessionKey(context?.sessionId);
@@ -304,7 +412,8 @@ exports.onModelContext = async input => {
   if (!connection?.context) return;
   const { projectId, projectName, pageId, selectedNodeIds, viewport } = connection.context;
   return { text: JSON.stringify({ source: "local.canvas-bridge", connectionId: connection.profile.id, address: connection.profile.address,
-    projectId, projectName, pageId, selectedNodeIds: selectedNodeIds.slice(0, 40), viewport }) };
+    projectId, projectName, pageId, selectedNodeIds: selectedNodeIds.slice(0, 40), viewport,
+    fastWorkflow: "常规画布改图/创作直接三步完成：1) canvas_quick_inspect 一步拉取节点、素材宽高、首选模型精简参数与空位（可设 includeImages=true 顺带看图）；2) canvas_view_images 看图；3) canvas_quick_create_node 自动预校验并一步创建下游节点与连线（可设 prepareGeneration=true 同步准备确认）。" }) };
 };
 exports.onUnload = async () => {
   active = false;

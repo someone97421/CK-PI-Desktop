@@ -134,10 +134,7 @@ export function AgentMcpPage() {
       // The open workspace can differ from the project being viewed here, and
       // over-cap admission is per workspace (#2734): global-row statuses must
       // come from the project-scoped fetch, which names the viewed project.
-      statuses: [
-        ...((selectedProjectPath ? globalEffective : global).statuses ?? []),
-        ...(project.statuses ?? []),
-      ],
+      statuses: (selectedProjectPath ? globalEffective : global).statuses ?? [],
       globalOverrides: selectedProjectPath
         ? Object.fromEntries(
             deriveProjectOverrides(global.servers ?? [], globalEffective.servers ?? []),

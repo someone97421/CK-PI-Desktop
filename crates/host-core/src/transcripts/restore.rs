@@ -95,11 +95,17 @@ pub(crate) fn read_indexed_messages<'a>(
     }
     let path = transcript_path(data_dir, session_id)?;
     layout::with_layout_recovery(data_dir, session_id, |layout| {
+        if layout.message_offsets.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut positions: HashMap<_, _> = ids.clone().map(|id| (id, None)).collect();
         for (index, id) in layout.message_ids.iter().enumerate() {
             if let Some(position) = id.as_deref().and_then(|id| positions.get_mut(id)) {
                 *position = Some(index);
             }
+        }
+        if positions.values().all(Option::is_none) {
+            return Ok(Vec::new());
         }
         let reader = File::open(&path)?;
         check_generation(&reader, &path, layout)?;

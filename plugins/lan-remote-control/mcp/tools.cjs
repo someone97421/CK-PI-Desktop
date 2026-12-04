@@ -60,6 +60,7 @@ read("list_pending_inputs", "列出会话等待回答的问题。", session, ["s
 read("list_pending_approvals", "列出会话等待处理的审批。", session, ["sessionId"]);
 write("send_prompt", "向会话发送提示。", prompt, ["sessionId", "prompt"]);
 write("enqueue_prompt", "将提示加入会话队列。", prompt, ["sessionId", "prompt"]);
+write("send_queue_item_now", "复用桌面「立即发送」，将已有队列消息插入 sessionId 中正在运行的指定 runId，不停止或新开一轮。queueItemId 取自 list_queue；错轮或目标已结束时拒绝，队列项仍按原队列规则处理。", { ...queueItem, runId: id }, ["sessionId", "queueItemId", "runId"]);
 write("update_queue_item", "将尚未执行的队列项上移或下移。", { ...queueItem, direction: { type: "string", enum: ["up", "down"] } }, ["sessionId", "queueItemId", "direction"]);
 write("cancel_queue_item", "取消尚未执行的队列项。", queueItem, ["sessionId", "queueItemId"]);
 write("answer_question", "回答等待中的问题。answers 按问题顺序排列，null 代表跳过。", { ...session, requestId: id, answers }, ["sessionId", "requestId", "answers"]);

@@ -302,9 +302,9 @@ export const AssistantTurn = memo(function AssistantTurn({
     });
   };
 
-  const toolsRef = useRef(summary.tools);
-  const tools = reuseReferences(toolsRef.current, summary.tools);
-  toolsRef.current = tools;
+  const changeToolsRef = useRef(summary.changeTools);
+  const changeTools = reuseReferences(changeToolsRef.current, summary.changeTools);
+  changeToolsRef.current = changeTools;
 
   return (
     <div
@@ -320,7 +320,7 @@ export const AssistantTurn = memo(function AssistantTurn({
         <AssistantTurnBody entry={entry} isActive={isActive} delegationsLive={delegationsLive} runtimeActivity={runtimeActivity} />
         {/* Mounted with the reply slots, so a streaming turn never grows it;
             plugin entry extras stay beneath it. */}
-        {slotReply ? <TurnChangesCard tools={tools} /> : null}
+        {slotReply ? <TurnChangesCard tools={changeTools} /> : null}
         {!task && !isActive && metaMessage ? (
           <MessageMeta
             modelId={modelId}

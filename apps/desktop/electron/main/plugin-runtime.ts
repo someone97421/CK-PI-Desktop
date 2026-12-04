@@ -198,6 +198,7 @@ export type RegisteredPluginTool = {
    * means the tool is hidden from the model in those modes (ADR 0211).
    */
   planSafeActions?: readonly string[];
+  activateOnReference?: boolean;
   execute: (
     args: unknown,
     ctx?: {
@@ -3261,6 +3262,7 @@ export class PluginRuntime {
           risk?: string;
           schema?: unknown;
           planSafeActions?: unknown;
+          activateOnReference?: unknown;
         };
         const name = String(descriptor.name ?? "");
         if (!name) throw apiError("INVALID_ARGUMENT", "tool.name is required");
@@ -3278,6 +3280,7 @@ export class PluginRuntime {
           risk: descriptor.risk,
           schema: descriptor.schema,
           planSafeActions,
+          ...(descriptor.activateOnReference === true ? { activateOnReference: true } : {}),
           execute: async (toolArgs, ctx) => {
             // Plan/Goal mode only allows declared plan-safe actions. The
             // runtime normally hides unsafe tools from the model, but the

@@ -526,6 +526,16 @@ export function createRemoteMcpControl(options: {
         const result = await ipc<{ id: string }>(IPC.invoke.agentQueuePush, { sessionId, content: s("prompt", 200_000), idempotencyKey: `connector:${key ? digest(JSON.stringify([actorId, key])) : randomUUID()}` });
         return { status: "queued", sessionId, queueItemId: connectorQueueKey(result.id), runId: null };
       }
+      case "send_queue_item_now": {
+        const sessionId = sid();
+        const runId = s("runId");
+        const queueItemId = s("queueItemId");
+        if (sessionId.startsWith("native-pi:")) return fail("UNSUPPORTED", "native sessions have no host turn ID");
+        const queuedTurnId = queueEntry(sessionId).id;
+        const result = await ipc<{ accepted: boolean; turnId: string }>(IPC.invoke.agentQueueSteer, { sessionId, queuedTurnId, expectedTurnId: runId });
+        if (!result.accepted || result.turnId !== runId) return fail("CONFLICT", "the target run did not accept the queue item");
+        return { status: "accepted", sessionId, queueItemId, runId: result.turnId };
+      }
       case "update_queue_item": {
         const id = queueEntry(sid()).id;
         const direction = s("direction");

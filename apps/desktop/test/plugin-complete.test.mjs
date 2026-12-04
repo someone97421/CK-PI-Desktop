@@ -378,7 +378,7 @@ test("the public plugin completion only reads transcript context when requested"
       assert.deepEqual(metadata.remoteWorkspace, launchMetadata.remoteWorkspace);
       assert.equal(metadata.projectPath, launchMetadata.projectPath);
       assert.equal(metadata.fastMode, true);
-      assert.deepEqual(overrides, { providerId: "prov", modelId: "model", thinkingLevel: undefined });
+      assert.deepEqual(overrides, { providerId: "prov", modelId: "model", thinkingLevel: "off" });
       return { providerId: "prov", modelId: "model", provider: { authKind: "oauth", apiStyle: "responses", modelConfig: { contextWindow: 500000 } }, thinkingLevel: "off" };
     },
     vendorOAuth: { async resolveAuth(providerId) {

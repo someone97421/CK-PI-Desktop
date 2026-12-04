@@ -14,7 +14,7 @@ pub(super) fn history_page(db: &Database, params: &Value) -> Result<Value, JsonR
         .filter(|id| !id.is_empty())
         .ok_or_else(|| rpc_err(1002, "id required", "INVALID_PARAMS"))?;
     let before = match params.get("beforeItemId") {
-        None => None,
+        None | Some(Value::Null) => None,
         Some(Value::String(id)) => Some(id.as_str()),
         Some(_) => {
             return Err(rpc_err(
@@ -127,7 +127,7 @@ pub(super) fn restore_context(db: &Database, params: &Value) -> Result<Value, Js
         })
         .unwrap_or_default();
     let continuation = match params.get("cursor") {
-        None => None,
+        None | Some(Value::Null) => None,
         Some(cursor) => Some((
             cursor
                 .get("position")

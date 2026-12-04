@@ -123,23 +123,26 @@ export function ImageViewer({ items, showThumbnails = false, selectedIndex, onSe
   };
 
   // Pinch (ctrl+wheel) zooms; a plain wheel pans a zoomed image.
+  const wheelHandlerRef = useRef<(event: WheelEvent) => void>(() => {});
+  wheelHandlerRef.current = (event: WheelEvent) => {
+    const element = viewportRef.current;
+    if (!element || !size) return;
+    const unit = (page: number) => event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? page : 1;
+    if (event.ctrlKey) {
+      event.preventDefault();
+      changeZoom(zoom * Math.exp(-event.deltaY * unit(element.clientHeight) / 300));
+    } else if (pannable) {
+      event.preventDefault();
+      pan.moveBy(-event.deltaX * unit(element.clientWidth), -event.deltaY * unit(element.clientHeight));
+    }
+  };
   useEffect(() => {
     const element = viewportRef.current;
     if (!element) return;
-    const wheel = (event: WheelEvent) => {
-      if (!size) return;
-      const unit = (page: number) => event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? page : 1;
-      if (event.ctrlKey) {
-        event.preventDefault();
-        changeZoom(zoom * Math.exp(-event.deltaY * unit(element.clientHeight) / 300));
-      } else if (pannable) {
-        event.preventDefault();
-        pan.moveBy(-event.deltaX * unit(element.clientWidth), -event.deltaY * unit(element.clientHeight));
-      }
-    };
+    const wheel = (event: WheelEvent) => wheelHandlerRef.current(event);
     element.addEventListener("wheel", wheel, { passive: false });
     return () => element.removeEventListener("wheel", wheel);
-  });
+  }, []);
 
   const selectImage = async (index: number) => {
     if (index < 0 || index >= items.length) return;

@@ -28,6 +28,7 @@
 - iframe 地址附加 `canvasEmbed=1&embedChannel=<随机频道>`。握手严格匹配 iframe 窗口、实际来源与频道，通过 `MessageChannel` 传递 RPC 和上下文，导航不借用助手内置浏览器。
 - `context.get`、`selection.grab`、`node.grabAt`、`node.focus`、`project.open`、`disconnect` 的定义由画布 `docs/agent-canvas.md` 维护。
 - 页面上下文附带 `pageId`。面板截图坐标由 iframe 相对坐标转换为插件顶层 CSS 坐标；节点引用包含连接、项目及节点 ID，不按名称猜测目标。
+- 快捷三步工具（[workflow.cjs](workflow.cjs)）：插件在本地封装 `canvas_quick_inspect`（并发拉取节点、素材尺寸、首选模型精简参数与防重叠空位，可选 `includeImages: true` 同一步看图）与 `canvas_quick_create_node`（自动复用工作会话、内部预校验、一步建节点与 `add-edge` 连线，可选 `prepareGeneration: true` 同步出确认卡）。上述 2 个工具与 `canvas_view_images`、`canvas_prepare_generation`、`canvas_wait_for_work` 共 5 项标记 `activateOnReference: true`，引用画布节点时由宿主首轮自动预激活。
 
 ## 生成与等待
 

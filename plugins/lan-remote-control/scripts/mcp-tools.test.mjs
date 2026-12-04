@@ -26,8 +26,8 @@ test("只读目录不公开写工具，直接调用同样拒绝", async () => {
   const { tools, calls } = fixture();
   const visible = new Set(tools.list("read").map(({ name }) => name));
   const writable = tools.list("write");
-  assert.equal(writable.length, 41);
-  assert.equal(new Set(writable.map(({ name }) => name)).size, 41);
+  assert.equal(writable.length, 42);
+  assert.equal(new Set(writable.map(({ name }) => name)).size, 42);
   assert.ok(visible.has("list_messages") && visible.has("subscribe_run"));
   assert.ok(!visible.has("send_prompt") && !visible.has("open_session"));
   assert.deepEqual(tools.list("admin"), []);
@@ -81,6 +81,25 @@ test("公布的 schema 也是调用边界，拒绝多余字段、错误类型与
   await tools.call("send_prompt", { sessionId: "s1", prompt: "无需编号" }, write);
   await tools.call("get_run_status", { sessionId: "s1", queueItemId: "queue:q1" }, read);
   assert.equal(calls.at(-1).args[1].queueItemId, "queue:q1");
+});
+
+test("立即发送沿用写权限和共享调用，三个定位参数必填", async () => {
+  const input = { ...scope, queueItemId: "queue:q1" };
+  const receipt = { status: "accepted", ...input };
+  const { tools, calls } = fixture({ send_queue_item_now: receipt });
+  assert.ok(tools.list("write").some(({ name }) => name === "send_queue_item_now"));
+  assert.ok(!tools.list("read").some(({ name }) => name === "send_queue_item_now"));
+  await assert.rejects(tools.call("send_queue_item_now", input, read), { code: "FORBIDDEN" });
+  for (const key of Object.keys(input)) {
+    const missing = { ...input };
+    delete missing[key];
+    await assert.rejects(tools.call("send_queue_item_now", missing, write), { code: "INVALID_ARGUMENT" });
+    await assert.rejects(tools.call("send_queue_item_now", { ...input, [key]: 1 }, write), { code: "INVALID_ARGUMENT" });
+  }
+  await assert.rejects(tools.call("send_queue_item_now", { ...input, prompt: "另发内容" }, write), { code: "INVALID_ARGUMENT" });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await tools.call("send_queue_item_now", input, write), receipt);
+  assert.deepEqual(calls, [{ operation: "connector/call", args: ["send_queue_item_now", input, write.actorId] }]);
 });
 
 test("三个事件工具调用插件事件层，订阅回执交给连接路由", async () => {

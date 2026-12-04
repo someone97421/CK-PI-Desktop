@@ -7,6 +7,7 @@ import {
 } from "./mutation-recovery.js";
 import { DESKTOP_AGENT_IDENTITY } from "./agent-identity.js";
 import { resolveMcpToolSelection } from "./mcp-tool-selection.js";
+import { resolveReferencedPluginTools, searchDeferredTools } from "./deferred-tool-activation.js";
 import { concreteResponseModel } from "./response-model.js";
 import { BatchPlanner, withBatchTurn } from "./batch-planner.js";
 import { TOOL_EXECUTION_SPECS, resolveBatchExecutionMode, toolExecutionMode, withDynamicTaskExecutionMode } from "./tool-execution-policy.js";
@@ -1032,6 +1033,10 @@ function contextFallbackReminder(): string {
 export type PluginToolDef = {
   /** Present only on tools resolved from a user MCP server by Electron main. */
   mcpServerId?: string;
+  /** Owning plugin ID for plugin-registered tools. */
+  pluginId?: string;
+  /** Pre-activate this tool when a prompt includes a reference for its plugin. */
+  activateOnReference?: boolean;
   /** Full exposed name (`plugin_<pluginIdSafe>_<toolName>`, D015). */
   name: string;
   description?: string;
@@ -1978,7 +1983,7 @@ export class DesktopAgentRuntime {
   private composedSections: Record<string, string> = {};
   private composedSystemPrompt = "";
   private activeCompaction?: ContextCompactionRecord;
-  private readonly restoredCheckpointAnchor?: { checkpointId: string; entryId: string };
+  private restoredCheckpointAnchor?: { checkpointId: string; throughMessageId: string; entryId: string };
   private compactionEnabled: boolean;
   private readonly compactionStrategy: CompactionStrategy;
   /**
@@ -2134,7 +2139,7 @@ export class DesktopAgentRuntime {
     if (opts.compaction && opts.checkpointAnchorIndex !== undefined) {
       // Keep the real row ID available for the live prompt or completion.
       boundaryId = randomUUID();
-      this.restoredCheckpointAnchor = { checkpointId: opts.compaction.id, entryId: boundaryId };
+      this.restoredCheckpointAnchor = { checkpointId: opts.compaction.id, throughMessageId: opts.compaction.throughMessageId, entryId: boundaryId };
       entryHistory = [...entryHistory];
       entryHistory.splice(opts.checkpointAnchorIndex, 0, {
         id: boundaryId, role: "assistant", content: "", createdAt: opts.compaction.createdAt, status: "complete",
@@ -3580,7 +3585,11 @@ Delegation rules:
     if (isRecord(checkpoint.details) && checkpoint.details.systemMessageJson) {
       this.systemJournal.rememberCheckpoint(checkpoint.details.systemMessageJson);
     }
-    const anchorId = this.restoredCheckpointAnchor?.checkpointId === checkpoint.id
+    const anchorId = this.restoredCheckpointAnchor && (
+      this.restoredCheckpointAnchor.checkpointId === checkpoint.id ||
+      (this.restoredCheckpointAnchor.throughMessageId === checkpoint.throughMessageId &&
+        !entries.some((entry) => entry.id === checkpoint.throughMessageId))
+    )
       ? this.restoredCheckpointAnchor.entryId
       : checkpoint.throughMessageId;
     const throughIndex = entries.findIndex(
@@ -6944,6 +6953,20 @@ Delegation rules:
       typeof input === "string" ? undefined : input.mcpToolNames,
     );
   }
+  private referencedPluginTools(input: string | RuntimePrompt): string[] {
+    return resolveReferencedPluginTools(
+      typeof input === "string" ? input : input.text,
+      this.pluginTools,
+      (name) => this.toolCatalog.has(name) && this.isToolAllowedInMode(name),
+    );
+  }
+
+  private preactivatedToolsForPrompt(
+    input: string | RuntimePrompt,
+    selectedMcp: readonly string[] = this.selectedMcpTools(input),
+  ): string[] {
+    return [...new Set([...selectedMcp, ...this.referencedPluginTools(input)])];
+  }
 
   private activateDeferredTools(names: readonly string[]): string[] {
     const activated = names.filter(name => this.deferredToolNames.has(name)
@@ -6953,27 +6976,13 @@ Delegation rules:
   }
 
   private findDeferredTools(query: string): string[] {
-    const normalizedQuery = query.toLowerCase();
-    if (!normalizedQuery) return [];
-    const terms = normalizedQuery.split(/[\s,;|/]+/).filter(Boolean);
-    return [...this.deferredToolNames]
-      .map((name) => {
-        const tool = this.toolCatalog.get(name);
-        const normalizedName = name.toLowerCase();
-        const description = tool?.description.toLowerCase() ?? "";
-        let score = 0;
-        if (normalizedName === normalizedQuery) score += 10_000;
-        else if (normalizedName.includes(normalizedQuery)) score += 2_000;
-        for (const term of terms) {
-          if (normalizedName.includes(term)) score += 300;
-          if (description.includes(term)) score += 25;
-        }
-        return { name, score };
-      })
-      .filter((candidate) => candidate.score > 0)
-      .sort((left, right) => right.score - left.score)
-      .slice(0, 4)
-      .map((candidate) => candidate.name);
+    return searchDeferredTools(
+      query,
+      [...this.deferredToolNames].map((name) => ({
+        name,
+        description: this.toolCatalog.get(name)?.description ?? "",
+      })),
+    );
   }
 
   private resetDeferredToolsForPrompt(): void {
@@ -8679,6 +8688,15 @@ Delegation rules:
     });
   }
 
+  private durableCompactionBoundaryId(): string | undefined {
+    const lastId = this.fullEntries.at(-1)?.id;
+    if (!lastId) return undefined;
+    if (lastId === this.restoredCheckpointAnchor?.entryId) {
+      return this.restoredCheckpointAnchor.throughMessageId;
+    }
+    return lastId;
+  }
+
   private async persistCheckpoint(
     checkpoint: ContextCompactionRecord,
     reason: ContextCompactionReason,
@@ -8733,7 +8751,16 @@ Delegation rules:
     this.transientStatusMessages = [];
     this.coordinationConsumedVersion = coordinationVersion;
     this.coordinationSnapshotEpoch = this.turnEpoch;
-    const boundary = this.fullEntries.findIndex((entry) => entry.id === checkpoint.throughMessageId);
+    let boundaryId = checkpoint.throughMessageId;
+    if (
+      this.restoredCheckpointAnchor &&
+      this.restoredCheckpointAnchor.throughMessageId === checkpoint.throughMessageId &&
+      !this.fullEntries.some((entry) => entry.id === checkpoint.throughMessageId)
+    ) {
+      this.restoredCheckpointAnchor.checkpointId = checkpoint.id;
+      boundaryId = this.restoredCheckpointAnchor.entryId;
+    }
+    const boundary = this.fullEntries.findIndex((entry) => entry.id === boundaryId);
     if (boundary > 1) {
       this.fullEntries = this.fullEntries.slice(boundary - 1).map((entry, seq) => ({
         ...entry, seq, ...(seq === 0 ? { parentId: null } : {}),
@@ -8828,7 +8855,7 @@ Delegation rules:
       this.emitCompactionFailure(reason, undefined, failureMessage);
       return false;
     }
-    const throughMessageId = this.fullEntries.at(-1)?.id;
+    const throughMessageId = this.durableCompactionBoundaryId();
     if (!throughMessageId) {
       this.emitCompactionFailure(
         reason,
@@ -9069,7 +9096,7 @@ Delegation rules:
       };
     }
 
-    const throughMessageId = this.fullEntries.at(-1)?.id;
+    const throughMessageId = this.durableCompactionBoundaryId();
     if (!throughMessageId) {
       return {
         ok: false,
@@ -9113,7 +9140,7 @@ Delegation rules:
     budget: ContextBudget,
     preparation: ShapedPreparation,
   ): CheckpointBuild {
-    const throughMessageId = this.fullEntries.at(-1)?.id;
+    const throughMessageId = this.durableCompactionBoundaryId();
     if (!throughMessageId) {
       return {
         ok: false,
@@ -10296,7 +10323,8 @@ Delegation rules:
       if (this.runCancelled || this.disposed) throw turnAbortedError("Turn aborted while reading the mode run context");
       this.rebuildToolCatalog();
       this.resetDeferredToolsForPrompt();
-      if (selectedTools.length) this.activateDeferredTools(selectedTools);
+      const preactivated = this.preactivatedToolsForPrompt(input, selectedTools);
+      if (preactivated.length) this.activateDeferredTools(preactivated);
       this.setAgentTools(this.activeTools());
       if (modePromptChanged) this.setAgentSystemPrompt(this.composeSystemPrompt());
       if (typeof modelInput !== "string" && modelInput.attachments?.some(attachment => attachment.lineRange !== undefined)) {
@@ -10528,7 +10556,7 @@ Delegation rules:
 
   private acceptSteering(input: RuntimePrompt, expectedTurnId: string, message: UiMessage, fingerprint: string): { accepted: boolean; turnId: string } {
     this.steeringContext(expectedTurnId);
-    const toolNames = this.selectedMcpTools(input);
+    const toolNames = this.preactivatedToolsForPrompt(input);
     const queued: AgentMessage = { role: "user", content: promptContent(input, mediaCapabilitiesForProvider(this.provider)), timestamp: Date.now() };
     this.pendingSteering.set(queued, { id: message.id, toolNames });
     this.agent.steer(queued);

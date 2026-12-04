@@ -200,6 +200,41 @@ test("no card for a turn without file writes, a live turn, or a failed turn", as
   );
 });
 
+test("subagent file edits inside Task calls are included and merged chronologically", async (t) => {
+  const ssr = await renderer(t);
+  const taskCall = {
+    id: "task-msg-1",
+    role: "tool",
+    content: "worker done",
+    status: "complete",
+    createdAt: "2026-10-28T00:00:01.000Z",
+    toolName: "Task",
+    toolCallId: "task-call-1",
+    toolStatus: "success",
+  };
+  const subEditOnly = edit(
+    "src/worker-only.ts",
+    { status: "added", operation: "write", additions: 8, deletions: 0 },
+    { parentToolCallId: "task-call-1", createdAt: "2026-10-28T00:00:03.000Z" },
+  );
+  const mainEditShared = edit(
+    "src/shared.ts",
+    { status: "added", operation: "write", additions: 5, deletions: 0 },
+    { createdAt: "2026-10-28T00:00:02.000Z" },
+  );
+  const subDeleteShared = edit(
+    "src/shared.ts",
+    { status: "deleted", operation: "delete", additions: 0, deletions: 5 },
+    { parentToolCallId: "task-call-1", createdAt: "2026-10-28T00:00:04.000Z" },
+  );
+  const html = ssr.turn(turnMessages([taskCall, mainEditShared, subEditOnly, subDeleteShared]));
+  assert.match(html, /<section class="turn-changes-card"/);
+  assert.match(html, /2 files/);
+  assert.equal(rows(html).length, 2);
+  assert.match(html, /data-status="added"[^>]*aria-label="Open Added changes for src[^"]*worker-only\.ts in Review \(8 additions, 0 deletions\)"/);
+  assert.match(html, /data-status="deleted"[^>]*aria-label="Open Deleted changes for src[^"]*shared\.ts in Review \(5 additions, 5 deletions\)"/);
+});
+
 test("the card stays borderless and the Review tab honors focus requests", async () => {
   const css = await readFile(new URL("../src/styles/turn-changes.css", import.meta.url), "utf8");
   assert.doesNotMatch(css, /^\s*border(-top|-bottom|-left|-right)?\s*:/m);

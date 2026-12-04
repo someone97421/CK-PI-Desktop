@@ -84,6 +84,7 @@
   - 实时语音与本地听写暂缓接入，保留既有设置与数据库兼容；插件设置使用 `scenicThemes` 接口。
   - 云同步采用上游 S3 方案，远程项目采用上游本地智能体+远程工作区架构；云同步与远程主机在安装版隐藏、开发版仅开发者模式显示。
   - 提供商导入导出仅覆盖用户管理配置，不覆盖插件托管配置或凭据；采用官方插件市场及默认开启的宽松网络模式。
+  - 按需工具激活与检索策略收口在独立纯模块 `packages/agent-runtime/src/deferred-tool-activation.ts`：支持插件通过 `PluginTool.activateOnReference` 声明引用即预激活的核心工具集（见 `docs/PLUGIN-EMBEDDING.md`），并支持 `ToolSearch` 多词/前导 `+` 批量匹配。
 
 ---
 

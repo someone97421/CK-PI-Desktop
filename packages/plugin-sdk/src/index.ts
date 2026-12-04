@@ -165,6 +165,11 @@ export type PluginManifest = {
        * even if a plugin mis-declares, so misuse is caught at execute time.
        */
       planSafeActions?: readonly string[];
+      /**
+       * When true, a user message containing a plugin reference (`[插件引用:<pluginId>]`)
+       * pre-activates this tool before the first model turn.
+       */
+      activateOnReference?: boolean;
       schema?: unknown;
     }>;
     /** Relative skill paths, or entries that override the parsed metadata. */
@@ -1025,6 +1030,11 @@ export type PluginTool = {
    * even if a plugin mis-declares, so misuse is caught at execute time.
    */
   planSafeActions?: readonly string[];
+  /**
+   * When true, a user message containing a plugin reference (`[插件引用:<pluginId>]`)
+   * pre-activates this tool before the first model turn.
+   */
+  activateOnReference?: boolean;
   schema?: unknown;
   execute: (args: unknown, ctx?: PluginToolExecContext) => Promise<unknown> | unknown;
 };

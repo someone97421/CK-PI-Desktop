@@ -19,6 +19,7 @@ export function messageContentFacts(message: UiMessage) {
 export type AssistantTurnSummary = {
   messages: UiMessage[];
   tools: UiMessage[];
+  changeTools: UiMessage[];
   activityItems: AssistantActivityItem[];
   toolItems: Extract<AssistantActivityItem, { kind: "tool" }>[];
   generatedImages: UiMessage[];
@@ -64,7 +65,7 @@ export function getAssistantTurnSummary(entry: AssistantTurnEntry): AssistantTur
   const cached = summaries.get(entry);
   if (cached) return cached;
   const result: AssistantTurnSummary = {
-    messages: [], tools: [], activityItems: [], toolItems: [], generatedImages: [],
+    messages: [], tools: [], changeTools: [], activityItems: [], toolItems: [], generatedImages: [],
     responseOutputEstimated: false, hasError: false, streaming: false,
     hasContent: false, process: [], responses: [],
   };
@@ -85,6 +86,12 @@ export function getAssistantTurnSummary(entry: AssistantTurnEntry): AssistantTur
         if (item.kind !== "tool") continue;
         result.toolItems.push(item);
         result.tools.push(item.message);
+        result.changeTools.push(item.message);
+        if (item.delegate) {
+          for (const child of item.delegate.items) {
+            if (child.kind === "tool") result.changeTools.push(child.message);
+          }
+        }
         if (item.message.toolName === "GenerateImages") result.generatedImages.push(item.message);
       }
       continue;

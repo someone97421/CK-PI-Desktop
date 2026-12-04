@@ -2474,10 +2474,45 @@ pub fn fork_session_with_display_window(
     };
     let total = records.len();
     let start = display_window.then(|| total.saturating_sub(100));
-    let messages = if let Some(start) = start {
-        records.into_iter().skip(start).map(|record| record_to_ui_for_display(record, 64 * 1024)).collect()
+    let (messages, compaction, compactions) = if let Some(start) = start {
+        let mut window_records: Vec<MessageRecord> = records.into_iter().skip(start).collect();
+        for record in &mut window_records {
+            if let Some(usage) = record
+                .meta
+                .as_mut()
+                .and_then(|meta| meta.get_mut("task"))
+                .and_then(|task| task.get_mut("usage"))
+                .and_then(Value::as_object_mut)
+            {
+                usage.remove("operations");
+            }
+        }
+        let window_ids: std::collections::HashSet<&str> =
+            window_records.iter().map(|record| record.id.as_str()).collect();
+        let active_compaction = compactions.last().cloned();
+        let mut before_window: Option<CompactionRecord> = None;
+        let mut in_window = Vec::new();
+        for record in compactions {
+            if window_ids.contains(record.through_message_id.as_str()) {
+                in_window.push(record);
+            } else if in_window.is_empty() {
+                before_window = Some(record);
+            }
+        }
+        let mut visible_compactions =
+            Vec::with_capacity(usize::from(before_window.is_some()) + in_window.len());
+        if let Some(previous) = before_window {
+            visible_compactions.push(previous);
+        }
+        visible_compactions.extend(in_window);
+        let messages = window_records
+            .into_iter()
+            .map(|record| record_to_ui_for_display(record, 64 * 1024))
+            .collect();
+        (messages, active_compaction, visible_compactions)
     } else {
-        records.into_iter().map(record_to_ui).collect()
+        let compaction = compactions.last().cloned();
+        (records.into_iter().map(record_to_ui).collect(), compaction, compactions)
     };
     Ok(ForkSessionResult::Created(Box::new(SessionDetail {
         summary,
@@ -2488,7 +2523,7 @@ pub fn fork_session_with_display_window(
         has_more_after: start.map(|_| false),
         has_more_before: start.map(|index| index > 0),
         messages,
-        compaction: compactions.last().cloned(),
+        compaction,
         compactions,
     })))
 }

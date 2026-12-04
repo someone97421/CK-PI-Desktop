@@ -429,6 +429,7 @@ function buildApi() {
               description: tool.description,
               risk: tool.risk,
               schema: tool.schema,
+              ...(tool.activateOnReference === true ? { activateOnReference: true } : {}),
             },
           ]);
         } catch (error) {

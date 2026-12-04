@@ -16,6 +16,7 @@ const keyPath = "/mcp";
 const oauthPath = "/mcp/oauth";
 const redirectUri = "http://127.0.0.1:32101/callback";
 const sendPrompt = { name: "send_prompt", arguments: { sessionId: "desktop-a", prompt: "测试", idempotencyKey: "test-prompt" } };
+const sendQueueItemNow = { name: "send_queue_item_now", arguments: { sessionId: "desktop-a", queueItemId: "queue:q1", runId: "run-a" } };
 const subscribedA = { sessionId: "desktop-a", runId: "run-a" };
 const subscribedB = { sessionId: "desktop-b", runId: "run-b" };
 
@@ -140,10 +141,12 @@ async function assertReadOnly(root, token, sessionId, path) {
   const tools = await listTools(root, token, sessionId, path);
   assert.ok(tools.includes("list_projects"));
   assert.ok(tools.includes("subscribe_run"));
-  for (const name of ["send_prompt", "create_session", "abort_run", "rename_session"]) assert.ok(!tools.includes(name), name);
-  const denied = await rpc(root, token, "tools/call", { sessionId, params: sendPrompt, path });
-  assert.equal(denied.body.result.isError, true);
-  assert.equal(JSON.parse(denied.body.result.content[0].text).code, "FORBIDDEN");
+  for (const name of ["send_prompt", "send_queue_item_now", "create_session", "abort_run", "rename_session"]) assert.ok(!tools.includes(name), name);
+  for (const params of [sendPrompt, sendQueueItemNow]) {
+    const denied = await rpc(root, token, "tools/call", { sessionId, params, path });
+    assert.equal(denied.body.result.isError, true);
+    assert.equal(JSON.parse(denied.body.result.content[0].text).code, "FORBIDDEN");
+  }
 }
 
 async function createKey(fx, name = "回归测试 Key") {
@@ -321,13 +324,17 @@ test("MCP 默认关闭，Key 默认只读，权限变化和撤销立即废弃旧
   await fx.panel("mcp.key.update", { id: key.id, permission: "write" });
   await rpc(root, key.key, "tools/list", { sessionId: readSession, status: 404 });
   const writeSession = await initialize(root, key.key);
-  assert.ok((await listTools(root, key.key, writeSession)).includes("send_prompt"));
+  const writeTools = await listTools(root, key.key, writeSession);
+  for (const name of ["send_prompt", "send_queue_item_now"]) assert.ok(writeTools.includes(name), name);
   fx.setToolOutput({ status: "accepted", runId: "run-a", echoed: `${key.key} ${otherKey.key}` });
   const sent = await rpc(root, key.key, "tools/call", { sessionId: writeSession, params: sendPrompt });
   assert.equal(sent.body.result.structuredContent.status, "accepted");
   assert.equal(JSON.parse(sent.body.result.content[0].text).runId, "run-a");
   assert.ok(!sent.raw.includes(otherKey.key), "工具结果泄露另一把 Key");
   assert.deepEqual(fx.invocations, [{ operation: "connector/call", args: [sendPrompt.name, sendPrompt.arguments, key.id] }]);
+  const steered = await rpc(root, key.key, "tools/call", { sessionId: writeSession, params: sendQueueItemNow });
+  assert.equal(steered.body.result.structuredContent.status, "accepted");
+  assert.deepEqual(fx.invocations.at(-1), { operation: "connector/call", args: [sendQueueItemNow.name, sendQueueItemNow.arguments, key.id] });
   await fx.panel("mcp.key.update", { id: key.id, permission: "read" });
   await rpc(root, key.key, "tools/call", { sessionId: writeSession, params: sendPrompt, status: 404 });
   const downgraded = await initialize(root, key.key);
@@ -336,7 +343,7 @@ test("MCP 默认关闭，Key 默认只读，权限变化和撤销立即废弃旧
   await fx.panel("mcp.key.revoke", { id: key.id });
   assert.equal((await stream.events.next()).done, true);
   await rpc(root, key.key, "tools/call", { sessionId: downgraded, params: sendPrompt, status: 401 });
-  assert.equal(fx.invocations.length, 1);
+  assert.equal(fx.invocations.length, 2);
   const otherSession = await initialize(root, otherKey.key);
   await fx.panel("mcp.configure", { enabled: false });
   assert.equal(fx.root(), root);
@@ -357,9 +364,13 @@ test("OAuth 用远控账号授权，检查 PKCE 和资源，刷新重放废弃�
   await fx.panel("mcp.grant.update", { id: grant.id, permission: "write" });
   await rpc(root, first.access_token, "tools/list", { sessionId, path: client.path, status: 404 });
   const writable = await initialize(root, first.access_token, client.path);
-  assert.ok((await listTools(root, first.access_token, writable, client.path)).includes("send_prompt"));
+  const writeTools = await listTools(root, first.access_token, writable, client.path);
+  for (const name of ["send_prompt", "send_queue_item_now"]) assert.ok(writeTools.includes(name), name);
   const accepted = await rpc(root, first.access_token, "tools/call", { sessionId: writable, path: client.path, params: sendPrompt });
   assert.equal(accepted.body.result.structuredContent.status, "accepted");
+  const steered = await rpc(root, first.access_token, "tools/call", { sessionId: writable, path: client.path, params: sendQueueItemNow });
+  assert.equal(steered.body.result.structuredContent.status, "accepted");
+  assert.deepEqual(fx.invocations.at(-1), { operation: "connector/call", args: [sendQueueItemNow.name, sendQueueItemNow.arguments, grant.id] });
   await fx.panel("mcp.grant.update", { id: grant.id, permission: "read" });
   await rpc(root, first.access_token, "tools/call", { sessionId: writable, path: client.path, params: sendPrompt, status: 404 });
   await assertReadOnly(root, first.access_token, await initialize(root, first.access_token, client.path), client.path);

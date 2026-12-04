@@ -15062,3 +15062,113 @@ describe("automatic Bash job handoff", () => {
     }
   });
 });
+
+describe("ToolSearch batch matching and plugin-reference auto-activation", () => {
+  it("strips leading + prefixes and activates every distinct requested tool in one ToolSearch call", async () => {
+    const runtime = createRuntime({
+      pluginTools: [
+        "canvas_node",
+        "canvas_nodes",
+        "canvas_node_types",
+        "canvas_node_details",
+        "canvas_project_preferences",
+        "canvas_work_create",
+        "canvas_asset",
+        "canvas_assets",
+      ].map((suffix) => ({
+        name: `plugin_local_canvas_bridge_${suffix}`,
+        pluginId: "local.canvas-bridge",
+        description: `Canvas tool ${suffix}`,
+        parameters: {},
+      })),
+    });
+    try {
+      const search = (runtime as any).agent.state.tools.find((t: any) => t.name === "ToolSearch");
+      const result = await search.execute("search-batch-1", {
+        query: "+canvas_node +canvas_project_preferences +canvas_work_create +canvas_asset +canvas_node_types",
+      });
+      expect(result.details.activated).toEqual(
+        expect.arrayContaining([
+          "plugin_local_canvas_bridge_canvas_node",
+          "plugin_local_canvas_bridge_canvas_project_preferences",
+          "plugin_local_canvas_bridge_canvas_work_create",
+          "plugin_local_canvas_bridge_canvas_asset",
+          "plugin_local_canvas_bridge_canvas_node_types",
+        ]),
+      );
+      expect(result.details.activated).toHaveLength(5);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("pre-activates activateOnReference tools when prompt contains a plugin reference block", async () => {
+    const runtime = createRuntime({
+      pluginTools: [
+        {
+          name: "plugin_local_canvas_bridge_canvas_quick_inspect",
+          pluginId: "local.canvas-bridge",
+          activateOnReference: true,
+          description: "Quick inspect",
+          parameters: {},
+        },
+        {
+          name: "plugin_local_canvas_bridge_canvas_view_images",
+          pluginId: "local.canvas-bridge",
+          activateOnReference: true,
+          description: "View images",
+          parameters: {},
+        },
+        {
+          name: "plugin_local_canvas_bridge_canvas_quick_create_node",
+          pluginId: "local.canvas-bridge",
+          activateOnReference: true,
+          description: "Quick create node",
+          parameters: {},
+        },
+        {
+          name: "plugin_local_canvas_bridge_canvas_director_edit",
+          pluginId: "local.canvas-bridge",
+          description: "Heavy 3D director tool",
+          parameters: {},
+        },
+      ],
+    });
+    try {
+      const refText = [
+        "[插件引用:local.canvas-bridge]",
+        '{"version":1,"label":"A-01.png","data":{"projectId":"p1","nodeId":"n1"}}',
+        "[/插件引用] 帮我把这张图的版面内容去掉，只留空底板",
+      ].join("\n");
+      const selected = (runtime as any).referencedPluginTools(refText);
+      expect(selected).toEqual([
+        "plugin_local_canvas_bridge_canvas_quick_inspect",
+        "plugin_local_canvas_bridge_canvas_view_images",
+        "plugin_local_canvas_bridge_canvas_quick_create_node",
+      ]);
+      expect(selected).not.toContain("plugin_local_canvas_bridge_canvas_director_edit");
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("pre-activates all tools of a small plugin (<= 8 tools) when referenced without explicit markers", async () => {
+    const runtime = createRuntime({
+      pluginTools: [
+        { name: "plugin_demo_notes_read", pluginId: "demo.notes", description: "Read note", parameters: {} },
+        { name: "plugin_demo_notes_write", pluginId: "demo.notes", description: "Write note", parameters: {} },
+      ],
+    });
+    try {
+      const refText = [
+        "[插件引用:demo.notes]",
+        '{"version":1,"label":"note-1"}',
+        "[/插件引用] 总结一下",
+      ].join("\n");
+      const selected = (runtime as any).referencedPluginTools({ text: refText });
+      expect(selected).toEqual(["plugin_demo_notes_read", "plugin_demo_notes_write"]);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});

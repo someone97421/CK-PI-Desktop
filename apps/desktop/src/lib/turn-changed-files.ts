@@ -36,11 +36,26 @@ function directoryOf(path: string): string {
  * otherwise any creation makes it `A`, and everything else is `M`.
  */
 export function summarizeTurnChanges(tools: readonly UiMessage[]): TurnChangesSummary {
-  const byPath = new Map<string, TurnChangedFile>();
-  const created = new Set<string>();
+  const entries: Array<{ message: UiMessage; change: NonNullable<ReturnType<typeof reviewChangeFromMessage>> }> = [];
+  const seen = new Set<string>();
+  let hasDelegate = false;
   for (const message of tools) {
     const change = reviewChangeFromMessage(message);
-    if (!change) continue;
+    if (!change || seen.has(change.snapshotId)) continue;
+    seen.add(change.snapshotId);
+    if (message.parentToolCallId) hasDelegate = true;
+    entries.push({ message, change });
+  }
+  if (hasDelegate) {
+    entries.sort((left, right) => {
+      const a = left.message.createdAt;
+      const b = right.message.createdAt;
+      return a && b && a !== b ? (a < b ? -1 : 1) : 0;
+    });
+  }
+  const byPath = new Map<string, TurnChangedFile>();
+  const created = new Set<string>();
+  for (const { change } of entries) {
     const rolledBack = change.state === "rolledBack";
     if (change.status === "added") created.add(change.path);
     const existing = byPath.get(change.path);

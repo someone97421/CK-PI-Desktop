@@ -57,3 +57,12 @@ await pluginBridge.invoke("composer.insertReferences", input);
 历史和编辑界面可把有效引用还原成引用块。点击历史引用时，宿主只使用当前会话与 `pluginId`、`viewId`、`location` 打开插件自己的工作面板。省略 `viewId` 时，只在该插件恰有一个可用工作面板视图时跳转。插件卸载、视图不支持或在远程页面查看时，仍保留标签和说明。`data` 是消息正文中的普通数据，宿主不会调用其中的内容，也不会把它传给视图。`location` 通过已有视图定位机制传递，请用插件自己的位置标识。
 
 旧宿主可将该格式显示为原文。现有浏览器引用格式沿用原有读写路径。无需更改数据库 schema 或协议版本。
+
+## 引用触发工具预激活
+
+为减少带插件引用消息开局反复调用 `ToolSearch` 的额外轮次，宿主在发送首轮模型请求与中途引导（steering）前，会自动解析正文中的有效 v1 `[插件引用:<pluginId>]` 块并预激活对应插件工具（实现位于 `packages/agent-runtime/src/deferred-tool-activation.ts`）：
+
+- **显式核心集（推荐大型插件）**：插件在 `pi.agent.registerTool` 或 `manifest.contributes.agentTools` 中为高频入口工具声明 `activateOnReference: true`。消息引用该插件时，宿主仅预激活这批显式标记的工具，避免将整个插件的大体量 Schema 全量注入首轮上下文。
+- **小插件默认策略**：未声明任何 `activateOnReference` 且可用工具总数 ≤ 8 的插件，在被引用时自动激活其全部可用工具；工具数超过 8 且未标记核心集的插件保持按需激活。
+- **安全与门控**：仅解析符合持久化格式（`version: 1` 且含非空 `label`）的引用块，格式无效的文本块不触发激活；所有预激活仍受当前会话工作模式（Agent/Plan/Goal）及项目启用范围约束，不绕过任何权限审批。
+- **按需批量检索**：未预激活的工具仍通过 `ToolSearch` 发现；`ToolSearch` 支持空格/逗号分隔的多工具批量查询与前导 `+` 前缀，并按词优先匹配最精准工具名，防止单一宽泛前缀挤占结果配额。

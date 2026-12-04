@@ -178,6 +178,100 @@ test("a queue receipt follows its durable run and live waiting states", async (t
   await assert.rejects(call("get_run_status", { sessionId: "s1", runId: "durable-run", queueItemId }), { code: "INVALID_PARAMS" });
 });
 
+test("立即发送复用队列 IPC，把对外队列 ID 还原并定向宿主运行 ID", async (t) => {
+  const requests = [];
+  const queued = { id: "logical-queued", sessionId: "s1", content: "已有消息", position: 1 };
+  const { call } = await fixture(t, {
+    getBridge: () => ({
+      queue: { list: (sessionId) => { assert.equal(sessionId, "s1"); return [queued]; } },
+    }),
+    invoke: async (channel, args) => {
+      requests.push({ channel, args });
+      assert.equal(channel, IPC.invoke.agentQueueSteer);
+      return { accepted: true, turnId: "runtime-current" };
+    },
+  });
+  const input = { sessionId: "s1", queueItemId: connectorQueueKey(queued.id), runId: "runtime-current" };
+  assert.deepEqual(await call("send_queue_item_now", input), { status: "accepted", ...input });
+  assert.deepEqual(requests, [{ channel: IPC.invoke.agentQueueSteer, args: [{
+    sessionId: "s1", queuedTurnId: "logical-queued", expectedTurnId: "runtime-current",
+  }] }]);
+});
+
+test("立即发送校验参数与队列归属，并交原链路校验目标轮次", async (t) => {
+  let activeRunId = "runtime-current";
+  const requests = [];
+  const { call } = await fixture(t, {
+    getBridge: () => ({
+      queue: { list: (sessionId) => sessionId === "s1" ? [{ id: "logical-queued", sessionId }] : [] },
+    }),
+    invoke: async (channel, [request]) => {
+      assert.equal(channel, IPC.invoke.agentQueueSteer);
+      requests.push(request);
+      if (request.expectedTurnId !== activeRunId) throw Object.assign(new Error("the active turn changed"), { code: "CONFLICT" });
+      assert.fail("unexpected target turn");
+    },
+  });
+  const input = { sessionId: "s1", queueItemId: "queue:logical-queued", runId: "runtime-current" };
+  for (const key of Object.keys(input)) {
+    const missing = { ...input };
+    delete missing[key];
+    await assert.rejects(call("send_queue_item_now", missing), { code: "INVALID_PARAMS" });
+    await assert.rejects(call("send_queue_item_now", { ...input, [key]: " " }), { code: "INVALID_PARAMS" });
+  }
+  for (const patch of [
+    { sessionId: "other" }, { queueItemId: "queue:missing" }, { queueItemId: "logical-queued" },
+  ]) await assert.rejects(call("send_queue_item_now", { ...input, ...patch }), { code: "NOT_FOUND" });
+  assert.deepEqual(requests, []);
+  for (const runId of ["runtime-old", "runtime-other-session", "logical-current"]) {
+    await assert.rejects(call("send_queue_item_now", { ...input, runId }), { code: "CONFLICT" });
+  }
+  activeRunId = undefined;
+  await assert.rejects(call("send_queue_item_now", input), { code: "CONFLICT" });
+  await assert.rejects(call("send_queue_item_now", { ...input, sessionId: "native-pi:s1" }), { code: "UNSUPPORTED" });
+  assert.deepEqual(requests.map(({ expectedTurnId }) => expectedTurnId), ["runtime-old", "runtime-other-session", "logical-current", "runtime-current"]);
+});
+
+test("立即发送透传原链路的换轮拒绝，不另发提示或误报接收成功", async (t) => {
+  let attempts = 0;
+  let receipt;
+  const { call } = await fixture(t, {
+    getBridge: () => ({
+      queue: { list: () => [{ id: "q1", sessionId: "s1" }] },
+    }),
+    invoke: async (channel, [request]) => {
+      assert.equal(channel, IPC.invoke.agentQueueSteer);
+      assert.deepEqual(request, { sessionId: "s1", queuedTurnId: "q1", expectedTurnId: "runtime-current" });
+      attempts++;
+      if (!receipt) throw Object.assign(new Error("The target turn has ended"), { errorCode: "TURN_NOT_FOUND" });
+      return receipt;
+    },
+  });
+  const input = { sessionId: "s1", queueItemId: "queue:q1", runId: "runtime-current" };
+  await assert.rejects(call("send_queue_item_now", input), { code: "TURN_NOT_FOUND" });
+  for (receipt of [
+    { accepted: false, turnId: "runtime-current" }, { accepted: true, turnId: "runtime-next" },
+  ]) await assert.rejects(call("send_queue_item_now", input), { code: "CONFLICT" });
+  assert.equal(attempts, 3);
+});
+
+test("立即发送允许原链路在目标结束后结清已接收回执", async (t) => {
+  let attempts = 0;
+  const { call } = await fixture(t, {
+    getBridge: () => ({ queue: { list: () => [{ id: "q1", sessionId: "s1" }] } }),
+    invoke: async (channel, [request]) => {
+      assert.equal(channel, IPC.invoke.agentQueueSteer);
+      assert.deepEqual(request, { sessionId: "s1", queuedTurnId: "q1", expectedTurnId: "runtime-ended" });
+      if (++attempts === 1) throw Object.assign(new Error("Steering was accepted but removing the queued entry failed; retry or delete it."), { code: "CONFLICT" });
+      return { accepted: true, turnId: "runtime-ended" };
+    },
+  });
+  const input = { sessionId: "s1", queueItemId: "queue:q1", runId: "runtime-ended" };
+  await assert.rejects(call("send_queue_item_now", input), { code: "CONFLICT" });
+  assert.deepEqual(await call("send_queue_item_now", input), { status: "accepted", ...input });
+  assert.equal(attempts, 2);
+});
+
 test("connector snapshots use runtime turn IDs while queued turns keep their queue IDs", async () => {
   const startup = await readFile(new URL("../electron/main/bootstrap/startup.ts", import.meta.url), "utf8");
   const runtime = await readFile(new URL("../electron/main/plugin-runtime.ts", import.meta.url), "utf8");

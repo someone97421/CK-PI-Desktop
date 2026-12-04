@@ -461,7 +461,7 @@ export function registerAgentIpc({
 
     if (sessionConfiguration?.hasPending(req.sessionId)) {
       await sessionConfiguration.flush(req.sessionId, true);
-      const refreshed = await host.call<{ session?: any }>("session.get", { id: req.sessionId, messageLimit: 1 });
+      const refreshed = await host.call<{ session?: any }>("session.get", { id: req.sessionId, messageLimit: 1, contentLimit: 1 });
       session = refreshed.session ?? session;
     }
     // Agent Host checked this ceiling before admission. Recheck under the
