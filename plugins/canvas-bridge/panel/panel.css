@@ -31,8 +31,8 @@ legend { padding: 0 0 4px; }
 .segments span { display: block; padding: 4px; text-align: center; border-radius: 4px; color: var(--muted); }
 .segments input:checked + span { background: var(--paper); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
 #credentials { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(140px,100%),1fr)); gap: 12px; }
-button, #download { border: 0; border-radius: var(--radius); background: transparent; cursor: pointer; }
-button:hover:enabled, #download:hover { background: var(--wash); }
+button { border: 0; border-radius: var(--radius); background: transparent; cursor: pointer; }
+button:hover:enabled { background: var(--wash); }
 button:active:enabled { transform: translateY(1px); }
 button:disabled { cursor: default; opacity: .48; }
 .primary, .primary:hover:enabled { min-height: 36px; background: var(--ink); color: var(--paper); font-weight: 600; }
@@ -43,21 +43,27 @@ button:disabled { cursor: default; opacity: .48; }
 .hint:empty { display: none; }
 #formHint { margin-top: 8px; }
 .hint.error { color: var(--ds-text-danger, light-dark(#a02e28,#ffaca2)); }
-#workspace { display: flex; flex-direction: column; height: 100dvh; }
-.bar { gap: 4px; padding: 4px 8px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
-#project { flex: 1 1 48px; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
-.bar button, #closePreview { width: 32px; height: 32px; display: grid; place-items: center; }
-.bar svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+#workspace { position: relative; height: 100dvh; overflow: hidden; }
+#dockArea { position: absolute; inset: 0; overflow: clip; pointer-events: none; }
+#dock {
+  position: absolute; left: var(--dock-x, 1.5%); top: var(--dock-y, 50%);
+  transform: translate(calc(-1 * var(--dock-x, 1.5%)), calc(-1 * var(--dock-y, 50%)));
+  max-width: 100%; max-height: 100%; display: flex; pointer-events: auto;
+}
+#dockButtons {
+  display: grid; gap: 2px; padding: 4px; max-width: 100%; overflow: auto;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--paper); box-shadow: 0 2px 8px rgb(0 0 0 / .16);
+}
+#dock button { width: 32px; height: 32px; display: grid; place-items: center; }
+#dock svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+#dock #dockGrip { height: 20px; color: var(--muted); cursor: grab; touch-action: none; user-select: none; }
+#dock #dockGrip:active { cursor: grabbing; }
+#dock.hint-left #canvasHint { left: auto; right: calc(100% + 6px); }
 #aim { touch-action: none; }
 #aim[aria-pressed=true] { background: var(--ink); color: var(--paper); }
-#canvasHint { padding: 4px 8px; }
-#stage { position: relative; flex: 1; min-height: 0; }
+#canvasHint { position: absolute; left: calc(100% + 6px); top: 50%; transform: translateY(-50%); width: max-content; max-width: min(240px, 45vw); padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); pointer-events: none; }
+#stage { position: absolute; inset: 0; }
 iframe, #pickLayer { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 #pickLayer { cursor: crosshair; outline-offset: -2px; }
 #cursor { position: absolute; transform: translate(-50%,-50%); font: bold 18px/24px monospace; text-align: center; width: 24px; border-radius: 50%; background: var(--ink); color: var(--paper); pointer-events: none; }
-dialog { width: min(640px,calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 12px; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); background: var(--paper); }
-dialog::backdrop { background: rgb(0 0 0 / .42); }
-dialog small { color: var(--muted); } #closePreview { margin-left: auto; font-size: 20px; }
-#snapshot { display: block; max-width: 100%; max-height: 64dvh; margin: 12px auto; object-fit: contain; }
-#download { display: inline-block; padding: 6px 10px; border: 1px solid var(--line); text-decoration: none; }
 @media (prefers-reduced-motion: no-preference) { button, .segments span { transition: background-color 100ms ease-out, transform 90ms ease-out; } }

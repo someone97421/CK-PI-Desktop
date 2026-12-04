@@ -6,11 +6,13 @@ const sessionId = query.get('piSessionId');
 const available = Boolean(bridge && sessionId);
 const form = el('connection');
 const frame = el('frame');
+const dock = el('dock');
 const aim = el('aim');
 const layer = el('pickLayer');
 let state = { status: 'disconnected', profiles: [] };
 let embed, context, ready = false, busy = false;
 let reportFrame = 0, point, pointerId;
+let hintTimer;
 let queue = Promise.resolve();
 const host = (channel, payload) => bridge.invoke(channel, { ...payload, sessionId });
 const profile = id => state.profiles.find(item => item.id === id);
@@ -19,6 +21,10 @@ function hint(text = '', error = false) {
   const target = el(el('workspace').hidden ? 'formHint' : 'canvasHint');
   target.textContent = text;
   target.classList.toggle('error', error);
+  clearTimeout(hintTimer);
+  if (target.id === 'canvasHint' && text && ready && !error) {
+    hintTimer = setTimeout(() => { target.textContent = ''; }, 3000);
+  }
 }
 function controls() {
   el('fields').disabled = busy;
@@ -65,11 +71,54 @@ function canvasRect() {
   const height = Math.min(box.height, rect.y + rect.height) - y;
   return width > 0 && height > 0 ? { x: box.x + x, y: box.y + y, width, height } : null;
 }
+const dockArea = el('dockArea');
+const grip = el('dockGrip');
+let dockDrag, dockPosition;
+
+function layoutDock(rect) {
+  const box = frame.getBoundingClientRect();
+  const bounds = rect || box;
+  Object.assign(dockArea.style, {
+    left: `${bounds.x - box.x}px`, top: `${bounds.y - box.y}px`,
+    width: `${bounds.width}px`, height: `${bounds.height}px`,
+  });
+  const position = dockPosition || { x: 0.015, y: 0.5 };
+  dock.style.setProperty('--dock-x', `${100 * position.x}%`);
+  dock.style.setProperty('--dock-y', `${100 * position.y}%`);
+  dock.classList.toggle('hint-left', position.x > 0.5);
+}
+function moveDock(left, top) {
+  const area = dockArea.getBoundingClientRect();
+  const fraction = (distance, space) => space > 0 ? Math.max(0, Math.min(1, distance / space)) : 0;
+  dockPosition = {
+    x: fraction(left - area.left, area.width - dock.offsetWidth),
+    y: fraction(top - area.top, area.height - dock.offsetHeight),
+  };
+  layoutDock(canvasRect());
+}
+grip.onpointerdown = event => {
+  if (event.button !== 0 || !event.isPrimary) return;
+  const box = dock.getBoundingClientRect();
+  dockDrag = { x: event.clientX - box.left, y: event.clientY - box.top };
+  grip.setPointerCapture(event.pointerId);
+};
+grip.onpointermove = event => {
+  if (dockDrag && grip.hasPointerCapture(event.pointerId)) moveDock(event.clientX - dockDrag.x, event.clientY - dockDrag.y);
+};
+grip.onlostpointercapture = () => { dockDrag = null; };
+grip.onkeydown = event => {
+  const step = { ArrowLeft: [-8, 0], ArrowRight: [8, 0], ArrowUp: [0, -8], ArrowDown: [0, 8] }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  const box = dock.getBoundingClientRect();
+  moveDock(box.left + step[0], box.top + step[1]);
+};
 function scheduleReport() {
   if (reportFrame) return;
   reportFrame = requestAnimationFrame(() => {
     reportFrame = 0;
     const current = embed, rect = canvasRect();
+    layoutDock(rect);
     if (!current || current.closed || !context) return;
     host('canvas.context', { channel: current.channel, context, rect }).catch(error => {
       if (current === embed && !current.closed) hint(error.message, true);
@@ -81,14 +130,13 @@ window.addEventListener('resize', scheduleReport);
 function updateContext(value) {
   if (!value || typeof value !== 'object') throw new Error('无法读取画布上下文');
   context = value;
-  el('project').textContent = value.projectName || '画布';
+  frame.title = value.projectName || '项目画布';
   if (ready && !value.nodes?.length) hint('当前画布暂无节点');
   else if (ready && el('canvasHint').textContent === '当前画布暂无节点') hint();
   scheduleReport();
 }
 function closeEmbed() {
   cancelPick();
-  if (el('preview').open) el('preview').close();
   embed?.close();
   embed = null;
   ready = false;
@@ -111,13 +159,14 @@ async function apply(next) {
     hint(next.error || (next.status === 'error' ? '连接失败，请检查地址和账号' : ''), next.status === 'error');
     return;
   }
-  el('project').textContent = '画布';
+  frame.title = '项目画布';
   hint('正在打开画布…');
   const current = new CanvasEmbed(frame, next.frameUrl, next.channel, updateContext, message => {
     if (current !== embed) return;
     ready = false;
     context = null;
     cancelPick();
+    scheduleReport();
     void host('canvas.context', { channel: current.channel, context: null, rect: null }).catch(() => {});
     hint(message, true);
     controls();
@@ -223,16 +272,20 @@ window.addEventListener('blur', cancelPick);
 el('capture').onclick = () => run(async () => {
   const rect = canvasRect();
   if (!ready || !rect) throw new Error('当前没有可截图的画布区域');
-  const { mimeType, data, width, height } = await host('canvas.capture', { channel: embed.channel, rect });
-  if (!data) throw new Error('没有收到有效截图');
-  const url = `data:${mimeType};base64,${data}`;
-  el('snapshot').src = el('download').href = url;
-  el('download').download = `画布截图.${mimeType.split('/')[1] || 'png'}`;
-  el('dimensions').textContent = `${width} × ${height}`;
-  el('preview').showModal();
+  dock.hidden = true;
+  let shot;
+  try {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    shot = await host('view.capture', { viewId: 'canvas', rect });
+  } finally {
+    dock.hidden = false;
+  }
+  const result = await host('composer.insertAttachments', {
+    attachments: [{ name: '画布截图.png', mimeType: shot.mimeType, data: shot.data }],
+  });
+  if (!result?.inserted) throw new Error('截图未插入，请确认桌面端支持附件追加接口');
+  hint('截图已加入当前对话');
 });
-el('closePreview').onclick = () => el('preview').close();
-el('preview').onclose = () => { el('snapshot').removeAttribute('src'); el('download').removeAttribute('href'); };
 
 function openLocation(raw) {
   run(async () => {

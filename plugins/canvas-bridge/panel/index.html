@@ -32,19 +32,19 @@
     </form>
   </main>
   <main id="workspace" hidden>
-    <header class="bar" role="group" aria-label="画布工具">
-      <span id="project">画布</span>
+    <div id="stage"><iframe id="frame" title="项目画布" referrerpolicy="no-referrer"></iframe><div id="pickLayer" hidden tabindex="-1" role="group" aria-label="点选节点，方向键移动，回车抓取，Esc 取消"><span id="cursor" aria-hidden="true">＋</span></div></div>
+    <div id="dockArea">
+    <div id="dock" role="group" aria-label="画布工具">
+      <div id="dockButtons">
+      <button id="dockGrip" title="拖动调整位置，方向键微调" aria-label="移动工具条，方向键微调">⠿</button>
       <button id="grab" title="引用选中的节点" aria-label="引用选中的节点"><svg viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m2-9 9 3-4 2-2 4z"/></svg></button>
       <button id="aim" title="拖动准星抓取节点（Esc 取消）" aria-label="拖动准星抓取节点"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v6m0 8v6M2 12h6m8 0h6"/></svg></button>
-      <button id="capture" title="截取当前画布视口" aria-label="截取当前画布视口"><svg viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
+      <button id="capture" title="截图并加入当前对话" aria-label="截图并加入当前对话"><svg viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
       <button id="disconnect" title="断开连接" aria-label="断开连接"><svg viewBox="0 0 24 24"><path d="M12 2v10M7 5a8 8 0 1 0 10 0"/></svg></button>
-    </header>
-    <p id="canvasHint" class="hint" role="status"></p>
-    <div id="stage"><iframe id="frame" title="项目画布" referrerpolicy="no-referrer"></iframe><div id="pickLayer" hidden tabindex="-1" role="group" aria-label="点选节点，方向键移动，回车抓取，Esc 取消"><span id="cursor" aria-hidden="true">＋</span></div></div>
+      </div>
+      <p id="canvasHint" class="hint" role="status"></p>
+    </div>
+    </div>
   </main>
-  <dialog id="preview" aria-labelledby="previewTitle">
-    <header><h2 id="previewTitle">视口截图</h2><small id="dimensions"></small><button id="closePreview" title="关闭预览" aria-label="关闭预览">×</button></header>
-    <img id="snapshot" alt="当前画布视口截图"><a id="download" download>下载截图 ↓</a>
-  </dialog>
 </body>
 </html>

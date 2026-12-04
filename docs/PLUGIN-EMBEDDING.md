@@ -1,6 +1,6 @@
-# 插件视图截图与会话引用
+# 插件视图截图、会话引用与附件追加
 
-这两项能力使用已有的 `ui.view` 权限。宿主使用已加载插件的真实 ID，并检查插件在当前项目中是否启用。后台工具可调用，但传入的 `sessionId` 必须同时是工具关联的会话和桌面当前选中的本地会话。面板及停靠视图通过 `pluginBridge.invoke` 调用，远程 Web 面板不支持。后台插件可用 `pi.app.getCapabilities()` 检查 `viewCapture` 和 `composerInsertReferences`，特性标记不代表权限已经授予。
+这三项能力统一使用已有的 `ui.view` 权限。宿主使用已加载插件的真实 ID，并检查插件在当前项目中是否启用。后台工具可调用，但传入的 `sessionId` 必须同时是工具关联的会话和桌面当前选中的本地会话。面板及停靠视图通过 `pluginBridge.invoke` 调用，远程 Web 面板不支持。后台插件可用 `pi.app.getCapabilities()` 检查 `viewCapture`、`composerInsertReferences` 和 `composerInsertAttachments`，特性标记不代表权限已经授予。
 
 ## 截图
 
@@ -42,7 +42,32 @@ const { inserted } = await pi.composer.insertReferences(input);
 await pluginBridge.invoke("composer.insertReferences", input);
 ```
 
-一般错误包括 `PERMISSION_DENIED`（权限或项目范围）、`INVALID_ARGUMENT`（参数不合法）、`SESSION_CHANGED`（会话不再匹配）及 `UNSUPPORTED`（宿主或调用面不支持）。截图还会返回 `VIEW_NOT_VISIBLE` 或 `CAPTURE_FAILED`。追加可能返回 `COMPOSER_UNAVAILABLE` 或 `COMPOSER_TIMEOUT`。收到超时后请先看草稿再决定是否重试，回复有可能比写入晚到。
+## 追加附件
+
+SDK `pi.composer.insertAttachments(input)` 和面板 `pluginBridge.invoke("composer.insertAttachments", input)` 接收 `PluginInsertAttachmentsInput`，包含 `sessionId: string` 及 `attachments: PluginComposerAttachmentInput[]`。每项附件包含非空 `mimeType: string`、纯 Base64 编码的 `data: string`（与 `PluginViewCaptureResult.data` 格式一致），以及可选文件名 `name?: string`。
+
+调用异步返回 `PluginInsertAttachmentsResult`（`{ inserted: number }`）。宿主复用剪贴板粘贴的暂存边界，将文件内容写入当前会话临时目录 `scratch/<sessionId>/pasted/`（自动清洗文件名并加唯一前缀，执行与剪贴板一致的单次数量与体积上限；SVG 归类为普通文件，其余常见图片归类为图片附件），并在当前会话可输入的草稿末尾按顺序追加内联附件芯片，保留现有正文、引用与已有附件，不抢占焦点也不自动发送消息。
+
+```js
+// 组合使用：截取视图并作为图片附件加入当前会话草稿
+const shot = await pluginBridge.invoke("view.capture", {
+  viewId: "board", sessionId, rect: { x, y, width, height },
+});
+const { inserted } = await pluginBridge.invoke("composer.insertAttachments", {
+  sessionId,
+  attachments: [{ name: "视图截图.png", mimeType: shot.mimeType, data: shot.data }],
+});
+
+// 后台插件中调用同一功能（支持任意图片或文件）
+await pi.composer.insertAttachments({
+  sessionId,
+  attachments: [{ name: "report.json", mimeType: "application/json", data: base64Payload }],
+});
+```
+
+## 错误码
+
+一般错误包括 `PERMISSION_DENIED`（权限或项目范围）、`INVALID_ARGUMENT`（参数不合法、Base64 无效或超过附件数量/体积限制）、`SESSION_CHANGED`（会话不再匹配或暂存期间切换了会话）及 `UNSUPPORTED`（宿主或调用面不支持）。截图还会返回 `VIEW_NOT_VISIBLE` 或 `CAPTURE_FAILED`。追加引用或附件可能返回 `COMPOSER_UNAVAILABLE` 或 `COMPOSER_TIMEOUT`。收到超时后请先看草稿再决定是否重试，回复有可能比写入晚到。
 
 ## 持久化格式
 

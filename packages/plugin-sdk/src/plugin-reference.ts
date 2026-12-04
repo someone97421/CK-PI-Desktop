@@ -18,6 +18,18 @@ export type PluginReference = PluginReferenceInput & { version: 1; pluginId: str
 export type PluginInsertReferencesInput = { sessionId: string; references: PluginReferenceInput[] };
 export type PluginInsertReferencesResult = { inserted: number };
 
+export type PluginComposerAttachmentInput = {
+  name?: string;
+  mimeType: string;
+  /** Pure Base64 payload (matching `PluginViewCaptureResult.data`). */
+  data: string;
+};
+export type PluginInsertAttachmentsInput = {
+  sessionId: string;
+  attachments: PluginComposerAttachmentInput[];
+};
+export type PluginInsertAttachmentsResult = { inserted: number };
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }

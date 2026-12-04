@@ -149,11 +149,16 @@ export class ComposerDraftBridge {
     if (!input.references.length) return { inserted: 0 };
     const used = new Set(draft.text);
     for (const reference of draft.references) if (reference.token) used.add(reference.token);
-    const added: ReturnType<typeof createPluginMark>[] = [];
+    const added: ComposerFileReference[] = [];
     for (const reference of input.references) {
       const token = reservePluginMarkToken(used);
       if (!token) return null;
-      added.push(createPluginMark({ ...reference, pluginId: input.pluginId }, input.sessionId, token));
+      if ("file" in reference) {
+        const { path, name, kind, mimeType, size } = reference.file;
+        added.push(createFileReference(path, name, input.sessionId, { kind, mimeType, size, token }));
+      } else {
+        added.push(createPluginMark({ ...reference, pluginId: input.pluginId }, input.sessionId, token));
+      }
     }
     const text = draft.text + added.map((reference) => reference.token).join("");
     this.commit({ handle, draft }, text, [...draft.references, ...added], text.length, false);

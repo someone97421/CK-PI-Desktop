@@ -3,7 +3,7 @@
   "id": "local.canvas-bridge",
   "name": "画布",
   "description": "在对话右侧连接画布，引用节点、截取视口并使用画布 Agent 工具。",
-  "version": "0.1.3",
+  "version": "0.1.7",
   "main": "main.cjs",
   "engines": { "piDesktop": ">=2612.301.2620" },
   "permissions": ["ui.view", "net.anyHost", "agent.tool.register", "agent.modelContext"],

@@ -4,7 +4,14 @@ import type { PluginLocalizedString } from "./localized-string.js";
 export * from "./context-cards.js";
 export * from "./localized-string.js";
 export * from "./plugin-reference.js";
-import type { PluginInsertReferencesInput, PluginInsertReferencesResult, PluginViewCaptureInput, PluginViewCaptureResult } from "./plugin-reference.js";
+import type {
+  PluginInsertAttachmentsInput,
+  PluginInsertAttachmentsResult,
+  PluginInsertReferencesInput,
+  PluginInsertReferencesResult,
+  PluginViewCaptureInput,
+  PluginViewCaptureResult,
+} from "./plugin-reference.js";
 import {
   parseFsPolicy,
   resolveFsAccess,
@@ -1568,6 +1575,7 @@ export type PluginAppCapabilities = {
   composerSuggestionCandidates?: boolean;
   viewCapture?: boolean;
   composerInsertReferences?: boolean;
+  composerInsertAttachments?: boolean;
 };
 
 export type PluginComposerSuggestionTargetInput = { sessionId: string; turnId: string };
@@ -1635,6 +1643,7 @@ export type PluginHostApi = {
   };
   composer: {
     insertReferences(input: PluginInsertReferencesInput): Promise<PluginInsertReferencesResult>;
+    insertAttachments(input: PluginInsertAttachmentsInput): Promise<PluginInsertAttachmentsResult>;
     /**
      * Offer one line for the composer of `sessionId`. Resolves
      * `{ shown: false, reason }` instead of throwing when nothing will show

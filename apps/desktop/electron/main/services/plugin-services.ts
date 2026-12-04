@@ -1,3 +1,4 @@
+import { saveComposerPasteFiles } from "../composer-paste";
 import { dialog, globalShortcut, ipcMain, session, shell, type BrowserWindow } from "electron";
 import { basename, extname, join, relative } from "node:path";
 import { realpath, stat } from "node:fs/promises";
@@ -870,6 +871,36 @@ export function createPluginServices({
      * and revealing a view stay inside the project the plugin was activated in.
      */
     isPluginActiveInProject: (pluginId) => isPluginActiveInProject(pluginId),
+    insertComposerAttachments: async (pluginId, input) => {
+      const selection = pluginSession.getSelectionRevision();
+      const files = input.attachments.map((item) => {
+        const cleaned = item.data.replace(/\s+/g, "");
+        if (!cleaned || cleaned.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) {
+          throw Object.assign(new Error("attachment data must be valid base64"), { code: "INVALID_ARGUMENT" });
+        }
+        const bytes = Buffer.from(cleaned, "base64");
+        if (bytes.byteLength === 0) {
+          throw Object.assign(new Error("attachment data is empty"), { code: "INVALID_ARGUMENT" });
+        }
+        return {
+          name: item.name,
+          mimeType: item.mimeType,
+          data: Uint8Array.from(bytes).buffer,
+        };
+      });
+      const staged = await saveComposerPasteFiles(dataDir, input.sessionId, files).catch((error) => {
+        if (error && typeof error === "object" && "code" in error) throw error;
+        throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { code: "INVALID_ARGUMENT" });
+      });
+      if (pluginSession.getSelectionRevision() !== selection) {
+        throw Object.assign(new Error("the selected session changed while staging attachments"), { code: "SESSION_CHANGED" });
+      }
+      return composerReferences.insert({
+        pluginId,
+        sessionId: input.sessionId,
+        references: staged.map((file) => ({ file })),
+      });
+    },
     captureView: async (pluginId, input) => {
       const selection = pluginSession.getSelectionRevision();
       const captured = await pluginViews.capture(pluginId, input, pluginSession.snapshot()?.projectPath ?? null);

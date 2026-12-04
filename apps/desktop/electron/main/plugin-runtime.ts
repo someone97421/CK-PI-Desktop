@@ -91,6 +91,8 @@ import {
   serializePluginReference,
   type PluginInsertReferencesInput,
   type PluginInsertReferencesResult,
+  type PluginInsertAttachmentsInput,
+  type PluginInsertAttachmentsResult,
   type PluginViewCaptureInput,
   type PluginViewCaptureResult,
   type PluginProjectInfo,
@@ -606,6 +608,7 @@ export type PluginHostServices = {
   suggestComposer?: (offer: ComposerSuggestionOffer) => Promise<ComposerSuggestionOutcome>;
   /** `pi.composer.clearSuggestion`: drop this plugin's own line. */
   captureView?: (pluginId: string, input: PluginViewCaptureInput) => Promise<PluginViewCaptureResult>;
+  insertComposerAttachments?: (pluginId: string, input: PluginInsertAttachmentsInput) => Promise<PluginInsertAttachmentsResult>;
   insertComposerReferences?: (input: Omit<import("@pi-desktop/shared").PluginReferenceOffer, "requestId" | "expiresAt">) => Promise<PluginInsertReferencesResult>;
   clearComposerSuggestion?: (pluginId: string, sessionId?: string) => void;
   getComposerSuggestionTarget?: (pluginId: string, input: unknown) => Promise<string | null>;
@@ -646,6 +649,7 @@ const HOST_API_ALLOWLIST = new Set([
   "ui.revealView",
   "views.capture",
   "composer.insertReferences",
+  "composer.insertAttachments",
   "composer.suggest",
   "composer.clearSuggestion",
   "composer.getSuggestionTarget",
@@ -2749,7 +2753,7 @@ export class PluginRuntime {
     const loaded = this.loaded.get(pluginId);
     if (!loaded) throw apiError("NOT_FOUND", `plugin not loaded: ${pluginId}`);
     if (context?.remoteSession && (channel.startsWith("browser.") ||
-      ["view.capture", "composer.insertReferences", "ui.openPanel", "ui.showMainWindow", "ui.revealView", "ui.closePanel", "fs.openInBrowser", "fs.requestDirectory", "fs.registerDropped"].includes(channel))) {
+      ["view.capture", "composer.insertReferences", "composer.insertAttachments", "ui.openPanel", "ui.showMainWindow", "ui.revealView", "ui.closePanel", "fs.openInBrowser", "fs.requestDirectory", "fs.registerDropped"].includes(channel))) {
       throw apiError("UNSUPPORTED", "this panel operation requires a desktop view");
     }
     const forwardToPanel = () => this.sendToChild(loaded, {
@@ -2788,6 +2792,8 @@ export class PluginRuntime {
         return api.views.capture(payload as PluginViewCaptureInput);
       case "composer.insertReferences":
         return api.composer.insertReferences(payload as PluginInsertReferencesInput);
+      case "composer.insertAttachments":
+        return api.composer.insertAttachments(payload as PluginInsertAttachmentsInput);
       case "ui.revealView":
         await api.ui.revealView(payload as PluginRevealViewInput);
         return { ok: true };
@@ -5988,6 +5994,7 @@ export class PluginRuntime {
           composerSuggestionCandidates: true,
           viewCapture: Boolean(this.services.captureView),
           composerInsertReferences: Boolean(this.services.insertComposerReferences),
+          composerInsertAttachments: Boolean(this.services.insertComposerAttachments),
         }),
         getAppearance: async () =>
           this.services.getAppearance?.() ?? {
@@ -6257,6 +6264,29 @@ export class PluginRuntime {
             throw apiError("INVALID_ARGUMENT", error instanceof Error ? error.message : "invalid plugin reference");
           }
           return this.services.insertComposerReferences({ pluginId, sessionId: input.sessionId, references });
+        },
+        insertAttachments: async (input: PluginInsertAttachmentsInput) => {
+          this.assertEmbeddingSession(loaded, input?.sessionId);
+          if (!Array.isArray(input.attachments)) {
+            throw apiError("INVALID_ARGUMENT", "attachments must be an array");
+          }
+          for (const item of input.attachments) {
+            if (
+              !item ||
+              typeof item !== "object" ||
+              typeof item.mimeType !== "string" ||
+              !item.mimeType.trim() ||
+              typeof item.data !== "string" ||
+              !item.data ||
+              (item.name !== undefined && typeof item.name !== "string")
+            ) {
+              throw apiError("INVALID_ARGUMENT", "each attachment requires non-empty mimeType and base64 data");
+            }
+          }
+          if (!this.services.insertComposerAttachments) {
+            throw apiError("UNSUPPORTED", "composer.insertAttachments is unavailable");
+          }
+          return this.services.insertComposerAttachments(pluginId, input);
         },
         /**
          * One dismissible line in the placeholder layer of the composer the

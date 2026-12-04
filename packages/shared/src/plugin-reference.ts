@@ -6,7 +6,7 @@ export type PluginReferenceOffer = {
   expiresAt: number;
   pluginId: string;
   sessionId: string;
-  references: { label: string; send: string }[];
+  references: ({ label: string; send: string } | { file: import("./types/composer.js").ComposerPastedFile })[];
 };
 
 export type PluginReferenceAnswer = { requestId: string } & (
