@@ -71,6 +71,7 @@ import {
   CommandShellRow,
   ContextUsageDisplayRow,
   LargePasteThresholdRow,
+  ProviderRetryCountRow,
   RunStatusReminderRow,
   LinkOpenTargetRow,
   SettingsCard,
@@ -681,16 +682,7 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
                     onChange={() => void saveSettings({ enterToSend: !settings.enterToSend })}
                   />
                 </SettingsRow>
-                <SettingsRow
-                  title={t("settings.infiniteProviderRetry")}
-                  description={t("settings.infiniteProviderRetryDesc")}
-                >
-                  <SettingsToggle
-                    checked={settings.infiniteProviderRetry === true}
-                    label={t("settings.infiniteProviderRetry")}
-                    onChange={() => void saveSettings({ infiniteProviderRetry: settings.infiniteProviderRetry !== true })}
-                  />
-                </SettingsRow>
+                <ProviderRetryCountRow settings={settings} saveSettings={saveSettings} />
                 <RunStatusReminderRow
                   settings={settings}
                   saveSettings={saveSettings}

@@ -7,28 +7,28 @@ const renderer = await import("../src/lib/api.ts");
 const { createProviderCatalogRuntime } = await import("../electron/main/runtime/provider-catalog.ts");
 const main = createProviderCatalogRuntime({ getHost: () => null, modelsDevCatalog: {} });
 
-test("settings read-modify-write preserves disabled retry and unrelated preferences", () => {
+test("settings read-modify-write preserves retry count and unrelated preferences", () => {
   const previousWindow = globalThis.window;
   globalThis.window = { piDesktop: { platform: "win32" } };
   try {
-    for (const stored of [
-      {},
-      { infiniteProviderRetry: false },
-      { infiniteProviderRetry: true },
-      { keepCommandsExpanded: false },
+    for (const [stored, expectedRetryCount] of [
+      [{}, 10],
+      [{ infiniteProviderRetry: false }, 10],
+      [{ infiniteProviderRetry: true }, 0],
+      [{ providerRetryCount: 0 }, 0],
+      [{ providerRetryCount: 4, infiniteProviderRetry: true }, 4],
+      [{ providerRetryCount: -1, infiniteProviderRetry: true }, 0],
     ]) {
-      const original = { defaultMode: "agent", theme: "light", ...stored };
+      const original = { defaultMode: "agent", theme: "light", keepCommandsExpanded: false, ...stored };
       const received = structuredClone(main.normalizeSettings(original));
       const displayed = renderer.normalizeSettings(received);
+      assert.equal(renderer.normalizeSettings(original).providerRetryCount, expectedRetryCount);
       const edited = { ...displayed, imageGeneration: { providerId: "images", modelId: "image" } };
       const outgoing = renderer.validateSettingsWrite(edited);
       const persisted = main.validateSettingsWrite(structuredClone(outgoing));
-      assert.equal(persisted.infiniteProviderRetry, stored.infiniteProviderRetry === true);
-      // 旧命令偏好原样保留，缺省不再自动生成已弃用字段。
-      assert.equal(
-        persisted.keepCommandsExpanded,
-        stored.keepCommandsExpanded,
-      );
+      assert.equal(persisted.providerRetryCount, expectedRetryCount);
+      assert.equal(Object.hasOwn(persisted, "infiniteProviderRetry"), false);
+      assert.equal(persisted.keepCommandsExpanded, false);
       assert.equal(persisted.theme, "light");
       assert.deepEqual(persisted.imageGeneration, edited.imageGeneration);
     }
@@ -39,10 +39,10 @@ test("settings read-modify-write preserves disabled retry and unrelated preferen
 });
 
 test("invalid retry writes stay rejected at both boundaries", () => {
-  for (const value of [undefined, null, "yes", 0, {}]) {
-    const settings = { infiniteProviderRetry: value };
-    assert.throws(() => renderer.validateSettingsWrite(settings), /infiniteProviderRetry is invalid/);
-    assert.throws(() => main.validateSettingsWrite(settings), /infiniteProviderRetry is invalid/);
+  for (const value of [undefined, null, "3", true, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1, {}]) {
+    const settings = { providerRetryCount: value };
+    assert.throws(() => renderer.validateSettingsWrite(settings), /providerRetryCount is invalid/);
+    assert.throws(() => main.validateSettingsWrite(settings), /providerRetryCount is invalid/);
   }
 });
 

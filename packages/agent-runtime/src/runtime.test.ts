@@ -185,6 +185,7 @@ function createRuntime(
     provider: RuntimeProviderConfig;
     mode: Mode | "chat";
     thinkingLevel: SessionThinkingLevel;
+    providerRetryCount: number;
     history: UiMessage[];
     compaction: ContextCompactionRecord;
     compactionSettings: ContextCompactionSettings;
@@ -222,6 +223,7 @@ function createRuntime(
     readPluginModelContext: overrides.readPluginModelContext,
     commandShell: overrides.commandShell ?? commandShell,
     thinkingLevel: overrides.thinkingLevel ?? "medium",
+    providerRetryCount: overrides.providerRetryCount,
     history: overrides.history,
     readArchivedSubagentResults: overrides.readArchivedSubagentResults,
     compaction: overrides.compaction,
@@ -7162,7 +7164,7 @@ describe("DesktopAgentRuntime assistant thinking events", () => {
       const runtime = createRuntime({ onEvent });
       const internal = runtime as any;
       internal.providerResponseStatus = 429;
-      internal.infiniteProviderRetry = true;
+      runtime.setProviderRetryCount(0);
       const claim = vi.spyOn(internal, "claimProviderRetry");
       const message = {
         ...assistantMessage({ content: [], stopReason: "error" }),
@@ -7190,8 +7192,7 @@ describe("DesktopAgentRuntime assistant thinking events", () => {
       expect(claim).not.toHaveBeenCalled();
       expect(internal.pendingProviderRetry).toBeUndefined();
       expect(internal.pendingOverflow).toBe(false);
-      expect(internal.providerTransientRetryAttempt).toBe(0);
-      expect(internal.providerRateLimitRetryAttempt).toBe(0);
+      expect(internal.providerRetryAttempt).toBe(0);
       await runtime.dispose();
     },
   );
@@ -7388,7 +7389,7 @@ describe("DesktopAgentRuntime assistant thinking events", () => {
       message: "stream terminated",
       retriable: true,
     };
-    (runtime as any).providerTransientRetryAttempt = 1;
+    (runtime as any).providerRetryAttempt = 1;
 
     vi.useFakeTimers();
     try {
@@ -7459,11 +7460,10 @@ describe("DesktopAgentRuntime assistant thinking events", () => {
     expect(claim(gateway502, "stream")).toBe(1);
 
     (runtime as any).resetRunRecoveryState();
-    // The 429 budget stays separate and is not drained by transient failures.
     const rateLimited = classifyAgentError("429: too many requests");
     expect(claim(gateway502, "request")).toBe(1);
-    expect(claim(rateLimited, "request")).toBe(1);
-    expect(claim(rateLimited, "stream")).toBe(2);
+    expect(claim(rateLimited, "request")).toBe(2);
+    expect(claim(rateLimited, "stream")).toBe(3);
 
     (runtime as any).resetRunRecoveryState();
     // Permanent failures never claim a retry, whatever the phase.
@@ -7480,30 +7480,30 @@ describe("DesktopAgentRuntime assistant thinking events", () => {
     await runtime.dispose();
   });
 
-  it("allows the opt-in retry mode to claim beyond both bounded budgets", async () => {
-    const runtime = createRuntime({ onEvent: vi.fn() });
-    runtime.setInfiniteProviderRetry(true);
+  it("keeps retrying eligible failures when the count is zero", async () => {
+    const runtime = createRuntime({ onEvent: vi.fn(), providerRetryCount: 0 });
     const claim = (runtime as any).claimProviderRetry.bind(runtime);
     const transient = classifyAgentError("fetch failed");
     const rateLimited = classifyAgentError("429: too many requests");
-
     for (let attempt = 1; attempt <= PROVIDER_TRANSIENT_MAX_RETRIES + 2; attempt += 1) {
-      expect(claim(transient, attempt % 2 === 0 ? "stream" : "request")).toBe(attempt);
-    }
-    for (let attempt = 1; attempt <= PROVIDER_RATE_LIMIT_MAX_RETRIES + 2; attempt += 1) {
-      expect(claim(rateLimited, attempt % 2 === 0 ? "stream" : "request")).toBe(attempt);
+      expect(claim(attempt % 2 === 0 ? transient : rateLimited, attempt % 2 === 0 ? "stream" : "request")).toBe(attempt);
     }
     await runtime.dispose();
   });
 
-  it("keeps the bounded retry policy when infinite mode is disabled", async () => {
-    const runtime = createRuntime({ onEvent: vi.fn() });
+  it("updates the shared retry limit on a reusable runtime", async () => {
+    const runtime = createRuntime({ onEvent: vi.fn(), providerRetryCount: 2 });
     const claim = (runtime as any).claimProviderRetry.bind(runtime);
     const transient = classifyAgentError("fetch failed");
-    for (let attempt = 1; attempt <= PROVIDER_TRANSIENT_MAX_RETRIES; attempt += 1) {
-      expect(claim(transient, "request")).toBe(attempt);
-    }
-    expect(claim(transient, "request")).toBeUndefined();
+    const rateLimited = classifyAgentError("429: too many requests");
+    expect(claim(transient, "request")).toBe(1);
+    expect(claim(rateLimited, "stream")).toBe(2);
+    expect(claim(transient, "stream")).toBeUndefined();
+
+    (runtime as any).resetRunRecoveryState();
+    runtime.setProviderRetryCount(1);
+    expect(claim(rateLimited, "request")).toBe(1);
+    expect(claim(transient, "stream")).toBeUndefined();
     await runtime.dispose();
   });
 
@@ -11824,8 +11824,7 @@ describe("DesktopAgentRuntime subagents", () => {
     const delegationId = (started.details as any).delegationId as string;
     expect((runtime as any).runningDelegations()).toHaveLength(1);
 
-    (runtime as any).providerRateLimitRetryAttempt =
-      PROVIDER_RATE_LIMIT_MAX_RETRIES;
+    (runtime as any).providerRetryAttempt = PROVIDER_RATE_LIMIT_MAX_RETRIES;
     const rateLimitedMessage = {
       role: "assistant",
       content: [{ type: "text", text: "partial response" }],

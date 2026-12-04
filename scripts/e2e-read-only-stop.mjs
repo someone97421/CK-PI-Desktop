@@ -68,7 +68,7 @@ async function scenario(toolName) {
   try {
     sidecar = await OfflineSidecar.start(bundle, dir, host, 10_000);
     const params = { sessionId: `stop-${toolName}`, mode: "agent", thinkingLevel: "off",
-      infiniteProviderRetry: false, scratchDir: dir, pluginTools: [], pluginSkills: [], trustedExtensions: [],
+      scratchDir: dir, pluginTools: [], pluginSkills: [], trustedExtensions: [],
       commandShell: { id: "bash", label: "Bash", dialect: "posix", available: true, isDefault: true },
       provider: { id: "fixture", name: "Fixture", modelId: "fixture-model",
         baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: "fixture-only", apiStyle: "chat_completions",

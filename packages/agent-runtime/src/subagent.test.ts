@@ -851,7 +851,7 @@ describe("SubagentRun provider rate-limit recovery", () => {
   });
 
   it("keeps local message metadata terminal even with infinite retries and stale 429 state", () => {
-    const { run, events } = createRun({ infiniteProviderRetry: true });
+    const { run, events } = createRun({ providerRetryCount: 0 });
     const failure = {
       ...assistantMessage({ content: [], stopReason: "error" }),
       errorMessage: "fetch failed: private prompt api_key=test-secret",
@@ -866,8 +866,7 @@ describe("SubagentRun provider rate-limit recovery", () => {
     run.handleEvent({ type: "message_end", message: failure });
     expect(claim).not.toHaveBeenCalled();
     expect(run.pendingProviderRetry).toBeUndefined();
-    expect(run.providerTransientRetryAttempt).toBe(0);
-    expect(run.providerRateLimitRetryAttempt).toBe(0);
+    expect(run.providerRetryAttempt).toBe(0);
     expect(run.streamError).toMatchObject({ code: "INTERNAL" });
     expect(events.at(-1)?.event).toMatchObject({
       type: "message_end",
@@ -889,7 +888,7 @@ describe("SubagentRun provider rate-limit recovery", () => {
     const controller = new AbortController();
     const { run, events } = createRun({
       signal: controller.signal,
-      infiniteProviderRetry: true,
+      providerRetryCount: 0,
       fallbackModels: [{
         key: "fallback/model",
         provider: { ...provider, id: "fallback", modelId: "model" },
@@ -1123,24 +1122,20 @@ describe("SubagentRun watchdogs", () => {
     }
     expect(claim(gateway502, "stream")).toBeUndefined();
 
-    const { run: fresh } = createRun();
-    const freshClaim = (error: unknown, phase: string) =>
-      (fresh as any).claimProviderRetry(error, phase);
-    // Rate limits keep their own separate ten-retry budget.
+    const { run: bounded } = createRun({ providerRetryCount: 2 });
+    const boundedClaim = (error: unknown, phase: string) =>
+      (bounded as any).claimProviderRetry(error, phase);
     const rateLimited = classifyAgentError("429: too many requests");
-    expect(freshClaim(gateway502, "request")).toBe(1);
-    for (let attempt = 1; attempt <= PROVIDER_RATE_LIMIT_MAX_RETRIES; attempt += 1) {
-      expect(freshClaim(rateLimited, "stream")).toBe(attempt);
-    }
-    expect(freshClaim(rateLimited, "stream")).toBeUndefined();
-    // Permanent failures stay terminal.
-    expect(freshClaim(classifyAgentError("401: invalid api key"), "request")).toBeUndefined();
+    expect(boundedClaim(gateway502, "request")).toBe(1);
+    expect(boundedClaim(classifyAgentError("401: invalid api key"), "request")).toBeUndefined();
+    expect(boundedClaim(rateLimited, "stream")).toBe(2);
+    expect(boundedClaim(gateway502, "stream")).toBeUndefined();
 
-    const { run: infinite } = createRun({ infiniteProviderRetry: true });
+    const { run: infinite } = createRun({ providerRetryCount: 0 });
     const infiniteClaim = (error: unknown, phase: string) =>
       (infinite as any).claimProviderRetry(error, phase);
     for (let attempt = 1; attempt <= PROVIDER_TRANSIENT_MAX_RETRIES + 2; attempt += 1) {
-      expect(infiniteClaim(gateway502, "stream")).toBe(attempt);
+      expect(infiniteClaim(attempt % 2 === 0 ? gateway502 : rateLimited, "stream")).toBe(attempt);
     }
   });
 
@@ -1402,7 +1397,7 @@ describe("SubagentRun retries before fallback", () => {
       message: "stream terminated",
       retriable: true,
     };
-    run.providerTransientRetryAttempt = 1;
+    run.providerRetryAttempt = 1;
 
     vi.useFakeTimers();
     try {
@@ -1436,7 +1431,7 @@ describe("SubagentRun retries before fallback", () => {
       message: "stream terminated",
       retriable: true,
     };
-    run.providerTransientRetryAttempt = 1;
+    run.providerRetryAttempt = 1;
 
     vi.useFakeTimers();
     try {

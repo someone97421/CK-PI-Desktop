@@ -10,6 +10,7 @@ import {
   isImageOnlyChatModel,
   modelWireIdsEqual,
   normalizeMode,
+  readProviderRetryCount,
   resolveBindingLimits,
   trustedExtensionAgentKeyFromProviderId,
   type AppSettings,
@@ -901,7 +902,7 @@ export function createSessionLaunchRuntime({
         ...(modeDefinition ? { modeDefinition } : {}),
         ...(overrides.turnId ? { turnId: overrides.turnId } : {}),
         thinkingLevel,
-        infiniteProviderRetry: settings.infiniteProviderRetry === true,
+        providerRetryCount: readProviderRetryCount(settings),
         runStatusReminderMinutes: normalizeRunStatusReminderMinutes(settings.runStatusReminderMinutes),
         askToolTimeoutMinutes: normalizeAskToolTimeoutMinutes(settings.askToolTimeoutMinutes),
         // The session `/fast` switch only reaches a model the user allowed it

@@ -1,4 +1,4 @@
-import { appendLocalFileReferenceContext } from "@pi-desktop/shared";
+import { appendLocalFileReferenceContext, readProviderRetryCount } from "@pi-desktop/shared";
 import { buildJobTools } from "./background-job-tools.js";
 import {
   MAX_MUTATION_RECOVERY_FAILURES, BASH_PATCH_FAILURE_KEY,
@@ -352,10 +352,9 @@ import {
   classifyProviderError,
   createProviderRetryStream,
   delayWithAbort,
-  PROVIDER_RATE_LIMIT_MAX_RETRIES,
-  PROVIDER_TRANSIENT_MAX_RETRIES,
   carriesRetryDelayHeaders,
   isTransientProviderRetryCode,
+  nextProviderRetryAttempt,
   providerRateLimitDelayMs,
   providerSetupRetryDelayMs,
   streamIdleTimeoutMs,
@@ -1066,8 +1065,8 @@ export type AgentRuntimeOptions = {
   readPluginModelContext?: ReadPluginModelContext;
   provider: RuntimeProviderConfig;
   thinkingLevel: SessionThinkingLevel;
-  /** Persisted opt-in for retrying transient provider failures until success. */
-  infiniteProviderRetry?: boolean;
+  /** Retries after the initial request. Zero removes the retry limit. */
+  providerRetryCount?: number;
   /** 运行状态提醒间隔（分钟）；0 或缺省关闭。 */
   runStatusReminderMinutes?: number;
   askToolTimeoutMinutes?: number;
@@ -1916,16 +1915,11 @@ export class DesktopAgentRuntime {
   private readonly providerTransportHealth: ProviderTransportHealth =
     createProviderTransportHealth();
   private pendingProviderRetry?: ReturnType<typeof classifyAgentError>;
-  /** Non-429 setup + stream failures since the last successful response. */
-  private providerTransientRetryAttempt = 0;
-  /** Shared OpenCode-style 429 retry count across setup and stream phases. */
-  private providerRateLimitRetryAttempt = 0;
-  /** Opt-in mode removes only the retry-count ceiling; abort and backoff stay intact. */
-  private infiniteProviderRetry = false;
+  private providerRetryAttempt = 0;
+  private providerRetryCount: number;
   private fastMode = false;
   private subagentsEnabled = true;
   private jevApiKey?: string;
-  private activeProviderRetryAttempt = 0;
   private providerRetryInProgress = false;
   private suppressProviderRetryRunEnd = false;
   private providerRetryAbort?: AbortController;
@@ -2074,7 +2068,7 @@ export class DesktopAgentRuntime {
     this.planningState = proposalKindForMode(this.mode) ? "planning" : "inactive";
     this.provider = opts.provider;
     this.thinkingLevel = clampThinkingLevel(opts.provider, opts.thinkingLevel);
-    this.infiniteProviderRetry = opts.infiniteProviderRetry === true;
+    this.providerRetryCount = readProviderRetryCount(opts);
     this.runStatusReminderIntervalMs = runStatusReminderIntervalMs(opts.runStatusReminderMinutes);
     this.askToolTimeoutMs = normalizeAskToolTimeoutMinutes(opts.askToolTimeoutMinutes) * 60_000;
     this.fastMode = opts.fastMode === true;
@@ -2429,7 +2423,8 @@ Delegation rules:
                 phase: "retrying",
                 since: Date.now(),
                 attempt,
-                ...(this.infiniteProviderRetry ? { infinite: true } : {}),
+                ...(this.providerRetryCount === 0 ? { infinite: true } : {}),
+                maxRetries: this.providerRetryCount,
                 retryDelayMs: delayMs,
                 error: this.retryActivityError(error),
               });
@@ -2608,10 +2603,9 @@ Delegation rules:
     );
   }
 
-  /** Update the opt-in retry policy without rebuilding an idle runtime. */
-  setInfiniteProviderRetry(enabled: boolean): void {
+  setProviderRetryCount(count: number): void {
     if (this.disposed) throw new Error("runtime disposed");
-    this.infiniteProviderRetry = enabled;
+    this.providerRetryCount = count;
   }
 
   /** 热更新运行状态提醒间隔，无需重建空闲 runtime。 */
@@ -5286,7 +5280,7 @@ Delegation rules:
           }),
           task,
           provider,
-          infiniteProviderRetry: this.infiniteProviderRetry,
+          providerRetryCount: this.providerRetryCount,
           thinkingLevel,
           fallbackModels: (definition.fallbackModels ?? []).map((pin) => ({
             key: subagentModelKey(pin),
@@ -6520,7 +6514,7 @@ Delegation rules:
               definition,
               provider,
               thinkingLevel,
-              infiniteProviderRetry: this.infiniteProviderRetry,
+              providerRetryCount: this.providerRetryCount,
               fallbackModels,
               inheritedThinkingLevel: this.thinkingLevel,
               ...(this.compactionProvider || this.compactionCandidate
@@ -7564,45 +7558,12 @@ Delegation rules:
     this.emit({ type: "status", status: this.getStatus() });
   }
 
-  /**
-   * Claim a retry without exposing an intermediate error to the user. Rate
-   * limits use one shared ten-retry budget across request setup and stream
-   * recovery. Other transient failures — upstream gateway 5xx, dropped sockets,
-   * timeouts, truncated streams — share their own bounded budget across both
-   * phases, so a flapping gateway is retried instead of surfacing an error
-   * after a single attempt.
-   */
   private claimProviderRetry(
     error: ReturnType<typeof classifyAgentError>,
-    phase: "request" | "stream",
+    _phase: "request" | "stream",
   ): number | undefined {
-    if (!error.retriable || error.details?.origin === "local") return undefined;
-    if (error.code === "PROVIDER_RATE_LIMITED") {
-      if (
-        !this.infiniteProviderRetry &&
-        this.providerRateLimitRetryAttempt >=
-          PROVIDER_RATE_LIMIT_MAX_RETRIES
-      ) {
-        return undefined;
-      }
-      const attempt = ++this.providerRateLimitRetryAttempt;
-      this.activeProviderRetryAttempt = attempt;
-      return attempt;
-    }
-
-    // Request setup and stream delivery share this counter. An upstream
-    // gateway that fails before headers on one attempt and mid-stream on the
-    // next must not multiply the budget or reset it by changing phase.
-    void phase;
-    if (!isTransientProviderRetryCode(error.code)) return undefined;
-    if (
-      !this.infiniteProviderRetry &&
-      this.providerTransientRetryAttempt >= PROVIDER_TRANSIENT_MAX_RETRIES
-    ) {
-      return undefined;
-    }
-    const attempt = ++this.providerTransientRetryAttempt;
-    this.activeProviderRetryAttempt = attempt;
+    const attempt = nextProviderRetryAttempt(error, this.providerRetryAttempt, this.providerRetryCount);
+    if (attempt !== undefined) this.providerRetryAttempt = attempt;
     return attempt;
   }
 
@@ -7617,9 +7578,8 @@ Delegation rules:
     if (error.details?.origin === "local") return error;
     const explained = withProviderFetchFailure(error, this.providerFetchFailure);
     const existingDetails = explained.details ?? {};
-    const retryAttempt = error.code === "PROVIDER_RATE_LIMITED"
-      ? this.providerRateLimitRetryAttempt
-      : isTransientProviderRetryCode(error.code) ? this.providerTransientRetryAttempt : 0;
+    const retryAttempt = error.retriable && (error.code === "PROVIDER_RATE_LIMITED"
+      || isTransientProviderRetryCode(error.code)) ? this.providerRetryAttempt : 0;
     // A capture exists only for an attempt that rejected before any response, so
     // it is also the honest phase: whatever the message lifecycle that surfaced
     // the failure looks like, this request never reached the provider, and
@@ -7712,12 +7672,10 @@ Delegation rules:
     this.overflowRecoveryInProgress = false;
     this.suppressOverflowRunEnd = false;
     this.pendingProviderRetry = undefined;
-    this.providerTransientRetryAttempt = 0;
-    this.providerRateLimitRetryAttempt = 0;
+    this.providerRetryAttempt = 0;
     this.providerRetryHeaders = undefined;
     this.providerFetchFailure = undefined;
     this.providerTransportHealth.reset();
-    this.activeProviderRetryAttempt = 0;
     this.providerRetryInProgress = false;
     this.suppressProviderRetryRunEnd = false;
     this.pendingSilentTurnRerun = false;
@@ -7739,15 +7697,7 @@ Delegation rules:
   private async retryPendingProviderFailure(): Promise<void> {
     if (!this.pendingProviderRetry) return;
     const retryError = this.pendingProviderRetry;
-    // Fall back to the budget the error actually draws from. Hardcoding 1 here
-    // under-reported `retryAttempt` once non-429 failures gained a multi-attempt
-    // budget, so a third 502 was diagnosed as if it were the first.
-    const retryAttempt =
-      this.activeProviderRetryAttempt ||
-      (retryError.code === "PROVIDER_RATE_LIMITED"
-        ? this.providerRateLimitRetryAttempt
-        : this.providerTransientRetryAttempt || 1);
-    this.activeProviderRetryAttempt = retryAttempt;
+    const retryAttempt = this.providerRetryAttempt;
     this.pendingProviderRetry = undefined;
 
     // A failed stream can be represented by more than one trailing assistant
@@ -7765,7 +7715,7 @@ Delegation rules:
       const delayMs =
         retryError.code === "PROVIDER_RATE_LIMITED"
           ? providerRateLimitDelayMs(
-              retryAttempt || this.providerRateLimitRetryAttempt,
+              retryAttempt,
               this.providerRetryHeaders,
             )
           : // The same 1s/2s/4s/8s schedule as a setup retry, so a fault that
@@ -7780,7 +7730,8 @@ Delegation rules:
         phase: "retrying",
         since: Date.now(),
         attempt: retryAttempt,
-        ...(this.infiniteProviderRetry ? { infinite: true } : {}),
+        ...(this.providerRetryCount === 0 ? { infinite: true } : {}),
+        maxRetries: this.providerRetryCount,
         retryDelayMs: delayMs,
         error: this.retryActivityError(retryError),
       });
@@ -7793,7 +7744,6 @@ Delegation rules:
       await this.waitForIdleAndSteering();
     } finally {
       this.providerRetryAbort = undefined;
-      this.activeProviderRetryAttempt = 0;
       this.providerRetryInProgress = false;
       this.suppressProviderRetryRunEnd = false;
     }
@@ -9567,11 +9517,9 @@ Delegation rules:
               streamMs,
             );
           }
-          // Only a completed response replenishes both budgets. Headers and
-          // partial output must not let a repeatedly broken stream retry forever.
+          // Only a completed response replenishes the retry budget.
           if (!failed && !aborted) {
-            this.providerTransientRetryAttempt = 0;
-            this.providerRateLimitRetryAttempt = 0;
+            this.providerRetryAttempt = 0;
           }
           // Re-run an invisible answer once before surfacing a finished turn.
           const silence =
@@ -9789,7 +9737,6 @@ Delegation rules:
           if (!this.currentAssistant.responseModelId) delete this.currentAssistant.responseModelId;
           this.emit({ type: "message_end", message: this.currentAssistant });
           this.liveCommentary = undefined;
-          this.activeProviderRetryAttempt = 0;
           this.streamStartedAt = undefined;
           this.currentAssistant = undefined;
           if (exemptSilence) {

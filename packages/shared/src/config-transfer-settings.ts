@@ -21,6 +21,7 @@ import {
 } from "./image-generation.js";
 import { normalizeNetworkPolicy } from "./network-policy.js";
 import { isNetworkProxyMode, parseProxyUrl } from "./network-proxy.js";
+import { isProviderRetryCount, readProviderRetryCount } from "./provider-retry.js";
 import { parseSpeechBinding, SPEECH_ROLES } from "./speech.js";
 import { isGlobalPermissionMode } from "./types/permissions.js";
 
@@ -32,7 +33,8 @@ const RETIRED_SETTING_KEYS = [
   "sidebarRunningIndicators", "sidebarRunningBadge", "sidebarRunningRail", "sidebarSessionTime",
   "showThinking", "autoCollapseThinking", "autoCollapseSettledGroups", "subagentStyle",
   "smoothStreaming", "inlineVisualizations",
-] as const satisfies readonly (keyof AppSettings)[];
+  "infiniteProviderRetry",
+] as const satisfies readonly (keyof AppSettings | "infiniteProviderRetry")[];
 
 export function withoutRetiredSettings<T extends object>(settings: T): T {
   if (!RETIRED_SETTING_KEYS.some((key) => Object.hasOwn(settings, key))) return settings;
@@ -57,7 +59,7 @@ export const PORTABLE_SETTING_KEYS: Record<
     "scheduledTasksEnabled",
     "updatePreference",
   ],
-  ai: ["infiniteProviderRetry", "runStatusReminderMinutes", "askToolTimeoutMinutes", "jevEnabled"],
+  ai: ["providerRetryCount", "runStatusReminderMinutes", "askToolTimeoutMinutes", "jevEnabled"],
   media: ["imageGeneration", "imageGenerationModels", "fileHosting", "speech"],
   network: [
     "networkProxy",
@@ -78,7 +80,7 @@ const LABELS: Partial<Record<keyof AppSettings, string>> = {
   defaultCommandShell: "默认命令行 Shell",
   scheduledTasksEnabled: "定时任务",
   updatePreference: "更新偏好",
-  infiniteProviderRetry: "无限重试",
+  providerRetryCount: "自动重试次数",
   runStatusReminderMinutes: "运行状态提醒间隔",
   askToolTimeoutMinutes: "超时自动选择时间",
   jevEnabled: "Jev 分类服务",
@@ -169,6 +171,9 @@ function parseSetting(key: keyof AppSettings, value: unknown): unknown {
           value < MIN_LARGE_PASTE_THRESHOLD || value > MAX_LARGE_PASTE_THRESHOLD) {
         invalid(label, `必须是 ${MIN_LARGE_PASTE_THRESHOLD}～${MAX_LARGE_PASTE_THRESHOLD} 的整数`);
       }
+      return value;
+    case "providerRetryCount":
+      if (!isProviderRetryCount(value)) invalid(label, "必须是非负安全整数");
       return value;
     case "runStatusReminderMinutes":
       if (typeof value !== "number" || !Number.isInteger(value) ||
@@ -276,6 +281,12 @@ export function parsePortableSettings(
     if (!has(source, key)) continue;
     Object.assign(result, { [key]: parseSetting(key, source[key]) });
   }
+  if (scope === "ai" && !has(source, "providerRetryCount") && has(source, "infiniteProviderRetry")) {
+    if (typeof source.infiniteProviderRetry !== "boolean") {
+      invalid(portableSettingLabel("providerRetryCount"), "旧无限重试设置必须是布尔值");
+    }
+    result.providerRetryCount = readProviderRetryCount({ infiniteProviderRetry: source.infiniteProviderRetry });
+  }
   return result;
 }
 
@@ -308,7 +319,7 @@ export function exportPortableSettings(
       break;
     case "ai":
       source = {
-        infiniteProviderRetry: settings.infiniteProviderRetry === true,
+        providerRetryCount: readProviderRetryCount(settings),
         runStatusReminderMinutes: normalizeRunStatusReminderMinutes(settings.runStatusReminderMinutes),
         askToolTimeoutMinutes: normalizeAskToolTimeoutMinutes(settings.askToolTimeoutMinutes),
         jevEnabled: settings.jevEnabled === true,

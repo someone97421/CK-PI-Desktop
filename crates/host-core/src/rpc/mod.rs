@@ -980,6 +980,7 @@ fn normalize_settings_value(mut value: Value) -> Value {
     if let Some(object) = value.as_object_mut() {
         object.remove("planApprovalPermissionMode");
         crate::config_sync::domains::remove_retired_application_settings(object);
+        crate::config_sync::domains::migrate_provider_retry_count(object);
         if object.get("defaultMode").and_then(Value::as_str) == Some("chat") {
             object.insert("defaultMode".into(), Value::String("plan".into()));
         }
@@ -995,7 +996,7 @@ fn normalize_settings_value(mut value: Value) -> Value {
             "linkOpenTarget": "external",
             "contextUsageDisplay": "remaining",
             "enterToSend": true,
-            "infiniteProviderRetry": false,
+            "providerRetryCount": crate::config_sync::domains::DEFAULT_PROVIDER_RETRY_COUNT,
             "runStatusReminderMinutes": 0
         });
         for (key, default) in defaults.as_object().unwrap() {
@@ -1078,9 +1079,10 @@ fn normalize_settings_value(mut value: Value) -> Value {
 }
 
 fn merge_settings_value(stored: Option<Value>, incoming: Value) -> Value {
-    let Value::Object(incoming) = incoming else {
+    let Value::Object(mut incoming) = incoming else {
         return incoming;
     };
+    crate::config_sync::domains::migrate_provider_retry_count(&mut incoming);
     let mut merged = match stored {
         Some(Value::Object(object)) => object,
         _ => serde_json::Map::new(),
@@ -1344,6 +1346,15 @@ fn validate_settings_value(value: &Value) -> Result<(), JsonRpcError> {
     }
     crate::mode_runs::validate_goal_budget_setting(value)
         .map_err(|message| rpc_err(1002, message, "INVALID_PARAMS"))?;
+    if object.get("providerRetryCount").is_some_and(|count| {
+        crate::config_sync::domains::parse_provider_retry_count(count).is_none()
+    }) {
+        return Err(rpc_err(
+            1002,
+            "providerRetryCount must be a non-negative safe integer",
+            "INVALID_PARAMS",
+        ));
+    }
     if let Some(infinite_retry) = object.get("infiniteProviderRetry") {
         if !infinite_retry.is_boolean() {
             return Err(rpc_err(
@@ -8945,6 +8956,7 @@ mod tests {
             crate::tools::shell::default_shell_id()
         );
         assert_eq!(settings["largePasteThreshold"], 600);
+        assert_eq!(settings["providerRetryCount"], 10);
 
         handle_request(
             state.clone(),
@@ -8959,18 +8971,42 @@ mod tests {
             .unwrap();
         assert_eq!(updated["largePasteThreshold"], 801);
 
-        handle_request(
-            state.clone(),
-            "settings.set",
-            json!({ "infiniteProviderRetry": true }),
-            tx.clone(),
-        )
-        .await
-        .unwrap();
-        let retry_settings = handle_request(state.clone(), "settings.get", json!({}), tx.clone())
-            .await
-            .unwrap();
-        assert_eq!(retry_settings["infiniteProviderRetry"], true);
+        for (patch, expected) in [
+            (json!({ "infiniteProviderRetry": true }), 0),
+            (json!({ "infiniteProviderRetry": false }), 10),
+            (json!({ "providerRetryCount": 0 }), 0),
+            (
+                json!({ "providerRetryCount": 3, "infiniteProviderRetry": true }),
+                3,
+            ),
+        ] {
+            handle_request(state.clone(), "settings.set", patch, tx.clone())
+                .await
+                .unwrap();
+            let retry_settings =
+                handle_request(state.clone(), "settings.get", json!({}), tx.clone())
+                    .await
+                    .unwrap();
+            assert_eq!(retry_settings["providerRetryCount"], expected);
+            assert!(retry_settings.get("infiniteProviderRetry").is_none());
+        }
+        for (legacy, expected) in [(true, 0), (false, 10)] {
+            state
+                .lock()
+                .await
+                .db
+                .set_setting(
+                    "app",
+                    &json!({ "infiniteProviderRetry": legacy, "largePasteThreshold": 801 }),
+                )
+                .unwrap();
+            let retry_settings =
+                handle_request(state.clone(), "settings.get", json!({}), tx.clone())
+                    .await
+                    .unwrap();
+            assert_eq!(retry_settings["providerRetryCount"], expected);
+            assert!(retry_settings.get("infiniteProviderRetry").is_none());
+        }
 
         handle_request(
             state.clone(),
@@ -9020,15 +9056,24 @@ mod tests {
         .unwrap_err();
         assert_eq!(invalid_power.data.unwrap()["errorCode"], "INVALID_PARAMS");
 
-        let invalid_retry = handle_request(
-            state.clone(),
-            "settings.set",
-            json!({ "infiniteProviderRetry": "yes" }),
-            tx.clone(),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(invalid_retry.data.unwrap()["errorCode"], "INVALID_PARAMS");
+        for invalid in [
+            json!(-1),
+            json!(1.5),
+            json!(true),
+            json!("yes"),
+            json!(null),
+            json!(9_007_199_254_740_992_u64),
+        ] {
+            let invalid_retry = handle_request(
+                state.clone(),
+                "settings.set",
+                json!({ "providerRetryCount": invalid }),
+                tx.clone(),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(invalid_retry.data.unwrap()["errorCode"], "INVALID_PARAMS");
+        }
 
         let invalid_threshold = handle_request(
             state.clone(),

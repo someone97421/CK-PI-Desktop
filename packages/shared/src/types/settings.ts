@@ -107,20 +107,13 @@ export type AppSettings = {
   /** 资源管理器右键菜单／访达快速操作的临时会话入口；Windows 与 macOS 上缺省开启。 */
   temporaryWorkspaceContextMenu?: boolean;
   /**
-   * Keep retryable provider/network failures retrying until the request succeeds.
-   * Absent and false use the bounded ten-retry policy.
-   */
-  /**
    * Budget a new builtin Goal run starts with. Absent or null keeps the
    * builtin default (20 turns, unlimited tokens); a null field is unlimited.
    * A running run keeps its own budget.
    */
   goalBudget?: import("./mode-runs.js").ModeRunBudget | null;
-  /**
-   * Keep retryable provider/network failures retrying until the request succeeds.
-   * Absent and false use the bounded ten-retry policy.
-   */
-  infiniteProviderRetry?: boolean;
+  /** Automatic retries after a retryable provider failure. 0 is unlimited; absent uses the default. */
+  providerRetryCount?: number;
   /**
    * 运行状态提醒间隔（分钟，fork 定制）：主代理每次运行从本轮开始计时，每满该间隔
    * 在下一次模型请求的上下文末尾追加隐藏通知，报告运行时长与主代理累计 token。

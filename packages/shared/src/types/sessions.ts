@@ -234,6 +234,7 @@ export type AgentActivity =
       attempt: number;
       /** The retry budget is unbounded for this active turn. */
       infinite?: boolean;
+      maxRetries?: number;
       retryDelayMs?: number;
       error?: AgentActivityError;
     }

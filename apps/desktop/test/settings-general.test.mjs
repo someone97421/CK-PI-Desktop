@@ -124,7 +124,8 @@ test("基础、外观和 AI 设置各自显示对应控件", () => {
   assert.match(aiSource, /settings\.defaultsTitle/);
   assert.match(aiSource, /CommandShellRow/);
   assert.match(aiSource, /enterToSend: !settings\.enterToSend/);
-  assert.match(aiSource, /infiniteProviderRetry: settings\.infiniteProviderRetry !== true/);
+  assert.match(aiSource, /<ProviderRetryCountRow /);
+  assert.match(settingsPageSource, /saveSettings\(\{ providerRetryCount: count \}\)/);
   assert.match(aiSource, /LargePasteThresholdRow/);
   assert.match(aiSource, /ContextUsageDisplayRow/);
   assert.doesNotMatch(aiSource, /PromptEnhancementCard|promptEnhancement/);
@@ -137,15 +138,15 @@ test("基础、外观和 AI 设置各自显示对应控件", () => {
     "settings.contextUsageDisplay",
     "settings.contextUsageDisplayRemaining",
     "settings.contextUsageDisplayUsed",
-    "settings.infiniteProviderRetry",
-    "settings.infiniteProviderRetryDesc",
+    "settings.providerRetryCount",
+    "settings.providerRetryCountDesc",
   ]) {
     assert.match(settingsSearchSource, new RegExp(key.replaceAll(".", "\\.")));
     assert.match(enLocaleSource, new RegExp(`${key.split(".").at(-1)}:`));
     assert.match(zhLocaleSource, new RegExp(`${key.split(".").at(-1)}:`));
   }
   assert.match(sharedTypesSource, /contextUsageDisplay\?: ContextUsageDisplay/);
-  assert.match(sharedTypesSource, /infiniteProviderRetry\?: boolean/);
+  assert.match(sharedTypesSource, /providerRetryCount\?: number/);
   assert.match(sharedTypesSource, /ContextUsageDisplay = "remaining" \| "used"/);
   assert.match(sharedTypesSource, /chatContentMaxWidth\?: number/);
   assert.match(settingsPageSource, /largePasteThreshold/);

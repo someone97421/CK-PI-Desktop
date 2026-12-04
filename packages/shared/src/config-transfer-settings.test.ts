@@ -66,7 +66,7 @@ describe("可迁移应用设置", () => {
       scheduledTasksEnabled: true,
     });
     expect(exportPortableSettings(settings, "ai")).toEqual({
-      infiniteProviderRetry: false,
+      providerRetryCount: 10,
       runStatusReminderMinutes: 0,
       askToolTimeoutMinutes: 0,
       jevEnabled: false,
@@ -77,6 +77,17 @@ describe("可迁移应用设置", () => {
       pluginMarketSource: "official",
       pluginMarketCustomUrl: "",
     });
+  });
+
+  it("重试次数迁移旧开关并优先使用新字段", () => {
+    expect(parsePortableSettings({ infiniteProviderRetry: true }, "ai"))
+      .toEqual({ providerRetryCount: 0 });
+    expect(parsePortableSettings({ infiniteProviderRetry: false }, "ai"))
+      .toEqual({ providerRetryCount: 10 });
+    expect(parsePortableSettings({ providerRetryCount: 3, infiniteProviderRetry: true }, "ai"))
+      .toEqual({ providerRetryCount: 3 });
+    expect(exportPortableSettings({ ...settings, providerRetryCount: 0 }, "ai"))
+      .toMatchObject({ providerRetryCount: 0 });
   });
 
   it("提问超时设置能导入导出，旧文件仍不补默认值", () => {
@@ -169,6 +180,10 @@ describe("可迁移应用设置", () => {
     ["general", { largePasteThreshold: 1.5 }],
     ["general", { defaultCommandShell: "unknown" }],
     ["general", { updatePreference: null }],
+    ["ai", { providerRetryCount: -1 }],
+    ["ai", { providerRetryCount: 1.5 }],
+    ["ai", { providerRetryCount: "3" }],
+    ["ai", { infiniteProviderRetry: "yes" }],
     ["ai", { runStatusReminderMinutes: 1441 }],
     ["ai", { runStatusReminderMinutes: Infinity }],
     ["ai", { askToolTimeoutMinutes: -1 }],

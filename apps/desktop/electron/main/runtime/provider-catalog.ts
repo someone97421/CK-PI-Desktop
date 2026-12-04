@@ -5,6 +5,7 @@ import {
   isCommandShellId,
   isAppearanceSettings,
   fileHostingWriteError,
+  isProviderRetryCount,
   normalizeFileHostingSettings,
   normalizeRadialMenuPreferences,
   normalizeRunStatusReminderMinutes,
@@ -12,6 +13,7 @@ import {
   normalizeAskToolTimeoutMinutes,
   MAX_ASK_TOOL_TIMEOUT_MINUTES,
   radialMenuWriteError,
+  readProviderRetryCount,
   validateNetworkProxy,
   validateSpeechSettings,
   withoutRetiredSettings,
@@ -180,14 +182,13 @@ export function createProviderCatalogRuntime({
 
   const normalizeSettings = <T>(
     settings: T,
-  ): T & { defaultCommandShell: CommandShellId } => {
+  ): T & { defaultCommandShell: CommandShellId; providerRetryCount: number } => {
     const value = (
       settings && typeof settings === "object" ? settings : {}
     ) as T & { defaultCommandShell?: unknown; radialMenu?: unknown };
     return {
       ...withoutRetiredSettings(value),
-      infiniteProviderRetry: (value as T & { infiniteProviderRetry?: unknown })
-        .infiniteProviderRetry === true,
+      providerRetryCount: readProviderRetryCount(value),
       runStatusReminderMinutes: normalizeRunStatusReminderMinutes(
         (value as T & { runStatusReminderMinutes?: unknown }).runStatusReminderMinutes,
       ),
@@ -211,7 +212,7 @@ export function createProviderCatalogRuntime({
       defaultCommandShell: isCommandShellId(value.defaultCommandShell)
         ? value.defaultCommandShell
         : defaultCommandShellForPlatform(process.platform),
-    } as T & { defaultCommandShell: CommandShellId };
+    };
   };
 
   const validateSettingsWrite = <T>(settings: T): T => {
@@ -220,7 +221,7 @@ export function createProviderCatalogRuntime({
     }
     const value = withoutRetiredSettings(settings) as T & {
       defaultCommandShell?: unknown;
-      infiniteProviderRetry?: unknown;
+      providerRetryCount?: unknown;
       runStatusReminderMinutes?: unknown;
       askToolTimeoutMinutes?: unknown;
       keepAwakeWhileRunning?: unknown;
@@ -264,10 +265,10 @@ export function createProviderCatalogRuntime({
       });
     }
     if (
-      Object.prototype.hasOwnProperty.call(value, "infiniteProviderRetry") &&
-      typeof value.infiniteProviderRetry !== "boolean"
+      Object.hasOwn(value, "providerRetryCount") &&
+      !isProviderRetryCount(value.providerRetryCount)
     ) {
-      throw Object.assign(new Error("infiniteProviderRetry is invalid"), {
+      throw Object.assign(new Error("providerRetryCount is invalid"), {
         errorCode: ErrorCodes.INVALID_PARAMS,
       });
     }

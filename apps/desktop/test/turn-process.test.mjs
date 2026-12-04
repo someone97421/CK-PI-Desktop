@@ -607,11 +607,11 @@ test("settings writes validate the thinking preference without changing other pr
     onboardingDismissed: false,
   };
   assert.equal(validateSettingsWrite(settings), settings);
-  const infiniteSettings = { ...settings, infiniteProviderRetry: true };
+  const infiniteSettings = { ...settings, providerRetryCount: 0 };
   assert.equal(validateSettingsWrite(infiniteSettings), infiniteSettings);
   assert.throws(
-    () => validateSettingsWrite({ ...settings, infiniteProviderRetry: "yes" }),
-    /infiniteProviderRetry is invalid/,
+    () => validateSettingsWrite({ ...settings, providerRetryCount: "yes" }),
+    /providerRetryCount is invalid/,
   );
   for (const thinkingDisplayMode of ["detailed", "compact"]) {
     const next = { ...settings, thinkingDisplayMode };

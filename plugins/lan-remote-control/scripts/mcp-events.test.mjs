@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createRunEvents } from "../mcp/events.cjs";
 import { createTools } from "../mcp/tools.cjs";
+import https from "node:https";
+import dns from "node:dns";
+import { createHmac, randomBytes } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { callbackUrl, signingKey, publicAddress, post, verify } from "../mcp/webhook.cjs";
 
 const scope = { sessionId: "s1", runId: "turn-1" };
 const at = "2026-10-01T00:00:00Z";
@@ -207,4 +212,44 @@ test("队列事件归入实际运行，并且分段凭据不会进入公开文�
   fx.send(fx.agent({ type: "message_update", stream: "delta", deltaText: "second", message: message("") }));
   assert.ok(!JSON.stringify(fx.seen).includes("first"));
   assert.ok(!JSON.stringify(fx.seen).includes("second"));
+});
+
+test("签名覆盖实际投递字节，轮换期双签，重定向只返回状态", async t => {
+  const keys = [randomBytes(32), randomBytes(24)];
+  const sub = { id: "sub_test", url: "https://receiver.example/callback", secret: `whsec_${keys[0].toString('base64')}`, previousSecret: `whsec_${keys[1].toString('base64')}`, previousUntil: Date.now() + 10000 };
+  const event = { eventId: "evt_test", data: { sessionId: "会话" } };
+  let lookup;
+  const transport = t.mock.method(https, "request", (url, options, responded) => {
+    lookup = options.lookup;
+    assert.equal(url.hostname, "receiver.example");
+    assert.equal(options.agent, false);
+    const req = new EventEmitter();
+    req.end = body => {
+      const headers = options.headers;
+      assert.deepEqual(body, Buffer.from(JSON.stringify(event)));
+      assert.equal(headers["webhook-id"], event.eventId);
+      assert.equal(headers["X-MCP-Subscription-Id"], sub.id);
+      assert.equal(headers["webhook-signature"], keys.map(key => 'v1,' + createHmac('sha256', key).update(`${event.eventId}.${headers['webhook-timestamp']}.`).update(body).digest('base64')).join(' '));
+      responded({ statusCode: 302, headers: { location: "https://other.example/" }, destroy() {} });
+    };
+    return req;
+  });
+  assert.deepEqual(await post(sub, event, event.eventId, new AbortController().signal), { status: 302 });
+  assert.equal(transport.mock.callCount(), 1);
+  t.mock.method(dns, "lookup", (_host, _options, done) => done(null, [{ address: "8.8.8.8", family: 4 }, { address: "10.0.0.1", family: 4 }]));
+  await assert.rejects(new Promise((resolve, reject) => lookup("receiver.example", { all: true }, (err, value) => err ? reject(err) : resolve(value))), { data: { reason: "invalid_address" } });
+});
+
+test("挑战只接受成功状态和原挑战回显，回调仅允许公网 HTTPS", async () => {
+  for (const ip of ["127.0.0.1", "169.254.169.254", "::1", "::ffff:127.0.0.1", "fc00::1", "2001:db8::1"]) assert.equal(publicAddress(ip), false);
+  for (const url of ["http://receiver.example", "https://name:secret@receiver.example", "https://receiver.example/#fragment"]) assert.throws(() => callbackUrl(url));
+  assert.throws(() => signingKey('whsec_' + Buffer.alloc(23).toString('base64')));
+  const signal = new AbortController().signal;
+  const requests = [];
+  await verify({}, signal, async (_, body, id) => { requests.push([id, body.challenge]); return { status: 200, challenge: body.challenge }; });
+  for (const status of [200, 302]) await assert.rejects(verify({}, signal, async (_, body, id) => {
+    assert.notEqual(id, requests[0][0]);
+    assert.notEqual(body.challenge, requests[0][1]);
+    return { status, challenge: status === 200 ? requests[0][1] : body.challenge };
+  }), { code: -32015, data: { reason: 'challenge_failed' } });
 });

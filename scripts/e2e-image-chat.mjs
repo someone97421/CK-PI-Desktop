@@ -256,8 +256,8 @@ try {
   // is a legitimate image default (#2253), and the toast confirms the save.
   await evaluate(`[...document.querySelectorAll('.settings-menu-select-option')].find(e=>e.textContent.includes('本地测试服务')).click()`);
   await waitFor(() => evaluate(`document.body.innerText.includes('已设为生图模型')`),5000,"settings save success feedback");
-  await waitFor(async () => (await invoke("settingsGet")).infiniteProviderRetry === false,5000,"normalized settings save round trip");
-  assert.ok(await evaluate(`!document.body.innerText.includes('infiniteProviderRetry is invalid')`));
+  await waitFor(async () => (await invoke("settingsGet")).providerRetryCount === 10,5000,"normalized settings save round trip");
+  assert.ok(await evaluate(`!document.body.innerText.includes('providerRetryCount is invalid')`));
   await evaluate(`document.querySelector('[data-nav="back-to-app"]').click()`);
   await waitFor(() => evaluate(`!!document.querySelector('.composer-model-thinking-chip')`),10000,"composer model chip");
   await evaluate(`document.querySelector('.composer-model-thinking-chip').click()`);

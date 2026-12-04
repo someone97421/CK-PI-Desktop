@@ -55,6 +55,14 @@ function createStore({ read, write, onChange = () => {} }) {
   return {
     load,
     list: () => ({ keys: data.keys.map(({ hash, ...item }) => item), grants: data.grants.map((item) => ({ ...item })) }),
+    eventGrant: owner => data.tokens.some(token => token.grantId === owner && token.expiresAt > Date.now() && !token.used)
+      ? data.grants.find(grant => grant.id === owner) : undefined,
+    subscriptions: () => data.eventSubscriptions ?? [],
+    editSubscriptions: (owner, edit) => change(next => {
+      if (!next.grants.some(item => item.id === owner)) throw fail("FORBIDDEN", "授权已撤销");
+      next.eventSubscriptions = (next.eventSubscriptions ?? []).filter(sub => sub.expires > Date.now());
+      return edit(next.eventSubscriptions);
+    }),
     async createKey(input) {
       return change((next) => {
         const key = secret("pi_key_");
@@ -76,6 +84,7 @@ function createStore({ read, write, onChange = () => {} }) {
       await change((next) => {
         next[kind] = next[kind].filter((item) => item.id !== id);
         next.tokens = next.tokens.filter((item) => item.grantId !== id);
+        if (kind === "grants" && next.eventSubscriptions) next.eventSubscriptions = next.eventSubscriptions.filter(sub => sub.owner !== id);
       });
       onChange(id);
     },
@@ -125,6 +134,7 @@ function createStore({ read, write, onChange = () => {} }) {
           if (!previous || previous.expiresAt <= Date.now()) throw fail("invalid_grant", "刷新令牌已失效");
           if (previous.used) {
             next.tokens = next.tokens.filter((item) => item.grantId !== grantId);
+            if (next.eventSubscriptions) next.eventSubscriptions = next.eventSubscriptions.filter(sub => sub.owner !== grantId);
             reusedGrant = grantId;
             return null;
           }
@@ -148,7 +158,7 @@ function createStore({ read, write, onChange = () => {} }) {
     },
     async resetOAuth() {
       const ids = data.grants.map((item) => item.id);
-      await change((next) => { next.grants = []; next.tokens = []; next.clients = []; });
+      await change((next) => { next.grants = []; next.tokens = []; next.clients = []; delete next.eventSubscriptions; });
       for (const id of ids) onChange(id);
     },
     async close() {

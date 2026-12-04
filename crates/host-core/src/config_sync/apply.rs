@@ -121,6 +121,7 @@ fn apply_entity(
         if let (Some(current), Some(incoming)) =
             (current.as_object_mut(), entity.payload.as_object())
         {
+            domains::migrate_provider_retry_count(current);
             for field in domains::PORTABLE_APPLICATION_FIELDS {
                 if !incoming.contains_key(*field) {
                     current.remove(*field);

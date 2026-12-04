@@ -52,7 +52,7 @@ async function scenario(mode) {
     assert.equal((await sidecar.call("sidecar.health")).ok, true);
     await sidecar.call("agent.prompt", {
       sessionId, turnId, userMessageId: `${turnId}-user`, content: "Report when the provider becomes available.",
-      mode: "agent", thinkingLevel: "off", infiniteProviderRetry: false, scratchDir: dir,
+      mode: "agent", thinkingLevel: "off", providerRetryCount: 10, scratchDir: dir,
       pluginTools: [], pluginSkills: [], trustedExtensions: [],
       commandShell: { id: "bash", label: "Bash", dialect: "posix", available: true, isDefault: true },
       provider: { id: "fixture", name: "Fixture", modelId: "fixture-model",

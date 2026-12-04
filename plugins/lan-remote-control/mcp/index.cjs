@@ -7,6 +7,8 @@ const { createStore, fail } = require("./store.cjs");
 const { createOAuth, externalBase } = require("./oauth.cjs");
 const { createTools } = require("./tools.cjs");
 const { createRunEvents } = require("./events.cjs");
+const { createCompletionEvents } = require("./completion-events.cjs");
+const { createCompletionReceipts } = require("./completion-receipts.cjs");
 const PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const defaults = { enabled: false, allowLan: false, oauthEnabled: false, externalBaseUrl: "" };
 const local = (address = "") => address === "::1" || address === "127.0.0.1" || address.startsWith("::ffff:127.") || address.startsWith("127.");
@@ -14,7 +16,7 @@ function normalizeConfig(input = {}) {
   return { enabled: input.enabled === true, allowLan: input.allowLan === true, oauthEnabled: input.oauthEnabled === true, externalBaseUrl: externalBase(input.externalBaseUrl ?? "") };
 }
 
-function createConnector({ desktop, config = defaults, getPort, verifyCredentials, saveConfig, version = "1", credentials }) {
+function createConnector({ desktop, config = defaults, getPort, verifyCredentials, saveConfig, version = "1", credentials, sendWebhook, getDataPath }) {
   let settings = normalizeConfig(config);
   let running = true;
   let failure = null;
@@ -31,6 +33,7 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
     session.targets.clear();
   }
   function disconnect(actorId) {
+    completion.cancel(actorId);
     for (const [id, session] of sessions) if (!actorId || session.actorId === actorId) endSession(id);
     for (const request of requests) if (!actorId || request.actorId === actorId) request.res.destroy();
   }
@@ -41,6 +44,15 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
   });
   const events = createRunEvents({ desktop, onEvent: (event) => publish(event) });
   const tools = createTools({ desktop, events });
+  const completion = createCompletionEvents({
+    receipts: createCompletionReceipts(getDataPath),
+    store, active: () => running && settings.enabled && settings.oauthEnabled, send: sendWebhook,
+    readSession: (actorId, sessionId) => {
+      const grant = store.eventGrant(actorId);
+      if (!grant) throw fail(-32001, "授权已失效");
+      return tools.call("get_session", { sessionId }, { actorId, permission: grant.permission });
+    },
+  });
   const oauth = createOAuth({ store, getConfig: () => settings, verifyCredentials, active: () => running && settings.enabled && settings.oauthEnabled && !!settings.externalBaseUrl });
   async function initialize() {
     if (!initialized) initialized = store.load().then(() => { failure = null; }).catch((error) => { initialized = null; failure = error.message; throw error; });
@@ -177,6 +189,7 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
           sessions.set(id, session);
           res.setHeader("Mcp-Session-Id", id);
           result = { protocolVersion: PROTOCOLS.includes(rpc.params?.protocolVersion) ? rpc.params.protocolVersion : PROTOCOLS[0], capabilities: { tools: { listChanged: true }, logging: {}, experimental: { runEvents: { subscribeTool: "subscribe_run", readTool: "get_run_events" } } }, serverInfo: { name: "this-is-a-agent-remote", version } };
+          if (kind === "oauth") result.capabilities.events = {};
         } else {
           if (!session) { sendJson(res, 400, { error: "SESSION_REQUIRED" }); return true; }
           switch (rpc.method) {
@@ -203,6 +216,19 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
               }
               break;
             }
+            case "events/list": case "events/subscribe": case "events/unsubscribe": {
+              if (kind !== "oauth") { sendJson(res, 200, { jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "不支持的方法" } }); return true; }
+              try {
+                result = await completion.handle(rpc.method, rpc.params, current.actorId, () => authorized(req, kind)?.actorId === current.actorId);
+              } catch (error) {
+                const known = [-32602, -32015, -32001].includes(error.code);
+                if (!res.destroyed) sendJson(res, 200, { jsonrpc: "2.0", id: rpc.id, error: known
+                  ? { code: error.code, message: error.message, ...(error.data && { data: error.data }) }
+                  : { code: -32000, message: "无法访问会话或保存订阅" } });
+                return true;
+              }
+              break;
+            }
             default: sendJson(res, 200, { jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "不支持的方法" } }); return true;
           }
         }
@@ -219,6 +245,7 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
     initialize, handle, owns, status, store,
     wantsLan: () => running && settings.enabled && settings.allowLan,
     onDesktopEvent: (event) => events.onDesktopEvent(event),
+    onTurnEnded: completion.turnEnded,
     async configure(input) {
       const next = normalizeConfig({ ...settings, ...input });
       if (next.oauthEnabled && !next.externalBaseUrl) throw fail("INVALID_PARAMS", "请先填写 OAuth 对外基址");

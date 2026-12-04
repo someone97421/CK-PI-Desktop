@@ -40,7 +40,7 @@ function memoryCredentials() {
   };
 }
 
-async function fixture(context, { remoteAccess = false } = {}) {
+async function fixture(context, { remoteAccess = false, sendWebhook } = {}) {
   assert.ok(process.env.PI_SCRATCH_DIR, "PI_SCRATCH_DIR 必须设置");
   const dataDir = await mkdtemp(join(process.env.PI_SCRATCH_DIR, "lan-mcp-http-test-"));
   const rendererDir = join(dataDir, "renderer");
@@ -67,11 +67,13 @@ async function fixture(context, { remoteAccess = false } = {}) {
   await writeFile(join(rendererDir, "index.html"), "<!doctype html><title>MCP 回归</title>");
   async function start(port = 0) {
     connector = createConnector({
-      desktop, config, credentials,
+      desktop, config, credentials, sendWebhook,
+      getDataPath: () => dataDir,
       getPort: () => server.getStatus().port,
       verifyCredentials: (username, password) => server.verifyCredentials(username, password),
       saveConfig: async (next) => { config = structuredClone(next); },
     });
+    if (config?.enabled) await connector.initialize();
     server = createRemoteServer({ dataDir, rendererDir, mcp: connector, ipcInvoke: () => "网页远控仍可用" });
     await server.setPassword(account.password, account.username);
     await server.start({ port, remoteAccess });
@@ -80,6 +82,7 @@ async function fixture(context, { remoteAccess = false } = {}) {
   const root = () => `http://127.0.0.1:${server.getStatus().port}`;
   return {
     root, invocations,
+    turnEnded: payload => connector.onTurnEnded(payload),
     setToolOutput(value) { toolOutput = value; },
     panel: (channel, input) => connector.panel(channel, input),
     listener: () => server.getStatus(),
@@ -125,6 +128,7 @@ async function initialize(root, token, path = keyPath) {
   const result = await rpc(root, token, "initialize", { path, params: { protocolVersion, capabilities: {}, clientInfo: { name: "HTTP 回归", version: "1" } } });
   assert.ok(result.sessionId);
   assert.equal(result.body.result.protocolVersion, protocolVersion);
+  assert.deepEqual(result.body.result.capabilities.events, path === keyPath ? undefined : {});
   const response = await http(root, path, {
     headers: mcpHeaders(token, result.sessionId), body: { jsonrpc: "2.0", method: "notifications/initialized" },
   });
@@ -538,4 +542,54 @@ test("读取请求体途中改权后，旧 MCP 会话返回明确失效", timeou
   const result = await response;
   assert.equal(result.status, 404);
   assert.equal(result.body.error, "SESSION_EXPIRED");
+});
+
+test("OAuth 完成事件在 MCP 会话关闭和插件重建后继续按会话投递", timeout, async context => {
+  const deliveries = [];
+  let verifications = 0;
+  const fx = await fixture(context, { sendWebhook: async (sub, body, id) => {
+    if (body.type === "verification") { verifications++; return { status: 200, challenge: body.challenge }; }
+    assert.equal(id, body.eventId);
+    deliveries.push(body);
+    return { status: 204 };
+  } });
+  const root = fx.root();
+  const client = await oauthClient(fx);
+  const { access_token: token } = await authorize(root, client);
+  let sessionId = await initialize(root, token, client.path);
+  const call = async (method, params) => (await rpc(root, token, method, { path: client.path, sessionId, params })).body;
+  const catalog = (await call("events/list")).result.events;
+  assert.deepEqual(catalog.map(row => row.name), ["agent.completed"]);
+  const key = await createKey(fx);
+  assert.equal((await rpc(root, key.key, "events/list", { sessionId: await initialize(root, key.key) })).body.error.code, -32601);
+  const dest = { mode: "webhook", url: "https://receiver.example/callback" };
+  const target = { name: "agent.completed", arguments: { sessionId: "test-session" }, delivery: dest };
+  const params = { ...target, delivery: { ...dest, secret: `whsec_${randomBytes(32).toString("base64")}` } };
+  const [a, b] = await Promise.all([call("events/subscribe", params), call("events/subscribe", params)]);
+  assert.equal(a.result.id, b.result.id);
+  assert.equal(verifications, 1);
+  assert.equal(a.result.cursor, null);
+  assert.equal(JSON.stringify(await fx.panel("mcp.status")).includes(params.delivery.secret), false);
+  await http(root, client.path, { method: "DELETE", headers: mcpHeaders(token, sessionId) });
+  const end = { sessionId: "test-session", turnId: "turn-one", reason: "completed", content: "不可传出的正文" };
+  await fx.turnEnded({ ...end, sessionId: "other" });
+  await fx.turnEnded({ ...end, reason: "error" });
+  await fx.turnEnded({ ...end, reason: "aborted" });
+  await Promise.all([fx.turnEnded(end), fx.turnEnded(end)]);
+  assert.deepEqual(deliveries.map(event => event.data), [{ sessionId: "test-session", runId: "turn-one", status: "completed" }]);
+  assert.deepEqual(Object.keys(deliveries[0]).sort(), ["cursor", "data", "eventId", "name", "timestamp"]);
+  await fx.restart();
+  await fx.turnEnded(end);
+  await fx.turnEnded({ ...end, turnId: "turn-two" });
+  assert.equal(deliveries.length, 2);
+  sessionId = await initialize(root, token, client.path);
+  assert.deepEqual((await call("events/unsubscribe", target)).result, {});
+  assert.deepEqual((await call("events/unsubscribe", target)).result, {});
+  await fx.turnEnded({ ...end, turnId: "after-unsubscribe" });
+  assert.equal(deliveries.length, 2);
+  await call("events/subscribe", params);
+  const [grant] = (await fx.panel("mcp.status")).status.grants;
+  await fx.panel("mcp.grant.revoke", { id: grant.id });
+  await fx.turnEnded({ ...end, turnId: "after-revocation" });
+  assert.equal(deliveries.length, 2);
 });

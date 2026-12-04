@@ -1,5 +1,5 @@
 import { clearFileHostingCache, configureFileHostingSecrets, testFileHosting } from "./public-file-hosting.js";
-import { fileHostingWriteError, isFileHostingHostId, normalizeFileHostingSettings } from "@pi-desktop/shared";
+import { fileHostingWriteError, isFileHostingHostId, normalizeFileHostingSettings, readProviderRetryCount } from "@pi-desktop/shared";
 import { mediaCapabilitiesForProvider } from "./provider-binding.js";
 import { parseMcpServerIds, parseMcpToolNames } from "./mcp-tool-selection.js";
 /**
@@ -119,6 +119,8 @@ type RuntimeParams = {
   turnId?: string;
   pluginModelContextEnabled?: boolean;
   thinkingLevel?: SessionThinkingLevel;
+  providerRetryCount?: number;
+  /** Compatibility with hosts that still send the old setting. */
   infiniteProviderRetry?: boolean;
   /** 运行状态提醒间隔（分钟）；0 或缺省关闭。 */
   runStatusReminderMinutes?: number;
@@ -292,6 +294,7 @@ async function runtimeFor(
     commandShell: params.commandShell,
     compactionProvider,
   };
+  const providerRetryCount = readProviderRetryCount(params);
   const mismatch = existing?.firstMismatch(config) ?? null;
   const reusable = existing && mismatch === null ? existing : undefined;
   if (existing && !reusable) {
@@ -305,7 +308,7 @@ async function runtimeFor(
     reusable.setPluginSkills(pluginSkills, typeof params.visualizationsDir === "string" && params.visualizationsDir
       ? params.visualizationsDir : null);
     reusable.setCompactionSettings(params.compactionSettings);
-    reusable.setInfiniteProviderRetry(params.infiniteProviderRetry === true);
+    reusable.setProviderRetryCount(providerRetryCount);
     reusable.setRunStatusReminderMinutes(params.runStatusReminderMinutes ?? 0);
     reusable.setAskToolTimeoutMinutes(params.askToolTimeoutMinutes ?? 0);
     reusable.setFastMode(params.fastMode === true);
@@ -340,7 +343,7 @@ async function runtimeFor(
     provider,
     commandShell: params.commandShell,
     thinkingLevel,
-    infiniteProviderRetry: params.infiniteProviderRetry === true,
+    providerRetryCount,
     runStatusReminderMinutes: params.runStatusReminderMinutes ?? 0,
     askToolTimeoutMinutes: params.askToolTimeoutMinutes ?? 0,
     fastMode: params.fastMode === true,

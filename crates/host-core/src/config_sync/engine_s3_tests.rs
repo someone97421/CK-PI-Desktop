@@ -129,6 +129,7 @@ async fn application_sync_ignores_retired_settings_and_keeps_local_only_settings
             "thinkingDisplayMode": "detailed",
             "transcriptDisplayMode": "command-first",
             "keepCommandsExpanded": false,
+            "infiniteProviderRetry": true,
             "defaultPermissionMode": "accept-edits",
         }),
     )?;
@@ -143,6 +144,8 @@ async fn application_sync_ignores_retired_settings_and_keeps_local_only_settings
         assert!(settings.get("showThinking").is_none());
         assert_eq!(settings["transcriptDisplayMode"], "command-first");
         assert_eq!(settings["keepCommandsExpanded"], false);
+        assert_eq!(settings["providerRetryCount"], 0);
+        assert!(settings.get("infiniteProviderRetry").is_none());
         // The legacy field is still exported so older readers keep working.
         assert_eq!(settings["thinkingDisplayMode"], "detailed");
         // Local-only settings do not travel: the source value never appears.
@@ -156,6 +159,7 @@ async fn application_sync_ignores_retired_settings_and_keeps_local_only_settings
             "thinkingDisplayMode": "detailed",
             "transcriptDisplayMode": "command-first",
             "keepCommandsExpanded": false,
+            "providerRetryCount": 0,
             "defaultPermissionMode": "ask",
         }),
     )?;
@@ -168,6 +172,7 @@ async fn application_sync_ignores_retired_settings_and_keeps_local_only_settings
             "thinkingDisplayMode": "detailed",
             "transcriptDisplayMode": "flat",
             "keepCommandsExpanded": true,
+            "providerRetryCount": 4,
             "defaultPermissionMode": "accept-edits",
         }),
     )?;
@@ -179,6 +184,7 @@ async fn application_sync_ignores_retired_settings_and_keeps_local_only_settings
     assert_eq!(settings["thinkingDisplayMode"], "detailed");
     assert_eq!(settings["transcriptDisplayMode"], "flat");
     assert_eq!(settings["keepCommandsExpanded"], true);
+    assert_eq!(settings["providerRetryCount"], 4);
     assert_eq!(settings["defaultPermissionMode"], "ask");
     Ok(())
 }

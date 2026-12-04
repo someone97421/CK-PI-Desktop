@@ -40,8 +40,13 @@
 | COMPAT-024 | 保留 | Litterbox 单站配置扩展为公网托管链 | 2026-12-03 |
 | COMPAT-025 | 保留 | 通用插件引用与旧浏览器引用并存 | 2026-12-03 |
 | COMPAT-026 | 保留 | 长会话分页恢复与 Pi 1.8 生图路由 | 2026-12-03 |
+| COMPAT-027 | 保留 | AI 重试次数读取旧版无限重试开关 | 2026-12-04 |
 
 ## 仍需跟踪
+
+### COMPAT-027：AI 重试次数读取旧版无限重试开关
+
+设置、同步与配置分享统一使用 `providerRetryCount`。旧配置中的 `infiniteProviderRetry: true` 对应 `0`（无限），`false` 或缺省对应 `10`。两个字段同时出现时以有效的新数值为准。旧配置文件仍可导入，待不再支持旧备份后再复核。断言见 `apps/desktop/test/settings-roundtrip.test.mjs`。
 
 ### COMPAT-001：宿主提示词增强设置迁入可选插件
 
@@ -95,6 +100,7 @@
 - **验证依据**：[网络/IPC/资源测试](../plugins/lan-remote-control/scripts/ipc.test.mjs)、[生命周期测试](../plugins/lan-remote-control/scripts/lifecycle.test.mjs)及插件投影/文件/准星回归共 62 项通过，扩展会话与侧栏 20 项、桌面内置插件配置 12 项通过，扩展类型检查与插件 2.0.15 pack 通过。桌面 typecheck 仍有原有 21 项诊断，归一行号后与修改前日志一致。新版桌面由预发布 Actions 构建，真实安装升级、手机与 Chrome 全流程验收尚未进行。最近复核 2026-11-16。
 - **浏览器历史兼容（2026-11-17）**：[历史桥接](../plugins/lan-remote-control/adapter/projection.js)继续读取 `a1704ec47` 引入的 `history.state.__piLanProjection` 与 `projects`、`chat`、`workpanel` 三层深度。新增设置目录和设置详情，记录设置入口层和可选分类意图，统一由 [Renderer 事件桥接](../apps/desktop/src/lib/web-projection.ts)恢复界面。旧记录会随浏览器历史自然淘汰，既有三层仍使用相同格式，无需单独迁移或移除读取。旧布局样式路由随布局迁入 Renderer 而移除。[投影回归用例](../plugins/lan-remote-control/scripts/projection.test.mjs)覆盖旧记录、前进后退与设置分类恢复，本轮仅静态检查。
 - **可选 MCP 连接器（2026-12-03）**：`/mcp` 与 `/mcp/oauth` 复用原实际监听端口；新增 `mcp` 设置缺失时三个开关默认关闭，原网页、设备认证文件和本机 MCP 的行为不变。网页与 MCP 各自在请求入口控制局域网范围，不互相开放。Key/OAuth 使用宿主 `safeStorage` 保存到独立 `remote-connector-credentials.enc`，不迁移或覆盖 `remote-access.json`，也不进入普通配置导出；只有授权管理面板可读取 Key 原文。宿主新增插件专用 `connector/*` 操作，旧本机 MCP 不公布它们。队列到真实轮次的对应关系使用已有 KV 表，不提升 schema/protocol；日报直接读取消息索引。`remote-connector-receipts.json` 是独立 version 1 请求回执：保存摘要与公开结果，完成记录保留七天，未确认记录保留，重启后不会自动重发未确认请求。回退旧宿主时原远控仍可用，新连接器能力明确报不支持，不把密文降级成明文。入口与验证见 [接入文档](../plugins/lan-remote-control/MCP-CONNECTOR.md)、[实际验收记录](../plugins/lan-remote-control/MCP-VERIFICATION.md)。
+- OAuth MCP Events 在同一 version 1 密文中增加可选的顶层 `eventSubscriptions`。旧数据缺省为空，回退旧插件时管理面板仍只展示原有 Key 和 grant 字段。插件数据目录的 `mcp-completion-receipts/` 按订阅保存事件摘要，用于跨重启去重。
 
 ### COMPAT-012：模式运行 schema 29→33 与旧阶段调用
 

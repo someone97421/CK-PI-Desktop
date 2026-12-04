@@ -1,6 +1,6 @@
 import { PLUGIN_REFERENCE_OFFER, PLUGIN_REFERENCE_RESULT } from "@pi-desktop/shared";
 import type { FileHostingTestInput, FileHostingTestResult } from "@pi-desktop/shared";
-import { fileHostingWriteError, isAppearanceSettings, normalizeAppearance, normalizeFileHostingSettings, withoutRetiredSettings } from "@pi-desktop/shared";
+import { fileHostingWriteError, isAppearanceSettings, isProviderRetryCount, normalizeAppearance, normalizeFileHostingSettings, readProviderRetryCount, withoutRetiredSettings } from "@pi-desktop/shared";
 import { resolveLocale } from "@pi-desktop/i18n";
 import type { ReviewContextLines, ReviewContextResult, ReviewTurnsPage, ReviewChangesPage } from "@pi-desktop/shared";
 type ClipboardDirectoryPaste = {
@@ -479,7 +479,7 @@ function isTranscriptDisplayModeValue(value: unknown): value is TranscriptDispla
   return value === "flat" || value === "command-first" || value === "fully-folded";
 }
 
-export function normalizeSettings(settings: AppSettings): AppSettings {
+export function normalizeSettings(settings: AppSettings): AppSettings & { providerRetryCount: number } {
   return {
     ...withoutRetiredSettings(settings),
     language: !settings.language || settings.language === "auto" ? "auto" : resolveLocale(settings.language),
@@ -491,8 +491,7 @@ export function normalizeSettings(settings: AppSettings): AppSettings {
     sessionContextDefaultOpen: settings.sessionContextDefaultOpen !== false,
     // The default mode stays a builtin; user modes are chosen per session.
     defaultMode: normalizeBuiltinMode((settings as { defaultMode?: unknown }).defaultMode),
-    infiniteProviderRetry:
-      (settings as { infiniteProviderRetry?: unknown }).infiniteProviderRetry === true,
+    providerRetryCount: readProviderRetryCount(settings),
     temporaryWorkspaceContextMenu:
       settings.temporaryWorkspaceContextMenu ??
       (window.piDesktop?.platform === "win32" || window.piDesktop?.platform === "darwin"),
@@ -564,7 +563,6 @@ export function validateSettingsWrite<T extends Partial<AppSettings>>(input: T):
     largePasteThreshold?: unknown;
     fontScale?: unknown;
     chatContentMaxWidth?: unknown;
-    infiniteProviderRetry?: unknown;
     temporaryWorkspaceContextMenu?: unknown;
     jevEnabled?: unknown;
     updatePreference?: unknown;
@@ -606,10 +604,10 @@ export function validateSettingsWrite<T extends Partial<AppSettings>>(input: T):
     }
   }
   if (
-    Object.prototype.hasOwnProperty.call(value, "infiniteProviderRetry") &&
-    typeof value.infiniteProviderRetry !== "boolean"
+    Object.hasOwn(settings, "providerRetryCount") &&
+    !isProviderRetryCount(settings.providerRetryCount)
   ) {
-    throw Object.assign(new Error("infiniteProviderRetry is invalid"), {
+    throw Object.assign(new Error("providerRetryCount is invalid"), {
       errorCode: "INVALID_PARAMS",
     });
   }

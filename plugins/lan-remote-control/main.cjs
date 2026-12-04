@@ -80,6 +80,7 @@ async function persist(partial) {
 function ensureConnector() {
   if (!connector) connector = createConnector({
     desktop: pi.desktop,
+    getDataPath: () => pi.plugin.getDataPath(),
     config: settings.mcp,
     getPort: () => remote?.getStatus().port ?? settings.port,
     version: pi.plugin.getManifest().version,
@@ -291,6 +292,7 @@ async function onPanelInvoke(channel, payload) {
 
 function onIpcEvent(event) { remote?.broadcastIpc(event); }
 function onDesktopEvent(event) { connector?.onDesktopEvent(event); }
+function onTurnEnded(event) { if (active) return connector?.onTurnEnded(event); }
 function onSettingsChanged() {
   void serial(async () => {
     try {
@@ -344,6 +346,7 @@ async function onLoad() {
   try { await ensureRemote(); } catch { /* 设置页显示初始化失败的原因。 */ }
   pi.events.on("desktop:ipc-event", onIpcEvent);
   pi.events.on("desktop:event", onDesktopEvent);
+  pi.events.on("session:turnEnded", onTurnEnded);
   pi.events.on("plugin:settingsChanged", onSettingsChanged);
   browse.open();
   await pi.commands.register({ id: COMMAND_OPEN, title: "局域网远控 V2", run: () => pi.ui.openPanel({ title: "局域网远控 V2" }) });
@@ -369,6 +372,7 @@ async function onUnload() {
   await suspend();
   pi.events.off("desktop:ipc-event", onIpcEvent);
   pi.events.off("desktop:event", onDesktopEvent);
+  pi.events.off("session:turnEnded", onTurnEnded);
   pi.events.off("plugin:settingsChanged", onSettingsChanged);
   if (commandRegistered) { await pi.commands.unregister(COMMAND_OPEN); commandRegistered = false; }
   if (serviceRegistered) { await pi.services.unregister(SERVICE_ID); serviceRegistered = false; }

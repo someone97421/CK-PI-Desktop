@@ -170,3 +170,18 @@ location ~ ^/(mcp(/oauth)?|oauth/(authorize|token|register|revoke)|\.well-known/
 ## 验收记录
 
 实际验证结果和外部接入阻塞见同目录 `MCP-VERIFICATION.md`。本轮不会自动修改现有午夜日报任务。
+
+## ChatGPT Dot 的完成事件
+
+在已有 OAuth 地址重新扫描 MCP，通过 `initialize` 的 `capabilities.events` 和 `events/list` 发现 `agent.completed`。`events/subscribe` 的 `arguments` 必须给出单个桌面 `sessionId`。授权范围与该账号的 `get_session` 一致。Dino 可使用只读授权。收到成功终态时，事件 `data` 仅含 `sessionId`、`runId` 和固定的 `status: "completed"`。
+
+创建和续订使用同一授权、事件名、会话和回调地址。默认和最长有效期为 24 小时，`ttlMs` 可请求更短期限，`null` 也授予有限期限。请在 `refreshBefore` 前续订。公网上的 HTTPS 回调须通过签名挑战。替换密钥时重新验证，随后 5 分钟用新旧密钥双签。取消时原样传事件名、会话和回调地址，结果为 `{}`，重复取消也可成功。
+
+关闭聊天页后，只要 Mac 助手、插件和 OAuth 入口继续运行，有效订阅仍可投递。重启后恢复原有未过期订阅及去重记录。`cursor` 为 `null`，停机期间的事件及中断的在途投递无法补发。临时网络错误、408、429 或 5xx 最多尝试三次，每次沿用同一 `eventId` 并重新签名。回调 2xx 表示接收端确认。最终是否触发 Dino，需要在 ChatGPT 核对。
+
+**真实验收（待执行）**
+
+1. 刷新 ChatGPT 插件发现，在 Events 中找到 `agent.completed`。
+2. 让 Dino 只监控其专用测试会话的 `sessionId`，收到后只读汇报该轮完成。核对插件日志出现 `events/subscribe` 并记录订阅 ID。
+3. 关闭聊天页，在另一个会话及专用会话分别完成一轮。按订阅 ID 核对只有专用会话投递，并记录回调 2xx。重新打开 Dino，核对实际收到的 `runId`、只读汇报和次数。
+4. 让 Dino 取消监控，核对 `events/unsubscribe`，在同一会话再完成一轮。预期没有新回调或 Dino 汇报。另用测试授权复核撤销 grant 后的行为。验收记录只保留 ID 和状态。

@@ -13,6 +13,8 @@ import {
   normalizeAskToolTimeoutMinutes,
   MAX_RUN_STATUS_REMINDER_MINUTES,
   normalizeRunStatusReminderMinutes,
+  isProviderRetryCount,
+  readProviderRetryCount,
 } from "@pi-desktop/shared";
 import { api } from "../../lib/api";
 import { resolveContextUsageDisplay } from "../../lib/context-usage";
@@ -381,6 +383,53 @@ export function LargePasteThresholdRow({
           inputMode="numeric"
           value={draft}
           aria-label={t("settings.largePasteThreshold")}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={() => void commit()}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              event.currentTarget.blur();
+            }
+          }}
+        />
+      </div>
+    </SettingsRow>
+  );
+}
+
+export function ProviderRetryCountRow({ settings, saveSettings }: {
+  settings: AppSettings;
+  saveSettings: (patch: Partial<AppSettings>) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const current = readProviderRetryCount(settings);
+  const [draft, setDraft] = useState(String(current));
+  const showToast = useAppStore((state) => state.showToast);
+
+  useEffect(() => setDraft(String(current)), [current]);
+
+  const commit = async () => {
+    const count = draft.trim() === "" ? NaN : Number(draft);
+    if (!isProviderRetryCount(count)) {
+      setDraft(String(current));
+      return;
+    }
+    setDraft(String(count));
+    if (count === current) return;
+    try {
+      await saveSettings({ providerRetryCount: count });
+    } catch {
+      setDraft(String(current));
+      showToast(t("settings.providerRetryCountSaveError"), { variant: "error" });
+    }
+  };
+
+  return (
+    <SettingsRow title={t("settings.providerRetryCount")} description={t("settings.providerRetryCountDesc")}>
+      <div className="settings-number-control">
+        <Input
+          type="number" min={0} step={1} inputMode="numeric"
+          aria-label={t("settings.providerRetryCount")} value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onBlur={() => void commit()}
           onKeyDown={(event) => {

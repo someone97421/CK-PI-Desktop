@@ -6,7 +6,7 @@ import { assertReplay, functionResult, providerConfig, SEARCH_ITEM, startProvide
 
 function parameters(baseUrl, dir, sessionId, projectPath = dir) {
   return {
-    sessionId, mode: "agent", thinkingLevel: "off", infiniteProviderRetry: false,
+    sessionId, mode: "agent", thinkingLevel: "off",
     commandShell: { id: "bash", label: "Bash", dialect: "posix", available: true, isDefault: true },
     provider: providerConfig(baseUrl), scratchDir: dir, projectPath,
     pluginTools: [], pluginSkills: [], trustedExtensions: [],

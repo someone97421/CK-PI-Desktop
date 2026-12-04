@@ -51,6 +51,35 @@ pub(crate) fn remove_retired_application_settings(
     object.len() != len
 }
 
+pub(crate) const DEFAULT_PROVIDER_RETRY_COUNT: u64 = 10;
+
+pub(crate) fn parse_provider_retry_count(value: &Value) -> Option<u64> {
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    let count = value.as_f64()?;
+    ((0.0..=MAX_SAFE_INTEGER).contains(&count) && count.fract() == 0.0).then(|| count as u64)
+}
+
+pub(crate) fn migrate_provider_retry_count(object: &mut serde_json::Map<String, Value>) -> bool {
+    let legacy = object.remove("infiniteProviderRetry");
+    let current = object.get("providerRetryCount");
+    if legacy.is_none() && current.is_none() {
+        return false;
+    }
+    let count = current.and_then(parse_provider_retry_count).unwrap_or({
+        if legacy == Some(Value::Bool(true)) {
+            0
+        } else {
+            DEFAULT_PROVIDER_RETRY_COUNT
+        }
+    });
+    let value = Value::from(count);
+    let changed = current != Some(&value);
+    if changed {
+        object.insert("providerRetryCount".into(), value);
+    }
+    legacy.is_some() || changed
+}
+
 pub(crate) const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "theme",
     "language",
@@ -69,7 +98,7 @@ pub(crate) const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "compactionProviderId",
     "compactionModelId",
     "defaultMode",
-    "infiniteProviderRetry",
+    "providerRetryCount",
     "keybindings",
     "linkOpenTarget",
     "contextUsageDisplay",
@@ -134,6 +163,7 @@ pub const DOMAIN_ADAPTERS: &[DomainAdapterSpec] = &[
             "enterToSend",
             "keepCommandsExpanded",
             "sessionContextDefaultOpen",
+            "providerRetryCount",
             "keybindings",
             "display bindings",
             "provider/model bindings",
@@ -600,7 +630,7 @@ pub fn snapshot_digest(snapshot: &LocalSnapshot) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Remove retired domains and settings from decoded revisions and local recovery state.
+/// Normalize supported settings and remove retired domains from revisions and recovery state.
 /// Resource references are projected with the retained entities, after remote
 /// readers have validated the complete authenticated manifest.
 pub(crate) fn retain_supported_entities(manifest: &mut RevisionManifest) {
@@ -609,10 +639,10 @@ pub(crate) fn retain_supported_entities(manifest: &mut RevisionManifest) {
         .retain(|entity| adapter_for(&entity.domain).is_some());
     for entity in &mut manifest.entities {
         if entity.domain != DOMAIN_APPLICATION
-            || !entity
-                .payload
-                .as_object_mut()
-                .is_some_and(remove_retired_application_settings)
+            || !entity.payload.as_object_mut().is_some_and(|object| {
+                let migrated = migrate_provider_retry_count(object);
+                remove_retired_application_settings(object) || migrated
+            })
         {
             continue;
         }
@@ -677,6 +707,8 @@ mod tests {
         assert!(PORTABLE_APPLICATION_FIELDS.contains(&"transcriptDisplayMode"));
         assert!(PORTABLE_APPLICATION_FIELDS.contains(&"thinkingDisplayMode"));
         assert!(PORTABLE_APPLICATION_FIELDS.contains(&"keepCommandsExpanded"));
+        assert!(PORTABLE_APPLICATION_FIELDS.contains(&"providerRetryCount"));
+        assert!(!PORTABLE_APPLICATION_FIELDS.contains(&"infiniteProviderRetry"));
         let application = adapter_for(DOMAIN_APPLICATION).expect("application adapter");
         for field in RETIRED_APPLICATION_FIELDS {
             assert!(!PORTABLE_APPLICATION_FIELDS.contains(field));
@@ -702,18 +734,21 @@ mod tests {
     }
 
     #[test]
-    fn old_application_revisions_drop_retired_fields_before_comparison() {
+    fn old_application_revisions_migrate_retry_count_and_drop_retired_fields_before_comparison() {
         let current = entity(
             DOMAIN_APPLICATION,
             "application",
             "Application preferences",
-            json!({ "theme": "dark" }),
+            json!({ "theme": "dark", "providerRetryCount": 0 }),
             false,
             false,
             false,
             Vec::new(),
         );
         let mut old = current.clone();
+        let settings = old.payload.as_object_mut().unwrap();
+        settings.remove("providerRetryCount");
+        settings.insert("infiniteProviderRetry".into(), json!(true));
         for field in RETIRED_APPLICATION_FIELDS {
             old.payload[*field] = json!("old");
         }

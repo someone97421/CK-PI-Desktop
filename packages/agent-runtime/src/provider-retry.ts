@@ -60,6 +60,17 @@ export function isTransientProviderRetryCode(code: string): boolean {
   return TRANSIENT_RETRY_CODES.has(code);
 }
 
+export function nextProviderRetryAttempt(
+  error: ClassifiedAgentError,
+  attempt: number,
+  retryCount = PROVIDER_RETRY_MAX_RETRIES,
+): number | undefined {
+  if (!error.retriable || error.details?.origin === "local") return undefined;
+  if (error.code !== "PROVIDER_RATE_LIMITED" && !isTransientProviderRetryCode(error.code)) return undefined;
+  if (retryCount !== 0 && attempt >= retryCount) return undefined;
+  return attempt + 1;
+}
+
 /**
  * Statuses whose response headers can carry a usable retry delay. Gateway 5xx
  * and 408/409 responses often ship `Retry-After`, so keeping their headers lets

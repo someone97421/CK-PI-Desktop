@@ -49,7 +49,7 @@ let sidecar;
 try {
   sidecar = await OfflineSidecar.start(resolve(bundle), join(dir, "runtime"), host, 15_000);
   const config = {
-    sessionId: "responses-strictness", mode: "agent", thinkingLevel: "off", infiniteProviderRetry: false,
+    sessionId: "responses-strictness", mode: "agent", thinkingLevel: "off",
     commandShell: { id: "bash", label: "Bash", dialect: "posix", available: true, isDefault: true },
     scratchDir: dir, projectPath: dir, pluginTools: [], pluginSkills: [], trustedExtensions: [],
   };
