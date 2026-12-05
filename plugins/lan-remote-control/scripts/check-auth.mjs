@@ -50,7 +50,27 @@ try {
   const fourth = store.add({ name: "全部撤销测试" });
   store.revokeAll();
   assert.equal(new DeviceStore({ file, now: () => now }).authorize(fourth.token), null);
-  console.log("账号密码、旧认证数据、设备持久化、撤销和过期回归通过。未启动监听。");
+  for (const contents of [
+    Buffer.alloc(557), persisted.slice(0, -1), "null",
+    Buffer.concat([Buffer.from('{"note":"'), Buffer.from([0xff]), Buffer.from(`",${persisted.slice(1)}`)]),
+    JSON.stringify({ ...legacy, devices: [null] }),
+  ]) {
+    writeFileSync(file, contents);
+    store = new DeviceStore({ file });
+    assert.throws(() => readFileSync(file), { code: "ENOENT" });
+    assert.equal(store.passwordConfigured, false);
+    assert.equal(store.size, 0);
+  }
+  await store.setPassword("new-test-password", "new-user");
+  store = new DeviceStore({ file });
+  assert.equal(await store.verify("new-user", "new-test-password"), true);
+  assert.equal(store.authorize(first.token), null);
+  const newer = JSON.stringify({ ...legacy, version: 2 });
+  writeFileSync(file, newer);
+  assert.throws(() => new DeviceStore({ file }), { code: "AUTH_FILE_VERSION" });
+  assert.equal(readFileSync(file, "utf8"), newer);
+  assert.throws(() => new DeviceStore({ file: directory }), { code: "AUTH_FILE_UNREADABLE" });
+  console.log("认证持久化、设备撤销与过期、坏文件重置和版本识别回归通过。未启动监听。");
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

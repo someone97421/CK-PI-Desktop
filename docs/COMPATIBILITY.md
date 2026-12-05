@@ -99,6 +99,7 @@
 
 - **来源与替代**：V1 最后源码基线为 `5ec6b15fc`（插件 `0.2.41`），源码快照、原始插件包和校验值已存入 [V1 归档](archive/lan-remote-control-v1/README.md)，自 2026-11-16 起停止维护。按用户重新开发 V2 的要求，删除 V1 的 `web/`、`panel/`、独立聊天适配器与操作表；原版 Renderer 和宿主既有 IPC 接替聊天、项目、模型、模式与审批操作。旧聊天 RPC 不再提供兼容入口，`/api/rpc` 只保留声明过的 Browse 转换操作。
 - **保留数据与入口**：[插件入口](../plugins/lan-remote-control/main.cjs)沿用 `local.lan-remote-control` 的数据目录和 `port`、`bindAddress`、`autoStart` 设置。`bindAddress` 只影响首选直连链接。[认证存储](../plugins/lan-remote-control/server/auth.cjs)沿用 `remote-access.json` version 1 的密码哈希与设备记录，缺少 `password.username` 时读取为 `admin`。保存账号密码时才写入新字段并撤销旧会话，无需批量迁移。
+- **损坏时重置**：读取认证文件时，编码、JSON 或认证记录损坏会直接删除 `remote-access.json`，不留备份，回到未设置密码状态。重新设置后设备需重新登录；不清理端口、自动启动设置或 MCP 数据。文件无法读取或版本不受支持时保留原件。
 - **行为与移除条件**：不复制旧界面、不提供页面回退；Renderer 或宿主转换能力缺失时明确失败。认证与开启意图仍有实际数据依赖，需先提供显式迁移方案并核实数据后才能移除读取。旧界面及业务接口的移除结论保留在本项。
 - **即开即用调整（2026-11-16，插件 2.0.15，源码提交见本项 Git 历史）**：此前插件 2.0.14（桌面源码 `6028bf8f8`）依赖 PATH 中的 Browse 且仅在 `autoStart` 时监听；现由[固定源码构建](../scripts/prepare-builtin-browse.mjs)与[宿主路径解析](../apps/desktop/electron/main/bundled-browse.ts)交付 CLI，既有插件托管 MCP 声明接替用户手写配置。裸 `browse` 优先使用内置路径，显式可执行路径沿原行为；非内置宿主的 bridge 仍可查找 PATH，待不再支持独立插件宿主后评估移除。插件启用时常驻回环通道，`autoStart` 只控制私网远控意图，既有端口、密码及设备文件保持兼容，用户明确禁用插件的状态不被覆盖。
 - **统一登录（2026-11-19）**：替换插件 `2.0.18` 与扩展 `0.0.20` 的专用免密路径。网页和侧栏使用 `/api/login` 提交账号和密码，共用持久化设备会话；删除 `/api/extension-session` 和扩展 ID 设置，旧值不再读取。远控开启监听 `0.0.0.0`，关闭监听 `127.0.0.1`。旧账号兜底需保留至不再支持无用户名的认证文件。回归用例覆盖旧认证文件、同一套账号密码、域名转发和监听切换。

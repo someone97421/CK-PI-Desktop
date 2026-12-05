@@ -129,7 +129,14 @@ async function ensureRemote() {
     return remote;
   })();
   try { return await initializing; }
-  catch (error) { initializationError = failure(error); throw error; }
+  catch (error) {
+    const next = failure(error);
+    if (next.code.startsWith("AUTH_FILE_") && next.code !== initializationError?.code) {
+      console.warn(`远控监听未启动：${next.code}。${next.message}`);
+    }
+    initializationError = next;
+    throw error;
+  }
   finally { initializing = null; }
 }
 
@@ -214,7 +221,7 @@ function status() {
     settings: { ...settings }, settingsError,
     autoStart: { enabled: settings.autoStart, persisted: Object.keys(unsaved).length === 0, pending: retryTimer !== null },
     renderer: { ready: rendererRoot !== null },
-    error: lastError || initializationError || base.error || null,
+    error: initializationError || lastError || base.error || null,
   };
 }
 

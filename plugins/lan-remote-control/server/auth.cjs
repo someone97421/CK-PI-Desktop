@@ -4,7 +4,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { promisify } = require("node:util");
+const { promisify, TextDecoder } = require("node:util");
 const derive = promisify(crypto.scrypt);
 const MAX_DEVICES = 16;
 const DEFAULT_USERNAME = "admin";
@@ -19,6 +19,39 @@ function normalizeDeviceName(value) {
   return name ? { ok: true, name } : { ok: false, code: "INVALID_PARAMS", message: "请填写设备名称" };
 }
 
+function authFileError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+function readAuthFile(file) {
+  let bytes;
+  try { bytes = fs.readFileSync(file); }
+  catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw authFileError("AUTH_FILE_UNREADABLE", `无法读取 ${file}（${error.code}）。请检查文件和读取权限，不要重置密码。`);
+  }
+  const resetCorrupt = () => {
+    try { fs.unlinkSync(file); }
+    catch (error) { throw authFileError("AUTH_FILE_RESET_FAILED", `远控认证文件损坏，但删除失败（${error.code}）：${file}。请检查文件权限。`); }
+    console.warn("已删除损坏的远控认证文件，请重新设置访问账号和密码。");
+    return null;
+  };
+  let saved;
+  try { saved = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
+  catch (error) {
+    if (!(error instanceof SyntaxError) && error.code !== "ERR_ENCODING_INVALID_ENCODED_DATA") throw error;
+    return resetCorrupt();
+  }
+  if (Number.isInteger(saved?.version) && saved.version !== 1) {
+    throw authFileError("AUTH_FILE_VERSION", `当前插件不支持此认证文件版本。请保留 ${file}，使用兼容的插件版本打开。`);
+  }
+  const hex = (value, pattern) => typeof value === "string" && pattern.test(value);
+  if (saved?.version !== 1 || !hex(saved.password?.salt, /^[a-f0-9]{32}$/) || !hex(saved.password.hash, /^[a-f0-9]{64}$/) || !Array.isArray(saved.devices)) return resetCorrupt();
+  for (const item of saved.devices) {
+    if (typeof item?.id !== "string" || !normalizeDeviceName(item.name).ok || !hex(item.tokenHash, /^[a-f0-9]{64}$/) || !Number.isFinite(item.expiresAt) || !Number.isFinite(item.createdAt) || !Number.isFinite(item.lastSeenAt)) return resetCorrupt();
+  }
+  return saved;
+}
+
 class DeviceStore {
   constructor({ file, maxDevices = MAX_DEVICES, now = Date.now } = {}) {
     this.file = file;
@@ -27,15 +60,10 @@ class DeviceStore {
     this.devices = new Map();
     this.password = null;
     this.revision = 0;
-    if (file && fs.existsSync(file)) {
-      // 损坏或未知版本不自动覆盖，避免错误地重置访问控制。
-      const saved = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (saved.version !== 1 || !saved.password || !/^[a-f0-9]{32}$/.test(saved.password.salt) || !/^[a-f0-9]{64}$/.test(saved.password.hash) || !Array.isArray(saved.devices)) {
-        throw new Error("远程认证数据无法读取，请检查插件数据目录");
-      }
+    const saved = file && readAuthFile(file);
+    if (saved) {
       this.password = saved.password;
       for (const item of saved.devices) {
-        if (typeof item.id !== "string" || !normalizeDeviceName(item.name).ok || !/^[a-f0-9]{64}$/.test(item.tokenHash) || !Number.isFinite(item.expiresAt) || !Number.isFinite(item.createdAt) || !Number.isFinite(item.lastSeenAt)) throw new Error("远程设备记录无效");
         if (item.expiresAt > now()) this.devices.set(item.id, { ...item, tokenHash: Buffer.from(item.tokenHash, "hex") });
       }
     }

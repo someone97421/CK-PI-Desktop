@@ -17,6 +17,7 @@ let notice = null;
 let readError = "";
 
 const errorMessage = (error) => error instanceof Error ? error.message : String(error);
+const authUnavailable = (state) => state?.error?.code?.startsWith("AUTH_FILE_");
 function showFeedback() {
   const stateError = latestState?.settingsError || latestState?.error?.message;
   const currentNotice = notice?.message ? notice : null;
@@ -32,8 +33,9 @@ function syncControls() {
   const unavailable = !bridge || busy;
   for (const button of find("access-panel").querySelectorAll("button")) button.disabled = unavailable;
   port.disabled = unavailable || !latestState;
-  username.disabled = unavailable || !latestState;
-  password.disabled = unavailable;
+  const credentialsDisabled = unavailable || !latestState || authUnavailable(latestState);
+  username.disabled = password.disabled = credentialsDisabled;
+  find("save-password").disabled = find("show-password").disabled = credentialsDisabled;
   find("enable").disabled = unavailable || !latestState?.passwordConfigured;
   find("disable").disabled = unavailable || (!latestState?.running && !latestState?.autoStart?.enabled);
   find("enable").textContent = latestState?.running ? "应用并保持开启" : "开启并记住";
@@ -49,10 +51,11 @@ function empty(container, message) {
 function renderLists(state) {
   const links = state.links || [];
   const devices = state.devices || [];
-  const signature = JSON.stringify([links, devices.map((device) => [device.deviceId, device.name, device.deviceName])]);
+  const unavailable = authUnavailable(state);
+  const signature = JSON.stringify([unavailable, links, devices.map((device) => [device.deviceId, device.name, device.deviceName])]);
   if (signature === listSignature) return;
   listSignature = signature;
-  find("device-count").textContent = String(devices.length);
+  find("device-count").textContent = unavailable ? "—" : String(devices.length);
   find("links").replaceChildren(...links.map((entry) => {
     const row = document.createElement("div");
     row.className = "list-row";
@@ -92,24 +95,25 @@ function renderLists(state) {
     row.append(name, revoke);
     return row;
   }));
-  if (!devices.length) empty(find("devices"), "暂无已登录设备。");
+  if (!devices.length) empty(find("devices"), unavailable ? "无法读取已登录设备。" : "暂无已登录设备。");
 }
 function render(state) {
   if (disposed) return;
   latestState = state;
   const status = find("state");
-  status.textContent = state.running ? "访问已开启" : state.autoStart?.enabled ? "等待自动恢复" : "访问已关闭";
-  status.dataset.tone = state.running ? "online" : "neutral";
+  const unavailable = authUnavailable(state);
+  status.textContent = unavailable ? "访问未启动" : state.running ? "访问已开启" : state.autoStart?.enabled ? "等待自动恢复" : "访问已关闭";
+  status.dataset.tone = unavailable ? "error" : state.running ? "online" : "neutral";
   status.title = state.autoStart?.persisted ? "开启选择已保存" : "开启选择尚未保存";
-  find("password-state").textContent = state.passwordConfigured ? "已设置" : "未设置";
+  find("password-state").textContent = unavailable ? "无法读取" : state.passwordConfigured ? "已设置" : "未设置";
   const serviceHint = find("service-hint");
-  const stateError = state.settingsError || state.error?.message;
+  const stateError = unavailable ? state.error.message : state.settingsError || state.error?.message;
   serviceHint.dataset.tone = stateError ? "error" : "neutral";
   serviceHint.textContent = stateError || (!state.passwordConfigured ? "请先设置访问账号和密码，再开启服务。"
     : state.running ? "正在监听所有 IPv4 网卡。外网访问可使用 HTTPS 反向代理。"
     : state.autoStart?.enabled ? "应用会自动恢复远程访问。" : "关闭时仅监听本机回环地址。");
   if (!portEdited) port.value = String(state.settings.port);
-  if (!usernameEdited) username.value = state.username || "admin";
+  if (!usernameEdited) username.value = unavailable ? "" : state.username || "admin";
   renderLists(state);
   syncControls();
   showFeedback();
