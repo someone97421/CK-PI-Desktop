@@ -25,7 +25,7 @@ export const BUILTIN_PLUGIN_SOURCES = [
   },
 ];
 
-export async function prepareBuiltinPlugins(root) {
+export async function prepareBuiltinPlugins(root, resources = join(root, "apps/desktop/resources/plugins")) {
   const require = createRequire(join(root, "plugins/lan-remote-control/package.json"));
   const { build } = require("esbuild");
   const scratch = process.env.PI_SCRATCH_DIR || tmpdir();
@@ -68,7 +68,6 @@ export async function prepareBuiltinPlugins(root) {
         });
       }
     }
-    const resources = join(root, "apps/desktop/resources/plugins");
     await mkdir(resources, { recursive: true });
     for (const plugin of BUILTIN_PLUGIN_SOURCES) {
       const destination = join(resources, plugin.id);

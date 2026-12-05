@@ -11,6 +11,7 @@ await mkdir(buildRoot, { recursive: true });
 const staging = await mkdtemp(join(buildRoot, 'plugin-'));
 const tooling = join(buildRoot, 'tools');
 const mode = process.argv.includes('--pack') ? 'pack' : process.argv.includes('--check') ? 'check' : 'build';
+const releaseOutput = process.env.PI_PLUGIN_PACK_DIR;
 
 async function copyAssets(source, destination) {
   await cp(source, destination, {
@@ -32,7 +33,7 @@ try {
     if (!manifest.permissions?.includes(permission)) throw new Error(`${server.transport} MCP 服务需要权限 ${permission}`);
   }
   let versionFiles = [];
-  if (mode === 'pack') {
+  if (mode === 'pack' && !releaseOutput) {
     const packagePath = join(root, 'package.json');
     const lockPath = join(root, 'package-lock.json');
     const pkg = JSON.parse(await readFile(packagePath, 'utf8'));
@@ -94,12 +95,13 @@ try {
     for (const error of result.errors) console.error(`${error.code}: ${error.message}`);
     process.exitCode = 1;
   } else if (mode === 'pack') {
-    const artifact = await pack(staging, { outDir: join(root, 'dist') });
+    const output = releaseOutput || join(root, 'dist');
+    const artifact = await pack(staging, { outDir: output });
     // 产物成功生成后才更新源码版本；编译或检查失败不消耗版本号。
     for (const [path, data] of versionFiles) {
       await writeFile(path, `${JSON.stringify(data, null, 2)}\n`);
     }
-    await retainArtifacts(join(root, 'dist'), [artifact.packagePath], (entry) => (
+    await retainArtifacts(output, [artifact.packagePath], (entry) => (
       entry.isFile() && entry.name.endsWith('.piplug')
     ));
     console.log(`插件包：${artifact.packagePath}\nSHA-256：${artifact.shasum}`);

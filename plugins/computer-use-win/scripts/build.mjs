@@ -2,13 +2,17 @@ import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { pack } from "../../../packages/plugin-devkit/dist/pack.js";
+import { pathToFileURL } from "node:url";
+
+const { pack } = await import(process.env.PI_PLUGIN_DEVKIT
+  ? pathToFileURL(process.env.PI_PLUGIN_DEVKIT).href
+  : "../../../packages/plugin-devkit/dist/pack.js");
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const scratch = process.env.PI_SCRATCH_DIR;
 if (!scratch) throw new Error("请设置 PI_SCRATCH_DIR 为临时构建目录。");
 const staging = await mkdtemp(join(scratch, "computer-use-win-package-"));
-const output = join(root, "dist");
+const output = process.env.PI_PLUGIN_PACK_DIR || join(root, "dist");
 const excluded = new Set(["dist", "tests", "node_modules", ".gitignore", "package.json", "scripts/build.mjs"]);
 try {
   await cp(root, staging, {

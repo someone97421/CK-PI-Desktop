@@ -1,0 +1,63 @@
+name: 插件打包与发布
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/plugins-release.yml
+      - .gitattributes
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - apps/desktop/resources/plugins/**
+      - plugins/**
+      - packages/plugin-devkit/**
+      - packages/plugin-sdk/**
+      - scripts/artifact-retention.mjs
+      - scripts/pack-plugins.mjs
+      - scripts/prepare-builtin-plugins.mjs
+      - scripts/publish-plugins.mjs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugins-latest
+  cancel-in-progress: false
+
+jobs:
+  plugins:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v6
+      - name: 安装打包依赖
+        run: pnpm --filter this-is-a-agent --filter @local/lan-remote-control install --frozen-lockfile
+      - name: 打包并校验插件
+        env:
+          PI_SCRATCH_DIR: ${{ runner.temp }}
+        run: node scripts/pack-plugins.mjs (Join-Path $env:RUNNER_TEMP 'plugin-downloads')
+      - name: 更新独立插件发布页
+        env:
+          GH_TOKEN: ${{ secrets.PLUGIN_RELEASE_TOKEN }}
+          PLUGIN_RELEASE_REPO: someone97421/CK-PI-Desktop-plugin
+          PI_SCRATCH_DIR: ${{ runner.temp }}
+        run: |
+          if (!$env:GH_TOKEN) {
+            throw '请在源码仓库的 Actions 中配置 PLUGIN_RELEASE_TOKEN Secret。'
+          }
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/publish-plugins.mjs (Join-Path $env:RUNNER_TEMP 'plugin-downloads') $env:PLUGIN_RELEASE_REPO $env:GITHUB_REPOSITORY $commit

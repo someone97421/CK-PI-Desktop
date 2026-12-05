@@ -92,7 +92,7 @@ try {
   }
   if (mode === '--pack') {
     const artifact = await pack(staging, { outDir: join(temporary, 'dist') });
-    const output = join(root, 'dist');
+    const output = process.env.PI_PLUGIN_PACK_DIR || join(root, 'dist');
     await mkdir(output, { recursive: true });
     // 内容摘要区分同版本的源码变化，发布失败不会覆盖上一份成功产物。
     const packagePath = join(output, `${artifact.fileName.slice(0, -7)}-${artifact.shasum}.piplug`);
