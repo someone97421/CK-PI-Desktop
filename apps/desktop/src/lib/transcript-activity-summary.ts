@@ -5,6 +5,7 @@ import {
   type ActivityBucket,
   type ActivityBucketId,
 } from "./activity-group-label";
+import { backgroundJobRowOf } from "./subagent-topology";
 import { getToolAction } from "./tool-display";
 import { messageContentFacts } from "./transcript-summary";
 
@@ -14,10 +15,10 @@ const actionCache = new WeakMap<UiMessage, ActivityBucketId>();
 function cachedAction(message: UiMessage): ActivityBucketId {
   const cached = actionCache.get(message);
   if (cached) return cached;
-  // Every `ToolAction` is a bucket id, so the mapping is the identity.
   const action = getToolAction(message.toolName);
-  actionCache.set(message, action);
-  return action;
+  const bucket = backgroundJobRowOf(message)?.kind === "wait" ? "waitCommand" : action;
+  actionCache.set(message, bucket);
+  return bucket;
 }
 
 /**

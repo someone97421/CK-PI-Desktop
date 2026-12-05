@@ -15,7 +15,7 @@ import type { ToolAction } from "./tool-display";
  */
 
 /** Reasoning plus the tool actions, in the order a label lists them. */
-export type ActivityBucketId = "thinking" | ToolAction;
+export type ActivityBucketId = "thinking" | "waitCommand" | ToolAction;
 
 /**
  * Reading order, not priority.
@@ -32,6 +32,7 @@ export const ACTIVITY_BUCKET_ORDER: readonly ActivityBucketId[] = [
   "write",
   "edit",
   "run",
+  "waitCommand",
   "fetch",
   "fork",
   "delegate",
@@ -50,6 +51,7 @@ const BUCKET_LABEL_KEYS: Record<ActivityBucketId, string> = {
   write: "chat.activityBucket.write",
   edit: "chat.activityBucket.edit",
   run: "chat.activityBucket.run",
+  waitCommand: "chat.activityBucket.waitCommand",
   fetch: "chat.activityBucket.fetch",
   fork: "chat.activityBucket.fork",
   delegate: "chat.activityBucket.delegate",

@@ -203,6 +203,23 @@ test("activity summary and step counts include tool, search and thinking rows", 
   }
 });
 
+test("后台命令等待与子代理等待归入不同的活动标题", () => {
+  const job = { kind: "bash", id: "pull" };
+  const rows = [
+    { toolStatus: "running", toolArgs: { job } },
+    { toolStatus: "success", toolResult: { details: { job: { job, command: "git pull", state: "exited" } } } },
+    { toolStatus: "running", toolArgs: { job: { kind: "delegation", id: "d" } } },
+    { toolStatus: "success", toolResult: { details: { delegations: [{ delegationId: "d", status: "completed" }] } } },
+  ].map((fields, index) => ({
+    kind: "tool",
+    message: message(`wait-${index}`, "", { role: "tool", toolName: "TaskWait", ...fields }),
+  }));
+  assert.deepEqual(
+    cachedActivitySummary(rows).buckets.filter((bucket) => bucket.count > 0),
+    [{ id: "waitCommand", count: 2 }, { id: "delegate", count: 2 }],
+  );
+});
+
 test("text and delegate-child changes keep tool inputs stable; cross-part TaskWait status/timing updates still propagate", () => {
   const task = { kind: "tool", message: message("task", "", { role: "tool", toolName: "Task", toolResult: { details: { delegationId: "d", status: "running", startedAt: 1000 } } }) };
   const wait = { kind: "tool", message: message("wait", "", { role: "tool", toolName: "TaskWait", toolResult: { details: { delegations: [{ delegationId: "d", status: "running", startedAt: 1000 }] } } }) };

@@ -443,7 +443,7 @@ function HostToolRow({
             <span
               className={`tool-row-name ${status === "running" ? "running" : ""}`}
             >
-              {jobRow ? rawName : lifecycle
+              {jobRow?.kind === "wait" ? t("chat.activityBucket.waitCommand") : jobRow ? rawName : lifecycle
                 ? t(
                     (status === "running"
                       ? LIFECYCLE_RUNNING_KEYS
