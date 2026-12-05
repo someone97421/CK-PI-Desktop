@@ -2,6 +2,10 @@
 
 这是 [PI-Desktop](https://github.com/vastsa/PI-Desktop) 的个人 fork，仓库为 [someone97421/CK-PI-Desktop](https://github.com/someone97421/CK-PI-Desktop)。它保留上游的 Electron 桌面应用、Rust host-core、Pi Agent Runtime、插件、技能和 MCP 生态，重点维护自己的产品身份、本地数据兼容和主 Agent / 子 Agent 协作体验。
 
+**[下载桌面应用](https://github.com/someone97421/CK-PI-Desktop/releases)** · **[插件目录与安装说明](https://github.com/someone97421/CK-PI-Desktop-plugin)** · [下载最新版插件](https://github.com/someone97421/CK-PI-Desktop-plugin/releases/tag/plugins-latest)
+
+本仓库维护应用和插件源码；独立的插件发布仓库提供插件介绍与 `.piplug` 下载。
+
 这个 fork 的特色是**子代理协调编排**：子代理在后台持续工作，程序按完成的模型轮次生成进度报告，主 Agent 可以在不中断执行的情况下纠偏，用户可以单独停止任务，完成后还可以把审核意见送回原上下文继续修改。
 
 ## 浏览器侧栏：边看网页，边与助手协作
