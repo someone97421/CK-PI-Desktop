@@ -23,7 +23,7 @@ try {
   const notes = [
     `源码：[${sourceRepo}@${sourceCommit.slice(0, 9)}](https://github.com/${sourceRepo}/commit/${sourceCommit})`,
     "",
-    "下载 `.piplug` 后，在桌面应用的「设置 → 插件」中导入。内置插件一般无需手动导入。Computer Use 请按平台选择，Windows x64 包已包含离线驱动。",
+    "下载 `.piplug` 后，在桌面应用的「设置 → 插件」中导入。内置插件一般无需手动导入。Computer Use 请按平台选择：Windows x64 选 win-x64，Mac（Apple Silicon / Intel）选 mac-universal；两者均包含离线驱动，使用同一插件 ID，不要交叉导入。",
     "",
     "| 插件 | 版本 | 平台 | 下载 | SHA-256 |",
     "| --- | --- | --- | --- | --- |",

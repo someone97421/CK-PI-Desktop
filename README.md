@@ -204,7 +204,7 @@ pnpm build:pi-host
 
 **下载入口：[插件发布仓库 · 最新版](https://github.com/someone97421/CK-PI-Desktop-plugin/releases/tag/plugins-latest)**（只保留每个插件的最新版）。
 
-下载 `.piplug` 后，在桌面应用的「设置 → 插件」中导入并按提示启用。内置插件通常不必手动导入；浏览器、终端、子代理观测等仍依赖兼容版本的桌面宿主。Windows x64 请选带 `win-x64` 的 Computer Use 包，已包含离线驱动，无需额外安装；它与 Mac 版使用同一插件 ID，不要交叉导入。
+下载 `.piplug` 后，在桌面应用的「设置 → 插件」中导入并按提示启用。内置插件通常不必手动导入；浏览器、终端、子代理观测等仍依赖兼容版本的桌面宿主。Computer Use 请按平台选择：Windows x64 选带 `win-x64` 的包，Mac（Apple Silicon / Intel）选带 `mac-universal` 的包；两者均包含离线驱动，无需额外安装，使用同一插件 ID，不要交叉导入。
 
 桌面应用随包内置以下插件：
 
@@ -222,7 +222,7 @@ pnpm build:pi-host
 
 维护者可用 `node scripts/pack-plugins.mjs <新建的输出目录>` 从当前源码打包完整批次。`main` 上插件或打包代码更新时，[插件发布工作流](.github/workflows/plugins-release.yml) 自动打包并更新独立插件仓库的 `plugins-latest` 发布页；新包全部上传并校验后才清理旧包，不影响主程序 Releases。
 
-Mac 版 Computer Use 在 macOS 上按[打包说明](plugins/computer-use-mac/README.md)生成；将 `plugins/computer-use-mac/dist/` 中最新的 `.piplug` 和 `build-info.json` 一起提交到 `main`（忽略的产物需用 `git add -f`），上一版如已跟踪则随提交删除。Windows 工作流只校验并发布成品，不编译 Mac 版；两个平台各保留一版。
+Computer Use 的 Windows x64 与 Mac universal 包均由统一脚本从当前源码打包，各保留一版。Mac 包使用仓库内已有的离线签名驱动压缩包，打包不需要 macOS，也不会启动驱动；无需提交本地 `dist/` 成品。
 
 跨仓库自动发布需要在源码仓库的 **Settings → Secrets and variables → Actions** 中设置 `PLUGIN_RELEASE_TOKEN`，使用仅能访问 `someone97421/CK-PI-Desktop-plugin`、拥有 **Contents: Read and write** 的 fine-grained token。发布仓库不要启用不可变 Release，否则固定发布页的附件无法更新。
 

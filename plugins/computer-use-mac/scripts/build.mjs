@@ -1,16 +1,18 @@
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { pack } from "../../../packages/plugin-devkit/dist/pack.js";
+const { pack } = await import(process.env.PI_PLUGIN_DEVKIT
+  ? pathToFileURL(process.env.PI_PLUGIN_DEVKIT).href
+  : "../../../packages/plugin-devkit/dist/pack.js");
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const shared = resolve(root, "../computer-use-win");
 const scratch = process.env.PI_SCRATCH_DIR;
 if (!scratch) throw new Error("请设置 PI_SCRATCH_DIR 为临时构建目录。");
 const staging = await mkdtemp(join(scratch, "computer-use-mac-package-"));
-const output = join(root, "dist");
+const output = process.env.PI_PLUGIN_PACK_DIR || join(root, "dist");
 try {
   for (const name of ["main.js", "mac-runtime.js", "cua.js", "vendor.json", "vendor", "renderer", "README.md", "THIRD_PARTY_NOTICES.md"]) {
     await cp(join(root, name), join(staging, name), { recursive: true });

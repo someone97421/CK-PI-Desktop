@@ -64,20 +64,18 @@ try {
   }
 
   const mac = join(root, "plugins/computer-use-mac");
+  const macOutput = join(temp, "mac");
+  execFileSync(process.execPath, [join(mac, "scripts/build.mjs")], {
+    cwd: mac,
+    stdio: "inherit",
+    env: { ...process.env, PI_SCRATCH_DIR: temp, PI_PLUGIN_PACK_DIR: macOutput, PI_PLUGIN_DEVKIT: devkit },
+  });
   const { version: macVersion } = await readJson(join(mac, "package.json"));
   const macId = "cn.star.computer-use";
-  const macFile = `${macId}-${macVersion}.piplug`;
-  const macPackage = await readFile(join(mac, "dist", macFile)).catch((error) => {
-    if (error.code !== "ENOENT") throw error;
-  });
-  if (macPackage) {
-    const { shasum } = await readJson(join(mac, "dist/build-info.json"));
-    const sha256 = createHash("sha256").update(macPackage).digest("hex");
-    if (sha256 !== shasum) throw new Error("Mac 安装包与 build-info.json 的摘要不一致");
-    await writeFile(join(temp, "packages", macId, macFile), macPackage);
-    packages.push({ id: macId, version: macVersion, platform: "mac-universal", fileName: macFile, sha256 });
-    console.log(`采用已构建的 Mac 安装包：${macFile}  ${sha256}`);
-  }
+  const { fileName: macFile, shasum: macSha256 } = await readJson(join(macOutput, "build-info.json"));
+  await copyFile(join(macOutput, macFile), join(temp, "packages", macId, macFile));
+  packages.push({ id: macId, version: macVersion, platform: "mac-universal", fileName: macFile, sha256: macSha256 });
+  console.log(`${macFile}  ${macSha256}`);
   await mkdir(output);
   for (const { id, fileName } of packages) {
     await copyFile(join(temp, "packages", id, fileName), join(output, fileName));
