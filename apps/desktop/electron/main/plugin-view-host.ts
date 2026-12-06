@@ -5,7 +5,7 @@ import {
   type BrowserWindow,
   type WebContents,
 } from "electron";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { builtinWindowBackground } from "@pi-desktop/shared";
 import { PLUGIN_VIEW_ACTIVATE, PLUGIN_VIEW_STANDBY_QUERY } from "../shared/plugin-view-standby";
 import type { PluginViewCaptureInput, PluginViewCaptureResult, PluginViewSelection } from "@pi-desktop/plugin-sdk";
@@ -259,10 +259,12 @@ export class PluginViewHost {
     return this.views.has(liveViewKey(pluginId, viewId, instance));
   }
 
-  isVisibleViewSender(senderId: number | undefined, key: string): boolean {
+  isVisibleViewSender(senderId: number | undefined, key: string, htmlPath?: string): boolean {
     const entry = this.visibleKey ? this.views.get(this.visibleKey) : undefined;
     return senderId !== undefined && !!entry && pluginViewKey(entry.pluginId, entry.viewId) === key &&
-      entry.view.webContents.id === senderId;
+      entry.view.webContents.id === senderId &&
+      (htmlPath === undefined || (resolve(entry.htmlPath) === resolve(htmlPath) &&
+        entry.view.webContents.getURL().split(/[?#]/, 1)[0] === viewEntryUrl(htmlPath, null)));
   }
 
   /**

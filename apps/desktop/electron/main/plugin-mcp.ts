@@ -385,15 +385,6 @@ async function streamSseMessages(
   }
 }
 
-function headersForMcpRequest(
-  headers: Record<string, string>,
-  initialUrl: string,
-  currentUrl: string,
-): Record<string, string> {
-  if (new URL(initialUrl).origin === new URL(currentUrl).origin) return { ...headers };
-  return {};
-}
-
 function createHttpTransport(
   options: {
     url: string;
@@ -411,6 +402,12 @@ function createHttpTransport(
   let closed = false;
   let sessionId: string | undefined;
   const activeControllers = new Set<AbortController>();
+  const configuredHeaders: Record<string, string> = {};
+  let protocolOverride: string | undefined;
+  for (const [name, value] of Object.entries(options.headers)) {
+    if (name.toLowerCase() === "mcp-protocol-version") protocolOverride ??= value;
+    else configuredHeaders[name] = value;
+  }
 
   return {
     send: async (message, timeoutMs = options.timeoutMs, signal) => {
@@ -422,20 +419,22 @@ function createHttpTransport(
       activeControllers.add(controller);
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       let url = options.url;
+      let initialOrigin: string | undefined;
       try {
         for (let hop = 0; ; hop += 1) {
           options.assertUrlAllowed?.(url);
-          const requestHeaders = headersForMcpRequest(options.headers, options.url, url);
           const currentOrigin = new URL(url).origin;
-          const initialOrigin = new URL(options.url).origin;
+          initialOrigin ??= currentOrigin;
+          const sameOrigin = currentOrigin === initialOrigin;
           const response = await fetchImpl(url, {
             method: "POST",
             headers: {
-              ...requestHeaders,
+              ...(sameOrigin ? configuredHeaders : {}),
               "content-type": "application/json",
               accept: "application/json, text/event-stream",
-              "mcp-protocol-version": MCP_PROTOCOL_VERSION,
-              ...(currentOrigin === initialOrigin && sessionId
+              // Only the configured origin receives its version override (#2768).
+              "mcp-protocol-version": (sameOrigin ? protocolOverride : undefined) ?? MCP_PROTOCOL_VERSION,
+              ...(sameOrigin && sessionId
                 ? { "mcp-session-id": sessionId }
                 : {}),
             },
@@ -480,7 +479,7 @@ function createHttpTransport(
             throw error;
           }
           const nextSession = response.headers.get("mcp-session-id");
-          if (nextSession && new URL(url).origin === initialOrigin) sessionId = nextSession;
+          if (nextSession && sameOrigin) sessionId = nextSession;
           // Notifications and client responses have no JSON-RPC reply. Some
           // servers include a plain-text "Accepted" body with their HTTP 202.
           if (response.status === 202 && (message.method === undefined || message.id === undefined)) {

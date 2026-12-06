@@ -660,6 +660,7 @@
   right: max(anchor(--main-pane right), var(--ct-chrome-edge, 0px));
   height: var(--ds-toolbar-height);
   background: inherit;
+  pointer-events: none;
 }
 
 :root[data-platform="win32"] .conversation-topbar,

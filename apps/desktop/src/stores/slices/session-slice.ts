@@ -625,6 +625,22 @@ export function createSessionSlice({
 
       const intent = runtime.beginNavigationIntent();
       const request = (async () => {
+        const state = get();
+        const reusable = (session: SessionSummary, snapshot = get()) => sessionIsReusableEmpty(session, {
+          isolated,
+          running: snapshot.runningSessions[session.id] === true,
+          liveMessageCount: runtime.liveMessageCountForSession(session.id, snapshot),
+          submitted: runtime.submittedComposerDrafts.has(session.id),
+        });
+        // A background append must not displace the selected composing slot (#2405).
+        // An explicit temporary draft (including a selected folder) keeps its identity.
+        if (activeSession && !explicitWorkspace && !options?.draftId &&
+          sessionMatchesProject(activeSession, requestedProjectPath) &&
+          !sessionIsArchived(activeSession.id, state.sessionMeta) && reusable(activeSession, state)) {
+          if (state.page === "chat") return activeSession.id;
+          await state.selectSession(activeSession.id, { navigationIntent: intent, record: options?.record });
+          return runtime.navigationIntentIsCurrent(intent) ? activeSession.id : null;
+        }
         if (requestedProjectPath === null) {
           if (get().workspace) {
             await get().clearProject({ navigationIntent: intent });
@@ -683,17 +699,9 @@ export function createSessionSlice({
           requestedProjectPath,
           get().sessionMeta,
         );
-        if (
-          latest &&
-          sessionIsReusableEmpty(latest, {
-            isolated,
-            running: get().runningSessions[latest.id] === true,
-            liveMessageCount: runtime.liveMessageCountForSession(latest.id, get()),
-            submitted: runtime.submittedComposerDrafts.has(latest.id),
-          })
-        ) {
+        if (latest && reusable(latest)) {
           if (get().activeSessionId === latest.id && get().page === "chat") return latest.id;
-          await get().selectSession(latest.id, { navigationIntent: intent });
+          await get().selectSession(latest.id, { navigationIntent: intent, record: options?.record });
           return runtime.navigationIntentIsCurrent(intent) ? latest.id : null;
         }
 

@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useReducer, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { SessionSummary } from "@pi-desktop/shared";
 import { IconDiff, IconListChecks, IconPlug } from "../../../components/icons";
 import { TooltipButton } from "../../../components/ui";
-import { useTranscriptView } from "../../../hooks/use-transcript-view";
+import { selectTranscriptView } from "../../../hooks/use-transcript-view";
 import { reviewFilePathLabel } from "../../../lib/review-history";
 import { requestReviewFocus } from "../../../lib/review-focus-request";
 import { toolWorkPanelTab } from "../../../lib/work-panel-tabs";
@@ -17,6 +17,7 @@ import { ContextGroupDialog } from "./ContextGroupDialog";
 import { DelegateGroup } from "./DelegateGroup";
 import { InlineContextGroup, isOfficialCollaborationGroup } from "./InlineContextGroup";
 import { useContextPane } from "./context-pane";
+import { stableContextRows } from "./context-rows";
 import { supportsSessionContext, useSessionContext } from "./use-session-context";
 import "../../../styles/session-context.css";
 
@@ -60,7 +61,8 @@ function SessionContextCard({ session, id, trigger, visible, onClose }: {
   const { t } = useTranslation();
   const [list, setList] = useState<string | null>(null);
   useEffect(() => { if (!visible) setList(null); }, [visible]);
-  const { messages } = useTranscriptView(session.id);
+  const messages = useAppStore(useMemo(() => stableContextRows(
+    (state: ReturnType<typeof useAppStore.getState>) => selectTranscriptView(state, session.id)), [session.id]));
   const running = useAppStore(state => !!state.runningSessions[session.id]);
   const { git, files, contributed, grantsCurrent, delegates, ready, failed, retry } = useSessionContext(session, messages, running, visible);
   const mounted = useRef(false);

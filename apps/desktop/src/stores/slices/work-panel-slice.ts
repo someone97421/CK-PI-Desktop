@@ -3,8 +3,9 @@ import { receiveFileManagerEntry, recordFileManagerOpen } from "../../lib/projec
 import { removeSideChat, sideChatTabSessionId } from "../../lib/side-chat";
 import { carryProjectPluginView } from "../../lib/project-plugin-view-carry";
 import { api } from "../../lib/api";
-import { isRemoteSession } from "../../lib/remote-session-safety";
+import { isRemoteSession, sessionAllows } from "../../lib/remote-session-safety";
 import {
+  FILE_MANAGER_PLUGIN_TAB,
   activateWorkPanelTabState,
   browserPluginTab,
   browserTabLabel,
@@ -15,7 +16,9 @@ import {
   emptyWorkPanelContext,
   fileWorkPanelTab,
   newWorkPanelTab,
+  normalizeWorkPanelFilePath,
   openWorkPanelTabState,
+  parsePluginViewRef,
   reorderWorkPanelTabsState,
   replaceWorkPanelTabState,
   sanitizeWorkPanelTabsState,
@@ -116,6 +119,23 @@ export type WorkPanelSliceDependencies = StoreAccess & {
   isSessionSelectionPending: (sessionId: string) => boolean;
 };
 
+/**
+ * The remote path a work-panel file open resolves to: the host file tab's
+ * resource, or the file-manager view a local session would have preferred
+ * (a remote session downgrades that view to the host read-only preview).
+ * Tool, subagent, review, and other plugin tabs have no remote surface, so
+ * they resolve to null and stay closed.
+ */
+export function remoteFileTabPath(tab: WorkPanelTab): string | null {
+  if (tab.kind === "file") return tab.resource ?? null;
+  if (tab.kind !== "plugin") return null;
+  const ref = parsePluginViewRef(tab.resource);
+  if (!ref
+    || ref.pluginId !== FILE_MANAGER_PLUGIN_TAB.pluginId
+    || ref.viewId !== FILE_MANAGER_PLUGIN_TAB.viewId) return null;
+  return tab.location ? normalizeWorkPanelFilePath(tab.location) : null;
+}
+
 export function createWorkPanelSlice({
   get,
   set,
@@ -146,6 +166,7 @@ export function createWorkPanelSlice({
   | "restoreBrowserWorkPanelTabs"
 > {
   let workPanelFileRequestSeq = 0;
+  let remoteFileRequestSeq = 0;
   const nextFileRequest = (tab?: WorkPanelTab): WorkPanelContext["fileRequest"] => {
     if (!tab || tab.kind !== "file" || !tab.resource) return null;
     return createWorkPanelFileRequest(tab, ++workPanelFileRequestSeq);
@@ -223,7 +244,28 @@ export function createWorkPanelSlice({
 
   openWorkPanelTabForSession: (sessionId, tab) => {
     if (!sessionId) return;
-    if (isRemoteSession(get().sessions.find((session) => session.id === sessionId)) || sessionId.startsWith("remote:")) return;
+    const current = get();
+    const session = current.sessions.find((item) => item.id === sessionId);
+    if (isRemoteSession(session) || sessionId.startsWith("remote:")) {
+      // A remote session has no local tab strip: a file open becomes a
+      // read-only preview request for the remote workspace view. Tool and
+      // plugin surfaces stay local-only, so their tabs stay closed as before.
+      const path = remoteFileTabPath(tab);
+      if (!path || (session && !sessionAllows(session, "canReadWorkspace"))) return;
+      // A `remote:` id with no session record renders an empty panel, so only
+      // an inventory-backed remote session may reveal it; the request itself
+      // stays harmless for a later remount.
+      const affectsVisibleSession = Boolean(session)
+        && current.activeSessionId === sessionId && !isSessionSelectionPending(sessionId);
+      set({
+        remoteFileRequest: { sessionId, path, seq: ++remoteFileRequestSeq },
+        ...(affectsVisibleSession ? {
+          workPanelOpen: true,
+          workPanelRevealNonce: current.workPanelRevealNonce + 1,
+        } : {}),
+      });
+      return;
+    }
     set((state) => {
       const affectsVisibleSession =
         state.activeSessionId === sessionId &&

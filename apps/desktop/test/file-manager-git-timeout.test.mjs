@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-test("Git timeout releases file listing and preview even when child pipes never close", async t => {
+test("Git timeout releases file listing and preview even when child pipes never close", { timeout: 10_000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), "fm-git-timeout-"));
   await writeFile(join(root, "note.txt"), "preview bytes");
   const require = createRequire(import.meta.url);
@@ -35,15 +35,21 @@ test("Git timeout releases file listing and preview even when child pipes never 
     const list = plugin.onPanelInvoke("fm.list", {}).then(value => { listing = value; });
     const read = plugin.onPanelInvoke("fm.read", { path: "note.txt" }).then(value => { preview = value; });
     await ready;
-    t.mock.timers.tick(plugin.internals.GIT_TIMEOUT_MS);
-    await new Promise(resolve => setImmediate(resolve));
+    // fm.list and fm.read may each start a git child, and the second one can
+    // register its deadline only after real fs I/O. Keep advancing the mocked
+    // clock until both requests settle; no child ever emits close.
+    const giveUpAt = Date.now() + 5_000;
+    while ((listing === undefined || preview === undefined) && Date.now() < giveUpAt) {
+      t.mock.timers.tick(plugin.internals.GIT_TIMEOUT_MS);
+      await new Promise(resolve => setImmediate(resolve));
+    }
     assert.equal(killed, true);
     assert.equal(listing?.ok, true, "listing must not wait for close after the deadline");
     assert.deepEqual(listing.entries.map(item => item.name), ["note.txt"]);
     assert.equal(listing.git.available, false);
-    await read;
-    assert.equal(preview.ok, true);
+    assert.equal(preview?.ok, true, "preview must not wait for close after the deadline");
     assert.equal(preview.text, "preview bytes");
+    await read;
     await list;
   } finally {
     t.mock.timers.reset();

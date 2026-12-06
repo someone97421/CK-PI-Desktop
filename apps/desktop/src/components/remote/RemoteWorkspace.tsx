@@ -7,6 +7,9 @@ import { useAppStore } from "../../stores/app-store";
 import { Button, SegmentedControl } from "../ui";
 import "../../styles/remote-mvp.css";
 
+// Remember the completed request when the panel is remounted.
+let handledRemoteFileRequestSeq = 0;
+
 export function RemoteWorkspace({ session, width, exiting, onExitAnimationEnd, inactive = false }: {
   session: SessionSummary; width: number; exiting?: boolean; onExitAnimationEnd?: () => void; inactive?: boolean;
 }) {
@@ -19,35 +22,53 @@ export function RemoteWorkspace({ session, width, exiting, onExitAnimationEnd, i
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
+  const remoteFileRequest = useAppStore((state) => state.remoteFileRequest);
   const generation = useRef(0);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; generation.current++; }; }, []);
   const current = (request: number) => alive.current && generation.current === request
     && useAppStore.getState().activeSessionId === session.id;
+  const canReadWorkspace = sessionAllows(session, "canReadWorkspace");
+  const preview = remoteFileRequest?.sessionId === session.id &&
+    (!inactive || remoteFileRequest.seq === handledRemoteFileRequestSeq) ? remoteFileRequest : null;
   useEffect(() => {
+    if (!canReadWorkspace) return;
+    const pendingPreview = preview && preview.seq !== handledRemoteFileRequestSeq ? preview : null;
+    if (pendingPreview && tab !== "files") { setTab("files"); return; }
     const request = ++generation.current;
-    if (!sessionAllows(session, "canReadWorkspace")) return;
     setBusy(true); setError(null); setFile(null); setEntries([]); setDiff(null);
     const read = async () => {
       try {
         if (tab === "files") {
-          const result = await api.remoteWorkspaceList(session.id, directory);
-          if (current(request)) setEntries(result.entries);
+          const listing = api.remoteWorkspaceList(session.id, directory).then(({ entries }) => {
+            if (current(request)) setEntries(entries);
+          });
+          if (pendingPreview) {
+            await Promise.all([
+              listing.catch(() => {}),
+              api.remoteWorkspaceRead(session.id, pendingPreview.path).then((read) => {
+                if (current(request)) setFile({ path: pendingPreview.path, read });
+              }),
+            ]);
+          } else {
+            await listing;
+          }
         } else {
           const result = await api.remoteWorkspaceDiff(session.id);
           if (current(request)) setDiff(result);
         }
       } catch (caught) { if (current(request)) setError(caught instanceof Error ? caught.message : String(caught)); }
-      finally { if (current(request)) setBusy(false); }
+      finally {
+        if (current(request)) {
+          if (pendingPreview) handledRemoteFileRequestSeq = pendingPreview.seq;
+          setBusy(false);
+        }
+      }
     };
     void read();
     return () => { generation.current++; };
-  }, [session.id, session.capabilities?.canReadWorkspace, directory, tab, revision]);
-  const open = async (entry: FsEntry) => {
-    if (busy || !sessionAllows(session, "canReadWorkspace") || useAppStore.getState().activeSessionId !== session.id) return;
-    if (!entry.name || /[/\\\0]/.test(entry.name) || entry.name === "." || entry.name === "..") return;
-    const path = directory ? `${directory}/${entry.name}` : entry.name;
-    if (entry.kind === "dir") { setDirectory(path); return; }
+  }, [session.id, canReadWorkspace, directory, tab, revision, preview]);
+  const readFile = async (path: string) => {
     const request = ++generation.current;
     setBusy(true); setError(null); setFile(null);
     try {
@@ -55,6 +76,13 @@ export function RemoteWorkspace({ session, width, exiting, onExitAnimationEnd, i
       if (current(request)) setFile({ path, read });
     } catch (caught) { if (current(request)) setError(caught instanceof Error ? caught.message : String(caught)); }
     finally { if (current(request)) setBusy(false); }
+  };
+  const open = async (entry: FsEntry) => {
+    if (busy || !sessionAllows(session, "canReadWorkspace") || useAppStore.getState().activeSessionId !== session.id) return;
+    if (!entry.name || /[/\\\0]/.test(entry.name) || entry.name === "." || entry.name === "..") return;
+    const path = directory ? `${directory}/${entry.name}` : entry.name;
+    if (entry.kind === "dir") { setDirectory(path); return; }
+    await readFile(path);
   };
   return (
     <aside className={`work-panel remote-workspace${exiting ? " is-exiting" : ""}`}
@@ -80,7 +108,7 @@ export function RemoteWorkspace({ session, width, exiting, onExitAnimationEnd, i
             <code>{directory || "/"}</code>
             <Button variant="ghost" disabled={busy || !directory} onClick={() => setDirectory(directory.split("/").slice(0, -1).join("/"))}>{t("parent")}</Button>
           </div>
-          {!busy && !error && entries.length === 0 && <p>{t("emptyFiles")}</p>}
+          {!busy && !error && !file && entries.length === 0 && <p>{t("emptyFiles")}</p>}
           <div className="settings-stack">{entries.map((entry) => <Button variant="ghost" key={entry.name} disabled={busy}
             onClick={() => void open(entry)}>{entry.name}{entry.kind === "dir" ? "/" : ""}</Button>)}</div>
           {file && <section><h3>{file.path}</h3>{file.read.kind === "text"

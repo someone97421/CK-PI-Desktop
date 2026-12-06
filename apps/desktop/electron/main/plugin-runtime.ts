@@ -121,6 +121,8 @@ import {
   type PluginComposerTransformMeta,
   type PluginWorkspaceInfo,
   BUILTIN_SPEECH_PROTOCOL_IDS,
+  isBrowserAction,
+  type BrowserAction,
   workPanelViews,
 } from "@pi-desktop/shared";
 import {
@@ -303,9 +305,10 @@ export type PluginPanelRequest = {
 };
 
 export type PluginPanelBridgeContext = {
+  /** Web contents identity supplied by the Main IPC handler. */
+  senderId?: number;
   /** Absolute path recorded by the panel preload for a real drop gesture. */
   droppedPath?: string;
-  senderId?: number;
   workspaceScope?: { path: string; name: string } | null;
   remoteSession?: PluginActiveSession;
 };
@@ -534,7 +537,8 @@ export type PluginHostServices = {
       sessionId?: string,
       tabId?: string,
     ) => Promise<unknown>;
-    action: (action: "back" | "forward" | "reload" | "stop", sessionId?: string, tabId?: string) => void;
+    action: (action: BrowserAction, sessionId?: string, tabId?: string) => void;
+    setAudioMutedFromChrome: (senderId: number | undefined, payload?: Record<string, unknown>) => { ok: boolean };
     setBounds: (pluginId: string, hole: unknown) => unknown;
     setVisible: (pluginId: string, visible: boolean) => void;
     getState: (sessionId?: string, tabId?: string) => unknown;
@@ -1502,15 +1506,16 @@ function resolveWindowCornerRadius(value: unknown): number | undefined {
 }
 
 /** Default spawner: an Electron utilityProcess per plugin. */
-const spawnUtilityProcess: PluginProcessSpawner = async ({ pluginId, entry }) => {
-  const { utilityProcess } = await import("electron");
+const spawnUtilityProcess: PluginProcessSpawner = async ({ pluginId, entry, pluginPath }) => {
+  const { app, utilityProcess } = await import("electron");
+  const env = {
+    ...pluginChildEnv(pluginId, pluginPath, app.isPackaged ? process.resourcesPath : undefined),
+    THIS_IS_A_AGENT_BROWSE_EXECUTABLE: bundledBrowseExecutable(),
+  };
   const child = utilityProcess.fork(entry, [], {
     serviceName: `pi-plugin-${pluginId.replace(/[^a-zA-Z0-9._-]/g, "_")}`,
     stdio: "pipe",
-    env: {
-      ...pluginChildEnv(pluginId),
-      THIS_IS_A_AGENT_BROWSE_EXECUTABLE: bundledBrowseExecutable(),
-    },
+    env,
   });
   return {
     postMessage: (message) => child.postMessage(message),
@@ -2903,6 +2908,9 @@ export class PluginRuntime {
         return this.invokeBrowser(loaded, "navigate", payload);
       case "browser.action":
         return this.invokeBrowser(loaded, "action", payload);
+      case "pi.browser.setAudioMuted":
+        this.assertPermission(loaded, "browser.cdp");
+        return this.services.browser?.setAudioMutedFromChrome(context?.senderId, payload) ?? { ok: false };
       case "browser.setBounds":
         return this.invokeBrowser(loaded, "setBounds", payload);
       case "browser.setVisible":
@@ -5394,15 +5402,8 @@ export class PluginRuntime {
           path: payload?.path != null ? String(payload.path) : undefined,
         });
       case "action": {
-        const action = String(payload?.action ?? "");
-        if (
-          action === "back" ||
-          action === "forward" ||
-          action === "reload" ||
-          action === "stop"
-        ) {
-          api.action(action);
-        }
+        const action = payload?.action;
+        if (isBrowserAction(action)) api.action(action);
         return { ok: true };
       }
       case "setBounds":
@@ -7140,18 +7141,13 @@ export class PluginRuntime {
           });
           return result;
         },
-        action: (input: "back" | "forward" | "reload" | "stop" | { action?: string }) => {
+        action: (input: BrowserAction | { action?: string }) => {
           this.assertPermission(loaded, "browser.cdp");
           if (!this.services.browser) {
             throw apiError("UNAVAILABLE", "browser host missing");
           }
-          const action = typeof input === "string" ? input : String(input?.action ?? "");
-          if (
-            action === "back" ||
-            action === "forward" ||
-            action === "reload" ||
-            action === "stop"
-          ) {
+          const action = typeof input === "string" ? input : input?.action;
+          if (isBrowserAction(action)) {
             this.services.browser.action(action, this.browserSessionId(pluginId) ?? browserContext?.sessionId, browserContext?.tabId);
           }
         },

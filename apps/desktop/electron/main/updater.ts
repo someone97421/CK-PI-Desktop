@@ -148,6 +148,12 @@ export class AppUpdaterController {
   private state: UpdateState;
   /** Version whose notice the user dismissed; cleared when a new one appears. */
   private dismissedVersion?: string;
+  /**
+   * Version whose notice was hidden for this session only (#2725). Separate
+   * from the persisted `dismissedVersion` so a session dismissal survives
+   * `update-downloaded` for the same version without ever blocking installs.
+   */
+  private sessionDismissedVersion?: string;
   private activeDownloadCancellation?: {
     version: string;
     cancel: () => void;
@@ -405,24 +411,22 @@ export class AppUpdaterController {
     this.applyPreference(preference, true);
   }
 
-  /**
-   * Records the user's decision to stop nudging about `availableVersion`
-   * until a newer version is detected (#1317). The banner hides itself from
-   * the pushed `dismissed` flag, so the decision survives restarts.
-   */
+  /** Hide an active download for this session; persist other dismissals by version. */
   async dismiss(): Promise<void> {
     const version = this.state.availableVersion;
     if (!version) return;
+    if (this.state.status === "downloading" || this.state.status === "downloaded") {
+      this.sessionDismissedVersion = version;
+      this.setState({ dismissed: true });
+      return;
+    }
+    this.sessionDismissedVersion = undefined;
     this.dismissedVersion = version;
     if (this.state.mode === "in-app") {
       this.autoUpdater.autoDownload = false;
       this.autoUpdater.autoInstallOnAppQuit = false;
     }
     this.setState({
-      status:
-        this.state.status === "downloading" || this.state.status === "downloaded"
-          ? "available"
-          : this.state.status,
       progressPercent: undefined,
       dismissed: true,
     });
@@ -507,8 +511,16 @@ export class AppUpdaterController {
         this.dismissedVersion = undefined;
         void this.persistDismissedVersionInOrder(null);
       }
-      const dismissed = this.dismissedVersion === info.version;
-      const automatic = this.state.mode === "in-app" && !dismissed;
+      if (this.sessionDismissedVersion !== info.version) {
+        this.sessionDismissedVersion = undefined;
+      }
+      const dismissed =
+        this.dismissedVersion === info.version ||
+        this.sessionDismissedVersion === info.version;
+      // A session banner dismissal (#2725) only hides the notice; it must not
+      // stop automatic download or install-on-quit for a re-detected version.
+      const automatic =
+        this.state.mode === "in-app" && this.dismissedVersion !== info.version;
       this.autoUpdater.autoDownload = automatic;
       this.autoUpdater.autoInstallOnAppQuit = automatic;
       this.setState({
@@ -549,19 +561,18 @@ export class AppUpdaterController {
       });
     });
     this.autoUpdater.on("update-downloaded", (info: UpdateInfo) => {
-      const dismissed = this.dismissedVersion === info.version;
-      const automatic = this.state.mode === "in-app" && !dismissed;
+      const persistedDismissal = this.dismissedVersion === info.version;
+      const dismissed = persistedDismissal || this.sessionDismissedVersion === info.version;
+      const staged = this.state.mode === "in-app" && !persistedDismissal;
       this.activeDownloadCancellation = undefined;
-      this.autoUpdater.autoInstallOnAppQuit = automatic;
+      this.autoUpdater.autoInstallOnAppQuit = staged;
       this.setState({
-        status: automatic ? "downloaded" : "available",
+        status: staged ? "downloaded" : "available",
         availableVersion: info.version,
         releaseNotes: this.notesFor(info.version),
-        progressPercent: automatic ? 100 : undefined,
+        progressPercent: staged ? 100 : undefined,
         dismissed,
-        manualReminder: automatic
-          ? false
-          : this.manualReminderFor(info.version),
+        manualReminder: staged ? false : this.manualReminderFor(info.version),
       });
     });
     this.autoUpdater.on("update-cancelled", (info: UpdateInfo) => {
@@ -615,9 +626,32 @@ export class AppUpdaterController {
       this.state.status === "downloading" ||
       this.state.status === "downloaded"
     ) {
+      // A download is already in flight or staged, so there is nothing to
+      // re-check. But an explicit manual check is still an explicit request
+      // to reconsider a dismissed release (#2725): clear a session-only
+      // banner dismissal so the banner comes back once the download
+      // settles, without touching the staged download or install-on-quit.
+      // Only the session flag is cleared here: nothing is persisted and no
+      // download is restarted.
+      if (options.manual && this.sessionDismissedVersion) {
+        this.sessionDismissedVersion = undefined;
+        this.setState({ dismissed: false });
+      }
       return this.state;
     }
     this.manualRequested = Boolean(options.manual);
+    // A manual check is an explicit request to reconsider a dismissed release,
+    // so clear the banner dismissal (#2725) instead of staying locked out.
+    if (options.manual && (this.dismissedVersion || this.sessionDismissedVersion)) {
+      if (this.dismissedVersion) {
+        this.dismissedVersion = undefined;
+        void this.persistDismissedVersionInOrder(null);
+      }
+      this.sessionDismissedVersion = undefined;
+      this.autoUpdater.autoDownload = this.state.mode === "in-app";
+      this.autoUpdater.autoInstallOnAppQuit = this.state.mode === "in-app";
+      this.setState({ dismissed: false });
+    }
     const timeoutMs = this.manualRequested
       ? MANUAL_CHECK_TIMEOUT_MS
       : AUTO_CHECK_TIMEOUT_MS;
@@ -665,6 +699,12 @@ export class AppUpdaterController {
     if (this.state.status === "downloading" || this.state.status === "downloaded") {
       return this.state;
     }
+    if (this.dismissedVersion) {
+      this.dismissedVersion = undefined;
+      void this.persistDismissedVersionInOrder(null);
+    }
+    this.sessionDismissedVersion = undefined;
+    this.setState({ status: "downloading", progressPercent: 0, dismissed: false, error: undefined });
     await this.autoUpdater.downloadUpdate();
     return this.state;
   }

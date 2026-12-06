@@ -100,7 +100,7 @@ function requestBlock(source) {
 test("the delete dialog is a real confirmation backed by the store action", () => {
   assert.match(dialogSource, /export function ProjectDeleteDialog/);
   assert.match(dialogSource, /const deleteProject = useAppStore\(\(s\) => s\.deleteProject\)/);
-  assert.match(dialogSource, /await deleteProject\(project\.path\)/);
+  assert.match(dialogSource, /await deleteProject\(\s*project\.path/);
   assert.match(dialogSource, /onDeleted/);
   assert.match(dialogSource, /onError\(error\)/);
 });
@@ -163,11 +163,12 @@ test("both project menus expose a destructive delete action", () => {
   assert.match(projectsSource, /setDeleteFor\(\{/);
   assert.match(
     projectsSource,
-    /setRecents\(loadRecentProjects\(\)\);\s+showToast\(t\("project\.deleted", \{ name: deleteFor\.name \}\), \{ variant: "success" \}\)/,
+    /setRecents\(loadRecentProjects\(\)\);\s+showToast\(t\("project\.deleted", \{ name: project\.name \}\), \{ variant: "success" \}\)/,
   );
 
   assert.match(sidebarSource, /id: "close-project"/);
-  assert.match(sidebarSource, /sessionCount: deleteProjectFor\.sessions\.length/);
+  assert.match(sidebarSource, /sessionCount: sessions\.filter\(/);
+  assert.match(projectsSource, /closeProjectFromIndex\(project\.path\)/);
   assert.match(sidebarSource, /onError=\{reportError\}/);
 });
 
@@ -216,12 +217,12 @@ test("the menu item arms first and only a live task reaches the dialog", () => {
     );
     assert.match(
       request,
-      /showToast\(t\("project\.deleted", \{ name: (?:entry|project)\.name \}\), \{ variant: "success" \}\)/,
+      surface === "ProjectsPage" ? /finishProjectDelete\(project\)/ : /showToast\(t\("project\.deleted", \{ name: entry\.name \}\)/,
       `${surface} reports the idle delete`,
     );
     assert.match(
       request,
-      /errorCode === ErrorCodes\.CONFLICT[\s\S]{0,90}project\.deleteRunningBlocked/,
+      /\.code === ErrorCodes\.CONFLICT[\s\S]{0,90}project\.deleteRunningBlocked/,
       `${surface} keeps the host refusal localized`,
     );
 
@@ -238,7 +239,25 @@ test("the menu item arms first and only a live task reaches the dialog", () => {
 
   // Each surface counts the sessions that belong to its own row.
   assert.match(dialogProps(projectsSource), /sessionMatchesIndexProject\(session, deleteFor\)/);
-  assert.match(dialogProps(sidebarSource), /deleteProjectFor\.sessions\s*\.filter\(/);
+  assert.match(dialogProps(sidebarSource), /normalizeProjectPath\(session\.projectPath\) === deleteProjectFor\.key/);
+  assert.match(requestBlock(projectsSource), /sessionCount: totalSessions/);
+  assert.match(requestBlock(projectsSource), /roots: project\.roots/);
+  assert.match(requestBlock(sidebarSource), /setDeleteProjectFor\(entry\)/);
+});
+
+test("the dialog X and cancel action dismiss without deleting", () => {
+  const closeButton = dialogSource.match(/<TooltipButton[\s\S]*?<\/TooltipButton>/)?.[0] ?? "";
+  assert.match(closeButton, /onClick=\{onClose\}/, "the X button only closes the dialog");
+  assert.match(
+    dialogSource,
+    /<Button type="button" variant="ghost" disabled=\{busy\} onClick=\{onClose\}>/,
+    "the cancel button only closes the dialog",
+  );
+
+  const confirmBlock =
+    dialogSource.match(/const confirm = async \(\) => \{[\s\S]*?\n  \};/)?.[0] ?? "";
+  assert.match(confirmBlock, /await deleteProject\(\s*project\.path/);
+  assert.equal((confirmBlock.match(/await deleteProject\(/g) ?? []).length, 1);
 });
 
 test("the delete dialog names the running sessions and asks for an explicit confirmation", () => {
@@ -263,7 +282,7 @@ test("the delete dialog stops the running sessions before it deletes the project
   assert.ok(confirmBlock, "confirm handler exists");
   const loop = confirmBlock.indexOf("for (const sessionId of runningSessionIds)");
   const abortCall = confirmBlock.indexOf("await abortSession(sessionId)");
-  const deleteCall = confirmBlock.indexOf("await deleteProject(project.path)");
+  const deleteCall = confirmBlock.indexOf("await deleteProject(");
   assert.ok(loop >= 0, "the confirm handler stops the running sessions");
   assert.ok(abortCall > loop, "each running session is aborted");
   assert.ok(deleteCall > abortCall, "the delete is awaited only after every stop");
@@ -349,17 +368,27 @@ test("translated delete copy stays recognizable in the shipped locales", () => {
 
 test("a project the host does not know is still removed from the desktop", async () => {
   const storeSource = await read("../src/stores/slices/project-slice.ts");
+  const helperSource = await read("../src/stores/slices/project-delete.ts");
   const storeBlock =
     storeSource.match(/deleteProject: async[\s\S]*?\n    \},/)?.[0] ?? "";
   assert.ok(storeBlock, "deleteProject action exists");
   // A missing host row must not read as a failure, so the host result never
   // gates the renderer-local removal.
   assert.doesNotMatch(storeBlock, /removed === true/);
-  assert.match(storeBlock, /await api\.removeProject\(path\)/);
-  assert.match(storeBlock, /delete projectMeta\[key\]/);
-  assert.match(storeBlock, /removeRecentProject\(path\)/);
+  assert.match(storeBlock, /await api\.removeProject\(path/);
+  assert.match(storeBlock, /delete projectMeta\[deletedKey\]/);
+  assert.match(storeBlock, /clearRecentProjectPaths\(/);
+  assert.match(helperSource, /removeRecentProject\(/);
   assert.match(storeBlock, /clearLocalSessionState\(/);
   assert.doesNotMatch(dialogSource, /project\.notFound/);
+});
+
+test("Settings ProjectsPage deletes multi-folder project groups and refreshes durable list", () => {
+  assert.match(projectsSource, /!project\.legacy && project\.roots\.length > 1\s*\? \{ paths: project\.roots\.map\(\(root\) => root\.path\), deleteGroup: true \}/);
+  assert.match(projectsSource, /deleteProjectAction\(project\.path, projectDeleteOptions\(project\)\)/);
+  assert.match(projectsSource, /project=\{\{ \.\.\.deleteFor, \.\.\.projectDeleteOptions\(deleteFor\) \}\}/);
+  assert.match(projectsSource, /setDurableProjects\(\(current\) =>/);
+  assert.match(projectsSource, /setDurableRefreshNonce\(\(nonce\) => nonce \+ 1\)/);
 });
 
 test("the delete dialog reports success once and localizes the busy refusal", () => {
@@ -375,7 +404,7 @@ test("the delete dialog reports success once and localizes the busy refusal", ()
   assert.equal((confirmBlock.match(/onError\(/g) ?? []).length, 2);
   // The host refuses with CONFLICT while a task runs; the dialog must show the
   // same localized explanation the menu guard uses instead of the raw message.
-  assert.match(confirmBlock, /errorCode === ErrorCodes\.CONFLICT/);
+  assert.match(confirmBlock, /\.code === ErrorCodes\.CONFLICT/);
   assert.match(
     confirmBlock,
     /onError\(new Error\(t\("project\.deleteRunningBlocked"\)\)\)/,

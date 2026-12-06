@@ -2655,20 +2655,13 @@ pub fn configure_session_with_mode_snapshot(
 }
 
 pub fn delete_session(db: &Database, id: &str) -> Result<bool> {
-    let n = with_workspace_binding(db, || {
-        let n = db
-            .conn()
-            .prepare_cached("DELETE FROM sessions WHERE id = ?1")?
-            .execute(params![id])?;
-        db.kv_delete("session-workspace", id)?;
-        Ok(n)
-    })?;
-    if n > 0 {
+    let removed = with_workspace_binding(db, || db.delete_session_row(id))?;
+    if removed {
         // Here rather than in the RPC handler so every deletion path (UI,
         // failed scheduled-run cleanup) also drops the transcript files.
         transcripts::remove_session_files(db.data_dir(), id);
     }
-    Ok(n > 0)
+    Ok(removed)
 }
 
 pub fn normalize_session_title(title: &str) -> Result<String> {

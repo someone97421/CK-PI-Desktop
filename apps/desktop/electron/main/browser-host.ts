@@ -1,5 +1,5 @@
 import type { BrowserWindow, WebContents } from "electron";
-import type { BrowserState } from "@pi-desktop/shared";
+import type { BrowserAction, BrowserState } from "@pi-desktop/shared";
 import type { BrowserPane } from "./browser-view";
 import type { BrowserCookieSyncResult } from "./browser-cookie-sync";
 import { BrowserCdp } from "./browser-cdp";
@@ -490,9 +490,18 @@ export class BrowserHost {
     return page.state ? { ...page.state, ...this.contextFor(page) } : null;
   }
 
-  action(action: "back" | "forward" | "reload" | "stop", sessionId?: string, tabId?: string): void {
+  action(action: BrowserAction, sessionId?: string, tabId?: string): void {
     const page = this.operationPage(sessionId, tabId);
     if (page.state) page.pane.action(action);
+  }
+
+  setChromeAudioMuted(input?: Record<string, unknown>): { ok: boolean } {
+    const { sessionId, tabId, muted } = input ?? {};
+    if (!isBrowserChromeVisible(this.chrome) || typeof muted !== "boolean" ||
+      typeof sessionId !== "string" || typeof tabId !== "string") return { ok: false };
+    const page = this.pages.get(this.key(sessionId, tabId));
+    if (!page || page !== this.active) return { ok: false };
+    return { ok: page.pane.setAudioMuted(muted) };
   }
 
   getState(): BrowserState | null {

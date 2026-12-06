@@ -334,11 +334,13 @@ export type AppState = {
   /**
    * Delete a project and its stored sessions on the host, then drop every
    * renderer-local record of it. A path the host has no durable row for is
-   * still removed locally instead of being reported as missing. Host errors
-   * (such as a path that belongs to a multi-folder project group) propagate to
-   * the caller.
+   * still removed locally instead of being reported as missing. The Projects
+   * page can opt into deleting every root in a group.
    */
-  deleteProject: (path: string) => Promise<void>;
+  deleteProject: (
+    path: string,
+    options?: { paths?: readonly string[]; deleteGroup?: boolean },
+  ) => Promise<void>;
   toggleSessionPinned: (id: string) => void;
   toggleSessionArchived: (id: string) => void;
   archiveSession: (id: string) => void;
@@ -500,6 +502,12 @@ export type AppState = {
   closeSideChat: (sessionId: string) => void;
   /** Quote a side chat's newest answer into the main conversation's draft. */
   addSideChatReplyToMain: (sessionId: string) => void;
+  /** Read-only file preview requested for a remote workspace. */
+  remoteFileRequest: {
+    sessionId: string;
+    path: string;
+    seq: number;
+  } | null;
   /** Open (or activate) the transcript tab of one delegated subagent. */
   openSubagentTab: (delegationId: string, agentName?: string) => void;
   /** Abort one session's running turn, visible or not. */

@@ -43,6 +43,7 @@ import {
   sessionPinned,
 } from "../lib/sidebar-session-groups";
 import { listableSessions } from "../lib/session-origin";
+import { sessionIsReusableEmpty } from "../lib/session-create";
 import {
   composerDropItems,
   hasComposerFileDrag,
@@ -237,6 +238,9 @@ export function Sidebar({
   const sessionView = useAppStore((s) => s.sessionView);
   const projectSort = useAppStore((s) => s.projectSort);
   const runningSessions = useAppStore((s) => s.runningSessions);
+  // The active transcript is the live count for the selected slot; the length
+  // is enough here, so a streaming token does not re-render the sidebar.
+  const activeMessageCount = useAppStore((s) => s.messages.length);
   const sessionOutcomes = useAppStore((s) => s.sessionOutcomes);
   const pendingPermissions = useAppStore((s) => s.pendingPermissions);
   const setPage = useAppStore((s) => s.setPage);
@@ -581,6 +585,16 @@ export function Sidebar({
     return candidates;
   }, [sessions, showArchived, sessionMeta]);
 
+  const composingSlotId = useMemo(() => {
+    if (!activeSessionId || page !== "chat" || displaySessionSort !== "recent") return null;
+    const selected = sessions.find((session) => session.id === activeSessionId);
+    if (!selected || isRemoteSession(selected) || sessionArchived(selected, sessionMeta[activeSessionId])) return null;
+    return sessionIsReusableEmpty(selected, {
+      running: runningSessions[activeSessionId] === true,
+      liveMessageCount: activeMessageCount,
+    }) ? activeSessionId : null;
+  }, [activeMessageCount, activeSessionId, displaySessionSort, page, runningSessions, sessionMeta, sessions]);
+
   const compareSessions = useCallback((a: SessionSummary, b: SessionSummary) => {
     const aMeta = sessionMeta[a.id] ?? {};
     const bMeta = sessionMeta[b.id] ?? {};
@@ -588,6 +602,10 @@ export function Sidebar({
     if (archiveOrder !== 0) return archiveOrder;
     const pinOrder = Number(sessionPinned(b, bMeta)) - Number(sessionPinned(a, aMeta));
     if (pinOrder !== 0) return pinOrder;
+    if (composingSlotId && !sessionPinned(a, aMeta)) {
+      const composingOrder = Number(b.id === composingSlotId) - Number(a.id === composingSlotId);
+      if (composingOrder !== 0) return composingOrder;
+    }
     if (displaySessionSort === "name") {
       const byName = taskTitle(a.title).localeCompare(taskTitle(b.title), undefined, {
         sensitivity: "base",
@@ -616,7 +634,7 @@ export function Sidebar({
       if (byRecent !== 0) return byRecent;
     }
     return a.id.localeCompare(b.id);
-  }, [displaySessionSort, sessionMeta, taskTitle]);
+  }, [composingSlotId, displaySessionSort, sessionMeta, taskTitle]);
 
   const pinnedSessions = useMemo(
     () => getGlobalPinnedSessions(filtered, sessionMeta, projectMeta, showArchived)
@@ -1336,7 +1354,9 @@ export function Sidebar({
     }
     setArmedDelete(null);
     closeMenus(false);
-    if (entry.sessions.some((session) => runningSessions[session.id] === true)) {
+    if (sessions.some((session) =>
+      normalizeProjectPath(session.projectPath) === entry.key && runningSessions[session.id] === true,
+    )) {
       setDeleteProjectFor(entry);
       return;
     }
@@ -1345,7 +1365,7 @@ export function Sidebar({
       showToast(t("project.deleted", { name: entry.name }), { variant: "success" });
     } catch (error) {
       reportError(
-        (error as { errorCode?: unknown } | null)?.errorCode === ErrorCodes.CONFLICT
+        (error as { code?: unknown } | null)?.code === ErrorCodes.CONFLICT
           ? new Error(t("project.deleteRunningBlocked"))
           : error,
       );
@@ -2875,10 +2895,12 @@ export function Sidebar({
           project={{
             name: deleteProjectFor.name,
             path: deleteProjectFor.path,
-            sessionCount: deleteProjectFor.sessions.length,
+            sessionCount: sessions.filter((session) => normalizeProjectPath(session.projectPath) === deleteProjectFor.key).length,
           }}
-          runningSessionIds={deleteProjectFor.sessions
-            .filter((session) => runningSessions[session.id] === true)
+          runningSessionIds={sessions
+            .filter((session) =>
+              normalizeProjectPath(session.projectPath) === deleteProjectFor.key && runningSessions[session.id] === true,
+            )
             .map((session) => session.id)}
           onClose={() => setDeleteProjectFor(null)}
           onDeleted={() => {

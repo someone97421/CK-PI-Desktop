@@ -46,6 +46,14 @@ import {
 import { ProjectArchiveIndex, projectRowId } from "../features/projects/ProjectArchiveIndex";
 import { ProjectDetailPanel } from "../features/projects/ProjectDetailPanel";
 
+type ProjectDeleteTarget = Pick<ProjectIndexItem, "name" | "path" | "groupId" | "legacy" | "roots">;
+
+function projectDeleteOptions(project: ProjectDeleteTarget) {
+  return !project.legacy && project.roots.length > 1
+    ? { paths: project.roots.map((root) => root.path), deleteGroup: true }
+    : undefined;
+}
+
 export function ProjectsPage() {
   const { t, i18n } = useTranslation();
   const workspace = useAppStore((s) => s.workspace);
@@ -71,6 +79,7 @@ export function ProjectsPage() {
   const showToast = useAppStore((s) => s.showToast);
   const [recents, setRecents] = useState<RecentProject[]>(() => loadRecentProjects());
   const [durableProjects, setDurableProjects] = useState<ProjectGroupRecord[]>([]);
+  const [durableRefreshNonce, setDurableRefreshNonce] = useState(0);
   // The host listing is the slow half of the index; until it settles an empty
   // index means "not loaded yet" rather than "no projects".
   const [loadingProjects, setLoadingProjects] = useState(true);
@@ -91,12 +100,7 @@ export function ProjectsPage() {
   } | null>(null);
   // `roots` rides along so the dialog can keep deriving the project's live
   // running sessions while it is open, instead of a snapshot taken on click.
-  const [deleteFor, setDeleteFor] = useState<{
-    name: string;
-    path: string;
-    sessionCount: number;
-    roots: ProjectGroupRecord["roots"];
-  } | null>(null);
+  const [deleteFor, setDeleteFor] = useState<(ProjectDeleteTarget & { sessionCount: number }) | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const [instructionsFor, setInstructionsFor] = useState<{
     name: string;
@@ -127,7 +131,7 @@ export function ProjectsPage() {
     return () => {
       canceled = true;
     };
-  }, [sessions]);
+  }, [sessions, durableRefreshNonce]);
 
   const items = useMemo(
     () =>
@@ -231,6 +235,18 @@ export function ProjectsPage() {
     }
   };
 
+  const finishProjectDelete = (project: ProjectDeleteTarget) => {
+    const removedKeys = new Set([project.path, ...project.roots.map((root) => root.path)].map(normalizeProjectPath));
+    setDurableProjects((current) => current.filter((group) =>
+      group.id !== project.groupId && !removedKeys.has(normalizeProjectPath(group.primaryPath)),
+    ));
+    setOpenPath((current) => removedKeys.has(normalizeProjectPath(current)) ? null : current);
+    setDeleteFor(null);
+    setDurableRefreshNonce((nonce) => nonce + 1);
+    setRecents(loadRecentProjects());
+    showToast(t("project.deleted", { name: project.name }), { variant: "success" });
+  };
+
   /** 首次点击标记删除，二次点击删除空闲项目或确认停止运行中的会话。 */
   const projectDeleteKey = (path: string) => `project:${normalizeProjectPath(path)}`;
 
@@ -242,26 +258,27 @@ export function ProjectsPage() {
     }
     setArmedDelete(null);
     setMenuFor(null);
-    const liveSessions = sessions.filter(
+    const hasLiveSession = sessions.some(
       (session) =>
         sessionMatchesIndexProject(session, project) && runningSessions[session.id] === true,
     );
-    if (liveSessions.length > 0) {
+    if (hasLiveSession) {
       setDeleteFor({
         name: project.name,
         path: project.path,
+        groupId: project.groupId,
+        legacy: project.legacy,
         sessionCount: totalSessions,
         roots: project.roots,
       });
       return;
     }
     try {
-      await deleteProjectAction(project.path);
-      setRecents(loadRecentProjects());
-      showToast(t("project.deleted", { name: project.name }), { variant: "success" });
+      await deleteProjectAction(project.path, projectDeleteOptions(project));
+      finishProjectDelete(project);
     } catch (error) {
       showToast(
-        (error as { errorCode?: unknown } | null)?.errorCode === ErrorCodes.CONFLICT
+        (error as { code?: unknown } | null)?.code === ErrorCodes.CONFLICT
           ? t("project.deleteRunningBlocked")
           : error instanceof Error
             ? error.message
@@ -739,7 +756,7 @@ export function ProjectsPage() {
       ) : null}
       {deleteFor ? (
         <ProjectDeleteDialog
-          project={deleteFor}
+          project={{ ...deleteFor, ...projectDeleteOptions(deleteFor) }}
           runningSessionIds={sessions
             .filter(
               (session) =>
@@ -748,11 +765,7 @@ export function ProjectsPage() {
             )
             .map((session) => session.id)}
           onClose={() => setDeleteFor(null)}
-          onDeleted={() => {
-            setDeleteFor(null);
-            setRecents(loadRecentProjects());
-            showToast(t("project.deleted", { name: deleteFor.name }), { variant: "success" });
-          }}
+          onDeleted={() => finishProjectDelete(deleteFor)}
           onError={(error) =>
             showToast(error instanceof Error ? error.message : String(error), {
               variant: "error",

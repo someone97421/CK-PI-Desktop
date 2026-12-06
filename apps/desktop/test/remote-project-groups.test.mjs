@@ -35,6 +35,10 @@ const sidebarStyles = await readFile(
   new URL("../src/styles/sessions.css", import.meta.url),
   "utf8",
 );
+const remoteGroupsSource = await readFile(
+  new URL("../src/components/remote/RemoteProjectGroups.tsx", import.meta.url),
+  "utf8",
+);
 
 const project = {
   key: JSON.stringify(["ssh-fixture", "p7"]),
@@ -164,6 +168,24 @@ test("the new-task action stays on the header and never becomes the fold toggle"
   });
 });
 
+test("the group header rides the same rail as a local project group", async () => {
+  await withGroups(({ render }) => {
+    const html = render([session("s1", "Remote work")], false);
+    // The shared `.sidebar-session-group-title` box owns the header's padding
+    // and flex alignment. The generic Button variant adds `btn btn-ghost`,
+    // whose centered content and 12px padding shift the chevron and folder off
+    // the rail every local project group sits on.
+    assert.match(html, /class="sidebar-session-group-title project-toggle"/);
+    assert.doesNotMatch(html, /\bbtn(?:-ghost)?\b/);
+    // The trailing add action takes the same reveal + sizing class as the
+    // local header control instead of a bare icon button.
+    assert.match(html, /class="sidebar-session-group-add"/);
+    // Same primitive as `Sidebar.tsx`, not a hand-rolled button element.
+    assert.match(remoteGroupsSource, /<TooltipButton[\s\S]*?sidebar-session-group-title/);
+    assert.doesNotMatch(remoteGroupsSource, /<Button[\s>]/);
+  });
+});
+
 test("the fold uses shared project state under a host-namespaced key", async () => {
   await withGroups(({ render, useAppStore, remoteProjectCollapseKey }) => {
     render([session("s1", "Remote work")], false);
@@ -195,6 +217,8 @@ test("host groups sit under their own section heading beside Projects", () => {
   const groupsAt = sidebarSource.indexOf("<RemoteProjectGroups");
   assert.ok(groupsAt > headingAt, "the heading precedes the host groups");
   // The heading is only emitted when a host actually has groups.
+  assert.match(sidebarSource, /remoteProjectsVisible = import\.meta\.env\.DEV && settings\?\.developerMode === true/);
+  assert.match(sidebarSource, /\(\) => remoteProjectsVisible\s*\? groupRemoteProjectSessions\(/);
   assert.match(
     sidebarSource,
     /\{remoteProjectGroups\.length > 0 \? \([\s\S]*?data-sidebar-section="remote"[\s\S]*?<RemoteProjectGroups/,

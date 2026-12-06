@@ -1,3 +1,4 @@
+import { Profiler } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import i18n from "i18next";
@@ -44,7 +45,7 @@ const checks: ContextCardGroup = { pluginId: "demo.checks", id: "checks", genera
   { id: "long", title: "long-unbroken-plugin-title".repeat(9), status: "idle" },
 ] };
 /** A group without a declared action keeps the host's data-only overview. */
-const notes: ContextCardGroup = { pluginId: "demo.notes", id: "notes", generation: "", title: "Notes", items: [
+const notes: ContextCardGroup = { pluginId: "demo.notes", id: "notes", generation: "", title: "Notes", previewCount: 3, items: [
   { id: "plan", title: "Search plan", detail: "Keep original paths." },
   { id: "risk", title: "Moved files", detail: "Readers follow renames." },
 ] };
@@ -149,13 +150,17 @@ function select(id: string) {
     workPanelOpen: false, workPanelTabs: [], activeWorkPanelTabId: null, workPanelFileRequest: null,
   }));
 }
+/** Commits of the header and the context card it portals (profiling build). */
+let headerCommits = 0;
 function Harness() {
   const ids = useAppStore(s => s.retainedSessionIds);
   const chat = useAppStore(s => s.page === "chat");
   const open = useAppStore(s => s.workPanelOpen);
   const tab = useAppStore(s => s.workPanelTabs.find(item => item.id === s.activeWorkPanelTabId));
   return chat ? <div className="demo-workspace"><main className="main-pane">
-    <ConversationTopbar sidebarCollapsed={false} onToggleSidebar={() => {}} onNewTask={() => {}} onOpenSearch={() => {}} />
+    <Profiler id="header" onRender={() => { headerCommits++; }}>
+      <ConversationTopbar sidebarCollapsed={false} onToggleSidebar={() => {}} onNewTask={() => {}} onOpenSearch={() => {}} />
+    </Profiler>
     <div className="chat-surface"><ConversationWidthHandles /><div className="session-panes">{ids.map((id, n) => <SessionPane key={id} sessionId={id} visible={n === 0} />)}</div><Composer variant="docked" /></div>
     </main>{open && <aside className="demo-dock"><button id="close-dock" onClick={() => useAppStore.getState().collapseWorkPanel()}>Close panel</button>
       {tab?.kind === "review" ? <ReviewTab /> : tab?.kind === "subagent" && tab.resource ? <SubagentTranscriptTab delegationId={tab.resource} /> : null}
@@ -278,6 +283,41 @@ async function delegatePhase() {
   press(disclosure);
   flushSync(() => useAppStore.setState({ messages: demoMessages, runningSessions: {} }));
   await until(() => delegateRows().length === 2, "Settled fixture restored");
+}
+/** Rows the card never reads stream every frame without re-rendering it. */
+async function streamingQuiet() {
+  await until(() => surface() && delegateRows().length === 2, "The open card lists the demo delegates");
+  const reply = demoMessages.find(message => message.id === "reply")!;
+  const delegate = demoMessages.find(message => message.id === "delegate-reply")!;
+  const transcript = (replace: (message: UiMessage) => UiMessage) => demoMessages.map(replace);
+  await tick();
+  const commits = headerCommits, sourceReads = reads().length;
+  for (let frame = 1; frame <= 30; frame++) {
+    flushSync(() => useAppStore.setState({ messages: transcript(message =>
+      message === reply ? { ...reply, status: "streaming", content: `${reply.content} ${"token ".repeat(frame)}` }
+        : message === delegate ? { ...delegate, content: `${delegate.content} ${"step ".repeat(frame)}` } : message) }));
+    await tick();
+  }
+  check(headerCommits === commits, `Streaming text re-rendered the context entry ${headerCommits - commits} times`);
+  check(reads().length === sourceReads, "Streaming text re-read no context source");
+  flushSync(() => useAppStore.setState({ messages: transcript(message => message === delegate
+    ? { ...delegate, usage: { inputTokens: 24_000, outputTokens: 840, totalTokens: 0 } } : message) }));
+  await until(() => delegateRows().some(row => row.textContent?.includes("24.8K tokens")), "A delegate's final usage still updates the card");
+  flushSync(() => useAppStore.setState({ messages: demoMessages }));
+  await until(() => delegateRows().some(row => row.textContent?.includes("12.4K tokens")), "Settled fixture restored");
+  const bash: UiMessage = { id: "bash", role: "tool", toolName: "Bash", toolStatus: "running", content: "", createdAt: when };
+  flushSync(() => useAppStore.setState({ messages: [...demoMessages, bash] }));
+  await tick();
+  flushSync(() => useAppStore.setState({ messages: [...demoMessages, { ...bash, content: "partial output" }] }));
+  await tick();
+  check(reads().length === sourceReads, "Running Bash does not re-read Git or Review");
+  flushSync(() => useAppStore.setState({ messages: [...demoMessages, { ...bash, toolStatus: "success" }] }));
+  await tick();
+  const channels = reads().slice(sourceReads).map(call => call.channel);
+  check(channels.length === 2 && channels.includes(IPC.invoke.sessionGitContext) && channels.includes(IPC.invoke.sessionContextFiles),
+    "Settled Bash refreshes Git and Review without refreshing plugin grants");
+  flushSync(() => useAppStore.setState({ messages: demoMessages }));
+  await tick();
 }
 async function collaboration() {
   showCollaborators = true;
@@ -489,5 +529,15 @@ async function manualRefresh() {
     "A closed card stays closed and waits to read until the user reopens it");
   await open();
   await until(() => !notesGroup()?.textContent?.includes("New note"), "Reopening picks up the pending plugin refresh");
+  press(trigger());
+  select(empty); await tick(); select(demo);
+  await until(trigger, "The session remounts after switching back");
+  const before = reads().length;
+  trigger()!.focus();
+  newNote = true; hint();
+  await tick();
+  check(!cardOpen() && !surface() && reads().length === before, "A session switch does not re-arm automatic opening or reads");
+  await open();
+  await until(() => notesGroup()?.textContent?.includes("New note"), "The remounted card still refreshes on manual open");
 }
-Object.assign(window, { contextProbe: { begin, wide, delegates: delegatePhase, collaboration, contributions, reviewAndDelegate, narrowBaseline, narrow: () => checkOpened(false), dismissal, ownership, manualRefresh } });
+Object.assign(window, { contextProbe: { begin, wide, delegates: delegatePhase, streamingQuiet, collaboration, contributions, reviewAndDelegate, narrowBaseline, narrow: () => checkOpened(false), dismissal, ownership, manualRefresh } });

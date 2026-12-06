@@ -18,7 +18,13 @@ export function ProjectDeleteDialog({
   onDeleted,
   onError,
 }: {
-  project: { name: string; path: string; sessionCount: number };
+  project: {
+    name: string;
+    path: string;
+    sessionCount: number;
+    paths?: readonly string[];
+    deleteGroup?: boolean;
+  };
   /**
    * Sessions of this project whose turn is still live. The host refuses the
    * bulk delete (and the single session delete) while one exists, so the dialog
@@ -90,12 +96,17 @@ export function ProjectDeleteDialog({
       for (const sessionId of runningSessionIds) {
         await abortSession(sessionId);
       }
-      await deleteProject(project.path);
+      await deleteProject(
+        project.path,
+        project.deleteGroup || project.paths
+          ? { paths: project.paths, deleteGroup: project.deleteGroup }
+          : undefined,
+      );
       await onDeleted();
     } catch (error) {
       // The host refuses the delete while a task of this project is running;
       // show the same localized explanation the menu guard used to show.
-      if ((error as { errorCode?: unknown } | null)?.errorCode === ErrorCodes.CONFLICT) {
+      if ((error as { code?: unknown } | null)?.code === ErrorCodes.CONFLICT) {
         onError(new Error(t("project.deleteRunningBlocked")));
         return;
       }
