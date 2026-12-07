@@ -1,6 +1,6 @@
 {
   "name": "@pi-desktop/racp",
-  "version": "2611.2009.4913",
+  "version": "2612.502.1655",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
