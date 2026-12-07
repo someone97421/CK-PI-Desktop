@@ -1,281 +1,260 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const {
-  compactPreviewFields,
-  pickPreferredModel,
-  suggestPlacement,
-  quickInspect,
-  quickCreateNode,
-} = require("../../../plugins/canvas-bridge/workflow.cjs");
 
-test("compactPreviewFields strips redundant raw/ui wrappers and model dropdown noise", () => {
-  const fields = [
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on("data", chunk => chunks.push(chunk));
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
+      resolve(raw ? JSON.parse(raw) : {});
+    });
+    req.on("error", reject);
+  });
+}
+
+function mcpOk(structuredContent, extraContent = []) {
+  return {
+    success: true,
+    data: {
+      content: [{ type: "text", text: JSON.stringify(structuredContent) }, ...extraContent],
+      structuredContent,
+      isError: false,
+    },
+  };
+}
+
+function mcpErr(structuredContent) {
+  return {
+    success: true,
+    data: {
+      content: [{ type: "text", text: JSON.stringify(structuredContent) }],
+      structuredContent,
+      isError: true,
+    },
+  };
+}
+
+test("canvas-bridge delegates quick workflow tools to native canvas MCP while preserving reference activation, session reuse, validation details, and confirmation wait", async () => {
+  const toolCalls = [];
+  let workStateReads = 0;
+
+  const remoteTools = [
     {
-      key: "model",
-      label: "模型",
-      type: "string",
-      default: "seedream5-5",
-      currentValue: "seedream5-5",
-      ui: {
-        options: Array.from({ length: 22 }, (_, i) => ({ label: `Model ${i}`, value: `m-${i}` })),
+      name: "canvas_quick_inspect",
+      description: "native quick inspect",
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" },
+          nodeId: { type: "string" },
+          includeImages: { type: "boolean" },
+        },
+        required: ["projectId"],
       },
-      raw: { huge: "duplicate" },
     },
     {
-      key: "resolutionMode",
-      label: "分辨率模式",
-      type: "string",
-      default: "preset",
-      ui: {
-        options: [
-          { label: "预设", value: "preset" },
-          { label: "自定义", value: "custom" },
-        ],
+      name: "canvas_quick_create_node",
+      description: "native quick create",
+      annotations: { readOnlyHint: false },
+      inputSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" },
+          workSessionId: { type: "string" },
+          nodeType: { type: "string" },
+          data: { type: "object" },
+          prepareGeneration: { type: "boolean" },
+          providerConfigId: { type: "string" },
+        },
+        required: ["projectId", "nodeType", "data"],
       },
-      raw: { huge: "duplicate" },
     },
     {
-      key: "customWidth",
-      label: "自定义宽度",
-      type: "number",
-      default: 1024,
-      visible: false,
-      ui: {
-        min: 240,
-        max: 11520,
-        step: 1,
-        visibleWhen: { field: "resolutionMode", values: ["custom"] },
-      },
+      name: "canvas_view_images",
+      description: "view images",
+      annotations: { readOnlyHint: true },
+      inputSchema: { type: "object", properties: { projectId: { type: "string" } }, required: ["projectId"] },
+    },
+    {
+      name: "canvas_prepare_generation",
+      description: "prepare generation",
+      annotations: { readOnlyHint: false },
+      inputSchema: { type: "object", properties: { projectId: { type: "string" }, workSessionId: { type: "string" } }, required: ["projectId", "workSessionId"] },
+    },
+    {
+      name: "canvas_wait_for_work",
+      description: "should not override local tool",
+      annotations: { readOnlyHint: true },
+      inputSchema: { type: "object", properties: {} },
     },
   ];
-  const compact = compactPreviewFields(fields);
-  assert.equal(compact.length, 3);
-  assert.equal(compact[0].options, undefined);
-  assert.deepEqual(compact[1].options, ["preset", "custom"]);
-  assert.equal(compact[2].min, 240);
-  assert.equal(compact[2].max, 11520);
-  assert.deepEqual(compact[2].visibleWhen, { field: "resolutionMode", values: ["custom"] });
-  assert.equal(compact[2].visible, false);
-});
 
-test("suggestPlacement avoids overlapping occupied boxes next to the source node", () => {
-  const source = [{ id: "src", ui: { x: 0, y: 300, width: 300, height: 200 } }];
-  const occupied = [
-    ...source,
-    { id: "blocker", ui: { x: 440, y: 300, width: 300, height: 200 } },
-  ];
-  const pos = suggestPlacement(source, occupied);
-  assert.equal(pos.x, 440);
-  assert.equal(pos.y, 560);
-  assert.equal(pos.width, 300);
-  assert.equal(pos.height, 200);
-});
-
-test("quickInspect aggregates node, asset dimensions, preferred model slim fields, and placement in one call", async () => {
-  const calls = [];
-  const callMcp = async (name, args, _signal, opts) => {
-    calls.push({ name, args, raw: Boolean(opts?.raw) });
-    if (name === "canvas_node") {
-      return {
-        data: {
-          node: {
-            id: "asset-1",
-            type: "image-asset",
-            data: { assetId: "a-1", originalName: "A-01 DSP 2400x1585.png", status: "ready" },
-            ui: { x: -38, y: 302, width: 300, height: 200, label: "A-01 DSP 2400x1585.png" },
-          },
-        },
-      };
-    }
-    if (name === "canvas_project_preferences") {
-      return {
-        data: {
-          preferences: {
-            allowedProviderIds: ["rh-reverse"],
-            image: {
-              resolution: "2K",
-              models: [{ providerId: "rh-reverse", nodeType: "image-generation-rh-reverse", modelId: "seedream5-5" }],
+  const server = http.createServer(async (req, res) => {
+    const send = (status, body) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(body));
+    };
+    if (req.url === "/api/agent/instance" && req.method === "GET") return send(200, { success: true, data: { brandId: "canvas" } });
+    if (req.url === "/api/agent/browser-session" && req.method === "POST") return send(200, { success: true, data: {} });
+    if (req.url === "/api/agent/connections" && req.method === "POST") return send(200, { success: true, data: { token: "test-token" } });
+    if (req.url === "/api/agent/tools" && req.method === "GET") return send(200, { success: true, data: { tools: remoteTools } });
+    if (req.url === "/api/agent/tools/call" && req.method === "POST") {
+      const { name, arguments: args } = await readJsonBody(req);
+      toolCalls.push({ name, args });
+      if (name === "canvas_quick_inspect") {
+        return send(200, mcpOk(
+          {
+            success: true,
+            data: {
+              projectId: args.projectId,
+              recommended: { nodeType: "image-gen", accounts: [{ id: "cfg-1", name: "主号" }] },
             },
           },
-          providers: [
-            {
-              id: "rh-reverse",
-              models: [
-                { modelId: "seedance2-5", nodeType: "video-generation-rh-reverse", outputType: "video" },
-                { modelId: "seedream5-5", nodeType: "image-generation-rh-reverse", outputType: "image", name: "Seedream 5.5" },
-              ],
+          args.includeImages ? [{ type: "image", mimeType: "image/webp", data: "AAAA" }] : [],
+        ));
+      }
+      if (name === "canvas_quick_create_node") {
+        if (args.data?.mode === "invalid") {
+          return send(200, mcpErr({
+            success: false,
+            code: "VALIDATION_FAILED",
+            error: "参数预校验失败",
+            data: {
+              phase: "validation",
+              projectId: args.projectId,
+              workSessionId: "ws-reused",
+              invalidFields: [{ key: "outputFormat", reason: "transparent requires png" }],
+              fields: [{ key: "outputFormat", options: ["png"] }],
             },
-          ],
-        },
-      };
+          }));
+        }
+        if (args.data?.mode === "prepare-error") {
+          return send(200, mcpOk({
+            success: true,
+            data: {
+              projectId: args.projectId,
+              workSessionId: args.workSessionId,
+              nodeId: "node-err",
+              generationError: { success: false, code: "CONFIG_NOT_AVAILABLE", error: "指定账号不可用" },
+            },
+          }));
+        }
+        return send(200, mcpOk({
+          success: true,
+          data: {
+            projectId: args.projectId,
+            workSessionId: args.workSessionId || "ws-new",
+            nodeId: "node-1",
+            generation: args.prepareGeneration ? { id: "conf-1", status: "pending" } : undefined,
+          },
+        }));
+      }
+      if (name === "canvas_work_state") {
+        workStateReads += 1;
+        return send(200, mcpOk({
+          success: true,
+          data: {
+            confirmations: [{
+              id: "conf-1",
+              workSessionId: args.workSessionId,
+              items: [{ nodeId: "node-1", status: "submitted", taskId: "task-1" }],
+            }],
+            tasks: [{ id: "task-1", status: "succeeded" }],
+          },
+        }));
+      }
+      return send(404, { success: false, error: `unexpected tool ${name}` });
     }
-    if (name === "canvas_nodes") {
-      return {
-        data: {
-          nodes: [{ id: "asset-1", ui: { x: -38, y: 302, width: 300, height: 200 } }],
-        },
-      };
-    }
-    if (name === "canvas_asset") {
-      return {
-        data: { id: "a-1", status: "ready", type: "image", format: "png", width: 2400, height: 1585 },
-      };
-    }
-    if (name === "canvas_preview") {
-      return {
-        data: {
-          inputPorts: [{ id: "image", name: "参考图片", type: "image" }],
-          fields: [
-            { key: "model", type: "string", default: "seedream5-5", ui: { options: [{ value: "a" }, { value: "b" }] } },
-            { key: "background", type: "string", default: "auto", ui: { options: [{ value: "auto" }, { value: "transparent" }] } },
-          ],
-        },
-      };
-    }
-    if (name === "canvas_view_images") {
-      return { text: "ok", images: [{ mimeType: "image/webp", data: "AAAA" }] };
-    }
-    throw new Error(`Unexpected call: ${name}`);
-  };
-
-  const result = await quickInspect(callMcp, { projectId: "proj-1", nodeId: "asset-1" });
-  assert.equal(result.nodes.length, 1);
-  assert.equal(result.nodes[0].asset.width, 2400);
-  assert.equal(result.nodes[0].asset.height, 1585);
-  assert.equal(result.recommended.nodeType, "image-generation-rh-reverse");
-  assert.equal(result.recommended.modelId, "seedream5-5");
-  assert.equal(result.preferences.availableModels.length, 1);
-  assert.equal(result.suggestedPosition.x, 402);
-  assert.equal(result.suggestedPosition.y, 302);
-  assert.ok(!calls.some((c) => c.name === "canvas_node_types"));
-
-  const withImages = await quickInspect(callMcp, { projectId: "proj-1", nodeId: "asset-1", includeImages: true });
-  assert.equal(withImages.images.length, 1);
-  assert.equal(JSON.parse(withImages.text).recommended.modelId, "seedream5-5");
-});
-
-test("quickCreateNode aborts cleanly on preview validation failure without calling canvas_edit", async () => {
-  const called = [];
-  const callMcp = async (name) => {
-    called.push(name);
-    if (name === "canvas_work_create") return { data: { id: "ws-1" } };
-    if (name === "canvas_preview") {
-      return {
-        data: {
-          invalidFields: [{ key: "outputFormat", reason: "transparent requires png" }],
-          needsSelection: [],
-          structuralErrors: [],
-          fields: [{ key: "outputFormat", type: "string", ui: { options: [{ value: "png" }] } }],
-        },
-      };
-    }
-    throw new Error(`Should not call ${name}`);
-  };
-  const cache = new Map();
-  const res = await quickCreateNode(callMcp, cache, {
-    projectId: "proj-1",
-    nodeType: "image-generation-rh-reverse",
-    data: { model: "seedream5-5", background: "transparent", outputFormat: "jpeg" },
-    position: { x: 400, y: 300 },
+    send(404, { success: false, error: "not found" });
   });
-  assert.equal(res.ok, false);
-  assert.equal(res.phase, "validation");
-  assert.equal(res.workSessionId, "ws-1");
-  assert.equal(cache.get("proj-1"), "ws-1");
-  assert.ok(!called.includes("canvas_edit"));
-});
 
-test("quickCreateNode caches workSessionId, creates node + edges in one edit, and prepares generation when requested", async () => {
-  const editOps = [];
-  let workCreateCount = 0;
-  let waited = null;
-  const callMcp = async (name, args) => {
-    if (name === "canvas_work_create") {
-      workCreateCount += 1;
-      return { data: { id: "ws-cached" } };
-    }
-    if (name === "canvas_preview") {
-      return {
-        data: {
-          invalidFields: [],
-          needsSelection: [],
-          structuralErrors: [],
-          inputPorts: [{ id: "image", type: "image" }],
-          effectiveValues: args.data,
-        },
-      };
-    }
-    if (name === "canvas_edit") {
-      editOps.push(args);
-      return { data: { warnings: [] } };
-    }
-    if (name === "canvas_prepare_generation") {
-      return { data: { id: "conf-1", status: "pending" } };
-    }
-    throw new Error(`Unexpected call: ${name}`);
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = `http://127.0.0.1:${server.address().port}`;
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-bridge-test-"));
+  const registeredTools = new Map();
+  const previousPi = globalThis.pi;
+
+  globalThis.pi = {
+    app: { getCapabilities: async () => ({ viewCapture: true, composerInsertReferences: true }) },
+    plugin: { getDataPath: async () => dataDir },
+    agent: {
+      registerTool: async def => { registeredTools.set(def.name, def); },
+      unregisterTool: async name => { registeredTools.delete(name); },
+    },
+    commands: { register: async () => {}, unregister: async () => {} },
+    session: { getActive: async () => null },
+    ui: { revealView: async () => {} },
+    composer: { insertReferences: async () => ({}) },
+    views: { capture: async () => ({ width: 100, height: 100, mimeType: "image/png", data: "" }) },
   };
 
-  const cache = new Map();
-  const first = await quickCreateNode(
-    callMcp,
-    cache,
-    {
-      projectId: "proj-1",
-      nodeType: "image-generation-rh-reverse",
-      label: "DSP 空底板",
-      data: { model: "seedream5-5", prompt: "编辑(图片1)，保留空底板" },
-      sources: [{ nodeId: "asset-1" }],
-      position: { x: 400, y: 302 },
-      prepareGeneration: true,
-    },
-    async (projectId, workSessionId) => {
-      waited = { projectId, workSessionId };
-      return { status: "waiting", projectId, workSessionId };
-    },
-  );
+  const pluginPath = require.resolve("../../../plugins/canvas-bridge/main.cjs");
+  delete require.cache[pluginPath];
+  const plugin = require(pluginPath);
 
-  assert.equal(first.ok, true);
-  assert.equal(first.workSessionId, "ws-cached");
-  assert.equal(workCreateCount, 1);
-  assert.equal(editOps.length, 1);
-  assert.equal(editOps[0].operations[0].type, "add-node");
-  assert.equal(editOps[0].operations[1].type, "add-edge");
-  assert.equal(editOps[0].operations[1].edge.source, "asset-1");
-  assert.equal(editOps[0].operations[1].edge.target, first.nodeId);
-  assert.equal(editOps[0].operations[1].edge.targetHandle, "image");
-  assert.deepEqual(waited, { projectId: "proj-1", workSessionId: "ws-cached" });
-  assert.equal(first.generation.followUp.status, "waiting");
+  try {
+    await plugin.onLoad();
+    assert.equal(registeredTools.has("canvas_quick_inspect"), false);
+    assert.equal(registeredTools.has("canvas_quick_create_node"), false);
+    assert.equal(registeredTools.has("canvas_wait_for_work"), true);
 
-  const second = await quickCreateNode(callMcp, cache, {
-    projectId: "proj-1",
-    nodeType: "image-generation-rh-reverse",
-    data: { model: "seedream5-5", prompt: "第二次创作" },
-    sources: [{ nodeId: "asset-1" }],
-    position: { x: 400, y: 562 },
-  });
-  assert.equal(second.ok, true);
-  assert.equal(second.workSessionId, "ws-cached");
-  assert.equal(workCreateCount, 1);
-});
+    const state = await plugin.onPanelInvoke("canvas.connect", { sessionId: "s-1", address, kind: "local" });
+    assert.equal(state.status, "connected");
+    await plugin.onPanelInvoke("canvas.context", {
+      sessionId: "s-1",
+      channel: state.channel,
+      context: { projectId: "proj-1", projectName: "测试项目", pageId: "p-1", selectedNodeIds: [], viewport: {} },
+    });
 
-test("pickPreferredModel falls back to first matching outputType model when preferences list is empty", () => {
-  const { selected } = pickPreferredModel(
-    {
-      preferences: { allowedProviderIds: ["p1"], image: { models: [] } },
-      providers: [
-        {
-          id: "p1",
-          models: [
-            { modelId: "vid-1", nodeType: "video-gen", outputType: "video" },
-            { modelId: "img-1", nodeType: "image-gen", outputType: "image" },
-          ],
-        },
-      ],
-    },
-    { targetKind: "image" },
-  );
-  assert.deepEqual(selected, { nodeType: "image-gen", modelId: "img-1", providerId: "p1" });
+    assert.equal(registeredTools.get("canvas_quick_inspect")?.activateOnReference, true);
+    assert.equal(registeredTools.get("canvas_quick_inspect")?.risk, "low");
+    assert.equal(registeredTools.get("canvas_quick_create_node")?.activateOnReference, true);
+    assert.equal(registeredTools.get("canvas_quick_create_node")?.risk, "medium");
+    assert.equal(registeredTools.get("canvas_wait_for_work")?.description.includes("should not override"), false);
+
+    const inspectOut = await registeredTools.get("canvas_quick_inspect").execute(
+      { nodeId: "asset-1", includeImages: true },
+      { sessionId: "s-1" },
+    );
+    assert.equal(inspectOut.images.length, 1);
+    assert.equal(JSON.parse(inspectOut.text).data.recommended.accounts[0].id, "cfg-1");
+
+    const invalidOut = await registeredTools.get("canvas_quick_create_node").execute(
+      { nodeType: "image-gen", data: { mode: "invalid" } },
+      { sessionId: "s-1" },
+    );
+    assert.equal(invalidOut.code, "VALIDATION_FAILED");
+    assert.equal(invalidOut.data.invalidFields[0].key, "outputFormat");
+
+    const created = await registeredTools.get("canvas_quick_create_node").execute(
+      { nodeType: "image-gen", data: { prompt: "ok" }, prepareGeneration: true, providerConfigId: "cfg-1" },
+      { sessionId: "s-1", log: () => {} },
+    );
+    const createCall = toolCalls.find(c => c.name === "canvas_quick_create_node" && c.args.providerConfigId === "cfg-1");
+    assert.equal(createCall.args.workSessionId, "ws-reused");
+    assert.equal(createCall.args.providerConfigId, "cfg-1");
+    assert.equal(workStateReads, 1);
+    assert.equal(created.data.generation.followUp.status, "settled");
+
+    const prepErr = await registeredTools.get("canvas_quick_create_node").execute(
+      { nodeType: "image-gen", data: { mode: "prepare-error" }, prepareGeneration: true, providerConfigId: "bad-cfg" },
+      { sessionId: "s-1", log: () => {} },
+    );
+    assert.equal(prepErr.data.generationError.code, "CONFIG_NOT_AVAILABLE");
+    assert.equal(workStateReads, 1);
+  } finally {
+    await plugin.onUnload();
+    globalThis.pi = previousPi;
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
 });
