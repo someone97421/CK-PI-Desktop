@@ -71,6 +71,7 @@ export function ProjectEditDialog({
   const busyRef = useRef(false);
   const folderPickerInFlightRef = useRef(false);
   const reportLoadError = useEffectEvent((error: unknown) => onError(error));
+  const closeFromKeyboard = useEffectEvent(() => onClose());
 
   useEffect(() => {
     let cancelled = false;
@@ -118,12 +119,11 @@ export function ProjectEditDialog({
     const previouslyFocused = document.activeElement as HTMLElement | null;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    requestAnimationFrame(() => inputRef.current?.focus());
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        if (!busyRef.current) onClose();
+        if (!busyRef.current) closeFromKeyboard();
         return;
       }
       if (event.key !== "Tab") return;
@@ -148,7 +148,11 @@ export function ProjectEditDialog({
       document.body.style.overflow = previousOverflow;
       if (previouslyFocused?.isConnected) previouslyFocused.focus();
     };
-  }, [onClose]);
+  }, []);
+
+  useEffect(() => {
+    if (!loading && !dialogRef.current?.contains(document.activeElement)) inputRef.current?.focus();
+  }, [loading]);
 
   const addFolders = async () => {
     if (group?.remote) return;

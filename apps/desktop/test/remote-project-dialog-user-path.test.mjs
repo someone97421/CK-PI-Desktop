@@ -150,7 +150,8 @@ window.remoteProjectProbe = async () => {
  await until(() => useAppStore.getState().activeProjectPath === group.primaryPath && !document.querySelector('[role="dialog"]'), "normal project activation failed");
  check(useAppStore.getState().workspace?.path === group.primaryPath && useAppStore.getState().page === "chat", "remote-bound group did not use normal project state");
  check(!calls.some((entry) => [IPC.invoke.remoteHostRegisterProject, IPC.invoke.remoteHostCreateSession].includes(entry.channel)), "remote project/session catalog managed creation");
- flushSync(() => view.render(React.createElement(ProjectEditDialog, { project: { path: group.primaryPath, name: group.name, groupId: group.id }, onClose() {}, onSaved(next) { savedGroup = next; }, onError(error) { throw error; } })));
+ const renderEditor = () => flushSync(() => view.render(React.createElement(ProjectEditDialog, { project: { path: group.primaryPath, name: group.name, groupId: group.id }, onClose() {}, onSaved(next) { savedGroup = next; }, onError(error) { throw error; } })));
+ renderEditor();
  await until(() => document.querySelector('#project-edit-name:not([disabled])'), "edit project did not load");
  check(document.querySelector('.project-create-folder-path').textContent === "/home/user/app", "remote folder path not shown");
  check(!document.querySelector('.project-create-add-folder'), "remote project offered native folder picker");
@@ -158,6 +159,11 @@ window.remoteProjectProbe = async () => {
  input(document.querySelector('#project-edit-name'), "Renamed server app");
  const instructions = document.querySelector('#project-edit-instructions');
  check(instructions.value === "Use the project conventions.", "saved instructions did not load");
+ instructions.focus();
+ instructions.setSelectionRange(4, 7);
+ renderEditor();
+ await new Promise((resolve) => requestAnimationFrame(resolve));
+ check(document.activeElement === instructions && instructions.selectionStart === 4 && instructions.selectionEnd === 7, "parent refresh moved focus or selection out of project instructions");
  input(instructions, "  ");
  document.querySelector('form').dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
  await until(() => savedGroup?.name === "Renamed server app", "remote-bound project rename failed");

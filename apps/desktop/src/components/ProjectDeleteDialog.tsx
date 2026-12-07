@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useBlockingOverlay } from "../lib/blocking-overlay";
 import { portalToBody } from "../lib/portal-visibility";
 import { useTranslation } from "react-i18next";
@@ -46,17 +46,18 @@ export function ProjectDeleteDialog({
   // that starts or finishes while the dialog is open is reflected here before
   // the user confirms.
   const runningCount = runningSessionIds.length;
+  const closeFromKeyboard = useEffectEvent(() => onClose());
 
   useEffect(() => {
     const previouslyFocused = document.activeElement as HTMLElement | null;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    requestAnimationFrame(() => dialogRef.current?.focus());
+    const frame = requestAnimationFrame(() => dialogRef.current?.focus());
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        if (!busyRef.current) onClose();
+        if (!busyRef.current) closeFromKeyboard();
         return;
       }
       if (event.key !== "Tab") return;
@@ -77,11 +78,12 @@ export function ProjectDeleteDialog({
 
     window.addEventListener("keydown", onKeyDown);
     return () => {
+      cancelAnimationFrame(frame);
       window.removeEventListener("keydown", onKeyDown);
       document.body.style.overflow = previousOverflow;
       if (previouslyFocused?.isConnected) previouslyFocused.focus();
     };
-  }, [onClose]);
+  }, []);
 
   const confirm = async () => {
     if (busyRef.current) return;
