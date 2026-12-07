@@ -1,6 +1,7 @@
-import { IPC, parseBrowserReference, parseFileLineReference, type BrowserReference, type Result } from "@pi-desktop/shared";
+import { IPC, parseBrowserReference, parseFileLineReference, type BrowserReference, type NativeMenuAction, type Result } from "@pi-desktop/shared";
 import { createLanPasswordGate } from "./lan-password-gate";
 import type { FileMenuContext } from "./file-menu-extension";
+import { executeWebNativeMenuAction } from "./web-native-menu";
 
 declare global {
   interface Window {
@@ -316,7 +317,12 @@ export async function initializeWebPreloadBridge(): Promise<void> {
         if (channel === IPC.invoke.windowSetWorkPanelReservation) return { ok: true, data: { requested: 0, reserved: 0 } as T };
         if (channel === IPC.invoke.windowSetWorkPanelChatWidth) return { ok: true, data: { requested: 0, applied: 0 } as T };
         if (channel === IPC.invoke.windowSetBackgroundColor) return { ok: true, data: { applied: false, theme: document.documentElement.dataset.theme } as T };
-        if (channel === IPC.invoke.windowControl || channel === IPC.invoke.nativeMenuAction) return { ok: true, data: { maximized: false, fullScreen: false, macosWindowTranslucency: false } as T };
+        if (channel === IPC.invoke.windowControl) return { ok: true, data: { maximized: false, fullScreen: false, macosWindowTranslucency: false } as T };
+        if (channel === IPC.invoke.nativeMenuAction) {
+          const action = (args[0] as { action?: NativeMenuAction } | undefined)?.action;
+          if (action) await executeWebNativeMenuAction(action);
+          return { ok: true, data: { maximized: false, fullScreen: false, macosWindowTranslucency: false } as T };
+        }
         if (channel === IPC.invoke.menuRendererReady || channel === IPC.invoke.lifecycleDialogReady) return { ok: true, data: { ready: true } as T };
         if (channel === IPC.invoke.pluginLauncherToggle || channel === IPC.invoke.pluginLauncherDismiss) return { ok: true, data: { visible: false } as T };
         if (channel === IPC.invoke.pluginLauncherContentHeight) return { ok: true, data: { ok: true } as T };

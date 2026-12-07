@@ -44,7 +44,7 @@ export function useComposerContextMenu({
     const edit = (action: "undo" | "redo" | "cut" | "copy" | "paste") => {
       if (!restore()) return;
       void api.nativeMenuAction(action).catch((error: unknown) => {
-        useAppStore.getState().showToast(String(error));
+        useAppStore.getState().showToast(error instanceof Error ? error.message : String(error), { variant: "error" });
       });
     };
     const items: ContextMenuItem[] = [
