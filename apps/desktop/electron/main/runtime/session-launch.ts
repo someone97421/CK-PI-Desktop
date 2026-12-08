@@ -905,6 +905,8 @@ export function createSessionLaunchRuntime({
         providerRetryCount: readProviderRetryCount(settings),
         runStatusReminderMinutes: normalizeRunStatusReminderMinutes(settings.runStatusReminderMinutes),
         askToolTimeoutMinutes: normalizeAskToolTimeoutMinutes(settings.askToolTimeoutMinutes),
+        preSendCompactIdleMinutes: settings.preSendCompactIdleMinutes,
+        preSendCompactOnModelChange: settings.preSendCompactOnModelChange,
         // The session `/fast` switch only reaches a model the user allowed it
         // for in model settings (ADR 0334).
         fastMode: session.fastMode === true && storedModel?.fastModeAllowed === true,

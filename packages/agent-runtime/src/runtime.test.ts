@@ -9938,6 +9938,26 @@ describe("DesktopAgentRuntime per-turn context protection", () => {
     await runtime.dispose();
   });
 
+  it.each([
+    { name: "新会话", age: null, changed: false, minutes: 1, switchOn: true, reason: null },
+    { name: "默认关闭", age: 10, changed: true, minutes: 0, switchOn: false, reason: null },
+    { name: "未到闲置时间且模型相同", age: 1, changed: false, minutes: 5, switchOn: true, reason: null },
+    { name: "仅闲置", age: 10, changed: false, minutes: 5, switchOn: false, reason: "idle" },
+    { name: "仅换模型", age: 1, changed: true, minutes: 0, switchOn: true, reason: "model_change" },
+    { name: "闲置并换模型", age: 10, changed: true, minutes: 5, switchOn: true, reason: "model_change" },
+  ])("发送前压缩：$name", async ({ age, changed, minutes, switchOn, reason }) => {
+    const runtime = createRuntime({ history: age === null ? [] : [{
+      id: "previous", role: "assistant", content: "上一轮回复", providerId: provider.id,
+      modelId: changed ? "previous-model" : provider.modelId, createdAt: new Date(Date.now() - age * 60_000).toISOString(),
+    }] });
+    const calls: string[] = [];
+    vi.spyOn(runtime as any, "runCompaction").mockImplementation(async (why) => { calls.push(String(why)); return true; });
+    (runtime as any).agent.prompt = vi.fn(async () => { calls.push("send"); });
+    await runtime.prompt({ text: "下一条", preSendCompactIdleMinutes: minutes, preSendCompactOnModelChange: switchOn }, "next");
+    expect(calls).toEqual(reason ? [reason, "send"] : ["send"]);
+    await runtime.dispose();
+  });
+
   it("rejects an over-budget first prompt when automatic compaction is disabled", async () => {
     const onEvent = vi.fn();
     const runtime = createRuntime({ onEvent, compactionSettings: {

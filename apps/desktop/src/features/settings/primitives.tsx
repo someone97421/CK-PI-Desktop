@@ -18,7 +18,7 @@ import {
 } from "@pi-desktop/shared";
 import { api } from "../../lib/api";
 import { resolveContextUsageDisplay } from "../../lib/context-usage";
-import { HelpIcon, Input, SegmentedControl } from "../../components/ui";
+import { HelpIcon, Input, SegmentedControl, SettingsToggle } from "../../components/ui";
 import { SettingsMenuSelect } from "../../components/settings/SettingsMenuSelect";
 import { useAppStore } from "../../stores/app-store";
 
@@ -567,5 +567,53 @@ export function AskToolTimeoutRow({
         />
       </div>
     </SettingsRow>
+  );
+}
+
+export function PreSendCompactRows({ settings, saveSettings }: {
+  settings: AppSettings;
+  saveSettings: (patch: Partial<AppSettings>) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const idleMinutes = settings.preSendCompactIdleMinutes ?? 0;
+  const onModelChange = settings.preSendCompactOnModelChange ?? false;
+  const [draft, setDraft] = useState(String(idleMinutes));
+  const showToast = useAppStore((state) => state.showToast);
+
+  useEffect(() => setDraft(String(idleMinutes)), [idleMinutes]);
+
+  const showSaveError = () => showToast(t("settings.preSendCompactSaveError"), { variant: "error" });
+
+  return (
+    <>
+      <SettingsRow title={t("settings.preSendCompactIdleMinutes")} description={t("settings.preSendCompactIdleMinutesDesc")}>
+        <div className="settings-number-control">
+          <Input
+            type="number" min={0} step={1} inputMode="numeric"
+            aria-label={t("settings.preSendCompactIdleMinutes")} value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            onBlur={(event) => {
+              const value = event.currentTarget.valueAsNumber;
+              const next = Number.isSafeInteger(value) && value >= 0 ? value : idleMinutes;
+              setDraft(String(next));
+              if (next !== idleMinutes) void saveSettings({ preSendCompactIdleMinutes: next }).catch(showSaveError);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                event.currentTarget.blur();
+              }
+            }}
+          />
+        </div>
+      </SettingsRow>
+      <SettingsRow title={t("settings.preSendCompactOnModelChange")} description={t("settings.preSendCompactOnModelChangeDesc")}>
+        <SettingsToggle
+          checked={onModelChange}
+          label={t("settings.preSendCompactOnModelChange")}
+          onChange={() => void saveSettings({ preSendCompactOnModelChange: !onModelChange }).catch(showSaveError)}
+        />
+      </SettingsRow>
+    </>
   );
 }

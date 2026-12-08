@@ -95,6 +95,10 @@ export type AppSettings = {
    */
   compactionProviderId?: string;
   compactionModelId?: string;
+  /** Compact before sending after this many idle minutes; 0 or absent disables it. */
+  preSendCompactIdleMinutes?: number;
+  /** Compact before sending with a different model; absent means false. */
+  preSendCompactOnModelChange?: boolean;
   /** Per-install update behavior; absent uses the package's safe default. */
   updatePreference?: UpdatePreference;
   /** Last manually announced release; kept local to avoid repeating notices. */

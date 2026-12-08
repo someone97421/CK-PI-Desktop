@@ -380,6 +380,8 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
         ...(overrides.turnId ? { turnId: overrides.turnId } : {}),
         thinkingLevel,
         providerRetryCount: readProviderRetryCount(settings),
+        preSendCompactIdleMinutes: settings.preSendCompactIdleMinutes,
+        preSendCompactOnModelChange: settings.preSendCompactOnModelChange,
         commandShell,
         scratchDir: join(dataDir, "scratch", sessionId),
         attachmentsDir: join(dataDir, "attachments"),

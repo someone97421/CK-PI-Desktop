@@ -176,7 +176,7 @@ export type ContextCompactionMark = ContextCompactionStatus & {
   fallback?: ContextCompactionFallback;
 };
 
-export type ContextCompactionReason = "manual" | "threshold" | "overflow";
+export type ContextCompactionReason = "manual" | "threshold" | "overflow" | "idle" | "model_change";
 export type ContextCompactionFallback = "retained_tail";
 
 export type MessageRevisionSummary = {

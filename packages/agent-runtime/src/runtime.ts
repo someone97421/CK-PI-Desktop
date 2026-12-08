@@ -101,6 +101,7 @@ import type {
   AgentEventEnvelope,
   AgentStatus,
   AgentPromptAttachment,
+  AppSettings,
   AskToolQuestion,
   AskToolRequest,
   AskToolResolution,
@@ -397,7 +398,7 @@ export type RuntimePromptAttachment = Omit<AgentPromptAttachment, "kind"> & {
   fileReferenceError?: "blocked" | "failed";
 };
 
-export type RuntimePrompt = {
+export type RuntimePrompt = Pick<AppSettings, "preSendCompactIdleMinutes" | "preSendCompactOnModelChange"> & {
   text: string;
   cacheWarmingEligible?: boolean;
   /** Trusted Main delivery, already recorded as a tool row. */
@@ -1972,6 +1973,8 @@ export class DesktopAgentRuntime {
   private terminatingToolCalls = new Set<string>();
   private delegateMutationTerminations = new Map<string, { code: string; message: string }>();
   private fullEntries: MessageEntry[];
+  private lastConversationMessageAt = 0;
+  private lastReplyModel?: Pick<UiMessage, "providerId" | "modelId">;
   private readonly uniqueToolCalls: ReturnType<typeof createToolCallIdentity>;
   private readonly systemJournal = new SystemTranscriptJournal();
   private composedSections: Record<string, string> = {};
@@ -3423,6 +3426,7 @@ Delegation rules:
         });
         continue;
       }
+      this.observeConversationMessage(m, m.toolCompletedAt ? Date.parse(m.toolCompletedAt) : timestamp + (m.modelStreamDurationMs ?? 0));
       if (m.role === "system" && m.modelSystem) {
         // An update recorded while a tool ran sits between the call and its
         // result. It keeps the carrier: Pi holds the update until the results
@@ -3627,6 +3631,7 @@ Delegation rules:
 
   private appendLiveEntry(id: string, message: AgentMessage): void {
     if (!id || this.fullEntries.some((entry) => entry.id === id)) return;
+    if (message.role === "user" || message.role === "toolResult") this.lastConversationMessageAt = Date.now();
     this.fullEntries.push({
       type: "message",
       id,
@@ -7499,7 +7504,16 @@ Delegation rules:
     };
   }
 
+  private observeConversationMessage(message: UiMessage, at: number): void {
+    if (message.parentToolCallId || message.role === "system") return;
+    this.lastConversationMessageAt = Math.max(this.lastConversationMessageAt, at);
+    if (message.role === "assistant" && message.status !== "error" && !message.isError && !message.error) {
+      this.lastReplyModel = { providerId: message.providerId, modelId: message.modelId };
+    }
+  }
+
   private emit(event: AgentEventEnvelope["event"], turnId?: string, ts = Date.now()) {
+    if (event.type === "message_end") this.observeConversationMessage(event.message, ts);
     if (event.type === "agent_end") this.finishRunClock(ts);
     // Business state is answer-only. Only the transcript transports the original
     // signed text, so an old or restarted host can replay the same provider input.
@@ -10223,11 +10237,26 @@ Delegation rules:
     return { ...input, attachments };
   }
 
+  private preSendCompactionReason(input: string | RuntimePrompt): "idle" | "model_change" | undefined {
+    if (!this.compactionEnabled || typeof input === "string") return;
+    const minutes = input.preSendCompactIdleMinutes ?? 0;
+    if (!input.preSendCompactOnModelChange && minutes === 0) return;
+    if (this.durableCompactionBoundaryId() === this.activeCompaction?.throughMessageId) return;
+    const previous = this.lastReplyModel;
+    if (input.preSendCompactOnModelChange && previous && (
+      (previous.modelId && previous.modelId !== this.provider.modelId) ||
+      (previous.providerId && previous.providerId !== this.provider.id)
+    )) return "model_change";
+    if (minutes > 0 && this.lastConversationMessageAt > 0 && Date.now() - this.lastConversationMessageAt >= minutes * 60_000) return "idle";
+    return undefined;
+  }
+
   private async promptTurn(
     input: string | RuntimePrompt,
     userMessageId: string | undefined,
     durableTurnId: string,
   ): Promise<{ turnId: string }> {
+    const preSendReason = this.preSendCompactionReason(input);
     const selectedTools = this.selectedMcpTools(input);
     let modelInput = typeof input !== "string" && input.sessionMessage
       ? { ...input, text: formatSessionMessage(input.text, input.sessionMessage), sessionMessage: undefined }
@@ -10283,8 +10312,8 @@ Delegation rules:
         content,
         timestamp: Date.now(),
       };
-      if (this.automaticCompactionNeeded([incomingUserMessage])) {
-        const compacted = await this.runCompaction("threshold", false);
+      if (preSendReason || this.automaticCompactionNeeded([incomingUserMessage])) {
+        const compacted = await this.runCompaction(preSendReason ?? "threshold", false);
         if (!compacted) {
           if (this.compactionAborted) {
             // Stop landed during the pre-flight checkpoint. Keep the user's
@@ -10293,7 +10322,7 @@ Delegation rules:
             this.keepPreflightUserMessage(incomingUserMessage);
             throw turnAbortedError("Turn aborted while compacting context");
           }
-          if (this.automaticCompactionWouldExceedHardLimit([incomingUserMessage])) {
+          if (preSendReason || this.automaticCompactionWouldExceedHardLimit([incomingUserMessage])) {
             this.failBeforeProviderRequest(incomingUserMessage, {
               code: "CONTEXT_COMPACTION_FAILED",
               message: "Automatic context compaction failed before the model request",

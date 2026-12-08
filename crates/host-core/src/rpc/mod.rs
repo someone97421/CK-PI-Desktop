@@ -1003,7 +1003,9 @@ fn normalize_settings_value(mut value: Value) -> Value {
             "contextUsageDisplay": "remaining",
             "enterToSend": true,
             "providerRetryCount": crate::config_sync::domains::DEFAULT_PROVIDER_RETRY_COUNT,
-            "runStatusReminderMinutes": 0
+            "runStatusReminderMinutes": 0,
+            "preSendCompactIdleMinutes": 0,
+            "preSendCompactOnModelChange": false
         });
         for (key, default) in defaults.as_object().unwrap() {
             object.entry(key.clone()).or_insert_with(|| default.clone());
@@ -1358,6 +1360,25 @@ fn validate_settings_value(value: &Value) -> Result<(), JsonRpcError> {
         return Err(rpc_err(
             1002,
             "providerRetryCount must be a non-negative safe integer",
+            "INVALID_PARAMS",
+        ));
+    }
+    if object.get("preSendCompactIdleMinutes").is_some_and(|value| {
+        !value.as_u64().is_some_and(|minutes| minutes <= 9_007_199_254_740_991)
+    }) {
+        return Err(rpc_err(
+            1002,
+            "preSendCompactIdleMinutes must be a non-negative safe integer",
+            "INVALID_PARAMS",
+        ));
+    }
+    if object
+        .get("preSendCompactOnModelChange")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err(rpc_err(
+            1002,
+            "preSendCompactOnModelChange must be a boolean",
             "INVALID_PARAMS",
         ));
     }
@@ -12095,6 +12116,30 @@ mod update_settings_tests {
             assert!(
                 validate_settings_value(&json!({"foregroundCacheWarmingEnabled": enabled})).is_ok()
             );
+        }
+    }
+
+    #[test]
+    fn pre_send_compaction_settings_default_merge_and_validate() {
+        let defaults = normalize_settings_value(json!({}));
+        assert_eq!(defaults["preSendCompactIdleMinutes"], 0);
+        assert_eq!(defaults["preSendCompactOnModelChange"], false);
+
+        let enabled = json!({"preSendCompactIdleMinutes": 30, "preSendCompactOnModelChange": true});
+        let disable_idle = json!({"preSendCompactIdleMinutes": 0});
+        assert!(validate_settings_value(&enabled).is_ok());
+        assert!(validate_settings_value(&disable_idle).is_ok());
+        let updated = normalize_settings_value(merge_settings_value(Some(enabled), disable_idle));
+        assert_eq!(updated["preSendCompactIdleMinutes"], 0);
+        assert_eq!(updated["preSendCompactOnModelChange"], true);
+
+        for value in [
+            json!({"preSendCompactIdleMinutes": -1}),
+            json!({"preSendCompactIdleMinutes": 1.5}),
+            json!({"preSendCompactIdleMinutes": 9_007_199_254_740_992_u64}),
+            json!({"preSendCompactOnModelChange": "true"}),
+        ] {
+            assert!(validate_settings_value(&value).is_err(), "{value}");
         }
     }
 

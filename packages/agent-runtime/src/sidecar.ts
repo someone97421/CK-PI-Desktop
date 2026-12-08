@@ -550,6 +550,8 @@ async function handle(method: string, params: any): Promise<unknown> {
       const prompt: RuntimePrompt = {
         text: content,
         cacheWarmingEligible: params.cacheWarmingEligible === true,
+        preSendCompactIdleMinutes: params.preSendCompactIdleMinutes,
+        preSendCompactOnModelChange: params.preSendCompactOnModelChange,
         mcpServerIds: parseMcpServerIds(params.mcpServerIds),
         mcpToolNames: parseMcpToolNames(params.mcpToolNames),
         attachments,

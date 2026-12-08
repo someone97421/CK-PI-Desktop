@@ -59,7 +59,10 @@ export const PORTABLE_SETTING_KEYS: Record<
     "scheduledTasksEnabled",
     "updatePreference",
   ],
-  ai: ["providerRetryCount", "runStatusReminderMinutes", "askToolTimeoutMinutes", "jevEnabled"],
+  ai: [
+    "providerRetryCount", "runStatusReminderMinutes", "askToolTimeoutMinutes",
+    "preSendCompactIdleMinutes", "preSendCompactOnModelChange", "jevEnabled",
+  ],
   media: ["imageGeneration", "imageGenerationModels", "fileHosting", "speech"],
   network: [
     "networkProxy",
@@ -83,6 +86,8 @@ const LABELS: Partial<Record<keyof AppSettings, string>> = {
   providerRetryCount: "自动重试次数",
   runStatusReminderMinutes: "运行状态提醒间隔",
   askToolTimeoutMinutes: "超时自动选择时间",
+  preSendCompactIdleMinutes: "闲置后发送前压缩",
+  preSendCompactOnModelChange: "换模型后发送前压缩",
   jevEnabled: "Jev 分类服务",
   imageGeneration: "默认生图模型",
   imageGenerationModels: "生图模型列表",
@@ -185,6 +190,11 @@ function parseSetting(key: keyof AppSettings, value: unknown): unknown {
       if (typeof value !== "number" || !Number.isInteger(value) ||
           value < 0 || value > MAX_ASK_TOOL_TIMEOUT_MINUTES) {
         invalid(label, `必须是 0～${MAX_ASK_TOOL_TIMEOUT_MINUTES} 的整数分钟`);
+      }
+      return value;
+    case "preSendCompactIdleMinutes":
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+        invalid(label, "必须是非负安全整数分钟");
       }
       return value;
     case "imageGeneration":
@@ -322,6 +332,8 @@ export function exportPortableSettings(
         providerRetryCount: readProviderRetryCount(settings),
         runStatusReminderMinutes: normalizeRunStatusReminderMinutes(settings.runStatusReminderMinutes),
         askToolTimeoutMinutes: normalizeAskToolTimeoutMinutes(settings.askToolTimeoutMinutes),
+        preSendCompactIdleMinutes: settings.preSendCompactIdleMinutes ?? 0,
+        preSendCompactOnModelChange: settings.preSendCompactOnModelChange ?? false,
         jevEnabled: settings.jevEnabled === true,
       };
       break;

@@ -71,6 +71,7 @@ import {
   CommandShellRow,
   ContextUsageDisplayRow,
   LargePasteThresholdRow,
+  PreSendCompactRows,
   ProviderRetryCountRow,
   RunStatusReminderRow,
   LinkOpenTargetRow,
@@ -691,6 +692,7 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
                   settings={settings}
                   saveSettings={saveSettings}
                 />
+                <PreSendCompactRows settings={settings} saveSettings={saveSettings} />
                 <LargePasteThresholdRow
                   settings={settings}
                   saveSettings={saveSettings}

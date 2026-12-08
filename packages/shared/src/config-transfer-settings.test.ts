@@ -69,6 +69,8 @@ describe("可迁移应用设置", () => {
       providerRetryCount: 10,
       runStatusReminderMinutes: 0,
       askToolTimeoutMinutes: 0,
+      preSendCompactIdleMinutes: 0,
+      preSendCompactOnModelChange: false,
       jevEnabled: false,
     });
     expect(exportPortableSettings(settings, "network")).toEqual({
@@ -96,6 +98,16 @@ describe("可迁移应用设置", () => {
     expect(exportPortableSettings({ ...settings, askToolTimeoutMinutes: 3 }, "ai"))
       .toMatchObject({ askToolTimeoutMinutes: 3 });
     expect(parsePortableSettings({}, "ai")).not.toHaveProperty("askToolTimeoutMinutes");
+  });
+
+  it("发送前压缩设置能导入导出，缺少字段时不会覆盖本机值", () => {
+    const enabled = { preSendCompactIdleMinutes: 30, preSendCompactOnModelChange: true };
+    expect(exportPortableSettings({ ...settings, ...enabled }, "ai")).toMatchObject(enabled);
+    expect(parsePortableSettings(enabled, "ai")).toEqual(enabled);
+    expect(parsePortableSettings({ preSendCompactIdleMinutes: 0 }, "ai"))
+      .toEqual({ preSendCompactIdleMinutes: 0 });
+    expect(parsePortableSettings({ preSendCompactOnModelChange: false }, "ai"))
+      .toEqual({ preSendCompactOnModelChange: false });
   });
 
   it("空媒体配置能清除目标配置，生图旧绑定能展开为候选列表", () => {
@@ -190,6 +202,10 @@ describe("可迁移应用设置", () => {
     ["ai", { askToolTimeoutMinutes: 1.5 }],
     ["ai", { askToolTimeoutMinutes: 1441 }],
     ["ai", { askToolTimeoutMinutes: Infinity }],
+    ["ai", { preSendCompactIdleMinutes: -1 }],
+    ["ai", { preSendCompactIdleMinutes: 1.5 }],
+    ["ai", { preSendCompactIdleMinutes: Number.MAX_SAFE_INTEGER + 1 }],
+    ["ai", { preSendCompactOnModelChange: "true" }],
     ["ai", { jevEnabled: null }],
     ["media", { imageGeneration: {} }],
     ["media", { imageGenerationModels: [null] }],
