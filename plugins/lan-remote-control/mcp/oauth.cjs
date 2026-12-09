@@ -3,6 +3,7 @@
 const { createHash } = require("node:crypto");
 const { lookup } = require("node:dns/promises");
 const https = require("node:https");
+const { HttpsProxyAgent } = require("https-proxy-agent");
 const { isIP } = require("node:net");
 const { readBody, sendJson, createRateLimiter } = require("../server/http.cjs");
 const { fail, secret, digest, equal } = require("./store.cjs");
@@ -38,27 +39,50 @@ function publicAddress(address) {
   }
   return isIP(address) === 6 && !/^(?:0*:|::|f[cd]|fe[89ab])/i.test(address);
 }
-async function fetchClient(id) {
+async function metadataText(body) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of body) {
+    size += chunk.length;
+    if (size > 65536) throw fail("invalid_client", "客户端元数据过大");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function readMetadata(url, { proxyMode, proxyUrl }) {
+  const chatgpt = url.origin === "https://chatgpt.com" && !url.search && /^\/oauth\/[A-Za-z0-9_-]+\/client\.json$/.test(url.pathname);
+  const headers = { Accept: "application/json" };
+  const signal = AbortSignal.timeout(10000);
+  try {
+    if (chatgpt && proxyMode === "system") {
+      const { net } = require("electron/utility");
+      const response = await net.fetch(url.href, { headers, signal, redirect: "error", credentials: "omit", cache: "no-store" });
+      if (response.status !== 200) { await response.body?.cancel(); throw fail("invalid_client", `无法读取客户端元数据（HTTP ${response.status}）`); }
+      return await metadataText(response.body);
+    }
+    let options;
+    if (chatgpt && proxyMode === "custom") {
+      options = { agent: new HttpsProxyAgent(proxyUrl, { timeout: 10000 }) };
+    } else {
+      const address = await lookup(url.hostname, { family: 4 });
+      if (!publicAddress(address.address)) throw fail("invalid_client", "客户端元数据必须位于公网 HTTPS 地址");
+      options = { agent: false, lookup: (_host, opts, cb) => opts.all ? cb(null, [address]) : cb(null, address.address, address.family) };
+    }
+    const response = await new Promise((resolve, reject) => https.get(url, { ...options, headers, signal }, resolve).on("error", reject));
+    if (response.statusCode !== 200) { response.destroy(); throw fail("invalid_client", `无法读取客户端元数据（HTTP ${response.statusCode}）`); }
+    return await metadataText(response);
+  } catch (error) {
+    if (signal.aborted) throw fail("invalid_client", "读取客户端元数据超时");
+    if (error.code === "invalid_client") throw error;
+    throw fail("invalid_client", "无法读取客户端元数据，请检查网络或代理设置");
+  }
+}
+
+async function fetchClient(id, config) {
   const url = new URL(id);
   if (url.protocol !== "https:" || url.username || url.password || url.hash || url.pathname === "/") throw fail("invalid_client", "客户端元数据地址无效");
-  const address = await lookup(url.hostname, { family: 4 });
-  if (!publicAddress(address.address)) throw fail("invalid_client", "客户端元数据必须位于公网 HTTPS 地址");
-  const text = await new Promise((resolve, reject) => {
-    const request = https.get(url, { lookup: (_host, options, callback) => options.all ? callback(null, [address]) : callback(null, address.address, address.family), timeout: 5000, headers: { Accept: "application/json" } }, (response) => {
-      if (response.statusCode !== 200) { response.resume(); reject(fail("invalid_client", "无法读取客户端元数据")); return; }
-      let bytes = 0;
-      const chunks = [];
-      response.on("data", (chunk) => {
-        bytes += chunk.length;
-        if (bytes > 65536) request.destroy(fail("invalid_client", "客户端元数据过大"));
-        else chunks.push(chunk);
-      });
-      response.on("error", reject);
-      response.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    });
-    request.on("timeout", () => request.destroy(fail("invalid_client", "读取客户端元数据超时")));
-    request.on("error", reject);
-  });
+  const text = await readMetadata(url, config);
   const value = JSON.parse(text);
   const methods = value.token_endpoint_auth_methods_supported ?? [value.token_endpoint_auth_method ?? "none"];
   if (value.client_id !== id || !Array.isArray(methods) || !methods.includes("none")) throw fail("invalid_client", "客户端元数据身份或认证方式不匹配");
@@ -88,7 +112,9 @@ function createOAuth({ store, getConfig, verifyCredentials, active }) {
     if (typeof id !== "string" || !id.startsWith("https://")) throw fail("invalid_client", "客户端未注册");
     const cached = clientCache.get(id);
     if (cached && cached.until > Date.now()) return cached.value;
-    const value = await fetchClient(id);
+    const config = getConfig();
+    const value = await fetchClient(id, config);
+    if (config !== getConfig()) return value;
     if (clientCache.size > 128) clientCache.delete(clientCache.keys().next().value);
     clientCache.set(id, { value, until: Date.now() + 300_000 });
     return value;
@@ -142,6 +168,7 @@ function createOAuth({ store, getConfig, verifyCredentials, active }) {
     route,
     resource,
     metadataUrl: () => `${new URL(base()).origin}/.well-known/oauth-protected-resource${prefix()}/mcp/oauth`,
+    clearClientCache: () => clientCache.clear(),
     reset: () => { pending.clear(); codes.clear(); clientCache.clear(); },
     async handle(req, res, url) {
       const endpoint = route(url.pathname);

@@ -3,12 +3,16 @@ const panel = byId('mcp-panel');
 const bridge = window.pluginBridge;
 const feedback = byId('mcp-feedback');
 const base = byId('mcp-base');
+const proxyForm = byId('mcp-proxy');
+const proxyMode = byId('mcp-proxy-mode');
+const proxyUrl = byId('mcp-proxy-url');
 const keyName = byId('mcp-name');
 const switches = panel.querySelectorAll('.list-row [role="switch"]');
 const tabs = [...document.querySelectorAll('.settings-tabs [role="tab"]')];
 let status = null;
 let busy = false;
 let baseEdited = false;
+let proxyEdited = false;
 let pendingStatus = false;
 
 function selectTab(selected) {
@@ -46,7 +50,11 @@ function notify(text, tone = 'neutral') {
 }
 function syncControls() {
   panel.setAttribute('aria-busy', String(busy));
-  for (const node of panel.querySelectorAll('input,button')) node.disabled = busy || !status;
+  for (const node of panel.querySelectorAll('input,button,select')) node.disabled = busy || !status;
+  const custom = proxyMode.value === 'custom';
+  proxyUrl.hidden = !custom;
+  proxyUrl.disabled = !custom || busy || !status;
+  proxyForm.querySelector('button').disabled = busy || !status || (proxyMode.value === (status.proxyMode ?? 'system') && (!custom || proxyUrl.value.trim() === (status.proxyUrl ?? '')));
   byId('mcp-refresh').disabled = !bridge || busy;
   byId('mcp-external').querySelector('button').disabled = !status || busy || base.value.trim() === status.externalBaseUrl;
   byId('mcp-create').querySelector('button').disabled = !status || busy || !keyName.value.trim();
@@ -139,6 +147,10 @@ function render() {
   badge.dataset.tone = status.error ? 'error' : status.enabled ? 'online' : 'neutral';
   for (const input of switches) input.checked = status[input.name];
   if (!baseEdited) base.value = status.externalBaseUrl || '';
+  if (!proxyEdited) {
+    proxyMode.value = status.proxyMode ?? 'system';
+    proxyUrl.value = status.proxyUrl ?? '';
+  }
   byId('mcp-endpoints').replaceChildren(
     endpointGroup('本机', [{ keyUrl: status.localUrl, oauthUrl: status.oauthUrl }], '暂无本机地址。'),
     endpointGroup('局域网', status.lanUrls, status.allowLan ? '暂无局域网地址。' : '局域网连接已关闭。'),
@@ -170,6 +182,7 @@ async function invoke(channel, payload = {}, success = '') {
     if (result.status) status = result.status;
     if (!result.ok) throw new Error(result.error.message);
     if ('externalBaseUrl' in payload) baseEdited = false;
+    if ('proxyMode' in payload) proxyEdited = false;
     if (channel === 'mcp.key.create') keyName.value = '';
     notify(status.error || success, status.error ? 'error' : 'success');
   } catch (error) {
@@ -188,6 +201,25 @@ async function invoke(channel, payload = {}, success = '') {
 for (const input of switches) {
   input.addEventListener('change', () => void invoke('mcp.configure', { [input.name]: input.checked }, '设置已保存。'));
 }
+proxyForm.addEventListener('input', () => {
+  proxyEdited = true;
+  proxyUrl.setCustomValidity('');
+  syncControls();
+});
+proxyForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const payload = { proxyMode: proxyMode.value };
+  if (proxyMode.value === 'custom') {
+    const value = proxyUrl.value.trim();
+    if (!/^https?:\/\//i.test(value) || !URL.canParse(value)) {
+      proxyUrl.setCustomValidity('请输入完整的 HTTP 或 HTTPS 代理地址。');
+      proxyUrl.reportValidity();
+      return;
+    }
+    payload.proxyUrl = value;
+  }
+  void invoke('mcp.configure', payload, '代理设置已保存。');
+});
 base.addEventListener('input', () => { baseEdited = true; syncControls(); });
 keyName.addEventListener('input', syncControls);
 byId('mcp-external').addEventListener('submit', (event) => {

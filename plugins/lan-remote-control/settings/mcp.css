@@ -7,8 +7,12 @@
 #mcp-panel .switch:checked::before { transform: translateX(16px); background: var(--on-accent); }
 #mcp-panel .switch:disabled { cursor: not-allowed; }
 .mcp-form, .mcp-copy-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
-#mcp-external { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
-#mcp-external label { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
+#mcp-external, #mcp-proxy { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+#mcp-external label, #mcp-proxy label { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
+#mcp-proxy-mode { min-width: 0; min-height: 40px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); font: inherit; }
+#mcp-proxy-mode:has(+ input:not([hidden])) { grid-column: 1 / -1; }
+#mcp-proxy-mode:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#mcp-proxy-mode:disabled { opacity: .5; cursor: not-allowed; }
 #mcp-create { margin-bottom: 12px; }
 .mcp-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .mcp-group + .mcp-group { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }

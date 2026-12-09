@@ -78,6 +78,16 @@
           <input id="mcp-base" type="url" placeholder="https://mcp.example.com" aria-describedby="mcp-base-hint" disabled><button disabled>保存</button>
         </form>
         <p class="hint" id="mcp-base-hint">请填写客户端可访问的基础地址；使用公网域名时，需自行配置反向代理。</p>
+        <form id="mcp-proxy" class="mcp-form">
+          <label for="mcp-proxy-mode" title="用于授权时读取 ChatGPT 客户端信息，不改变远控监听或回调地址">ChatGPT 授权代理</label>
+          <select id="mcp-proxy-mode" disabled>
+            <option value="system">跟随系统</option>
+            <option value="direct">直连</option>
+            <option value="custom">自定义</option>
+          </select>
+          <input id="mcp-proxy-url" type="text" inputmode="url" aria-label="HTTP 或 HTTPS 代理地址" placeholder="代理地址，如 http://127.0.0.1:7890" spellcheck="false" autocomplete="off" required hidden disabled>
+          <button type="submit" aria-label="保存代理设置" disabled>保存</button>
+        </form>
       </section>
       <section class="panel" aria-labelledby="mcp-endpoint-title">
         <div class="section-heading"><h2 id="mcp-endpoint-title">连接地址</h2><span class="section-tag">与远控共用端口</span></div>

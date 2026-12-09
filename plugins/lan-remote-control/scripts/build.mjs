@@ -61,7 +61,7 @@ try {
     platform: 'node',
     target: 'node22',
     format: 'cjs',
-    external: ['bufferutil', 'utf-8-validate'],
+    external: ['electron/utility', 'bufferutil', 'utf-8-validate'],
     sourcemap: false,
     legalComments: 'eof',
   });

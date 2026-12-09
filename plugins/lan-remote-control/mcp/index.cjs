@@ -13,7 +13,14 @@ const PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const defaults = { enabled: false, allowLan: false, oauthEnabled: false, externalBaseUrl: "" };
 const local = (address = "") => address === "::1" || address === "127.0.0.1" || address.startsWith("::ffff:127.") || address.startsWith("127.");
 function normalizeConfig(input = {}) {
-  return { enabled: input.enabled === true, allowLan: input.allowLan === true, oauthEnabled: input.oauthEnabled === true, externalBaseUrl: externalBase(input.externalBaseUrl ?? "") };
+  const proxyMode = input.proxyMode ?? "system";
+  const proxyUrl = String(input.proxyUrl ?? "").trim();
+  if (!["system", "direct", "custom"].includes(proxyMode)) throw fail("INVALID_PARAMS", "未知代理模式");
+  if (proxyMode === "custom") {
+    const url = URL.parse(proxyUrl);
+    if (!url || !["http:", "https:"].includes(url.protocol) || url.pathname !== "/" || url.search || url.hash) throw fail("INVALID_PARAMS", "请填写完整的 HTTP 或 HTTPS 代理地址，如 http://127.0.0.1:7890");
+  }
+  return { enabled: input.enabled === true, allowLan: input.allowLan === true, oauthEnabled: input.oauthEnabled === true, externalBaseUrl: externalBase(input.externalBaseUrl ?? ""), proxyMode, proxyUrl };
 }
 
 function createConnector({ desktop, config = defaults, getPort, verifyCredentials, saveConfig, version = "1", credentials, sendWebhook, getDataPath }) {
@@ -276,6 +283,11 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
     async applyConfig(input) {
       const next = normalizeConfig(input);
       if (JSON.stringify(next) === JSON.stringify(settings)) return;
+      if (next.enabled === settings.enabled && next.allowLan === settings.allowLan && next.oauthEnabled === settings.oauthEnabled && next.externalBaseUrl === settings.externalBaseUrl) {
+        settings = next;
+        oauth.clearClientCache();
+        return;
+      }
       if (settings.externalBaseUrl !== next.externalBaseUrl) { await initialize(); await store.resetOAuth(); }
       settings = next;
       disconnect();
