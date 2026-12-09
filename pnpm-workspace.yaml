@@ -60,6 +60,7 @@ overrides:
   # `docs:dev` (serves 200); drop it for vitepress 2 once that ships stable.
   vite@5: '>=6.4.3 <7'
 patchedDependencies:
+  'builder-util-runtime@9.7.0': patches/builder-util-runtime@9.7.0.patch
   '@earendil-works/pi-agent-core@1.8.0': patches/@earendil-works__pi-agent-core@1.8.0.patch
   '@earendil-works/pi-ai@1.8.0': patches/@earendil-works__pi-ai@1.8.0.patch
   '@earendil-works/pi-coding-agent@1.8.0': patches/@earendil-works__pi-coding-agent@1.8.0.patch

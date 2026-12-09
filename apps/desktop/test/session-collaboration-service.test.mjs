@@ -30,6 +30,7 @@ const pluginAgentComplete = load("../electron/main/plugin-agent-complete.ts", {
 
 const { createSessionCollaborationService } = load("../electron/main/services/session-collaboration.ts", {
   "node:crypto": crypto,
+  "@pi-desktop/shared": await import("@pi-desktop/shared"),
   "../agent-host-bridge": { DESKTOP_PRINCIPAL: { kind: "desktop" } },
   "../plugin-agent-complete": pluginAgentComplete,
 });
@@ -289,19 +290,21 @@ const SPAWN_PROVIDERS = [
     models: [
       { id: "default-model" },
       { id: "private-model" },
-      { id: "delegable-model", availableForSubagents: true },
+      { id: "delegable-model", availableForSubagents: true, thinkingLevels: ["off", "low", "high"] },
     ],
   },
 ];
 
 function spawnHost() {
   const stored = sessionMessage({ id: "spawn-message", status: "completed", kind: "task" });
-  return createHost("host-1", (method) => {
+  return createHost("host-1", (method, params) => {
     if (method === "providers.list") return { providers: SPAWN_PROVIDERS };
     if (method === "settings.get") {
       return { defaultProviderId: "provider-a", defaultModelId: "default-model" };
     }
-    if (method === "session.collaboration.spawn") return { message: stored };
+    if (method === "session.collaboration.spawn") {
+      return { message: stored, modelKey: `${params.providerId}/${params.modelId}`, thinkingLevel: params.thinkingLevel ?? "omit" };
+    }
     if (method === "session.collaboration.message") return { message: stored };
     return { messages: [] };
   });
@@ -346,6 +349,43 @@ test("spawn accepts a model enabled for AI delegation (#386)", async () => {
   assert.equal(spawns[0].params.modelId, "delegable-model");
 });
 
+test("spawn validates and forwards an explicit supported thinking level", async () => {
+  const host = spawnHost();
+  const result = await invokeSpawn(spawnService(host), {
+    task: "Review the diff", modelKey: "provider-a/delegable-model", thinkingLevel: "high",
+  });
+  assert.equal(result.modelKey, "provider-a/delegable-model");
+  assert.equal(result.thinkingLevel, "high");
+
+  const spawns = methodCalls(host, "session.collaboration.spawn");
+  assert.equal(spawns.length, 1);
+  assert.equal(spawns[0].params.thinkingLevel, "high");
+});
+
+test("spawn rejects malformed or unsupported thinking levels before host creation", async () => {
+  for (const [thinkingLevel, code] of [["omit", "INVALID_ARGUMENT"], ["max", "UNSUPPORTED_THINKING_LEVEL"], [7, "INVALID_ARGUMENT"], [null, "INVALID_ARGUMENT"]]) {
+    const host = spawnHost();
+    await assert.rejects(
+      invokeSpawn(spawnService(host), { task: "Review the diff", modelKey: "provider-a/delegable-model", thinkingLevel }),
+      { code },
+    );
+    assert.deepEqual(methodCalls(host, "session.collaboration.spawn"), []);
+  }
+});
+
+test("send rejects the spawn-only thinking level argument", async () => {
+  const host = createHost("host-1", () => ({}));
+  const { service } = createService({ getHost: () => host, activeTurns: { "source-session": "turn-1" } });
+  await assert.rejects(
+    service.invoke({
+      operation: "session/collaboration/send", source: "plugin", args: [{ sessionId: "target", content: "hello", thinkingLevel: "high" }],
+      pluginContext: { pluginId: "demo-plugin", sessionId: "source-session", turnId: "turn-1", invocationId: "invocation-1" },
+    }),
+    { code: "INVALID_ARGUMENT", message: "thinkingLevel is only valid for spawn" },
+  );
+  assert.deepEqual(host.calls, []);
+});
+
 test("spawn treats the default model's own key as inheritance, not a selection (#386)", async () => {
   const host = spawnHost();
 
@@ -359,11 +399,13 @@ test("spawn treats the default model's own key as inheritance, not a selection (
 test("spawn without a model key still prefers an enabled model over the default (#386)", async () => {
   const host = spawnHost();
 
-  await invokeSpawn(spawnService(host), { task: "Review the diff" });
+  const result = await invokeSpawn(spawnService(host), { task: "Review the diff" });
+  assert.equal(result.thinkingLevel, "omit");
 
   const spawns = methodCalls(host, "session.collaboration.spawn");
   assert.equal(spawns.length, 1);
   assert.equal(spawns[0].params.modelId, "delegable-model");
+  assert.equal(spawns[0].params.thinkingLevel, undefined);
 });
 
 test("spawn without a model key never selects an un opted-in default model (#1183)", async () => {

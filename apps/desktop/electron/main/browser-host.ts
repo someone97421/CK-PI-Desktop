@@ -602,12 +602,19 @@ export class BrowserHost {
       withCdpDeadline(page, wc, () => page.cdp.evaluate(wc, expression), "evaluate"),
     );
   }
-  console(limit?: number, sessionId?: string, tabId?: string): { messages: ReturnType<BrowserCdp["console"]> } {
+  async console(
+    limit?: number,
+    sessionId?: string,
+    tabId?: string,
+  ): Promise<{ messages: ReturnType<BrowserCdp["console"]> }> {
     const page = this.operationPage(sessionId, tabId);
     if (!page.started) return { messages: [] };
     const wc = this.requireWebContents(page);
-    void page.cdp.attach(wc);
-    return { messages: page.cdp.console(limit) };
+    // Console.enable replays messages logged before the debugger attached.
+    return withCdpDeadline(page, wc, async () => {
+      await page.cdp.attach(wc);
+      return { messages: page.cdp.console(limit) };
+    }, "console");
   }
   async cdpCommand(method: string, params?: unknown, sessionId?: string, tabId?: string): Promise<unknown> {
     const page = this.currentPage(sessionId, tabId);

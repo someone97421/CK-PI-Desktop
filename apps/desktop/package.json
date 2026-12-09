@@ -119,8 +119,12 @@
         "to": "models.dev"
       },
       {
-        "from": "build/icon.png",
+        "from": "build/tray-icon.png",
         "to": "tray-icon.png"
+      },
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
       },
       {
         "from": "../../packages/agent-runtime/dist-bundle",

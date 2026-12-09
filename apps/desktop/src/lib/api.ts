@@ -7,6 +7,7 @@ type ClipboardDirectoryPaste = {
   items: Array<{ kind: "directory"; path: string; name: string } | { kind: "file"; name: string }>;
   token: string | null;
 };
+import { createPluginViewApi } from "./plugin-view-api";
 import { projectPlanHistory } from "./plan-history";
 import { guardRemoteInvocation } from "./remote-ipc-safety";
 import { isRemoteSession, safeSessionSummary } from "./remote-session-safety";
@@ -1679,38 +1680,7 @@ export const api = {
   listPluginInlineViews: () => invoke<PluginInlineViewMeta[]>(IPC.invoke.pluginInlineViews),
   pluginInlineView: (request: PluginInlineViewRequest) =>
     invoke<PluginInlineNode | null>(IPC.invoke.pluginInlineView, request),
-  /** Create or reuse the view's web contents. Does not show it. */
-  pluginViewOpen: (
-    pluginId: string,
-    viewId: string,
-    extra?: {
-      sessionId?: string;
-      location?: string;
-      tabId?: string;
-      workspacePath?: string | null;
-      selection?: string;
-    },
-  ) => invoke(IPC.invoke.pluginViewOpen, { pluginId, viewId, ...extra }),
-  pluginViewClose: (pluginId: string, viewId: string, extra?: { sessionId: string; tabId?: string }) =>
-    invoke(IPC.invoke.pluginViewClose, { pluginId, viewId, ...extra }),
-  pluginViewSetBounds: (bounds: {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-  }) => invoke(IPC.invoke.pluginViewSetBounds, bounds),
-  pluginViewSetVisible: (
-    pluginId: string,
-    viewId: string,
-    visible: boolean,
-    sessionId?: string,
-  ) =>
-    invoke(IPC.invoke.pluginViewSetVisible, {
-      pluginId,
-      viewId,
-      visible,
-      sessionId,
-    }),
+  ...createPluginViewApi(invoke),
   marketRefresh: (force = true) =>
     invoke<{
       providerId: string;

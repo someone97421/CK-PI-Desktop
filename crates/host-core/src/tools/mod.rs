@@ -245,6 +245,31 @@ impl ProcessOwnership {
     #[cfg(not(windows))]
     fn close_now(&mut self) {}
 
+    /// Keep descendants alive after a successful foreground command.
+    #[cfg(windows)]
+    fn release(&mut self) -> Result<(), String> {
+        if let Some(job) = self.job.take() {
+            // Clear the only limit we set before closing the job handle.
+            let limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+            let cleared = unsafe {
+                SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                ) != 0
+            };
+            let error = (!cleared).then(io::Error::last_os_error);
+            unsafe { CloseHandle(job) };
+            if let Some(error) = error {
+                return Err(format!(
+                    "SetInformationJobObject failed while releasing Bash: {error}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// On macOS distinguish a delivered stop from an already absent group.
     pub(crate) fn request_background_stop(&mut self, pid: u32) -> Result<bool, String> {
         #[cfg(target_os = "macos")]
@@ -3027,6 +3052,7 @@ async fn drain_output(
     pid: u32,
     ownership: &mut ProcessOwnership,
     control: &mut Option<ChildStdin>,
+    terminate_on_stall: bool,
 ) -> Result<(), String> {
     let drain = async {
         while let Some(chunk) = output_rx.recv().await {
@@ -3039,7 +3065,12 @@ async fn drain_output(
         .is_err()
     {
         control.take();
-        let termination_error = terminate_runner_tree(pid, ownership).err();
+        // A detached process may still hold open the output pipes.
+        let termination_error = if terminate_on_stall {
+            terminate_runner_tree(pid, ownership).err()
+        } else {
+            None
+        };
         stdout_task.abort();
         stderr_task.abort();
         let _ = stdout_task.await;
@@ -3279,6 +3310,25 @@ async fn run_foreground_bash(
 
     let mut stdout_task = stdout_task;
     let mut stderr_task = stderr_task;
+    let keep_descendants = cfg!(windows)
+        && job.is_none()
+        && matches!(&stop, BashStop::Exited(Ok(Ok(status))) if status.success())
+        && !cancellation.as_ref().is_some_and(|rx| *rx.borrow());
+    #[cfg(windows)]
+    if keep_descendants {
+        if let Err(error) = ownership.release() {
+            tracing::warn!(pid, %error, "could not release Bash job after exit");
+        }
+    }
+    // Wait failures and commands handed over to the task registry still need cleanup.
+    let cleanup = if (job.is_some() && matches!(stop, BashStop::Exited(_)))
+        || matches!(stop, BashStop::Exited(Ok(Err(_)) | Err(_)))
+    {
+        control.take();
+        terminate_runner_tree(pid, &mut ownership)
+    } else {
+        Ok(())
+    };
     let drain_result = drain_output(
         &mut output_rx,
         &mut output_closed,
@@ -3291,9 +3341,10 @@ async fn run_foreground_bash(
         pid,
         &mut ownership,
         &mut control,
+        !keep_descendants,
     )
     .await;
-    let stop = match drain_result {
+    let stop = match cleanup.and(drain_result) {
         Ok(()) => stop,
         Err(error) => BashStop::LifecycleFailed(error),
     };
@@ -3857,6 +3908,33 @@ mod tests {
         assert_eq!(result.error_code.as_deref(), Some("TOOL_FAILED"));
         assert_eq!(result.content["exitCode"].as_i64(), Some(7));
         assert_eq!(result.content["stderr"].as_str(), Some("diagnostic"));
+    }
+
+    #[tokio::test]
+    async fn bash_normal_exit_returns_the_command_result() {
+        // The user-facing normal-return path the review asked to cover: a
+        // foreground Bash command that exits 0 comes back as a successful
+        // result. The release-failure handling on this path (tracing::warn,
+        // c38a1999) must not change what the user sees for a normal command.
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let command = "Write-Output foreground-ok";
+        #[cfg(not(windows))]
+        let command = "echo foreground-ok";
+        let result = execute_tool(
+            Some(dir.path()),
+            None,
+            "Bash",
+            &serde_json::json!({ "command": command }),
+            15_000,
+        )
+        .await;
+
+        assert!(result.ok, "bash failed: {:?}", result.content);
+        assert_eq!(result.is_error, None);
+        assert_eq!(result.error_code, None);
+        assert_eq!(result.content["exitCode"].as_i64(), Some(0));
+        assert_eq!(result.content["stdout"].as_str(), Some("foreground-ok\n"));
     }
 
     #[tokio::test]

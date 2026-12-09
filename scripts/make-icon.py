@@ -5,6 +5,7 @@
   apps/desktop/build/icon.icns      - via `iconutil` (macOS only)
   apps/desktop/build/icon.ico       - multi-size Windows application icon
   apps/desktop/build/icon.png       - 512px Windows/Linux package icon
+  apps/desktop/build/tray-icon.png  - cropped Windows/Linux tray icon
   apps/desktop/build/tray-icon-mac.png - transparent macOS template icon
 
 Run: python3 scripts/make-icon.py
@@ -70,6 +71,9 @@ def main() -> None:
     mark_bounds = tray_alpha.getbbox()
     if mark_bounds is None:
         raise ValueError("canonical logo does not contain an opaque mark")
+    tray_icon_path = BUILD / "tray-icon.png"
+    ImageOps.pad(master.crop(mark_bounds), (512, 512), Image.Resampling.LANCZOS).save(tray_icon_path)
+
     mark = tray_icon_mac.crop(mark_bounds)
     side = max(mark.size)
     square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
@@ -96,6 +100,7 @@ def main() -> None:
         print(f"used {SOURCE}")
         print(f"wrote {windows_icon}")
         print(f"wrote {package_icon}")
+        print(f"wrote {tray_icon_path}")
         print(f"wrote {tray_icon_mac_path}")
         print(f"wrote {icns} (pillow fallback)")
         return
@@ -118,6 +123,7 @@ def main() -> None:
     print(f"used {SOURCE}")
     print(f"wrote {windows_icon}")
     print(f"wrote {package_icon}")
+    print(f"wrote {tray_icon_path}")
     print(f"wrote {tray_icon_mac_path}")
     print(f"wrote {icns}")
 

@@ -258,6 +258,7 @@ test("the real store/API/preload/IPC path uploads bounded ids with more than 64 
     "@pi-desktop/shared": shared, "./plan-history": {}, "./remote-session-safety": safety,
     "@pi-desktop/i18n": { resolveLocale: (locale) => locale === "zh-CN" ? "zh-CN" : "en" },
     "./remote-ipc-safety": { guardRemoteInvocation() {} },
+    "./plugin-view-api": load("../src/lib/plugin-view-api.ts", { "@pi-desktop/shared": shared }),
   }, { window: { piDesktop: bridge } });
   const h = harness({ state: { messages: huge }, runtime: { loadFullSessionMessages: async () => huge }, api });
   await h.actions.deleteMessage("u2");

@@ -713,6 +713,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_aborted_wait_fails_closed_and_reaps_the_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = crate::tools::shell::default_shell_id();
+        let command = if cfg!(windows) {
+            "Start-Sleep -Seconds 30"
+        } else {
+            "sleep 30"
+        };
+        let config = resolve_runner_config(shell, command, dir.path(), None).unwrap();
+        let runner = tools::spawn_tool_runner(&config).await.unwrap();
+        let pid = runner.pid;
+        let mut registry = BackgroundTaskRegistry::default();
+        let changed = Arc::new(tokio::sync::Notify::new());
+        let notify = changed.clone();
+        let (task, stop_rx) = new_task(
+            "session-wait-failure",
+            command,
+            shell,
+            dir.path(),
+            Instant::now(),
+            TaskShared::running(),
+        );
+        register_task(&mut registry, &task);
+        // Simulate the wait failing without a stop signal: the launcher's
+        // wait JoinHandle dies (JoinError). The containment must fail closed
+        // — terminate the tree and settle the task — instead of releasing
+        // the job and leaving it unrecoverable (#2738 review).
+        runner.wait_task.abort();
+        let supervisor = tokio::spawn(supervise(
+            task.clone(),
+            runner,
+            stop_rx,
+            Arc::new(move || notify.notify_one()),
+        ));
+        tokio::time::timeout(Duration::from_secs(10), changed.notified())
+            .await
+            .expect("the task must settle after the wait failed");
+        supervisor.await.unwrap();
+        let output = task_output(&registry, &task.id).await.unwrap().unwrap();
+        assert_eq!(output["state"], "failed");
+        // The fail-closed path must have reclaimed the process, not released
+        // it. The aborted wait means nobody reaps the child, so a surviving
+        // zombie (kernel state Z, SIGKILL delivered) counts as reclaimed.
+        // A vanished /proc/<pid> also counts: ENOENT means the kernel no
+        // longer lists the PID, which only happens after SIGKILL landed and
+        // someone reaped it (tokio's orphan reaper can beat this poll loop
+        // on a loaded CI runner).
+        // Linux only: the kernel state file is the proof; on macOS no
+        // equivalent in-process liveness read exists, so this platform
+        // carries no assertion here (the Windows job-handle paths have their
+        // own tests in background_tasks/windows_tests.rs).
+        #[cfg(target_os = "linux")]
+        {
+            let mut reclaimed = false;
+            for _ in 0..40 {
+                // A failed read only counts as reclaimed when the kernel
+                // reports the PID gone (ENOENT): that is proof the SIGKILL
+                // landed and the entry was reaped. Other read errors prove
+                // nothing and must not count.
+                match std::fs::File::open(format!("/proc/{pid}/stat")) {
+                    Ok(mut file) => {
+                        use std::io::Read as _;
+                        let mut stat = String::new();
+                        if file.read_to_string(&mut stat).is_ok() {
+                            let state = stat.rsplit(')').next().unwrap_or("").trim();
+                            if state.starts_with('Z') || state.starts_with('X') {
+                                reclaimed = true;
+                                break;
+                            }
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        reclaimed = true;
+                        break;
+                    }
+                    Err(_) => {}
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(
+                reclaimed,
+                "the process must be SIGKILLed after a failed wait"
+            );
+        }
+    }
+
+
+    #[tokio::test]
     async fn shutdown_signals_a_task_while_its_output_is_locked() {
         let dir = tempfile::tempdir().unwrap();
         let shell = crate::tools::shell::default_shell_id();

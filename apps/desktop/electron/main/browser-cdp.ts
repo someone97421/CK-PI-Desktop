@@ -41,6 +41,12 @@ const MAX_CONSOLE_MESSAGES = 100;
 const SCREENSHOT_MAX_WIDTH = 1280;
 const SCREENSHOT_MAX_HEIGHT = 2048;
 
+/** Largest scale (at most 1) that keeps a CSS-pixel area inside the screenshot limits once rendered at `ratio`. */
+function screenshotScale(width: number, height: number, ratio: number): number {
+  if (!(width > 0) || !(height > 0)) return 1;
+  return Math.min(1, SCREENSHOT_MAX_WIDTH / (width * ratio), SCREENSHOT_MAX_HEIGHT / (height * ratio));
+}
+
 export type BrowserConsoleMessage = {
   type: string;
   text: string;
@@ -64,6 +70,17 @@ export type SnapshotResult = {
 
 export function isAllowedCdpMethod(method: string): boolean {
   return BROWSER_CDP_ALLOWLIST.has(method.trim());
+}
+
+/** The in-flight domain setup of one attachment, shared by every caller on it. */
+type Setup = { id: number; done: Promise<void> };
+
+/**
+ * Thrown to the callers of a setup that `detach` retired: the attachment they
+ * waited for is gone, so they must not use the one that replaced it.
+ */
+function attachmentReplaced(): Error {
+  return new Error("browser guest attachment was replaced");
 }
 
 /**
@@ -130,7 +147,9 @@ function consoleText(args: unknown): string {
  * recreated. Snapshot uids are valid only until the next snapshot.
  */
 export class BrowserCdp {
-  private attachedId: number | null = null;
+  private attached: WebContents | null = null;
+  private setup: Setup | null = null;
+  private nextSetupId = 1;
   private uids = new Map<string, number>();
   private messages: BrowserConsoleMessage[] = [];
   private onDebuggerMessage?: (
@@ -140,19 +159,30 @@ export class BrowserCdp {
   ) => void;
 
   isAttached(wc: WebContents): boolean {
-    return this.attachedId === wc.id && !wc.isDestroyed() && wc.debugger.isAttached();
+    return this.attached === wc && !wc.isDestroyed() && wc.debugger.isAttached();
   }
 
+  /**
+   * Attach and enable the domain set, once per attachment. Callers that arrive
+   * while the enable commands are pending wait on the same setup, so none of
+   * them uses the attachment before it is ready. A rejected command tears the
+   * attachment down and the next call attaches again; `detach` retires a
+   * pending setup, which then sends nothing further and rejects its callers.
+   */
   async attach(wc: WebContents): Promise<void> {
     if (wc.isDestroyed()) {
       throw new Error("browser guest is not available");
     }
-    if (this.isAttached(wc)) return;
+    const joined = this.isAttached(wc) ? this.setup : undefined;
+    if (joined) {
+      await this.settle(joined, () => this.setup === joined);
+      return;
+    }
     this.detach();
     if (!wc.debugger.isAttached()) {
       wc.debugger.attach(BROWSER_CDP_PROTOCOL);
     }
-    this.attachedId = wc.id;
+    this.attached = wc;
     this.onDebuggerMessage = (_event, method, params) => {
       if (method !== "Runtime.consoleAPICalled" && method !== "Console.messageAdded") {
         return;
@@ -172,31 +202,79 @@ export class BrowserCdp {
       if (this.messages.length > MAX_CONSOLE_MESSAGES) this.messages.shift();
     };
     wc.debugger.on("message", this.onDebuggerMessage);
-    await wc.debugger.sendCommand("Runtime.enable");
-    await wc.debugger.sendCommand("Console.enable");
-    await wc.debugger.sendCommand("Page.enable");
-    await wc.debugger.sendCommand("DOM.enable");
-    await wc.debugger.sendCommand("Accessibility.enable");
+    const setup = this.startSetup(wc);
+    await this.settle(setup, () => this.setup === setup);
+  }
+
+  private startSetup(wc: WebContents): Setup {
+    const id = this.nextSetupId++;
+    const current = () => this.setup?.id === id;
+    const done = this.enableDomains(wc, current);
+    const setup = { id, done };
+    this.setup = setup;
+    done.catch(() => {
+      // A retired setup has no attachment left to tear down.
+      if (current()) this.detach(wc);
+    });
+    return setup;
+  }
+
+  private async enableDomains(wc: WebContents, current: () => boolean): Promise<void> {
+    // Runtime.enable stays off: it makes the page observable (console
+    // arguments gain inspector previews, so a large console.table becomes
+    // measurably slower) and anti-debugging pages close their own tab in
+    // response. Runtime.evaluate/callFunctionOn work without it, and
+    // Console.enable delivers the console, including messages logged before
+    // this attach.
+    await this.ownedCommand(wc, current, "Console.enable");
+    await this.ownedCommand(wc, current, "Page.enable");
+    await this.ownedCommand(wc, current, "DOM.enable");
+    await this.ownedCommand(wc, current, "Accessibility.enable");
     // Chromium ignores input on detached guests unless it emulates focus.
     // This does not focus or attach a native window, so background tools can
     // interact with their own page without disturbing the visible session.
-    await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+    await this.ownedCommand(wc, current, "Emulation.setFocusEmulationEnabled", { enabled: true });
   }
 
-  detach(wc?: WebContents): void {
-    const target = wc && !wc.isDestroyed() ? wc : null;
-    if (target?.debugger.isAttached()) {
-      if (this.onDebuggerMessage) {
-        target.debugger.off("message", this.onDebuggerMessage);
-      }
-      try {
-        target.debugger.detach();
-      } catch {
-        // Already detached.
+  /**
+   * Wait for a setup, and reject if the attachment it belongs to was retired
+   * meanwhile, so no caller resumes onto an attachment it does not own.
+   */
+  private async settle(setup: Setup, owns: () => boolean): Promise<void> {
+    await setup.done;
+    if (!owns()) throw attachmentReplaced();
+  }
+
+  /**
+   * One enable command of a setup. If `detach` retired the setup while the
+   * command was in flight, the setup stops here and rejects: it sends nothing
+   * further on the attachment that replaced it.
+   */
+  private async ownedCommand(
+    wc: WebContents,
+    current: () => boolean,
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<void> {
+    await wc.debugger.sendCommand(method, params);
+    if (!current()) throw attachmentReplaced();
+  }
+
+  detach(wc = this.attached): void {
+    if (wc !== this.attached) return;
+    if (wc && !wc.isDestroyed()) {
+      if (this.onDebuggerMessage) wc.debugger.off("message", this.onDebuggerMessage);
+      if (wc.debugger.isAttached()) {
+        try {
+          wc.debugger.detach();
+        } catch {
+          // Already detached.
+        }
       }
     }
     this.onDebuggerMessage = undefined;
-    this.attachedId = null;
+    this.attached = null;
+    this.setup = null;
     this.uids.clear();
   }
 
@@ -232,6 +310,8 @@ export class BrowserCdp {
     input: { fullPage?: boolean } = {},
   ): Promise<{ mimeType: string; data: string }> {
     await this.attach(wc);
+    // A viewport capture uses Chromium's visible viewport directly. A CSS
+    // clip would change the captured region when the page is zoomed.
     let clip: { x: number; y: number; width: number; height: number; scale: number } | undefined;
     if (input.fullPage) {
       const metrics = (await wc.debugger.sendCommand("Page.getLayoutMetrics")) as {
@@ -241,12 +321,8 @@ export class BrowserCdp {
       const size = metrics.cssContentSize ?? metrics.contentSize ?? { width: 0, height: 0 };
       const width = Math.max(1, Number(size.width) || 1);
       const height = Math.max(1, Number(size.height) || 1);
-      const scale = Math.min(
-        1,
-        SCREENSHOT_MAX_WIDTH / width,
-        SCREENSHOT_MAX_HEIGHT / height,
-      );
-      clip = { x: 0, y: 0, width, height, scale };
+      const ratio = await this.devicePixelRatio(wc);
+      clip = { x: 0, y: 0, width, height, scale: screenshotScale(width, height, ratio) };
     }
     const result = (await wc.debugger.sendCommand("Page.captureScreenshot", {
       format: "jpeg",
@@ -256,7 +332,37 @@ export class BrowserCdp {
     if (typeof result?.data !== "string" || !result.data) {
       throw new Error("screenshot produced no data");
     }
-    return { mimeType: "image/jpeg", data: result.data };
+    const { nativeImage } = await import("electron");
+    const image = nativeImage.createFromBuffer(Buffer.from(result.data, "base64"));
+    const size = image.getSize();
+    if (size.width < 1 || size.height < 1) {
+      throw new Error("screenshot produced an invalid image");
+    }
+    if (size.width <= SCREENSHOT_MAX_WIDTH && size.height <= SCREENSHOT_MAX_HEIGHT) {
+      return { mimeType: "image/jpeg", data: result.data };
+    }
+    const scale = Math.min(
+      SCREENSHOT_MAX_WIDTH / size.width,
+      SCREENSHOT_MAX_HEIGHT / size.height,
+    );
+    const resized = image.resize({
+      width: Math.max(1, Math.floor(size.width * scale)),
+      height: Math.max(1, Math.floor(size.height * scale)),
+    });
+    return { mimeType: "image/jpeg", data: resized.toJPEG(70).toString("base64") };
+  }
+
+  private async devicePixelRatio(wc: WebContents): Promise<number> {
+    try {
+      const evaluated = (await wc.debugger.sendCommand("Runtime.evaluate", {
+        expression: "window.devicePixelRatio",
+        returnByValue: true,
+      })) as { result?: { value?: unknown } };
+      const value = Number(evaluated?.result?.value);
+      return Number.isFinite(value) && value > 0 ? value : 1;
+    } catch {
+      return 1;
+    }
   }
 
   async click(wc: WebContents, uid: string): Promise<void> {

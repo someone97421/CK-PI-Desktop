@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import type { PluginViewScope } from "@pi-desktop/shared";
+import type { WorkPanelTab } from "../../lib/work-panel-tabs";
 import { pluginViewIcon } from "../../lib/plugin-view-icons";
 import { IconPlug } from "../icons";
 import { usePluginViewSurface } from "./use-plugin-view-surface";
@@ -18,7 +19,7 @@ import { RemotePluginViewTab } from "./RemotePluginViewTab";
  */
 export function PluginViewTab(props: Parameters<typeof NativePluginViewTab>[0]) {
   if (document.documentElement.dataset.webRemote === "true") {
-    return <RemotePluginViewTab key={JSON.stringify([props.pluginId, props.viewId, props.sessionId, props.tabId])} {...props} />;
+    return <RemotePluginViewTab key={JSON.stringify([props.pluginId, props.viewId, props.sessionId, props.openTarget?.id])} {...props} location={props.openTarget?.location} />;
   }
   return <NativePluginViewTab {...props} />;
 }
@@ -30,8 +31,7 @@ function NativePluginViewTab({
   icon,
   blocked = false,
   sessionId,
-  location,
-  tabId,
+  openTarget,
   scope = "global",
 }: {
   pluginId: string;
@@ -40,8 +40,7 @@ function NativePluginViewTab({
   icon?: string;
   blocked?: boolean;
   sessionId?: string;
-  location?: string;
-  tabId?: string;
+  openTarget?: Pick<WorkPanelTab, "id" | "location" | "openRequest">;
   scope?: PluginViewScope;
 }) {
   const { t } = useTranslation();
@@ -50,8 +49,9 @@ function NativePluginViewTab({
     viewId,
     blocked,
     sessionId,
-    location,
-    tabId,
+    location: openTarget?.location,
+    tabId: openTarget?.id,
+    openRequest: openTarget?.openRequest,
     scope,
   });
 

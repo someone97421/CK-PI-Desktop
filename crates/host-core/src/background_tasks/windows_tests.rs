@@ -141,3 +141,100 @@ async fn wait_for_exit(pid: u32) -> bool {
     }
     false
 }
+
+/// Reclaim a detached fixture even if an assertion fails.
+struct NestedPidGuard(std::path::PathBuf);
+
+impl Drop for NestedPidGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = read_pid(&self.0).filter(|pid| process_running(*pid)) {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .status();
+        }
+    }
+}
+
+fn detached_command(dir: &std::path::Path, pid_file: &std::path::Path) -> String {
+    let path = |path: &std::path::Path| {
+        path.to_string_lossy()
+            .replace('\\', "/")
+            .replace('\'', "''")
+    };
+    let pid = path(pid_file);
+    let child = dir.join("nested.ps1");
+    std::fs::write(
+        &child,
+        format!("[System.IO.File]::WriteAllText('{pid}', $PID); Start-Sleep -Seconds 120"),
+    )
+    .unwrap();
+
+    let launcher = dir.join("launcher.ps1");
+    std::fs::write(
+        &launcher,
+        format!(
+            "Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','\"{}\"'; \
+             for ($i = 0; $i -lt 100 -and !(Test-Path -LiteralPath '{pid}'); $i++) {{ Start-Sleep -Milliseconds 50 }}; \
+             if (!(Test-Path -LiteralPath '{pid}')) {{ exit 1 }}",
+            path(&child),
+        ),
+    )
+    .unwrap();
+    format!(
+        "powershell -NoProfile -ExecutionPolicy Bypass -File '{}'",
+        path(&launcher)
+    )
+}
+
+#[tokio::test]
+async fn background_exit_terminates_detached_descendants() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = NestedPidGuard(dir.path().join("nested-pid.txt"));
+    let command = detached_command(dir.path(), &nested.0);
+    let state = tokio::sync::Mutex::new(crate::state::AppState::open(dir.path()).unwrap());
+    let session_id = {
+        let st = state.lock().await;
+        new_session(&st)
+    };
+    let id = spawn_background_task_detached(
+        &state,
+        &session_id,
+        &command,
+        crate::tools::shell::default_shell_id(),
+        dir.path(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let task = state.lock().await.background_tasks.tasks[&id].clone();
+    assert!(wait_until_settled(std::slice::from_ref(&task), Duration::from_secs(15)).await);
+    assert_eq!(jobs::snapshot(&task, false).await["state"], "exited");
+    let nested_pid = read_pid(&nested.0).expect("the launcher must start its own child");
+    assert!(
+        wait_for_exit(nested_pid).await,
+        "the background task must clean up its descendants"
+    );
+}
+
+#[tokio::test]
+async fn foreground_bash_normal_exit_keeps_detached_descendants() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = NestedPidGuard(dir.path().join("nested-pid.txt"));
+    let result = crate::tools::execute_tool(
+        Some(dir.path()),
+        None,
+        "Bash",
+        &serde_json::json!({ "command": detached_command(dir.path(), &nested.0) }),
+        60_000,
+    )
+    .await;
+
+    assert!(result.ok, "bash failed: {:?}", result.content);
+    assert_eq!(result.content["exitCode"], 0);
+    let nested_pid = read_pid(&nested.0).expect("the launcher must start its detached helper");
+    assert!(
+        process_running(nested_pid),
+        "the helper must survive foreground Bash exit"
+    );
+}

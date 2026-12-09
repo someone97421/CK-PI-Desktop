@@ -121,8 +121,7 @@ export function UpdatesRow({
   const preferenceLocked =
     !update ||
     update.mode === "disabled" ||
-    !settings ||
-    update.status === "downloading";
+    !settings;
 
   let action: ReactNode;
   if (update?.status === "downloaded") {
@@ -314,7 +313,7 @@ export function UpdatesRow({
                 },
               ]}
               disabled={preferenceLocked}
-              busy={preferenceSaving || update?.status === "downloading"}
+              busy={preferenceSaving}
               onChange={(value) => void savePreference(value)}
             />
             {update?.automaticSupported === false ? (

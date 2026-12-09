@@ -221,6 +221,7 @@ export async function startPiHost(config: PiHostConfig, options: { log?: HostLog
     state.stopping = true;
     await admin?.close();
     plans.dispose();
+    agentHost.dispose();
     await runtime.dispose();
     await state.sidecar?.dispose();
     await state.host?.dispose();
@@ -252,9 +253,11 @@ export async function startPiHost(config: PiHostConfig, options: { log?: HostLog
       dataDir: config.dataDir,
       disposeSession: async (sessionId) => {
         const sidecar = getSidecar();
-        if (!sidecar) return;
-        sidecar.clearProjectInstructionRoot(sessionId);
-        await sidecar.call("agent.disposeSession", { sessionId }).catch(() => undefined);
+        if (sidecar) {
+          sidecar.clearProjectInstructionRoot(sessionId);
+          await sidecar.call("agent.disposeSession", { sessionId }).catch(() => undefined);
+        }
+        agentHost.forgetSession(sessionId);
       },
       revokeDevice: (deviceId) => store.revokeDevice(deviceId, new Date().toISOString()),
     }),
@@ -270,6 +273,7 @@ export async function startPiHost(config: PiHostConfig, options: { log?: HostLog
     server.close();
     await terminal?.closeAll();
     plans.dispose();
+    agentHost.dispose();
     await runtime.dispose();
     await state.sidecar?.dispose();
     await state.host?.dispose();
@@ -295,6 +299,7 @@ export async function startPiHost(config: PiHostConfig, options: { log?: HostLog
       await binding.close();
       await terminal?.closeAll();
       plans.dispose();
+      agentHost.dispose();
       await runtime.dispose();
       await state.sidecar?.dispose();
       await state.host?.dispose();

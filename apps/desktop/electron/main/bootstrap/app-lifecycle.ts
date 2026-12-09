@@ -136,14 +136,12 @@ export function createApplicationLifecycle({
   }
 
   function defaultAppIconPath(): string | null {
-    const resourceRoot = app.isPackaged
-      ? process.resourcesPath
-      : join(app.getAppPath(), "build");
-    const candidates = [
-      join(resourceRoot, app.isPackaged ? "tray-icon.png" : "icon_1024.png"),
-      join(resourceRoot, "icon.png"),
-    ];
-    return candidates.find((candidate) => existsSync(candidate)) ?? null;
+    if (app.isPackaged) {
+      const icon = join(process.resourcesPath, "icon.png");
+      return existsSync(icon) ? icon : null;
+    }
+    const root = join(app.getAppPath(), "build");
+    return ["icon_1024.png", "icon.png"].map((name) => join(root, name)).find((icon) => existsSync(icon)) ?? null;
   }
 
   function applyDevelopmentBranding() {
@@ -160,34 +158,29 @@ export function createApplicationLifecycle({
       : join(app.getAppPath(), "build");
     const candidates =
       process.platform === "darwin"
-        ? [
-          join(resourceRoot, "tray-icon-mac.png"),
-          join(resourceRoot, app.isPackaged ? "tray-icon.png" : "icon.png"),
-          ]
-        : [join(resourceRoot, app.isPackaged ? "tray-icon.png" : "icon.png")];
+        ? [join(resourceRoot, "tray-icon-mac.png"), join(resourceRoot, "tray-icon.png")]
+        : [join(resourceRoot, "tray-icon.png")];
     return candidates.find((candidate) => existsSync(candidate)) ?? null;
   }
 
   function applyAppearanceIcon(path: string | null): void {
-    const sourcePath = path ?? trayIconPath();
-    if (!sourcePath) return;
-    const source = nativeImage.createFromPath(sourcePath);
-    if (source.isEmpty()) return;
     if (state.tray) {
-      const size = trayIconSize();
-      const trayIcon = source.resize(size);
-      if (process.platform === "darwin" && !path) trayIcon.setTemplateImage(true);
-      state.tray.setImage(trayIcon);
-      trayIconSizePx = size.width;
-    }
-    if (state.mainWindow && !state.mainWindow.isDestroyed()) state.mainWindow.setIcon(source);
-    if (process.platform === "darwin" && app.dock) {
-      const dockPath = path ?? defaultAppIconPath();
-      if (dockPath) {
-        const dockIcon = nativeImage.createFromPath(dockPath);
-        if (!dockIcon.isEmpty()) app.dock.setIcon(dockIcon);
+      const trayPath = path ?? trayIconPath();
+      const source = trayPath && nativeImage.createFromPath(trayPath);
+      if (source && !source.isEmpty()) {
+        const size = trayIconSize();
+        const trayIcon = source.resize(size);
+        if (process.platform === "darwin" && !path) trayIcon.setTemplateImage(true);
+        state.tray.setImage(trayIcon);
+        trayIconSizePx = size.width;
       }
     }
+    const appIconPath = path ?? defaultAppIconPath();
+    if (!appIconPath) return;
+    const appIcon = nativeImage.createFromPath(appIconPath);
+    if (appIcon.isEmpty()) return;
+    if (state.mainWindow && !state.mainWindow.isDestroyed()) state.mainWindow.setIcon(appIcon);
+    if (process.platform === "darwin" && app.dock) app.dock.setIcon(appIcon);
   }
 
   /**

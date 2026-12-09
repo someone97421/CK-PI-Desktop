@@ -188,12 +188,20 @@ test("packaging keeps only shipped locales and excludes non-runtime artifacts", 
   // in agent-runtime-bundle-package.test.mjs.
   assert.deepEqual(packageJson.build.extraResources, [
     {
+      from: "resources/browse",
+      to: "browse",
+    },
+    {
       from: "resources/models.dev",
       to: "models.dev",
     },
     {
-      from: "build/icon.png",
+      from: "build/tray-icon.png",
       to: "tray-icon.png",
+    },
+    {
+      from: "build/icon.png",
+      to: "icon.png",
     },
     {
       from: "../../packages/agent-runtime/dist-bundle",
@@ -293,7 +301,7 @@ test("macOS installers expose DMG guidance and retain the ZIP helper", () => {
 
 test("packaging does not include removed PTY native payload configuration", () => {
   assert.deepEqual(packageJson.build.asar, { smartUnpack: false });
-  assert.equal(packageJson.build.asarUnpack, undefined);
+  assert.deepEqual(packageJson.build.asarUnpack, ["out/renderer/**"]);
   assert.doesNotMatch(JSON.stringify(packageJson.build.files), /node-pty/);
   assert.doesNotMatch(JSON.stringify(packageJson.build.extraResources), /node-pty/);
 });

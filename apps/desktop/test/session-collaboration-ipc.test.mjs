@@ -6,6 +6,7 @@ import i18n from "i18next";
 import test from "node:test";
 import ts from "typescript";
 import { ErrorCodes } from "../../../packages/shared/src/errors.ts";
+import { THINKING_LEVELS } from "../../../packages/shared/src/types/models.ts";
 import { IPC, IPC_WHITELIST } from "../../../packages/shared/src/protocol.ts";
 
 function load(relative, imports, globals = {}) {
@@ -22,9 +23,10 @@ function load(relative, imports, globals = {}) {
   return module.exports;
 }
 
-const shared = { ErrorCodes, IPC, IPC_WHITELIST };
+const shared = { ErrorCodes, IPC, IPC_WHITELIST, THINKING_LEVELS };
 const collaboration = load("../electron/main/services/session-collaboration.ts", {
   "node:crypto": crypto,
+  "@pi-desktop/shared": shared,
   "../agent-host-bridge": {},
   "../plugin-agent-complete": {},
 });
@@ -43,6 +45,7 @@ const summary = {
   title: "Review",
   status: "running",
   observedAt: "2026-09-13T12:00:00.000Z",
+  thinkingLevel: "high",
   recentExchanges: [],
 };
 
@@ -101,6 +104,7 @@ function rendererApi(invoke) {
   const { api } = load("../src/lib/api.ts", {
     "@pi-desktop/shared": shared,
     "./plan-history": load("../src/lib/plan-history.ts", {}),
+    "./plugin-view-api": load("../src/lib/plugin-view-api.ts", { "@pi-desktop/shared": shared }),
     "./remote-ipc-safety": load("../src/lib/remote-ipc-safety.ts", {
       "@pi-desktop/shared": shared,
       i18next: { default: i18n },

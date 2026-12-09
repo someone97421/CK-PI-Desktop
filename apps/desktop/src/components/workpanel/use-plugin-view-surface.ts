@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PluginViewScope } from "@pi-desktop/shared";
 import { useNativeViewOcclusion } from "../../lib/native-view-occlusion";
+import type { PluginViewOpenIntent } from "../../lib/plugin-view-open-request";
 import { api } from "../../lib/api";
 import { normalizeProjectPath } from "../../lib/sidebar-session-groups";
 import { useAppStore } from "../../stores/app-store";
@@ -13,6 +14,7 @@ export type PluginViewSurfaceInput = {
   sessionId?: string;
   location?: string;
   tabId?: string;
+  openRequest?: PluginViewOpenIntent;
   scope?: PluginViewScope;
 };
 
@@ -39,6 +41,7 @@ export function usePluginViewSurface({
   sessionId,
   location,
   tabId,
+  openRequest,
   scope = "global",
 }: PluginViewSurfaceInput) {
   const projectPath = useAppStore((state) =>
@@ -57,6 +60,8 @@ export function usePluginViewSurface({
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const locationRef = useRef(location);
   locationRef.current = location;
+  const requestRef = useRef(openRequest);
+  requestRef.current = openRequest;
   const viewLocation = pluginId === "pi.browser" && viewId === "browser" ? undefined : location;
   const [failed, setFailed] = useState(false);
   const occluded = useNativeViewOcclusion(surfaceRef, !failed);
@@ -95,12 +100,20 @@ export function usePluginViewSurface({
     let current = true;
     const open = () => {
       setReady(null);
-      const id = sessionRef.current;
+      const owner = sessionRef.current;
+      const target = locationRef.current;
+      const request = requestRef.current;
       void (async () => {
-        const root = scopedWorkspace && id && !workspacePath ? (await api.getSessionScratchPath(id)).path : workspacePath;
-        if (current) await api.pluginViewOpen(pluginId, viewId, { sessionId: id, location: locationRef.current, tabId,
+        const root = scopedWorkspace && owner && !workspacePath ? (await api.getSessionScratchPath(owner)).path : workspacePath;
+        if (!current) return;
+        await api.pluginViewOpen(pluginId, viewId, {
+          sessionId: owner, location: target, tabId,
           ...(scopedWorkspace ? { workspacePath: root ?? null } : {}),
+          ...(request ? { requestId: request.id, restoreOnly: request.handled === true } : {}),
         });
+        if (owner && tabId && request) {
+          useAppStore.getState().acknowledgePluginViewOpen(owner, tabId, request.id);
+        }
       })().then(
         () => {
           if (current) { setReady(identity); setFailed(false); }
@@ -119,7 +132,7 @@ export function usePluginViewSurface({
       current = false;
       off();
     };
-  }, [pluginId, viewId, identity, tabId, attempt, scopedWorkspace, workspacePath]);
+  }, [pluginId, viewId, identity, tabId, attempt, scopedWorkspace, workspacePath, openRequest?.id]);
 
   useEffect(() => {
     const surface = surfaceRef.current;

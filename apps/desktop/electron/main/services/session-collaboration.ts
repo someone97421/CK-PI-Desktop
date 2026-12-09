@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
-import type {
-  AgentStatus,
-  AppSettings,
-  SessionCollaborationDelivery,
-  SessionCollaborationMessage,
-  SessionCollaborationSummary,
+import {
+  THINKING_LEVELS,
+  type AgentStatus,
+  type AppSettings,
+  type SessionCollaborationDelivery,
+  type SessionCollaborationMessage,
+  type SessionCollaborationSummary,
+  type ThinkingLevel,
 } from "@pi-desktop/shared";
 import { DESKTOP_PRINCIPAL, type AgentHostBridge } from "../agent-host-bridge";
-import { listReadyPluginModels, parsePluginModelKey } from "../plugin-agent-complete";
+import { listReadyPluginModels } from "../plugin-agent-complete";
 import type { McpControlInvokeInput } from "../mcp-control";
 
 type Host = { call<T>(method: string, params?: Record<string, unknown>): Promise<T> };
@@ -313,8 +315,10 @@ export function createSessionCollaborationService(deps: SessionCollaborationDepe
           // Delivery order belongs to the follow-up a caller sends; a spawn's first
           // task always takes the normal queue.
           if (spawn && data.delivery !== undefined) fail("INVALID_ARGUMENT", "delivery is only valid for send");
+          if (!spawn && data.thinkingLevel !== undefined) fail("INVALID_ARGUMENT", "thinkingLevel is only valid for spawn");
           const deliveryHint = spawn ? "queue" : deliveryMode(data.delivery);
-          let model: { providerId: string; modelId: string } | null = null;
+          let model: { providerId: string; modelId: string } | undefined;
+          let requestedThinkingLevel: ThinkingLevel | undefined;
           if (spawn) {
             const [listed, settings] = await Promise.all([
               host.call<{ providers: Parameters<typeof listReadyPluginModels>[0] }>("providers.list", { includeDisabled: false }),
@@ -339,18 +343,33 @@ export function createSessionCollaborationService(deps: SessionCollaborationDepe
             if (requested && !chosen.availableForSubagents && !chosen.isDefault) {
               fail("PERMISSION_DENIED", `Model "${requested}" is not enabled for AI delegation. Turn on "Available for AI delegation" for it in model settings, or omit modelKey to inherit.`);
             }
-            model = parsePluginModelKey(chosen.key);
+            if (data.thinkingLevel !== undefined) {
+              const level = THINKING_LEVELS.find((level) => level === data.thinkingLevel);
+              if (level === undefined) fail("INVALID_ARGUMENT", "thinkingLevel must be a canonical thinking level");
+              if (level !== "off" && !chosen.thinkingLevels.includes(level)) {
+                fail("UNSUPPORTED_THINKING_LEVEL", `Model "${chosen.key}" does not support thinking level "${level}"`);
+              }
+              requestedThinkingLevel = level;
+            }
+            model = { providerId: chosen.providerId, modelId: chosen.modelId };
           }
           checkCurrent(host, input.signal);
           sender(input);
-          const response = await host.call<{ message: SessionCollaborationMessage }>(`session.collaboration.${spawn ? "spawn" : "send"}`, {
+          const response = await host.call<{
+            message: SessionCollaborationMessage;
+            modelKey?: string;
+            thinkingLevel?: SessionCollaborationDelivery["thinkingLevel"];
+          }>(`session.collaboration.${spawn ? "spawn" : "send"}`, {
             ...source, content,
             idempotencyKey: text(data, "idempotencyKey", false) ?? randomUUID(),
             ...(typeof notify === "boolean" ? { notifyOnCompletion: notify } : {}),
-            ...(spawn ? { ...model, title: text(data, "title", false) }
+            ...(spawn ? { ...model, title: text(data, "title", false), ...(requestedThinkingLevel ? { thinkingLevel: requestedThinkingLevel } : {}) }
               : { sessionId: text(data, "sessionId"), kind: messageKind(data.kind) }),
           });
-          return dispatch(response.message, input.signal, deliveryHint);
+          const delivered = await dispatch(response.message, input.signal, deliveryHint);
+          return spawn
+            ? { ...delivered, ...(response.modelKey ? { modelKey: response.modelKey } : {}), ...(response.thinkingLevel ? { thinkingLevel: response.thinkingLevel } : {}) }
+            : delivered;
         }
         default: fail("NOT_FOUND", "Unknown session collaboration operation");
       }

@@ -157,7 +157,9 @@ export class AppUpdaterController {
   private activeDownloadCancellation?: {
     version: string;
     cancel: () => void;
+    settled: Promise<void>;
   };
+  private cancelledDownload: Promise<void> | null = null;
   private manualRequested = false;
   private initialTimer: NodeJS.Timeout | null = null;
   private intervalTimer: NodeJS.Timeout | null = null;
@@ -396,6 +398,9 @@ export class AppUpdaterController {
       }
     }
     this.setState(patch);
+    if (mode === "manual") {
+      this.cancelAutomaticDownload();
+    }
     if (
       checkImmediately &&
       previousMode === "manual" &&
@@ -431,10 +436,22 @@ export class AppUpdaterController {
       dismissed: true,
     });
     if (this.activeDownloadCancellation?.version === version) {
-      this.activeDownloadCancellation.cancel();
-      this.activeDownloadCancellation = undefined;
+      this.cancelAutomaticDownload();
     }
     await this.persistDismissedVersionInOrder(version);
+  }
+
+  private cancelAutomaticDownload(): void {
+    const cancellation = this.activeDownloadCancellation;
+    this.activeDownloadCancellation = undefined;
+    if (!cancellation) return;
+    this.cancelledDownload = cancellation.settled;
+    void cancellation.settled.then(() => {
+      if (this.cancelledDownload === cancellation.settled) {
+        this.cancelledDownload = null;
+      }
+    });
+    cancellation.cancel();
   }
 
   private persistDismissedVersionInOrder(version: string | null): Promise<void> {
@@ -456,15 +473,18 @@ export class AppUpdaterController {
     const downloadPromise = result?.downloadPromise;
     const cancellationToken = result?.cancellationToken;
     if (!downloadPromise || !cancellationToken) return;
+    // electron-updater emits `error` or `update-cancelled` before rejecting
+    // this promise. The event handlers own diagnostics and state transitions.
     this.activeDownloadCancellation = {
       version: result.updateInfo.version,
       cancel: () => cancellationToken.cancel(),
+      settled: downloadPromise.then(() => undefined, () => undefined),
     };
-    // electron-updater emits `error` or `update-cancelled` before rejecting
-    // this promise. The event handlers own diagnostics and state transitions.
-    void downloadPromise.catch(() => undefined);
-    if (this.dismissedVersion === result.updateInfo.version) {
-      cancellationToken.cancel();
+    if (
+      this.state.mode !== "in-app" ||
+      this.dismissedVersion === result.updateInfo.version
+    ) {
+      this.cancelAutomaticDownload();
     }
   }
 
@@ -551,6 +571,7 @@ export class AppUpdaterController {
     });
     this.autoUpdater.on("download-progress", (progress: ProgressInfo) => {
       if (this.state.mode !== "in-app") return;
+      if (this.cancelledDownload) return;
       if (this.dismissedVersion === this.state.availableVersion) return;
       this.setState({
         status: "downloading",
@@ -563,7 +584,7 @@ export class AppUpdaterController {
     this.autoUpdater.on("update-downloaded", (info: UpdateInfo) => {
       const persistedDismissal = this.dismissedVersion === info.version;
       const dismissed = persistedDismissal || this.sessionDismissedVersion === info.version;
-      const staged = this.state.mode === "in-app" && !persistedDismissal;
+      const staged = this.state.mode === "in-app" && !persistedDismissal && !this.cancelledDownload;
       this.activeDownloadCancellation = undefined;
       this.autoUpdater.autoInstallOnAppQuit = staged;
       this.setState({
@@ -618,6 +639,7 @@ export class AppUpdaterController {
   /** User- or schedule-triggered check. Resolves with the settled state. */
   async check(options: { manual?: boolean } = {}): Promise<UpdateState> {
     await this.ensureSettingsLoaded();
+    await this.cancelledDownload;
     if (this.state.mode === "disabled") {
       throw new Error("updates are disabled in development builds");
     }
@@ -693,6 +715,7 @@ export class AppUpdaterController {
 
   /** Explicit download for in-app installs when a check was manual-only. */
   async download(): Promise<UpdateState> {
+    await this.cancelledDownload;
     if (this.state.mode !== "in-app") {
       throw new Error("in-app download is not supported on this install");
     }
