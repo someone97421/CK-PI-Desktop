@@ -19,7 +19,7 @@ import { RemotePluginViewTab } from "./RemotePluginViewTab";
  */
 export function PluginViewTab(props: Parameters<typeof NativePluginViewTab>[0]) {
   if (document.documentElement.dataset.webRemote === "true") {
-    return <RemotePluginViewTab key={JSON.stringify([props.pluginId, props.viewId, props.sessionId, props.openTarget?.id])} {...props} location={props.openTarget?.location} />;
+    return <RemotePluginViewTab key={JSON.stringify([props.pluginId, props.viewId, props.sessionId, props.openTarget?.id])} {...props} />;
   }
   return <NativePluginViewTab {...props} />;
 }

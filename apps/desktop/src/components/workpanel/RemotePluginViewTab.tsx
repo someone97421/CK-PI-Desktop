@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { IPC } from "@pi-desktop/shared";
 import { api } from "../../lib/api";
@@ -6,21 +6,34 @@ import { pluginViewIcon } from "../../lib/plugin-view-icons";
 import { IconPlug } from "../icons";
 import { Button } from "../ui";
 import { WorkTabEmpty } from "./WorkTabEmpty";
+import type { WorkPanelTab } from "../../lib/work-panel-tabs";
+import { useAppStore } from "../../stores/app-store";
 
-type Props = { pluginId: string; viewId: string; title: string; icon?: string; sessionId?: string; location?: string; blocked?: boolean };
+type Props = { pluginId: string; viewId: string; title: string; icon?: string; sessionId?: string; openTarget?: Pick<WorkPanelTab, "id" | "location" | "openRequest">; blocked?: boolean };
 type PanelEvent = { event: string; payload: unknown };
 
-export function RemotePluginViewTab({ pluginId, viewId, title, icon, sessionId, location, blocked }: Props) {
+export function RemotePluginViewTab({ pluginId, viewId, title, icon, sessionId, openTarget, blocked }: Props) {
   const { t } = useTranslation();
   const frame = useRef<HTMLIFrameElement>(null);
-  const currentLocation = useRef(location);
-  currentLocation.current = location;
+  const targetRef = useRef(openTarget);
+  targetRef.current = openTarget;
   const [src, setSrc] = useState<string>();
   const [error, setError] = useState<string>();
   const [generation, reload] = useState(0);
   const ready = useRef(false);
-  const deliveredLocation = useRef<string | undefined>(undefined);
-  const post = (item: PanelEvent) => frame.current?.contentWindow?.postMessage({ type: "pi-plugin-view:event", ...item }, "*");
+  const delivered = useRef<Props["openTarget"]>(undefined);
+  const post = useCallback((item: PanelEvent) => frame.current?.contentWindow?.postMessage({ type: "pi-plugin-view:event", ...item }, "*"), []);
+  const deliverTarget = useCallback(() => {
+    const target = targetRef.current;
+    if (!ready.current || !target?.location || target.openRequest?.handled) return;
+    const requestId = target.openRequest?.id;
+    const alreadyDelivered = requestId ? delivered.current?.openRequest?.id === requestId : delivered.current?.location === target.location;
+    if (!alreadyDelivered) {
+      post({ event: "view:open", payload: { path: target.location, ...(requestId ? { requestId } : {}) } });
+      delivered.current = target;
+    }
+    if (sessionId && requestId) useAppStore.getState().acknowledgePluginViewOpen(sessionId, target.id, requestId);
+  }, [post, sessionId]);
 
   useEffect(() => {
     const bridge = window.__piDesktopPluginViews;
@@ -46,10 +59,7 @@ export function RemotePluginViewTab({ pluginId, viewId, title, icon, sessionId, 
       window.clearTimeout(timeout);
       ready.current = true;
       for (const item of queued.splice(0)) post(item);
-      if (currentLocation.current && deliveredLocation.current !== currentLocation.current) {
-        post({ event: "view:open", payload: { path: currentLocation.current } });
-        deliveredLocation.current = currentLocation.current;
-      }
+      deliverTarget();
     };
     window.addEventListener("message", handleReady);
     const unsubscribe = window.piDesktop?.on(IPC.event.remotePluginViewEvent, (value) => {
@@ -66,8 +76,12 @@ export function RemotePluginViewTab({ pluginId, viewId, title, icon, sessionId, 
         lease = handle.id;
         if (disposed) { release(); return; }
         const entry = new URL(handle.url);
-        deliveredLocation.current = currentLocation.current;
-        if (currentLocation.current) entry.searchParams.set("piViewOpen", currentLocation.current);
+        const target = targetRef.current;
+        delivered.current = target;
+        if (target?.location && !target.openRequest?.handled) {
+          entry.searchParams.set("piViewOpen", target.location);
+          if (target.openRequest) entry.searchParams.set("piViewOpenRequestId", target.openRequest.id);
+        }
         setSrc(entry.href);
         timeout = window.setTimeout(() => { release(); setError(""); setSrc(undefined); }, 30_000);
       }).catch(reason => { if (!disposed) setError(reason instanceof Error ? reason.message : String(reason)); });
@@ -80,14 +94,9 @@ export function RemotePluginViewTab({ pluginId, viewId, title, icon, sessionId, 
       window.removeEventListener("pi-desktop:remote-reconnected", retry);
       unsubscribe?.(); changed(); release();
     };
-  }, [pluginId, viewId, sessionId, generation]);
+  }, [pluginId, viewId, sessionId, generation, deliverTarget, post]);
 
-  useEffect(() => {
-    if (ready.current && location && deliveredLocation.current !== location) {
-      post({ event: "view:open", payload: { path: location } });
-      deliveredLocation.current = location;
-    }
-  }, [location]);
+  useEffect(deliverTarget, [deliverTarget, openTarget?.location, openTarget?.openRequest?.id]);
 
   return <div className="work-plugin-view" aria-busy={!src && error === undefined}>
     {error !== undefined ? <WorkTabEmpty icon={pluginViewIcon(icon) ?? IconPlug} title={title}>

@@ -139,18 +139,21 @@ fn validate_spawn_thinking_level(
     model_id: &str,
     level: &str,
 ) -> Result<()> {
-    let configured: Option<(String, Option<String>)> = db
+    let configured: Option<(String, Option<String>, bool)> = db
         .conn()
         .query_row(
-            "SELECT config_json,default_model_id FROM providers WHERE id=?1",
+            "SELECT config_json,default_model_id,owner_plugin_id IS NOT NULL FROM providers WHERE id=?1",
             params![provider_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    let Some((raw, default_model_id)) = configured else {
+    let Some((raw, default_model_id, plugin_owned)) = configured else {
         return Err(anyhow!("MODEL_NOT_CONFIGURED: provider is unavailable"));
     };
-    let bindings = providers::config_model_bindings(&raw, default_model_id, provider_id);
+    let mut bindings = providers::config_model_bindings(&raw, default_model_id, provider_id);
+    if plugin_owned && bindings.is_empty() {
+        bindings = providers::discovered_plugin_bindings(db, provider_id)?;
+    }
     let binding = bindings
         .iter()
         .find(|binding| binding.id.eq_ignore_ascii_case(model_id))

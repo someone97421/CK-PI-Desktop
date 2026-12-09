@@ -89,7 +89,15 @@ fn hydrate_dynamic_plugin_models(db: &Database, provider: &mut ProviderPublic) -
     if provider.owner_plugin_id.is_none() || !provider.models.is_empty() {
         return Ok(());
     }
-    provider.models = list_models(db, Some(&provider.id))?
+    provider.models = discovered_plugin_bindings(db, &provider.id)?;
+    if provider.default_model_id.as_deref().unwrap_or_default().is_empty() {
+        provider.default_model_id = provider.models.first().map(|model| model.id.clone());
+    }
+    Ok(())
+}
+
+pub(crate) fn discovered_plugin_bindings(db: &Database, provider_id: &str) -> Result<Vec<ModelBinding>> {
+    Ok(list_models(db, Some(provider_id))?
         .into_iter()
         .map(|model| {
             let alias = (model.display_name != model.model_id).then_some(model.display_name);
@@ -119,16 +127,7 @@ fn hydrate_dynamic_plugin_models(db: &Database, provider: &mut ProviderPublic) -
                 allow_empty_thinking_signature: None,
             }
         })
-        .collect();
-    if provider
-        .default_model_id
-        .as_deref()
-        .map(|value| value.is_empty())
-        .unwrap_or(true)
-    {
-        provider.default_model_id = provider.models.first().map(|model| model.id.clone());
-    }
-    Ok(())
+        .collect())
 }
 
 pub fn create_provider(

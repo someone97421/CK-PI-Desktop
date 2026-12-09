@@ -84,4 +84,21 @@ fn spawn_applies_only_supported_explicit_thinking_levels_and_reports_effective_s
     assert_eq!(spawn(&db, &off).unwrap()["thinkingLevel"], "off");
     let inherited = spawn(&db, &request("inherited-level", "reasoning-model")).unwrap();
     assert_eq!(inherited["thinkingLevel"], "omit");
+
+    db.conn().execute(
+        "INSERT INTO providers(id,name,created_at,updated_at,owner_plugin_id,config_json)
+         VALUES('dynamic','Dynamic',?1,?1,'plugin.test','{}')",
+        params![now_ms()],
+    ).unwrap();
+    db.conn().execute(
+        "INSERT INTO models(provider_id,model_id,display_name,source,capabilities_json,updated_at)
+         VALUES('dynamic','discovered','Discovered','discovered','[]',?1)",
+        params![now_ms()],
+    ).unwrap();
+    let mut dynamic = request("dynamic-off", "discovered");
+    dynamic["providerId"] = json!("dynamic");
+    dynamic["thinkingLevel"] = json!("off");
+    assert_eq!(spawn(&db, &dynamic).unwrap()["modelKey"], "dynamic/discovered");
+    assert!(validate_spawn_thinking_level(&db, "dynamic", "unknown", "off")
+        .unwrap_err().to_string().starts_with("MODEL_NOT_CONFIGURED"));
 }
