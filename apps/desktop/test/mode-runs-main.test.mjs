@@ -66,8 +66,8 @@ function fixture({ open = null, claim, settle = { run: null, continue: false }, 
         return claim ?? { claimed: true, run: run({ activeTurnId: params.turnId }), enteredStage: method === "modes.start", definition: staged };
       }
       if (method === "modes.settleTurn") return settle;
-      if (method === "modes.control" || method === "modes.resolve" || method === "modes.update") {
-        if (method === "modes.control" && params.action === "remove") sessionMode = pendingReturn ?? "agent";
+      if (method === "modes.userControl" || method === "modes.resolve" || method === "modes.update") {
+        if (method === "modes.userControl" && params.action === "remove") sessionMode = pendingReturn ?? "agent";
         return settle;
       }
       if (method === "modes.settleReturn") {

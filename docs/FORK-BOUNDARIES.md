@@ -20,7 +20,7 @@
 - 默认业务目录 `~/.pi-desktop`，与原版共用对话、项目、配置、凭据、插件状态及业务日志；卸载程序不得删除。
 - 数据存储采用上游冷迁移主路径（设置选空目录 → 正常关闭后下次启动前复制校验 → 切换到 `data/` 与 `browser/`，保留原目录），fork 补充旧配置兼容、目录互斥、TaskResume 快照与当前轮引导回执。
 - 保留 `PI_DESKTOP_DATA_DIR` 启动覆盖；存储指针为系统应用数据目录下 `this-is-a-agent/storage-location.json`（缺失时兼容读取旧 `data-directory.json`）。保留数据库文件名、插件 ID、`@pi-desktop/*` 包名和 Rust host 二进制名。
-- 应用日期版本与数据库版本独立。当前 **schema 36 / protocol 11**、转录格式 2，升级链路沿用上游迁移并每步备份（兼容细节见 `docs/COMPATIBILITY.md`）。
+- 应用日期版本与数据库版本独立。当前 **schema 37 / protocol 11**、转录格式 2，升级链路沿用上游迁移并每步备份（兼容细节见 `docs/COMPATIBILITY.md`）。
 - 内置插件资产跟随各自安装包，业务目录只共用插件状态/设置。
 
 ### 独立缓存与单实例互斥

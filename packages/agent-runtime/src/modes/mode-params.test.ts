@@ -78,6 +78,8 @@ describe("sidecar mode parameters", () => {
   it("accepts an exact run turn for a declared stage", () => {
     const launch = parseModeLaunchParams({ mode: "goal", modeDefinition: goal() });
     expect(parseModePromptTurn(TURN, launch)).toEqual(TURN);
+    const persistent = { ...TURN, persistentGoal: true };
+    expect(parseModePromptTurn(persistent, launch)).toEqual(persistent);
     expect(parseModePromptTurn(undefined, launch)).toBeUndefined();
   });
 
@@ -86,6 +88,7 @@ describe("sidecar mode parameters", () => {
     ["a missing key", { runId: TURN.runId, stageId: TURN.stageId, origin: TURN.origin, enteredStage: false, input: "" }],
     ["an unknown origin", { ...TURN, origin: "plugin" }],
     ["a non-boolean enteredStage", { ...TURN, enteredStage: "yes" }],
+    ["a non-boolean persistentGoal", { ...TURN, persistentGoal: "yes" }],
     ["an empty run id", { ...TURN, runId: " " }],
     ["an invalid artifact path map", { ...TURN, artifactPaths: { goal: 3 } }],
     ["an undeclared stage", { ...TURN, stageId: "deploy" }],

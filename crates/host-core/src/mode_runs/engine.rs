@@ -22,9 +22,10 @@ use super::repository::{self, GateRecord};
 use super::snapshot::{self, ModeDefinition, Snapshot};
 use super::{mode_error, mode_error_detail};
 use crate::db::{now_ms, Database};
+use crate::session_goals;
 
 /// The builtin Goal mode id.
-const GOAL_MODE_ID: &str = "goal";
+pub(super) const GOAL_MODE_ID: &str = "goal";
 
 /// Where a passed stage leads.
 pub(super) enum Transition {
@@ -180,6 +181,12 @@ pub fn start(db: &Database, workspace: &Path, params: StartParams) -> Result<Cla
     let tx = conn.unchecked_transaction()?;
     snapshot::store(&tx, &snapshot)?;
     repository::insert(&tx, &run)?;
+    if run.mode_id == GOAL_MODE_ID {
+        session_goals::bind_new_run(&tx, &run)?;
+        if !session_goals::goal_allows_run(&tx, &run)? {
+            return Err(mode_error("MODE_GOAL_NOT_RUNNABLE"));
+        }
+    }
     tx.commit()?;
     if let Err(error) = artifacts::seed_templates(workspace, definition, &run.artifact_paths) {
         // The run is valid without its templates; the agent writes the file.
@@ -210,6 +217,9 @@ pub fn claim_turn(db: &Database, params: ClaimParams) -> Result<ClaimResult> {
     require_text(&params.turn_id, "turnId")?;
     let conn = db.conn();
     let (mut run, snapshot) = load_run(conn, &params.session_id, &params.run_id)?;
+    if !session_goals::goal_allows_run(conn, &run)? {
+        return Ok(not_claimed(run));
+    }
     if run.claimed_by(&params.turn_id) && run.state == RunState::Running {
         return Ok(ClaimResult {
             claimed: true,
@@ -239,6 +249,9 @@ pub fn claim_turn(db: &Database, params: ClaimParams) -> Result<ClaimResult> {
             }
         }
         Origin::User => {
+            if run.state == RunState::Paused && session_goals::goal_for_run(conn, &run)?.is_some() {
+                return Ok(not_claimed(run));
+            }
             match (run.state, run.wait_reason) {
                 (RunState::Waiting, Some(WaitReason::Approval)) => {
                     // A message instead of a decision rejects the ask gate.
@@ -358,7 +371,18 @@ pub fn settle_turn(db: &Database, params: SettleParams) -> Result<ContinueResult
         run.clear_claim();
     }
     let tx = conn.unchecked_transaction()?;
-    repository::save(&tx, &mut run)?;
+    let now = now_ms();
+    repository::save_at(&tx, &mut run, now)?;
+    if run.mode_id == GOAL_MODE_ID {
+        let exhausted = session_goals::settle_goal_run(&tx, &run)?;
+        if exhausted && run.state.is_open() && run.state != RunState::BudgetExhausted {
+            run.set_state(RunState::BudgetExhausted);
+            repository::save_at(&tx, &mut run, now)?;
+        }
+        if exhausted || continue_run && !session_goals::goal_allows_run(&tx, &run)? {
+            continue_run = false;
+        }
+    }
     apply_finish(&tx, &run, definition)?;
     tx.commit()?;
     Ok(ContinueResult {
@@ -385,12 +409,22 @@ fn unchanged(run: ModeRun) -> ContinueResult {
 
 /// `modes.control`: user pause / resume / stop.
 pub fn control(db: &Database, params: ControlParams) -> Result<ContinueResult> {
+    apply_control(db, params, false)
+}
+
+pub(crate) fn user_control(db: &Database, params: ControlParams) -> Result<ContinueResult> {
+    apply_control(db, params, true)
+}
+
+fn apply_control(db: &Database, params: ControlParams, user: bool) -> Result<ContinueResult> {
     let conn = db.conn();
     let (mut run, snapshot) = load_run(conn, &params.session_id, &params.run_id)?;
     check_revision(&run, params.expected_revision)?;
     if !run.state.is_open() {
         return Err(mode_error("MODE_RUN_CLOSED"));
     }
+    let tx = conn.unchecked_transaction()?;
+    let goal_changed = user && session_goals::user_control_for_run(&tx, &run, &params.action)?;
     let mut continue_run = false;
     match params.action {
         // The current turn runs to its end; only Host continuation stops.
@@ -398,20 +432,24 @@ pub fn control(db: &Database, params: ControlParams) -> Result<ContinueResult> {
             RunState::Running | RunState::Waiting | RunState::BudgetExhausted => {
                 run.set_state(RunState::Paused)
             }
+            _ if goal_changed => (),
             _ => return Ok(unchanged(run)),
         },
         ControlAction::Resume => match (run.state, run.wait_reason) {
             (RunState::Paused | RunState::BudgetExhausted, _)
             | (RunState::Waiting, Some(WaitReason::Blocked)) => {
+                if !session_goals::goal_allows_run(conn, &run)? {
+                    return Err(mode_error("MODE_GOAL_NOT_RUNNABLE"));
+                }
                 run.completion_report = None;
                 run.set_state(RunState::Running);
                 continue_run = run.active_turn_id.is_none();
             }
+            _ if goal_changed => (),
             _ => return Ok(unchanged(run)),
         },
         ControlAction::Stop | ControlAction::Remove => finish(&mut run, RunState::Stopped),
     }
-    let tx = conn.unchecked_transaction()?;
     repository::save(&tx, &mut run)?;
     apply_finish(&tx, &run, &snapshot.definition)?;
     tx.commit()?;
@@ -454,7 +492,10 @@ pub fn update(db: &Database, params: UpdateParams) -> Result<ContinueResult> {
     if !changed {
         return Ok(unchanged(run));
     }
-    repository::save(conn, &mut run)?;
+    let tx = conn.unchecked_transaction()?;
+    session_goals::edit_from_run(&tx, &run)?;
+    repository::save(&tx, &mut run)?;
+    tx.commit()?;
     Ok(ContinueResult {
         run,
         continue_run: false,
@@ -477,14 +518,14 @@ pub fn resolve(db: &Database, params: ResolveParams) -> Result<ContinueResult> {
         .unwrap_or(0);
     let stage_id = run.stage_id.clone();
     let approved = params.action == ResolveAction::Approve;
+    let held = run.active_turn_id.is_some();
     let mut continue_run = false;
     if approved {
         if let Transition::Advanced(_) = pass_transition(&mut run, definition) {
             // A turn still holding the claim continues from its own
             // settlement; otherwise Main starts the next turn now.
-            let claimed = run.active_turn_id.is_some();
-            run.advanced_in_turn = claimed;
-            continue_run = !claimed;
+            run.advanced_in_turn = held;
+            continue_run = !held;
         }
     } else {
         run.set_waiting(WaitReason::TurnEnd);
@@ -503,6 +544,14 @@ pub fn resolve(db: &Database, params: ResolveParams) -> Result<ContinueResult> {
         },
     )?;
     repository::save(&tx, &mut run)?;
+    if run.mode_id == GOAL_MODE_ID {
+        if !held && run.state == RunState::Finished {
+            session_goals::settle_goal_run(&tx, &run)?;
+        }
+        if continue_run && !session_goals::goal_allows_run(&tx, &run)? {
+            continue_run = false;
+        }
+    }
     apply_finish(&tx, &run, definition)?;
     tx.commit()?;
     Ok(ContinueResult {

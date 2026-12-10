@@ -203,8 +203,8 @@ describe("CompleteStage", () => {
     expect(endTurn).not.toHaveBeenCalled();
   });
 
-  it("keeps a report-content rejection correctable without failing the run turn", async () => {
-    const invalid = Object.assign(new Error("report evidence is missing"), { errorCode: "MODE_INVALID_ARGUMENT" });
+  it.each(["MODE_INVALID_ARGUMENT", "MODE_EVIDENCE_INSUFFICIENT"])("keeps %s correctable without failing the run turn", async (errorCode) => {
+    const invalid = Object.assign(new Error("report evidence is missing"), { errorCode });
     const { tool, endTurn, failTurn } = harness({ "modes.completeStage": [invalid] });
     const result = await tool.execute("call-1", { summary: "Done" }) as { isError?: boolean; terminate?: boolean };
     expect(result.isError).toBe(true);

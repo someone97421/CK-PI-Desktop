@@ -123,6 +123,7 @@ export type ModeResolveRequest = {
 
 /** Trusted per-turn context Electron main hands the sidecar for a run turn. */
 export type ModeTurnContext = {
+  persistentGoal?: boolean;
   runId: string;
   stageId: string;
   origin: ModeTurnOrigin;

@@ -634,7 +634,9 @@ export class PluginViewHost {
     this.views.delete(key);
     const scopedKey = liveViewKey(entry.pluginId, entry.viewId, entry.instance);
     if (this.selectedKeys.get(scopedKey) === key) this.selectedKeys.delete(scopedKey);
-    if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close();
+    // Electron clears the getter before emitting "destroyed".
+    const page = entry.view.webContents;
+    if (page && !page.isDestroyed()) page.close();
   }
 
   /**

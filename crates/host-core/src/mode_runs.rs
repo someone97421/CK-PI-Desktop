@@ -10,7 +10,7 @@
 //! #2141 by new-Beginner (`goals/*`), generalized from one autonomous goal to
 //! staged definitions with gates.
 
-mod artifacts;
+pub(crate) mod artifacts;
 mod budget;
 mod completion_report;
 mod engine;
@@ -22,13 +22,37 @@ mod return_mode;
 mod snapshot;
 
 pub use budget::validate_goal_budget_setting;
+pub(crate) use engine::user_control;
 pub use engine::{
-    claim_turn, configure_session_mode, control, open_run, prepare_session_mode, recover,
-    resolve, settle_turn, start, store_session_snapshot, update,
-    verify_gate_command, PreparedMode,
+    claim_turn, configure_session_mode, control, open_run, prepare_session_mode, recover, resolve,
+    settle_turn, start, store_session_snapshot, update, verify_gate_command, PreparedMode,
 };
+
+pub(crate) fn sync_goal_contract(
+    conn: &rusqlite::Connection,
+    goal: &crate::session_goals::SessionGoal,
+) -> anyhow::Result<()> {
+    let Some(mut run) = repository::open_run(conn, &goal.session_id)? else {
+        return Ok(());
+    };
+    if goal.last_run_id.as_deref() == Some(run.id.as_str())
+        && (run.input != goal.objective
+            || run.max_turns != goal.max_turns
+            || run.max_tokens != goal.max_tokens)
+    {
+        run.input.clone_from(&goal.objective);
+        run.max_turns = goal.max_turns;
+        run.max_tokens = goal.max_tokens;
+        repository::save(conn, &mut run)?;
+    }
+    Ok(())
+}
+pub(crate) use gates::claimed_run_only;
 pub use gates::{complete_stage, gate_result, GateExecution, GateExecutions};
-pub use model::{CompleteStageParams, GateResultParams, ModeRun, SessionParams, StartParams};
+pub use model::{
+    CompleteStageParams, ControlAction, ControlParams, GateResultParams, ModeRun, RunState,
+    SessionParams, StartParams,
+};
 pub use policy::{authorization, tool_policy, tool_policy_conn, Authorization, ToolPolicy};
 pub use repository::retained_artifact_paths;
 pub use return_mode::settle_return;
@@ -69,3 +93,6 @@ mod elapsed_tests;
 
 #[cfg(test)]
 mod completion_report_tests;
+
+#[cfg(test)]
+mod goal_tests;

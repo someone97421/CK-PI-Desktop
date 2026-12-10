@@ -6,6 +6,7 @@ import {
   APPEARANCE_CONTRAST_MIN,
   APPEARANCE_DEFAULT_COLORS,
   APPEARANCE_DEFAULT_CONTRAST,
+  FONT_SCALE_STEP, MIN_FONT_SCALE, MAX_FONT_SCALE, normalizeFontScale, resolveFontScale,
   normalizeHexColor,
   resetModeAppearance,
   resolveAppearanceContrast,
@@ -137,6 +138,17 @@ export function AppearancePanels({ settings, saveSettings }: {
                   }}
                 />
                 <span className="appearance-range-value appearance-radius-value">{radiusText}</span>
+              </div>
+            </div>
+            <div className="appearance-range">
+              <div className="settings-row-title">{t("settings.replyFontScale")}</div>
+              <div className="appearance-range-slider">
+                <SettingsRange min={MIN_FONT_SCALE * 100} max={MAX_FONT_SCALE * 100} step={FONT_SCALE_STEP * 100}
+                  value={(panel.replyFontScale ?? resolveFontScale(settings)) * 100} label={t("settings.replyFontScale")}
+                  onChange={(percent) => { void update(mode, { replyFontScale: normalizeFontScale(percent / 100) }).catch(() => undefined); }} />
+                <span className="appearance-range-value">{Number(((panel.replyFontScale ?? resolveFontScale(settings)) * 100).toFixed(1))}%</span>
+                <Button variant="secondary" disabled={panel.replyFontScale === undefined}
+                  onClick={() => { void update(mode, { replyFontScale: undefined }).catch(() => undefined); }}>{t("settings.followInterfaceSize")}</Button>
               </div>
             </div>
             {scopes.map(([scope, label, description]) => {

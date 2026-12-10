@@ -76,8 +76,8 @@ test("the file manager search panel remains readable in both themes", () => {
 test("the vendored copy stays traceable to the pinned source and Desktop asset", () => {
   assert.match(upstream, /github\.com\/Tioit-Wang\/pi-desktop-plugin-file-manager/);
   assert.match(upstream, /插件源码提交 \| `f60a62b04e43223ad6cf99141205c0e0df1d9fee`/);
-  assert.match(upstream, /内置版本 \| `0\.14\.0-pi\.1`/);
-  assert.equal(manifest.version, "0.14.0-pi.1");
+  assert.match(upstream, /内置版本 \| `0\.14\.0-pi\.2`/);
+  assert.equal(manifest.version, "0.14.0-pi.2");
   // 每个已记录的文件必须与实际交付资产匹配。
   for (const file of [
     "main.js",

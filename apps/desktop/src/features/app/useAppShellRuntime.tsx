@@ -32,7 +32,8 @@ import { composerSuggestion } from "../chat/composer/plugins/suggestion-bridge";
 import { composerDraftBridge } from "../chat/composer/plugins/draft-bridge";
 import { usePluginBrowseState } from "../plugins/browse-state";
 import { subscribeRemoteInteractions } from "../../lib/remote-interactions";
-import { startModesSync } from "../modes/modes-sync";
+import { refreshModeRun, startModesSync } from "../modes/modes-sync";
+import { refreshSessionGoal, startGoalsSync } from "../goals/goals-sync";
 import { playNotificationChime } from "../../lib/notification-sound";
 import {
   clampSidebarWidth,
@@ -733,6 +734,20 @@ export function useAppShellRuntime() {
   // Mode catalog (Electron main) and run pushes (host-core) for the picker,
   // the run status bar and Settings → Modes (ADR mode-definitions).
   useEffect(() => startModesSync(), []);
+
+  useEffect(() => {
+    const unsubscribe = startGoalsSync();
+    const reconnect = () => {
+      const { activeSessionId } = useAppStore.getState();
+      if (!activeSessionId) return;
+      void Promise.all([refreshSessionGoal(activeSessionId), refreshModeRun(activeSessionId)]).catch(console.warn);
+    };
+    window.addEventListener("pi-desktop:remote-reconnected", reconnect);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("pi-desktop:remote-reconnected", reconnect);
+    };
+  }, []);
 
   // The Host owns the prompt queue (D375); mirror it whenever the visible
   // session changes so a reload or a switch shows the durable entries.

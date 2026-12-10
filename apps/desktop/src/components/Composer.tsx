@@ -39,6 +39,7 @@ import { AskToolCard } from "./AskToolCard";
 import { PlanApprovalBar } from "./PlanApprovalBar";
 import { TaskDock } from "./TaskDock";
 import { ModeRunStatusBar } from "../features/modes/ModeRunStatusBar";
+import { GoalBar } from "../features/goals/GoalBar";
 import {
   isPermissionMode,
   isThinkingLevel,
@@ -352,17 +353,21 @@ export function Composer({
   const placeholderText = revisionPlan
     ? t("plan.revisionPrompt")
     : isRunning
-      ? runtimeMetrics?.ttftMs === undefined || runtimeMetrics.tps === undefined
+      ? runtimeMetrics?.ttftMs === undefined
         ? t("chat.placeholderRuntimeWaiting")
-        : t(
-            runtimeMetrics.estimated
-              ? "chat.placeholderRuntimeMetricsEstimated"
-              : "chat.placeholderRuntimeMetrics",
-            {
+        : runtimeMetrics.tps === undefined
+          ? t("chat.placeholderRuntimeMetricsTpsWaiting", {
               seconds: (runtimeMetrics.ttftMs / 1000).toFixed(1),
-              tps: runtimeMetrics.tps,
-            },
-          )
+            })
+          : t(
+              runtimeMetrics.estimated
+                ? "chat.placeholderRuntimeMetricsEstimated"
+                : "chat.placeholderRuntimeMetrics",
+              {
+                seconds: (runtimeMetrics.ttftMs / 1000).toFixed(1),
+                tps: runtimeMetrics.tps,
+              },
+            )
       : compactHintText;
   const placeholderRotationKey = `${variant}-${composerPlaceholder.compactIndex}-${placeholderText}`;
 
@@ -588,6 +593,7 @@ export function Composer({
     >
       <div className="composer-stack">
         {activeSessionId && localToolsAllowed ? <TaskDock sessionId={activeSessionId} /> : null}
+        {activeSessionId && localToolsAllowed && !nativeSession && !remoteSession ? <GoalBar sessionId={activeSessionId} /> : null}
         {activeSessionId ? <ModeRunStatusBar sessionId={activeSessionId} /> : null}
         {planCheckpoint?.status === "pending" ? (
           <PlanApprovalBar proposal={planCheckpoint} />

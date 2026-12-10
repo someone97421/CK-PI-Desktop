@@ -25,21 +25,35 @@ export function nextComposerTpsRefresh(
   return now;
 }
 
+export function composerStreamingMessage(
+  messages: readonly UiMessage[],
+  turnId?: string,
+): UiMessage | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === "assistant" && !message.error &&
+        (!turnId || (message.taskId ?? message.turnId) === turnId)) {
+      return message.status === "streaming" ? message : undefined;
+    }
+  }
+}
+
+export function composerTtftMs(message: UiMessage | undefined): number | undefined {
+  const wait = message?.providerWaitMs;
+  return Number.isFinite(wait) ? wait : undefined;
+}
+
 export function composerRuntimeMetrics(
   messages: readonly UiMessage[],
   now = Date.now(),
   turnId?: string,
 ): ComposerRuntimeMetrics | undefined {
-  let latestAssistant: UiMessage | undefined;
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message.role === "assistant" && !message.error &&
-        (!turnId || (message.taskId ?? message.turnId) === turnId)) {
-      latestAssistant = message;
-      break;
-    }
-  }
-  if (!latestAssistant || latestAssistant.status !== "streaming") return undefined;
+  const latestAssistant = composerStreamingMessage(messages, turnId);
+  if (!latestAssistant) return undefined;
+  const ttftMs = composerTtftMs(latestAssistant);
+  const reported = latestAssistant.usage?.outputTokens;
+  const estimated = estimateOutputTokens(latestAssistant);
+  const outputTokens = reported !== undefined && reported > 0 ? reported : estimated;
 
   const liveMs = now - Date.parse(latestAssistant.createdAt);
   const streamMs =
@@ -50,20 +64,13 @@ export function composerRuntimeMetrics(
       : Number.isFinite(liveMs) && liveMs > 0
         ? liveMs
         : undefined;
-  if (streamMs === undefined) {
-    return { estimated: true };
-  }
-
-  const reported = latestAssistant.usage?.outputTokens;
-  const estimated = estimateOutputTokens(latestAssistant);
-  const outputTokens = reported !== undefined && reported > 0 ? reported : estimated;
-  const tps = outputTokens > 0 ? Math.round(outputTokens / (streamMs / 1000)) : undefined;
-  const providerWaitMs = latestAssistant.providerWaitMs;
+  const tps =
+    streamMs !== undefined && outputTokens > 0
+      ? Math.round(outputTokens / (streamMs / 1000))
+      : undefined;
 
   return {
-    ...(Number.isFinite(providerWaitMs) && providerWaitMs !== undefined
-      ? { ttftMs: providerWaitMs }
-      : {}),
+    ...(ttftMs !== undefined ? { ttftMs } : {}),
     ...(tps !== undefined ? { tps } : {}),
     estimated: reported === undefined || reported <= 0,
   };

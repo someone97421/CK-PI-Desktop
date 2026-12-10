@@ -527,6 +527,32 @@ it("refreshes the staged objective before reading file references for the same p
   }
 });
 
+it.each([false, true])("offers GoalCheckpoint only for a persistent Goal (persistent=%s)", async (persistentGoal) => {
+  const runtime = createRuntime();
+  runtime.setMode("goal", builtinModeDefinition("goal"));
+  const agent = (runtime as unknown as { agent: Agent }).agent;
+  let toolNames: string[] = [];
+  let systemPrompt = "";
+  const model = vi.spyOn(agent, "prompt").mockImplementation(async () => {
+    toolNames = agent.state.tools.map((tool) => tool.name);
+    systemPrompt = Object.values(getCurrentSystemMessage(agent.state.messages)?.sections ?? {}).join("\n");
+  });
+  try {
+    await runtime.prompt({
+      text: "Review this change",
+      modeTurn: { runId: "run", stageId: "work", origin: "user", enteredStage: true,
+        input: "Review this change", artifactPaths: { goal: ".pi/goals/run.md" },
+        ...(persistentGoal ? { persistentGoal } : {}) },
+    }, "prompt", "turn");
+    expect(model).toHaveBeenCalledOnce();
+    expect(toolNames).toContain("CompleteStage");
+    expect(toolNames.includes("GoalCheckpoint")).toBe(persistentGoal);
+    expect(systemPrompt.includes("For each acceptance criterion, record the evidence actually observed.")).toBe(persistentGoal);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
 it.each([
   { label: "too many", attachments: Array.from({ length: 5 }, (_, index) => ({
     kind: "file" as const, path: `/project/${index}.txt`, name: `${index}.txt`, lineRange: { start: 1, end: 1 },
@@ -11208,6 +11234,91 @@ describe("DesktopAgentRuntime subagents", () => {
     });
     expect(subagentRuns.calls[0].thinkingLevel).toBe("omit");
     expect(subagentRuns.calls[0].provider).toBe(remote);
+    await runtime.dispose();
+  });
+  it("advertises Task.thinkingLevel and applies it over definition and session levels", async () => {
+    const remote: RuntimeProviderConfig = {
+      ...provider,
+      id: "remote",
+      name: "Remote",
+      modelId: "remote-model",
+      modelConfig: undefined,
+    };
+    const runtime = createRuntime({
+      subagents: [{ ...pinned, thinkingLevel: "medium" }],
+      subagentProviders: { "remote/remote-model": remote },
+      thinkingLevel: "low",
+    });
+    const tool = taskTool(runtime);
+    const schema = tool.parameters as { properties?: Record<string, unknown> };
+    expect(Object.keys(schema.properties ?? {})).toContain("thinkingLevel");
+    expect(schema.properties).not.toHaveProperty("resume");
+    subagentRuns.calls.length = 0;
+    subagentRuns.deferred = false;
+    subagentRuns.result = undefined;
+
+    const result = await tool.execute("task-thinking", {
+      agent: "reviewer",
+      task: "Review with high reasoning.",
+      thinkingLevel: "high",
+      model: "local/local-model",
+    });
+
+    expect(subagentRuns.calls[0]).toMatchObject({
+      thinkingLevel: "high",
+      thinkingOverride: "high",
+      provider: remote,
+    });
+    expect(result.details).toMatchObject({ thinkingLevel: "high" });
+    await runtime.dispose();
+  });
+
+  it("clamps Task.thinkingLevel and preserves explicit provider-default omit", async () => {
+    const runtime = createRuntime({ subagents: [explorer], thinkingLevel: "low" });
+    const tool = taskTool(runtime);
+    subagentRuns.calls.length = 0;
+    subagentRuns.deferred = false;
+    subagentRuns.result = undefined;
+
+    await tool.execute("task-max", {
+      agent: "explorer",
+      task: "Inspect the project.",
+      thinkingLevel: "max",
+    });
+    expect(subagentRuns.calls[0].thinkingLevel).toBe("high");
+    expect(subagentRuns.calls[0].thinkingOverride).toBe("max");
+
+    subagentRuns.calls.length = 0;
+    await tool.execute("task-omit", {
+      agent: "explorer",
+      task: "Inspect the project.",
+      thinkingLevel: "omit",
+    });
+    expect(subagentRuns.calls[0].thinkingLevel).toBe("omit");
+    expect(subagentRuns.calls[0].thinkingOverride).toBe("omit");
+    await runtime.dispose();
+  });
+
+  it("rejects invalid thinking overrides and keeps TaskResume separate", async () => {
+    const runtime = createRuntime({ subagents: [explorer] });
+    const tool = taskTool(runtime);
+
+    const invalid = await tool.execute("task-bad-thinking", {
+      agent: "explorer",
+      task: "Inspect the project.",
+      thinkingLevel: "extreme",
+    });
+    expect(invalid.content[0].text).toContain('Unknown thinking level "extreme"');
+
+    const resumed = await tool.execute("task-resume-thinking", {
+      agent: "explorer",
+      task: "Continue the inspection.",
+      resume: "missing-chain",
+      thinkingLevel: "high",
+    });
+    expect(resumed.content[0].text).toContain("Use TaskResume to continue a settled delegation");
+    const resumeSchema = runtimeTool(runtime, "TaskResume").parameters as { properties?: Record<string, unknown> };
+    expect(resumeSchema.properties).not.toHaveProperty("thinkingLevel");
     await runtime.dispose();
   });
 

@@ -1,4 +1,5 @@
 import type { AppearanceFont, AppearanceSettings, ModeAppearance } from "./types/settings.js";
+import { isFontScale } from "./font-size.js";
 
 export const APPEARANCE_DEFAULT_COLORS = {
   light: { accent: "#6651D2", background: "#F1EEE5", foreground: "#444546" },
@@ -41,7 +42,7 @@ export function normalizeHexColor(value: unknown): string | undefined {
 
 export function resetModeAppearance(value: AppearanceSettings | undefined, mode: "light" | "dark"): AppearanceSettings {
   const panel = { ...value?.[mode] };
-  for (const key of ["accent", "background", "foreground", "contrast", "buttonHighlightRadius", "ui", "content", "code"] as const) delete panel[key];
+  for (const key of ["accent", "background", "foreground", "contrast", "buttonHighlightRadius", "replyFontScale", "ui", "content", "code"] as const) delete panel[key];
   return { ...value, [mode]: panel };
 }
 
@@ -73,6 +74,7 @@ export function isAppearanceSettings(value: unknown): value is AppearanceSetting
     }
     if (panel.contrast !== undefined && !isAppearanceContrast(panel.contrast)) return false;
     if (panel.buttonHighlightRadius !== undefined && !isButtonHighlightRadius(panel.buttonHighlightRadius)) return false;
+    if (panel.replyFontScale !== undefined && !isFontScale(panel.replyFontScale)) return false;
   }
   return true;
 }
@@ -105,6 +107,7 @@ export function normalizeAppearance(value: unknown): AppearanceSettings | undefi
     // treats a missing value as the default.
     if (!isAppearanceContrast(raw.contrast)) delete panel.contrast;
     if (!isButtonHighlightRadius(raw.buttonHighlightRadius)) delete panel.buttonHighlightRadius;
+    if (!isFontScale(raw.replyFontScale)) delete panel.replyFontScale;
     result[mode] = panel;
   }
   return result;

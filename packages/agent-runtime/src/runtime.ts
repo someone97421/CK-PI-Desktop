@@ -149,6 +149,7 @@ import {
   normalizeAskToolTimeoutMinutes,
   normalizeSubagentName,
   proposalKindForMode,
+  SUBAGENT_THINKING_LEVELS,
   resolveSubagentToolNames,
   splitInlineContent,
   subagentModelKey,
@@ -283,6 +284,10 @@ import {
   type ModeGateRunResult,
 } from "./modes/complete-stage-tool.js";
 import { createHostModeArtifactReader } from "./modes/mode-artifact-reader.js";
+import {
+  GOAL_CHECKPOINT_TOOL_NAME,
+  createGoalCheckpointTool,
+} from "./modes/goal-checkpoint-tool.js";
 import type { ModeArtifactReader } from "./modes/stage-brief.js";
 import { agentThinkingLevel, clampThinkingLevel, omitThinkingModel } from "./thinking-level.js";
 import {
@@ -4484,6 +4489,9 @@ Delegation rules:
     const modeTools = [
       ...(this.mode === "plan" ? [this.buildSubmitTool("plan")] : []),
       ...(this.modeState.modeTurn ? [this.buildCompleteStageTool()] : []),
+      ...(this.mode === "goal" && this.modeState.modeTurn?.persistentGoal
+        ? [this.buildGoalCheckpointTool()]
+        : []),
     ];
     // Job controls stay available without subagents on local workspaces.
     // Contract modes retain declarations but reject execution before handlers.
@@ -4618,6 +4626,7 @@ Delegation rules:
   }
 
   private isToolAllowedInMode(name: string): boolean {
+    if (name === GOAL_CHECKPOINT_TOOL_NAME) return this.mode === "goal" && this.modeState.modeTurn?.persistentGoal === true;
     if (this.modeState.isAgentLevel()) return true;
     // The contract level is read-only (Plan's hard deny, ADR mode-definitions
     // for every other contract mode or stage): inspection tools, plan-safe
@@ -4646,6 +4655,7 @@ Delegation rules:
       name === SUBAGENT_INSPECT_TOOL_NAME ||
       name === SUBAGENT_RESUME_TOOL_NAME ||
       name === COMPLETE_STAGE_TOOL_NAME ||
+      name === GOAL_CHECKPOINT_TOOL_NAME ||
       (this.modeState.isAgentLevel()
         ? AGENT_CORE_TOOL_NAMES.has(name)
         : CONTRACT_CORE_TOOL_NAMES.has(name) || this.isPlanSafePluginTool(name))
@@ -4772,6 +4782,23 @@ Delegation rules:
         const error = { ...classifyAgentError(new Error(failure.message)), code: failure.code, retriable: false };
         this.finalizeCurrentAssistant("error", error);
         this.emit({ type: "error", error });
+      },
+    });
+  }
+
+  /** Pause this turn's claimed persistent Goal. */
+  private buildGoalCheckpointTool(): AgentTool {
+    return createGoalCheckpointTool({
+      host: this.host,
+      sessionId: this.sessionId,
+      context: () => {
+        const modeTurn = this.modeState.activeTurn;
+        return this.mode === "goal" && modeTurn?.persistentGoal && this.turnId
+          ? { turnId: this.turnId, modeTurn }
+          : undefined;
+      },
+      endTurn: () => {
+        this.gracefulStopRequested = true;
       },
     });
   }
@@ -4955,6 +4982,11 @@ Delegation rules:
     return lines.join("\n");
   }
 
+  private delegateToolNames(definition: SubagentDefinition): string[] {
+    return resolveSubagentToolNames(definition, [...this.toolCatalog.keys()])
+      .filter((name) => name !== GOAL_CHECKPOINT_TOOL_NAME);
+  }
+
   /**
    * Session facts a delegate needs and cannot discover: the shell dialect, the
    * scratch directory, and the project's own instruction chain. The parent's
@@ -4962,9 +4994,7 @@ Delegation rules:
    * talk to, and its report format is set by `composeSubagentSystemPrompt`.
    */
   private subagentGuidance(definition: SubagentDefinition, worktreeKey?: string, instructions: ProjectInstructions | null | undefined = this.projectInstructions): string[] {
-    const tools = new Set(
-      resolveSubagentToolNames(definition, [...this.toolCatalog.keys()]),
-    );
+    const tools = new Set(this.delegateToolNames(definition));
     const blocks: string[] = [];
     if (tools.has("Read") || tools.has("Grep") || tools.has("Glob")) {
       blocks.push(
@@ -5069,6 +5099,12 @@ Delegation rules:
               "Select an authorized model only for an unpinned subagent, e.g. 'anthropic/claude-sonnet-4-20250514'; omit to inherit the session model. Ignored when the definition pins a primary model. Only choose a different model from the available delegation model catalog. Configured fallback models are used only after failure.",
           }),
         ),
+        thinkingLevel: Type.Optional(
+          Type.Union(SUBAGENT_THINKING_LEVELS.map((level) => Type.Literal(level)), {
+            description:
+              "Override the thinking level for this delegation only. Omit to inherit; use 'omit' for the provider default. TaskResume keeps the original choice.",
+          }),
+        ),
       }),
       // Set in `rebuildToolCatalog`, which owns every execution mode; repeated
       // here so the intent survives a tool built outside that path.
@@ -5076,7 +5112,9 @@ Delegation rules:
       execute: async (toolCallId, params, signal) => {
         if (!this.subagentsEnabled) return this.subagentToolError(toolCallId, "Subagents are disabled for this turn.");
         const dispatchEpoch = this.turnEpoch;
-        const requested = isRecord(params) ? String(params.agent ?? "") : "";
+        const args = isRecord(params) ? params : {};
+        if (args.resume !== undefined) return this.subagentToolError(toolCallId, "Task starts new delegations only. Use TaskResume to continue a settled delegation.");
+        const requested = String(args.agent ?? "");
         const cancelled = () => signal?.aborted || this.disposed || this.runCancelled ||
           this.turnHadError || this.turnEpoch !== dispatchEpoch;
         const parentEnded = () => this.subagentToolError(toolCallId, "The parent turn ended before delegation could start.");
@@ -5090,17 +5128,18 @@ Delegation rules:
             `Unknown subagent "${requested}". Available: ${names.join(", ")}.`,
           );
         }
-        const task =
-          isRecord(params) && typeof params.task === "string"
-            ? params.task.trim()
-            : "";
+        const task = typeof args.task === "string" ? args.task.trim() : "";
         if (!task) {
           return this.subagentToolError(
             toolCallId,
             `Delegating to ${definition.name} needs a non-empty \`task\` brief.`,
           );
         }
-        const requestedInterval = isRecord(params) ? params.reportIntervalSteps : undefined;
+        const thinkingOverride = SUBAGENT_THINKING_LEVELS.find((level) => level === args.thinkingLevel);
+        if (args.thinkingLevel !== undefined && thinkingOverride === undefined) {
+          return this.subagentToolError(toolCallId, `Unknown thinking level "${String(args.thinkingLevel)}". Use one of: ${SUBAGENT_THINKING_LEVELS.join(", ")}.`);
+        }
+        const requestedInterval = args.reportIntervalSteps;
         if (requestedInterval !== undefined && !isReportIntervalSteps(requestedInterval)) {
           return this.subagentToolError(toolCallId, "reportIntervalSteps must be a positive safe integer.");
         }
@@ -5109,10 +5148,7 @@ Delegation rules:
           return this.subagentToolError(toolCallId, "Specify reportIntervalSteps: no user-fixed reporting interval exists. No subagent was started.");
         }
         // Primary model: definition.model pin > authorized Task.model > session.
-        const modelOverride =
-          isRecord(params) && typeof params.model === "string"
-            ? params.model.trim()
-            : "";
+        const modelOverride = typeof args.model === "string" ? args.model.trim() : "";
         let provider: RuntimeProviderConfig | undefined;
         if (!definition.model && modelOverride) {
           if (this.isSessionModelOverride(modelOverride)) {
@@ -5146,10 +5182,7 @@ Delegation rules:
             );
           }
         }
-        const declaredToolNames = resolveSubagentToolNames(
-          definition,
-          [...this.toolCatalog.keys()],
-        );
+        const declaredToolNames = this.delegateToolNames(definition);
         const tools = declaredToolNames
           .map((name) => this.toolCatalog.get(name))
           .filter((tool): tool is AgentTool => tool !== undefined);
@@ -5173,13 +5206,9 @@ Delegation rules:
         const worktreeKey = this.delegateNeedsWorktree(declaredToolNames) ? delegationId : undefined;
         const controller = new AbortController();
         if (cancelled()) return parentEnded();
-        const thinkingLevel: SubagentThinkingLevel =
-          definition.thinkingLevel === "omit"
-            ? "omit"
-            : clampThinkingLevel(
-                provider,
-                definition.thinkingLevel ?? this.thinkingLevel,
-              );
+        const inheritedThinkingLevel = this.thinkingLevel;
+        const requestedThinking = thinkingOverride ?? definition.thinkingLevel ?? inheritedThinkingLevel;
+        const thinkingLevel = requestedThinking === "omit" ? "omit" : clampThinkingLevel(provider, requestedThinking);
         // Only TaskStop, user Stop, dispose, and a parent fatal error abort a
         // delegate (D328 / D352). The Task tool call returns immediately; tying
         // the background run to that call's signal would kill it when the parent
@@ -5288,11 +5317,12 @@ Delegation rules:
           provider,
           providerRetryCount: this.providerRetryCount,
           thinkingLevel,
+          thinkingOverride,
           fallbackModels: (definition.fallbackModels ?? []).map((pin) => ({
             key: subagentModelKey(pin),
             provider: this.subagentProviders[subagentModelKey(pin)],
           })),
-          inheritedThinkingLevel: this.thinkingLevel,
+          inheritedThinkingLevel,
           // The delegate re-checks any inherited summary provider against its own
           // window, and honours the session's automatic-compaction setting.
           ...(this.compactionProvider || this.compactionCandidate
@@ -5337,10 +5367,7 @@ Delegation rules:
           return this.subagentToolError(toolCallId, `Could not initialize the ${definition.name} subagent. No work was started.`);
         }
 
-        const label =
-          isRecord(params) && typeof params.description === "string"
-            ? params.description.trim()
-            : "";
+        const label = typeof args.description === "string" ? args.description.trim() : "";
         return {
           content: [{ type: "text", text: `Delegation ${delegationId} started: ${definition.name} works in the background${label ? ` (${label})` : ""}. Reports every ${reportIntervalSteps} completed model turns without pausing. Use TaskGuide while running, TaskResume after completion for review fixes, TaskWait for progress/results, TaskStop to cancel. Job reference: ${JSON.stringify({ kind: "delegation", id: delegationId })}.` }],
           details: { ...delegationSummary(record), job: { kind: "delegation", id: delegationId } },
@@ -6458,7 +6485,7 @@ Delegation rules:
 
         try {
           const definition = this.subagents.find((candidate) => candidate.name === record.agentName);
-          if (definition && this.delegateNeedsWorktree(resolveSubagentToolNames(definition, [...this.toolCatalog.keys()]))) {
+          if (definition && this.delegateNeedsWorktree(this.delegateToolNames(definition))) {
             record.worktreeKey = record.delegationId;
             await this.prepareDelegateWorktree(record.worktreeKey);
           }
@@ -6483,10 +6510,7 @@ Delegation rules:
                 ?? this.subagentProvider(definition);
             if (!provider) throw new Error(`Provider for subagent '${definition.name}' is not available in this session.`);
 
-            const declaredToolNames = resolveSubagentToolNames(
-              definition,
-              [...this.toolCatalog.keys()],
-            );
+            const declaredToolNames = this.delegateToolNames(definition);
             const tools = declaredToolNames
               .map((name) => this.toolCatalog.get(name))
               .filter((tool): tool is AgentTool => tool !== undefined);
@@ -6530,6 +6554,11 @@ Delegation rules:
                   }
                 : {}),
               compactionEnabled: this.compactionEnabled,
+              onModelChange: (next, level) => {
+                record.modelId = next.modelId;
+                record.thinkingLevel = level;
+                this.publishDelegationSettlement(record);
+              },
               systemPrompt: composeSubagentSystemPrompt({
                 definition,
                 reportIntervalSteps: cp.observer.interval,
@@ -6552,7 +6581,7 @@ Delegation rules:
             }
             record.run = restoredRun;
             record.modelId = provider.modelId;
-            record.thinkingLevel = thinkingLevel;
+            record.thinkingLevel = restoredRun.currentThinkingLevel;
             record.taskInstruction = cp.config.task;
             record.isColdDisk = false;
             record.source = "memory";

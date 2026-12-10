@@ -35,6 +35,7 @@ import { registerSessionIpc } from "./session-ipc";
 import { registerSettingsIpc } from "./settings-ipc";
 import { registerSidebarCollaborationIpc } from "./sidebar-collaboration-ipc";
 import { registerConfigSyncIpc } from "./config-sync-ipc";
+import { registerGoalsIpc } from "./goals-ipc";
 import { registerSkillsIpc } from "./skills-ipc";
 import { registerAgentImportIpc } from "./agent-import-ipc";
 import { registerRemoteHostIpc } from "./remote-host-ipc";
@@ -398,6 +399,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     getHost,
     sendToRenderer,
   });
+  registerGoalsIpc({ registrar, getHost, runs: dependencies.modeServices.runs });
   const invalidateCacheWarming = async () => {
     await getSidecar()?.call("agent.invalidateCacheWarming", { all: true }).catch(() => undefined);
   };

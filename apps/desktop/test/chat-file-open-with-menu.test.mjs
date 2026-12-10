@@ -100,6 +100,16 @@ const translate = () => ({
   t: (key, values) => `${key}:${values?.name ?? ""}`,
 });
 const sharedPackage = await import("@pi-desktop/shared");
+const fileLocations = loadModule("../src/lib/file-manager-location.ts", {});
+const fileTabs = loadModule("../src/lib/work-panel-tabs.ts", {
+  "./plugin-view-open-request.ts": loadModule("../src/lib/plugin-view-open-request.ts", {}),
+  "./file-manager-location.ts": fileLocations,
+});
+const fileManagerOpen = loadModule("../src/lib/file-manager-open.ts", {
+  "@pi-desktop/shared": sharedPackage,
+  "./work-panel-tabs.ts": fileTabs,
+  "./file-manager-location.ts": fileLocations,
+});
 
 const previewTarget = loadModule("../src/hooks/use-preview-target.ts", {
   react: React,
@@ -113,7 +123,8 @@ const previewTarget = loadModule("../src/hooks/use-preview-target.ts", {
   "../lib/api": {
     api: {
       listPluginViews: async () => state.pluginViews,
-      listPlugins: async () => ({ plugins: [] }),
+      listPlugins: async () => ({ plugins: [{ id: "pi.file-manager", version: "0.14.0-pi.2", enabled: true,
+        bundled: false, permissions: ["ui.view", "fs.read"], scope: { mode: "global", projects: [] } }] }),
       fsOpen: async (path, mimeType, sessionId) =>
         calls.defaultBrowsers.push([path, mimeType, sessionId]),
       fsReveal: async (path, sessionId) => {
@@ -134,7 +145,8 @@ const previewTarget = loadModule("../src/hooks/use-preview-target.ts", {
     "./render-diagnostics.ts": { beginRenderDiagnostic: () => () => {} },
   }),
   "../lib/open-http-url": { openHttpUrl: (...args) => calls.urls.push(args) },
-  "../lib/work-panel-tabs": loadModule("../src/lib/work-panel-tabs.ts", { "./plugin-view-open-request.ts": loadModule("../src/lib/plugin-view-open-request.ts", {}) }),
+  "../lib/work-panel-tabs": fileTabs,
+  "../lib/file-manager-open": fileManagerOpen,
 });
 
 const nativeCapability = loadModule("../src/hooks/use-chat-session-capability.ts", {
@@ -261,7 +273,7 @@ test("a scratch or attachment file is revealed by absolute path", async () => {
     matchedBy: "exact-relative",
   });
   await clickAndReveal("notes.md");
-  assert.equal(calls.files[0][0], "C:/data/scratch/session-1/notes.md");
+  assert.equal(calls.tabs[0].location, "C:/data/scratch/session-1/notes.md");
   assert.deepEqual(calls.reveals, [["C:/data/scratch/session-1/notes.md", "session-1"]]);
 });
 
@@ -626,7 +638,7 @@ test("a directory reference without a loadable file manager reports and never op
     await openWithDestination("examples", undefined);
     assert.deepEqual(calls.tabs, []);
     assert.deepEqual(calls.files, []);
-    assert.deepEqual(calls.toasts.map(([message]) => message), ["chat.fileManagerUnavailable:"]);
+    assert.deepEqual(calls.toasts.map(([message]) => message), ["chat.fileManagerOpenFailed:"]);
   } finally {
     state.pluginViews = viewsBefore;
   }

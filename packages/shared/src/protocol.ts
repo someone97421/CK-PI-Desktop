@@ -1,5 +1,5 @@
 export const PROTOCOL_VERSION = 11 as const;
-export const SCHEMA_VERSION = 36 as const;
+export const SCHEMA_VERSION = 37 as const;
 export { APP_ID, APP_NAME, APP_SLUG, APP_REPOSITORY, APP_VERSION, APP_DISPLAY_VERSION,
   APP_BUILD_TIME, APP_BUILD_TIMEZONE, APP_LEGACY_LOCK_NAME } from "./app-build.js";
 
@@ -274,6 +274,11 @@ export const IPC = {
     modesRunControl: "pi-desktop/modes/run/control",
     modesRunUpdate: "pi-desktop/modes/run/update",
     modesRunResolve: "pi-desktop/modes/run/resolve",
+    goalsGet: "pi-desktop/goals/get",
+    goalsStart: "pi-desktop/goals/start",
+    goalsUpdate: "pi-desktop/goals/update",
+    goalsSetStatus: "pi-desktop/goals/setStatus",
+    goalsClear: "pi-desktop/goals/clear",
     /**
      * List every paired remote `pi-host` this desktop knows, redacted so no
      * device token reaches the renderer. See ADR 0286 (R2b pairing UX).
@@ -583,6 +588,7 @@ export const IPC = {
     notificationSound: "pi-desktop/notification/event/sound",
     plansChanged: "pi-desktop/plans/event/changed",
     modesChanged: "pi-desktop/modes/event/changed",
+    goalsChanged: "pi-desktop/goals/event/changed",
     modesCatalogChanged: "pi-desktop/modes/event/catalogChanged",
     todosChanged: "pi-desktop/todos/event/changed",
     providersOauth: "pi-desktop/providers/oauth/event",

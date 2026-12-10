@@ -212,13 +212,15 @@ describe("子智能体快照模型绑定", () => {
   });
 
   it.each([false, true])("失败后续接只发送新指令并清除旧错误状态（冷恢复=$cold）", async (cold) => {
-    const { run } = createRun();
+    const { run } = createRun({ thinkingLevel: "omit", thinkingOverride: "omit" });
     const prior = { role: "user", content: "原任务上下文", timestamp: 1 };
     const failed = assistantMessage({ content: [], stopReason: "error" });
     run.agent.state.messages = [prior, failed];
     run.result("failed", "部分结果", { code: "PROVIDER_ERROR", message: "临时故障" });
     run.mutationTermination = { code: "EDIT_LIMIT", message: "上一轮错误" };
-    const target = cold ? SubagentRun.restore(run.exportSnapshot({ projectRealPath: "", executionId: "task-1", generation: 1 }), run.opts) as any : run;
+    const target = cold ? SubagentRun.restore(JSON.parse(JSON.stringify(run.exportSnapshot({
+      projectRealPath: "", executionId: "task-1", generation: 1,
+    }))), { ...run.opts, thinkingLevel: "off" }) as unknown as typeof run : run;
     const prompt = vi.spyOn(target.agent, "prompt").mockImplementation(async (instruction: unknown) => {
       expect(target.agent.state.messages).toContainEqual(prior);
       expect(target.agent.state.messages.some((message: any) => message.stopReason === "error")).toBe(false);
@@ -229,7 +231,7 @@ describe("子智能体快照模型绑定", () => {
     });
     vi.spyOn(target.agent, "waitForIdle").mockResolvedValue(undefined);
     const result = await target.resume("继续剩余检查", "turn-2", "resume-1");
-    expect(result).toMatchObject({ status: "completed", report: "检查完成" });
+    expect(result).toMatchObject({ status: "completed", report: "检查完成", thinkingLevel: "omit" });
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(target.observation.snapshot().execution).toBe(2);
   });
@@ -1486,5 +1488,32 @@ describe("SubagentRun retries before fallback", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("reclamps the raw Task override on fallback and snapshot restoration", () => {
+    const primary: RuntimeProviderConfig = { ...provider, supportsReasoning: true, supportedThinkingLevels: ["off", "high"] };
+    const backup: RuntimeProviderConfig = { ...provider, id: "backup", modelId: "backup-model", supportsReasoning: true, supportedThinkingLevels: ["off", "low", "xhigh"] };
+    const { run } = createRun({
+      definition: definition({ fallbackThinkingLevels: { "backup/backup-model": "low" } }),
+      provider: primary,
+      thinkingLevel: "high",
+      thinkingOverride: "max",
+      fallbackModels: [{ key: "backup/backup-model", provider: backup }],
+    });
+    run.streamError = { code: "MODEL_UNAVAILABLE", message: "primary is down" };
+    run.agent.state.messages = [assistantMessage({ content: [], stopReason: "error" })];
+
+    expect(run.useNextModel()).toBe(true);
+    expect(run.provider.id).toBe("backup");
+    expect(run.currentThinkingLevel).toBe("xhigh");
+    run.lastStatus = "completed";
+    const snapshot = run.exportSnapshot({ projectRealPath: "/fixture", executionId: "execution-1", generation: 1 });
+    expect(snapshot.modelBinding).toMatchObject({ thinkingLevel: "xhigh", thinkingOverride: "max" });
+
+    const restoreOptions = { ...run.opts, provider: primary, thinkingLevel: "off" as const };
+    const restored = SubagentRun.restore(JSON.parse(JSON.stringify(snapshot)), restoreOptions);
+    expect(restored.currentThinkingLevel).toBe("high");
+    delete snapshot.modelBinding.thinkingOverride;
+    expect(SubagentRun.restore(snapshot, restoreOptions).currentThinkingLevel).toBe("off");
   });
 });

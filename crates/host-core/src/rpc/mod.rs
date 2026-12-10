@@ -2,6 +2,7 @@ mod background_jobs;
 mod config_sync_rpc;
 mod file_batches;
 mod gen_ui;
+mod goals_rpc;
 mod market_browse_rpc;
 mod market_install_rpc;
 mod modes_rpc;
@@ -2162,6 +2163,10 @@ async fn handle_request(
 
     if method.starts_with("tools.fileBatch") {
         return file_batches::handle(state, method, params).await;
+    }
+
+    if method.starts_with("goals.") {
+        return goals_rpc::handle(state, &tx, method, params).await;
     }
 
     if method.starts_with("modes.") {

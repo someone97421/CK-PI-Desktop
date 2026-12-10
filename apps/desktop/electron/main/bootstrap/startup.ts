@@ -131,6 +131,11 @@ export type StartupDependencies = {
   applyKeepAwakeWhileRunning: (settings?: { keepAwakeWhileRunning?: unknown } | null) => void;
   applyTemporaryWorkspaceContextMenu: (settings?: { temporaryWorkspaceContextMenu?: unknown } | null) => Promise<void>;
   applyForegroundCacheWarming: (settings?: { foregroundCacheWarmingEnabled?: unknown } | null) => void;
+  /**
+   * Due autonomous goals (issue #1995); the scheduled runner's tick owns it so
+   * the app keeps a single timer.
+   */
+  resumeDueGoals?: () => Promise<unknown>;
   applyPluginLauncherShortcut: (keybindings?: KeybindingOverrides) => void;
   applyToggleWindowShortcut: (keybindings?: KeybindingOverrides) => void;
   ensureWindow: (showOnReady?: boolean) => Promise<boolean>;
@@ -416,6 +421,7 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
     const scheduledRunner = createScheduledRunner({
       getHost,
       execute: (id) => invokeIpc(IPC.invoke.scheduledExecute, [id, true]),
+      ...(deps.resumeDueGoals ? { resumeGoals: deps.resumeDueGoals } : {}),
       report: (error) => logger.app("runtime", "warn", "scheduled task dispatch failed", { data: String(error) }),
     });
     scheduledRunner.start();

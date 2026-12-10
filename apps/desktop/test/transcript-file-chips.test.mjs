@@ -54,31 +54,30 @@ test("a file chip is routed by where the reference resolved, never optimisticall
   assert.match(hook, /const isolated = Boolean\(session\?\.worktree\)/);
   assert.match(
     hook,
-    /path: primary && !isolated \? match\.relativePath : match\.absolutePath/,
+    /path: primary && !isolated && ownerId === state\.activeSessionId \? match\.relativePath : match\.absolutePath/,
   );
   // Project and scratch HTML run at the exact path resolved by main.
   assert.match(hook, /resolved\.inProject \|\| resolved\.scratch/);
   assert.match(hook, /isHtmlFilePath\(resolved\.absolutePath\)/);
   assert.match(hook, /openUrl\(resolved\.absolutePath, ownerSessionId\)/);
-  // Plain project files prefer the bundled file view. A path:line reference
-  // uses the host file tab because the bundled view has no line-navigation API.
-  assert.match(hook, /FILE_MANAGER_PLUGIN_TAB/);
-  const resolvedRefIndex = hook.indexOf("const resolved = await resolveRef(path, baseDir, options)");
-  const livePluginViewIndex = hook.indexOf("ensureFileManagerView(workspacePath, sessionId)", resolvedRefIndex);
+  // Positioned and plain references use the same loader after host resolution.
+  assert.match(hook, /createFileManagerLoader/);
+  const resolvedRefIndex = hook.indexOf("const resolved = await resolveRef(path, baseDir, options, isCurrent)");
+  const livePluginViewIndex = hook.indexOf("ensureFileManagerView()", resolvedRefIndex);
   assert.ok(
     livePluginViewIndex > resolvedRefIndex,
     "actively ensure the bundled file view after async path resolution",
   );
-  assert.match(hook, /api\.listPluginViews\(\)/);
-  assert.match(hook, /api\.enablePlugin\(fileManager\.id\)/);
-  assert.match(hook, /api\.reloadPlugin\(fileManager\.id\)/);
-  assert.match(hook, /isActiveInProject\(/);
+  assert.match(hook, /listViews: api\.listPluginViews/);
+  assert.match(hook, /enable: api\.enablePlugin/);
+  assert.match(hook, /reload: api\.reloadPlugin/);
   assert.doesNotMatch(hook, /const pluginViews = useAppStore\(\(s\) => s\.pluginViews\)/);
   assert.match(hook, /const hasPosition = line !== undefined \|\| column !== undefined/);
-  assert.match(hook, /!hasPosition[\s\S]*?isHtmlFilePath/);
-  assert.match(hook, /!hasPosition[\s\S]*?ensureFileManagerView/);
-  assert.match(hook, /fileManagerPluginTab\(resolved\.absolutePath\.replaceAll/);
-  assert.match(hook, /matchesFileContext\(workspacePath, sessionId\)/);
+  assert.match(hook, /!hasPosition &&[\s\S]*?isHtmlFilePath/);
+  assert.match(hook, /ready\.available && \(!needsProtocol \|\| ready\.positioned\)/);
+  assert.match(hook, /const location = resolved\.absolutePath\.replaceAll/);
+  assert.match(hook, /fileManagerPluginTab\(location, undefined, directory \? undefined : \{ line, column, mimeType \}\)/);
+  assert.match(hook, /contextKey === fileContextKey\(useAppStore\.getState\(\), ownerSessionId\)/);
   assert.match(hook, /sessionWorkspacePath\(/);
   assert.match(filesTab, /data-line=\{i \+ 1\}/);
   assert.match(filesTab, /viewerBodyRef\.current\?\.querySelector/);
@@ -86,8 +85,7 @@ test("a file chip is routed by where the reference resolved, never optimisticall
   assert.match(filesTab, /data-line="\$\{selectedLine\}"/);
   assert.match(filesTab, /return \(\) => cancelAnimationFrame\(frame\)/);
   assert.match(filesTab, /selectedLine === undefined/);
-  // Session scratch and attachment files live outside the plugin's project
-  // roots, and positioned references need the host viewer's line navigation.
+  // Legacy plugins and unavailable views retain source-position fallback.
   assert.match(hook, /inProject: false/);
   assert.match(hook, /openFile\(resolved\.path, mimeType, \{ line, column \}\)/);
   // Only the explicit default-browser destination may request the OS handoff;
@@ -97,11 +95,11 @@ test("a file chip is routed by where the reference resolved, never optimisticall
   );
   const defaultBrowserBranch = hook.slice(
     defaultBrowserIndex,
-    hook.indexOf("const hasPosition", defaultBrowserIndex),
+    hook.indexOf("const ready = await ensureFileManagerView()", defaultBrowserIndex),
   );
   assert.match(
     defaultBrowserBranch,
-    /await api\.fsOpen\(resolved\.absolutePath, mimeType, sessionId\)/,
+    /await api\.fsOpen\(resolved\.absolutePath, mimeType, ownerSessionId\)/,
   );
   assert.doesNotMatch(
     hook.slice(0, defaultBrowserIndex),
@@ -109,7 +107,7 @@ test("a file chip is routed by where the reference resolved, never optimisticall
   );
   assert.match(
     api,
-    /fsOpen: \(path: string, mimeType\?: string, sessionId\?: string\) =>\s*invoke\(IPC\.invoke\.fsOpen, \{ path, mimeType, \.\.\.\(sessionId \? \{ sessionId \} : \{\}\) \}\)/,
+    /fsOpen: \(path: string, mimeType\?: string, scope\?: string \| FileWorkspaceScope\) =>\s*invoke\(IPC\.invoke\.fsOpen, \{ \.\.\.fileWorkspaceScope\(scope\), path, mimeType \}\)/,
   );
 });
 

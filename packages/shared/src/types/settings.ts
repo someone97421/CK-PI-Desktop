@@ -27,6 +27,7 @@ export type ModeAppearance = {
    */
   contrast?: number;
   buttonHighlightRadius?: number;
+  replyFontScale?: number;
   ui?: AppearanceFont;
   content?: AppearanceFont;
   code?: AppearanceFont;

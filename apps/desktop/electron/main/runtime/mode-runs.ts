@@ -10,6 +10,9 @@
  * JSON/structured-clone copy (renderer, plugin, remote client) never does.
  */
 import type {
+  GoalClearResult,
+  GoalResult,
+  GoalSetStatusRequest,
   MessageUsage,
   ModeClaimResult,
   ModeControlRequest,
@@ -22,7 +25,9 @@ import type {
   ModeUpdateRequest,
 } from "@pi-desktop/shared";
 import type { ModeCatalogService } from "./mode-catalog";
+import { landGoalAfterStart } from "./goal-landing";
 import { toSidecarModeDefinition, type SidecarModeDefinition } from "./mode-sidecar-definition";
+import { GOAL_RESUME_CONTENT } from "./goal-resumptions";
 
 type HostCaller = { call<T = unknown>(method: string, params?: unknown): Promise<T> };
 
@@ -81,6 +86,8 @@ export function createModeRunCoordinator(deps: {
   /** Durable turn id → the run it holds a claim on. */
   const turnRuns = new Map<string, { sessionId: string; runId: string }>();
   const pendingContinuations = new Set<string>();
+  const goalContinuations = new Map<string, { runId: string; nextDueAt: number }>();
+  const timedGoalTurns = new Set<string>();
   const pendingReturns = new Map<string, Promise<boolean>>();
 
   function host(): HostCaller {
@@ -134,6 +141,15 @@ export function createModeRunCoordinator(deps: {
       return Boolean(run && run.state === "running" && !run.activeTurnId);
     },
 
+    async resumeGoalContinuation(sessionId: string, runId: string, nextDueAt: number): Promise<unknown> {
+      goalContinuations.set(sessionId, { runId, nextDueAt });
+      try {
+        return await deps.startContinuation(sessionId, "host", GOAL_RESUME_CONTENT);
+      } finally {
+        goalContinuations.delete(sessionId);
+      }
+    },
+
     /**
      * Claim the session's run for a durable turn, or return a simple mode's
      * definition without a claim. A continuation that cannot claim throws, so the
@@ -146,12 +162,18 @@ export function createModeRunCoordinator(deps: {
       content: string;
       origin: ModeTurnOrigin;
     }): Promise<PreparedModeTurn | undefined> {
+      const timed = input.origin === "host" && input.content === GOAL_RESUME_CONTENT;
+      if (timed) timedGoalTurns.add(input.turnId);
       if (isPlainMode(input.sessionMode)) {
         if (input.origin !== "user") throw Object.assign(new Error("mode run is not staged"), { errorCode: "MODE_NOT_STAGED" });
         return undefined;
       }
       const hostCaller = host();
       const { run } = await hostCaller.call<ModeRunResult>("modes.get", { sessionId: input.sessionId });
+      const expected = timed ? goalContinuations.get(input.sessionId) : undefined;
+      if (timed && (!expected || run?.id !== expected.runId)) {
+        throw Object.assign(new Error("expired Goal continuation"), { errorCode: "MODE_CONTINUATION_SKIPPED" });
+      }
       let selected: ModeDefinition | undefined;
       let claim: ModeClaimResult;
       if (!run) {
@@ -172,6 +194,12 @@ export function createModeRunCoordinator(deps: {
         return undefined;
       } else {
         await assertLocalSession(input.sessionId);
+        if (expected) {
+          const { goal } = await hostCaller.call<GoalResult>("goals.get", { sessionId: input.sessionId });
+          if (goal?.status !== "active" || goal.lastRunId !== run.id || goal.nextDueAt !== expected.nextDueAt) {
+            throw Object.assign(new Error("expired Goal deadline"), { errorCode: "MODE_CONTINUATION_SKIPPED" });
+          }
+        }
         claim = await hostCaller.call<ModeClaimResult>("modes.claimTurn", {
           sessionId: input.sessionId,
           runId: run.id,
@@ -190,6 +218,23 @@ export function createModeRunCoordinator(deps: {
         await this.abandonTurn(input.sessionId, input.turnId);
         throw Object.assign(new Error("Mode run snapshot is unavailable"), { errorCode: "MODE_NOT_FOUND" });
       }
+      const goal = claim.run.modeId !== "goal"
+        ? null
+        : run
+          ? (await hostCaller.call<GoalResult>("goals.get", { sessionId: input.sessionId }).catch((error: unknown) => {
+            deps.logger.app("session", "warn", "session goal was not read for the goal run", {
+              sessionId: input.sessionId,
+              data: String(error),
+            });
+            return null;
+          }))?.goal
+          : await landGoalAfterStart({ getHost: () => hostCaller, logger: deps.logger }, {
+            sessionId: input.sessionId,
+            objective: claim.run.input,
+            maxTurns: claim.run.maxTurns,
+            maxTokens: claim.run.maxTokens,
+          });
+      const boundGoal = goal?.status === "active" && goal.lastRunId === claim.run.id ? goal : null;
       return {
         // The run executes the snapshot it started with; editing the file
         // during a run never changes it.
@@ -199,8 +244,11 @@ export function createModeRunCoordinator(deps: {
           stageId: claim.run.stageId,
           origin: input.origin,
           enteredStage: claim.enteredStage,
-          input: claim.run.input,
+          input: boundGoal?.acceptance
+            ? `${claim.run.input}\n\nAcceptance criteria:\n${boundGoal.acceptance}`
+            : claim.run.input,
           artifactPaths: claim.run.artifactPaths,
+          ...(boundGoal ? { persistentGoal: true } : {}),
         },
       };
     },
@@ -211,8 +259,11 @@ export function createModeRunCoordinator(deps: {
     },
 
     async settleTurn(sessionId: string, turnId: string, end: ModeTurnEnd): Promise<void> {
+      const timed = timedGoalTurns.delete(turnId);
       const entry = turnRuns.get(turnId);
       if (!entry || entry.sessionId !== sessionId) {
+        // A rejected timer must not retry as an ordinary continuation.
+        if (timed) return;
         const { run } = await this.get(sessionId);
         if (run?.modeId === "goal" && run.state === "running" && !run.activeTurnId) scheduleContinuation(sessionId, "host");
         return;
@@ -234,10 +285,36 @@ export function createModeRunCoordinator(deps: {
       return host().call<ModeRunResult>("modes.get", { sessionId });
     },
 
+    async setGoalStatus(request: GoalSetStatusRequest): Promise<GoalResult> {
+      await assertLocalSession(request.sessionId);
+      const result = await host().call<GoalResult & ModeSettleResult>("goals.setStatus", request);
+      const { run } = result;
+      if (run?.state === "paused" && run.activeTurnId) {
+        await deps.notifyTurn(request.sessionId, run.activeTurnId, { runId: run.id, action: "closeout" })
+          .catch((error: unknown) => deps.logger.app("session", "warn", "goal pause could not close out the turn", {
+            sessionId: request.sessionId,
+            data: String(error),
+          }));
+      }
+      if (result.continue) scheduleContinuation(request.sessionId, "host");
+      return { goal: result.goal };
+    },
+
+    async clearGoal(sessionId: string): Promise<GoalClearResult> {
+      const { ok, run } = await host().call<GoalClearResult & ModeRunResult>("goals.clear", { sessionId });
+      const active = run && [...turnRuns.entries()].find(([, entry]) => entry.sessionId === sessionId && entry.runId === run.id);
+      if (active) {
+        await deps.abortTurn(sessionId, active[0]).catch((error: unknown) => {
+          deps.logger.app("session", "warn", "goal clear could not abort the turn", { sessionId, data: String(error) });
+        });
+      }
+      return { ok };
+    },
+
     async control(request: ModeControlRequest): Promise<ModeSettleResult> {
       await assertLocalSession(request.sessionId);
       const active = [...turnRuns.entries()].find(([, entry]) => entry.sessionId === request.sessionId && entry.runId === request.runId);
-      const result = await host().call<ModeSettleResult>("modes.control", request);
+      const result = await host().call<ModeSettleResult>("modes.userControl", request);
       const warn = (message: string) => (error: unknown) => {
         deps.logger.app("session", "warn", message, { sessionId: request.sessionId, data: String(error) });
       };

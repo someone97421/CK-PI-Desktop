@@ -192,14 +192,15 @@ export function parseModePromptTurn(value: unknown, launch: ModeLaunchParams): M
 export function parseModeTurn(value: unknown, definition?: ModeDefinition): ModeTurnContext | undefined {
   if (value === undefined || value === null) return undefined;
   const invalid = (message: string): never => reject({ message: `invalid modeTurn: ${message}`, errorCode: "MODE_TURN_INVALID" });
-  if (!isRecord(value) || Object.keys(value).length !== TURN_KEYS.length
+  if (!isRecord(value) || Object.keys(value).length !== TURN_KEYS.length + Number(Object.hasOwn(value, "persistentGoal"))
     || !TURN_KEYS.every((key) => Object.hasOwn(value, key))) {
-    return invalid(`expected exactly ${TURN_KEYS.join(", ")}`);
+    return invalid(`expected ${TURN_KEYS.join(", ")} with optional persistentGoal`);
   }
   if (typeof value.runId !== "string" || !value.runId.trim() || value.runId.length > 200) return invalid("runId");
   if (!isModeIdString(value.stageId)) return invalid("stageId");
   if (value.origin !== "user" && value.origin !== "approval" && value.origin !== "host") return invalid("origin");
   if (typeof value.enteredStage !== "boolean") return invalid("enteredStage");
+  if (Object.hasOwn(value, "persistentGoal") && typeof value.persistentGoal !== "boolean") return invalid("persistentGoal");
   if (typeof value.input !== "string") return invalid("input");
   const paths = value.artifactPaths;
   if (!isRecord(paths) || Object.keys(paths).length > MODE_LIMITS.artifacts
@@ -217,6 +218,7 @@ export function parseModeTurn(value: unknown, definition?: ModeDefinition): Mode
     enteredStage: value.enteredStage,
     input: value.input,
     artifactPaths: Object.fromEntries(Object.entries(paths).map(([id, path]) => [id, String(path)])),
+    ...(typeof value.persistentGoal === "boolean" ? { persistentGoal: value.persistentGoal } : {}),
   };
 }
 

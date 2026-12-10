@@ -2756,28 +2756,31 @@
  * Edit and the overflow menu stay quiet until the row is engaged; the switch is
  * always visible because enablement is the state the list is read for.
  */
-.agent-capability-row-actions > .settings-icon-button,
+.agent-capability-row-actions > :is(.settings-icon-button, .agent-capability-locked-action),
 .agent-capability-row-actions .agent-capability-menu-wrap {
   opacity: 0;
   transition: opacity var(--motion-duration-fast) var(--motion-ease-out);
 }
 
-.agent-capability-row:hover .agent-capability-row-actions > .settings-icon-button,
+.agent-capability-row:hover .agent-capability-row-actions > :is(.settings-icon-button, .agent-capability-locked-action),
 .agent-capability-row:hover .agent-capability-row-actions .agent-capability-menu-wrap,
-.agent-capability-row:focus-within .agent-capability-row-actions > .settings-icon-button,
+.agent-capability-row:focus-within .agent-capability-row-actions > :is(.settings-icon-button, .agent-capability-locked-action),
 .agent-capability-row:focus-within .agent-capability-row-actions .agent-capability-menu-wrap,
-.agent-capability-row.menu-open .agent-capability-row-actions > .settings-icon-button,
+.agent-capability-row.menu-open .agent-capability-row-actions > :is(.settings-icon-button, .agent-capability-locked-action),
 .agent-capability-row.menu-open .agent-capability-row-actions .agent-capability-menu-wrap {
   opacity: 1;
 }
 
 /* Without hover there is nothing to reveal them with. */
 @media (hover: none) {
-  .agent-capability-row-actions > .settings-icon-button,
+  .agent-capability-row-actions > :is(.settings-icon-button, .agent-capability-locked-action),
   .agent-capability-row-actions .agent-capability-menu-wrap {
     opacity: 1;
   }
 }
+
+.agent-capability-locked-action { display: inline-flex; flex: 0 0 auto; }
+.agent-capability-locked-action .settings-icon-button:disabled { pointer-events: none; opacity: 0.4; }
 
 .agent-capability-row-actions > .settings-icon-button.is-action-highlight {
   opacity: 1;

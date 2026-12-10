@@ -6,6 +6,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { isRemoteSession, safeSessionSummary, sessionAllows } from "../src/lib/remote-session-safety.ts";
 import * as workPanelTabs from "../src/lib/work-panel-tabs.ts";
+import { createFileManagerLoader } from "../src/lib/file-manager-open.ts";
+import { FILE_MANAGER_LOCATION_PREFIX } from "../src/lib/file-manager-location.ts";
 
 /*
  * The opener a tool row's summary and a tool result's file/match list call.
@@ -66,7 +68,8 @@ let pluginSummary = {
   bundled: true,
   enabled: true,
   status: "ready",
-  permissions: ["ui.view"],
+  version: "0.14.0-pi.2",
+  permissions: ["ui.view", "fs.read"],
   scope: { mode: "global", projects: [] },
 };
 let listedPluginViews = [];
@@ -123,6 +126,7 @@ const { useOpenPreviewTarget } = loadModule("../src/hooks/use-preview-target.ts"
   }),
   "../lib/open-http-url": { openHttpUrl: (...args) => calls.urls.push(args) },
   "../lib/work-panel-tabs": workPanelTabs,
+  "../lib/file-manager-open": { createFileManagerLoader },
   "./use-chat-session-capability": { useChatSessionCapability: () => true },
   "../lib/remote-session-safety": { isRemoteSession, safeSessionSummary, sessionAllows },
   "../plugins/renderer-slots/use-slots": { useSlotSessionId: () => "" },
@@ -150,7 +154,8 @@ function reset({ pluginView = false, browserPluginView = false } = {}) {
     bundled: true,
     enabled: true,
     status: "ready",
-    permissions: ["ui.view"],
+    version: "0.14.0-pi.2",
+    permissions: ["ui.view", "fs.read"],
     scope: { mode: "global", projects: [] },
   };
   listedPluginViews = pluginView
@@ -268,8 +273,8 @@ test("simultaneous file clicks share one bundled view startup", async () => {
   nextMatch = projectMatch();
   await clickTwice({ kind: "file", path: "src/dir/a.ts" });
   assert.deepEqual(calls.reloaded, ["pi.file-manager"]);
-  assert.equal(calls.tabs.length, 2);
-  assert.notEqual(calls.tabs[0].openRequest?.id, calls.tabs[1].openRequest?.id);
+  assert.equal(calls.tabs.length, 1, "the newer click supersedes the older pending open");
+  assert.ok(calls.tabs[0].openRequest?.id);
 });
 
 test("a project-scoped file manager is not enabled outside its selected projects", async () => {
@@ -309,7 +314,7 @@ test("a failed file-manager start reports the fallback and opens the host viewer
   assert.equal(calls.files[0][0], "src/dir/a.ts");
 });
 
-test("a scratch or attachment file a tool surface names opens on the host file tab", async () => {
+test("a scratch or attachment file a tool surface names opens in File Manager", async () => {
   reset({ pluginView: true });
   nextMatch = {
     root: "scratch",
@@ -318,8 +323,32 @@ test("a scratch or attachment file a tool surface names opens on the host file t
     matchedBy: "exact-relative",
   };
   await click({ kind: "file", path: "notes.md" });
-  assert.deepEqual(calls.tabs, [], "a file outside the project root is not the view's to show");
-  assert.equal(calls.files[0][0], "C:/data/scratch/session-1/notes.md");
+  assertOpenedFileManager("C:/data/scratch/session-1/notes.md");
+  assert.deepEqual(calls.files, []);
+});
+
+test("a positioned tool reference opens the exact line and column in File Manager", async () => {
+  reset({ pluginView: true });
+  nextMatch = projectMatch();
+  await click({ kind: "file", path: "src/dir/a.ts", line: 311, column: 8 });
+  assert.equal(calls.tabs.length, 1);
+  const tab = calls.tabs[0];
+  const location = JSON.parse(decodeURIComponent(tab.location.slice(FILE_MANAGER_LOCATION_PREFIX.length)));
+  assert.deepEqual(location, {
+    version: 1, path: "C:/project/src/dir/a.ts", requestId: tab.openRequest.id, line: 311, column: 8,
+  });
+  assert.deepEqual(calls.files, []);
+  assert.deepEqual(calls.toasts, []);
+});
+
+test("a positioned tool reference retains host fallback with an older File Manager", async () => {
+  reset({ pluginView: true });
+  pluginSummary.version = "0.14.0-pi.1";
+  nextMatch = projectMatch();
+  await click({ kind: "file", path: "src/dir/a.ts", line: 311, column: 8 });
+  assert.deepEqual(calls.tabs, []);
+  assert.deepEqual(calls.files, [["src/dir/a.ts", undefined, { line: 311, column: 8 }]]);
+  assert.equal(calls.toasts[0][0], "chat.fileManagerUnavailable:");
 });
 
 test("a file from a sibling project folder opens in the view by absolute path", async () => {
@@ -386,26 +415,32 @@ test("a URL target keeps the embedded browser and never reaches file resolution"
   assert.deepEqual(calls.tabs, []);
 });
 
-test("临时会话的自选目录可按需启动文件管理器并用绝对路径定位", async () => {
+test("临时会话按需启动文件管理器，在自选目录中打开指定行列", async () => {
   reset();
   state.workspace = null;
   state.sessions = [{ id: "session-1", projectPath: null, temporaryWorkspacePath: "C:/chosen" }];
   pluginSummary = { ...pluginSummary, enabled: false };
   nextMatch = projectMatch({ relativePath: "notes.md", absolutePath: "C:/chosen/notes.md" });
-  await click({ kind: "file", path: "notes.md" });
+  await click({ kind: "file", path: "notes.md", line: 42, column: 7 });
   assert.deepEqual(calls.enabled, ["pi.file-manager"]);
-  assert.equal(calls.tabs[0].location, "C:/chosen/notes.md");
+  const tab = calls.tabs[0];
+  assert.deepEqual(JSON.parse(decodeURIComponent(tab.location.slice(FILE_MANAGER_LOCATION_PREFIX.length))), {
+    version: 1, path: "C:/chosen/notes.md", requestId: tab.openRequest.id, line: 42, column: 7,
+  });
   assert.deepEqual(calls.files, []);
   assert.deepEqual(calls.toasts, []);
 });
 
-test("定位引用保留行列号，且不启动文件管理器", async () => {
-  reset();
-  nextMatch = projectMatch();
-  await click({ kind: "file", path: "src/dir/a.ts", line: 42, column: 7 });
-  assert.deepEqual(calls.files, [["src/dir/a.ts", undefined, { line: 42, column: 7 }]]);
+test("远程工作区引用保留宿主预览，不启动本地插件", async () => {
+  reset({ pluginView: true, browserPluginView: true });
+  state.sessions = [{ id: "session-1", remoteWorkspace: { hostKey: "ssh", path: "/srv/project" } }];
+  nextMatch = projectMatch({ relativePath: "page.html", absolutePath: "/srv/project/page.html" });
+  await click({ kind: "file", path: "page.html", line: 42 });
+  assert.deepEqual(calls.files, [["page.html", undefined, { line: 42, column: undefined }]]);
   assert.deepEqual(calls.tabs, []);
+  assert.deepEqual(calls.urls, []);
   assert.deepEqual(calls.reloaded, []);
+  assert.deepEqual(calls.toasts, []);
 });
 
 test("解析期间切换会话不会打开文件或启动插件", async () => {

@@ -208,6 +208,8 @@ export type SubagentRunOptions = {
   /** Inherited session policy for retrying transient provider failures. */
   providerRetryCount?: number;
   thinkingLevel: SubagentThinkingLevel;
+  /** Per-run `Task.thinkingLevel` override; wins over fallback pin levels. */
+  thinkingOverride?: SubagentThinkingLevel;
   /** User-owned definition pins only, in configured order. Missing bindings fail visibly. */
   fallbackModels?: Array<{ key: string; provider?: RuntimeProviderConfig }>;
   /** Original parent thinking selection, before primary-model clamping. */
@@ -254,7 +256,7 @@ export type SubagentRunOptions = {
   primaryProvider?: RuntimeProviderConfig;
 };
 
-export type SubagentRestoreOptions = Omit<SubagentRunOptions, "task" | "delegationId"> & {
+export type SubagentRestoreOptions = Omit<SubagentRunOptions, "task" | "delegationId" | "thinkingOverride"> & {
   delegationId?: string;
 };
 
@@ -516,6 +518,10 @@ export class SubagentRun {
     return this.turns;
   }
 
+  get currentThinkingLevel(): SubagentThinkingLevel {
+    return this.thinkingLevel;
+  }
+
   get canResume(): boolean {
     if (this.executing || (this.lastStatus !== "completed" && this.lastStatus !== "failed") ||
         this.runSignal().aborted || this.observation.snapshot().stopSource !== undefined || this.observation.hasGuides) return false;
@@ -574,11 +580,16 @@ export class SubagentRun {
     if (opts.definition.name !== validated.config.definition.name) {
       throw new SubagentCodecError("SUBAGENT_CODEC_COMPATIBILITY_FAILED", "Subagent identity does not match checkpoint");
     }
-    // 恢复对话与统计；本轮提示词、工具、权限和模型来自当前会话配置。
+    // 提示词、工具、权限和模型用当前会话配置；显式思考档位沿用原任务。
+    const { thinkingOverride } = validated.modelBinding;
+    const thinkingLevel = thinkingOverride === undefined ? opts.thinkingLevel
+      : thinkingOverride === "omit" ? "omit" : clampThinkingLevel(opts.provider, thinkingOverride);
     return new SubagentRun({
       ...opts,
       provider: opts.provider,
       primaryProvider: opts.provider,
+      thinkingLevel,
+      thinkingOverride,
       task: validated.config.task,
       delegationId: validated.header.delegationId,
       restoredCheckpoint: validated,
@@ -666,6 +677,7 @@ export class SubagentRun {
           endpointFingerprint: simplePromptFingerprint(sanitizeBaseUrl(this.primaryProvider.baseUrl ?? "")),
         },
         thinkingLevel: this.thinkingLevel,
+        ...(this.opts.thinkingOverride !== undefined ? { thinkingOverride: this.opts.thinkingOverride } : {}),
         fallbackIndex: this.fallbackIndex,
         attemptedModels: Array.from(this.attemptedModels),
         modelFailures: [...this.modelFailures],
@@ -1116,7 +1128,7 @@ export class SubagentRun {
       const identity = `${next.provider.id}/${next.provider.modelId}`;
       if (this.attemptedModels.has(identity)) continue;
       this.attemptedModels.add(identity);
-      const requested = this.opts.definition.fallbackThinkingLevels?.[next.key]
+      const requested = this.opts.thinkingOverride ?? this.opts.definition.fallbackThinkingLevels?.[next.key]
         ?? this.opts.definition.thinkingLevel ?? this.opts.inheritedThinkingLevel ?? this.opts.thinkingLevel;
       const thinking = requested === "omit" ? "omit" : clampThinkingLevel(next.provider, requested);
       const binding = this.bindingFor(next.provider, thinking);

@@ -12,7 +12,8 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, Mutex};
 
 use super::{emit_notification, remote_tools, resolve_tool_workspace, rpc_err, JsonRpcError};
-use crate::mode_runs::{self, GateExecution, ModeRun, PreparedMode, SessionParams};
+use crate::mode_runs::{self, GateExecution, ModeRun, PreparedMode, RunState, SessionParams};
+use crate::session_goals::{self, GoalStatus};
 use crate::state::AppState;
 use crate::tools::ToolsExecuteParams;
 
@@ -79,8 +80,8 @@ pub(super) async fn handle(
     let (response, changed) = match method {
         "modes.artifacts" => {
             let p: SessionParams = parse(params)?;
-            let paths = mode_runs::retained_artifact_paths(st.db.conn(), &p.session_id)
-                .map_err(error)?;
+            let paths =
+                mode_runs::retained_artifact_paths(st.db.conn(), &p.session_id).map_err(error)?;
             return Ok(json!({ "paths": paths }));
         }
         "modes.get" => {
@@ -120,6 +121,10 @@ pub(super) async fn handle(
             let result = mode_runs::control(&st.db, parse(params)?).map_err(error)?;
             (result.wire(), result.changed.then_some(result.run))
         }
+        "modes.userControl" => {
+            let result = mode_runs::user_control(&st.db, parse(params)?).map_err(error)?;
+            (result.wire(), result.changed.then_some(result.run))
+        }
         "modes.update" => {
             let result = mode_runs::update(&st.db, parse(params)?).map_err(error)?;
             (result.wire(), result.changed.then_some(result.run))
@@ -140,9 +145,29 @@ pub(super) async fn handle(
             ))
         }
     };
+    let changed_goal = match (&changed, method) {
+        (Some(run), "modes.start" | "modes.settleTurn" | "modes.update" | "modes.userControl") => {
+            session_goals::goal_for_run(st.db.conn(), run).map_err(error)?
+        }
+        (Some(run), "modes.resolve") if run.state == RunState::Finished => {
+            session_goals::goal_for_run(st.db.conn(), run)
+                .map_err(error)?
+                .filter(|goal| goal.status == GoalStatus::Achieved)
+        }
+        _ => None,
+    };
+    let cleared_goal = changed
+        .as_ref()
+        .filter(|r| method == "modes.userControl" && r.mode_id == "goal" && changed_goal.is_none())
+        .map(|r| r.session_id.clone());
     drop(guard);
     if let Some(run) = changed {
         notify(tx, &run).await;
+    }
+    if let Some(goal) = changed_goal {
+        super::goals_rpc::notify(tx, &goal.session_id, Some(&goal)).await;
+    } else if let Some(session_id) = cleared_goal {
+        super::goals_rpc::notify(tx, &session_id, None).await;
     }
     Ok(response)
 }

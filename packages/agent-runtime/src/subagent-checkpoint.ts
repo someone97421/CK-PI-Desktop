@@ -22,7 +22,7 @@ import type {
   SubagentThinkingLevel,
 } from "@pi-desktop/shared";
 
-import { isMediaReference, isExternalMediaReference, type MediaReference, type ExternalMediaReference } from "@pi-desktop/shared";
+import { isMediaReference, isExternalMediaReference, SUBAGENT_THINKING_LEVELS, type MediaReference, type ExternalMediaReference } from "@pi-desktop/shared";
 
 export const SUBAGENT_CHECKPOINT_FORMAT_VERSION = 1;
 export const SUBAGENT_CONTEXT_CODEC_VERSION = 1;
@@ -265,6 +265,8 @@ export interface SubagentModelBindingSnapshot {
     endpointFingerprint: string;
   };
   thinkingLevel: SubagentThinkingLevel;
+  /** Original Task override before clamping; absent in older snapshots. */
+  thinkingOverride?: SubagentThinkingLevel;
   fallbackIndex: number;
   attemptedModels: string[];
   modelFailures: Array<{ model: string; code: string; message: string }>;
@@ -769,6 +771,10 @@ export function validateCheckpoint(checkpoint: unknown): SubagentCheckpoint {
   }
   if (cp.execution.execution < 1 || cp.execution.generation < 1) {
     throw new SubagentCodecError("SUBAGENT_CODEC_INVALID_STRUCTURE", "Invalid execution or generation index");
+  }
+  if (!cp.modelBinding || (cp.modelBinding.thinkingOverride !== undefined &&
+      !SUBAGENT_THINKING_LEVELS.includes(cp.modelBinding.thinkingOverride))) {
+    throw new SubagentCodecError("SUBAGENT_CODEC_INVALID_STRUCTURE", "Invalid checkpoint model binding or thinking override");
   }
   if (!cp.observer || cp.observer.phase !== "finished" || cp.observer.stopSource !== undefined) {
     throw new SubagentCodecError("SUBAGENT_CODEC_INVALID_STRUCTURE", "Observer must be cleanly finished without stopSource");

@@ -301,6 +301,7 @@ function loadApi(bridge) {
   });
   const imports = {
     "@pi-desktop/shared": shared,
+    "@pi-desktop/i18n": { resolveLocale: (locale) => locale },
     "./plan-history": { projectPlanHistory: (messages) => messages },
     "./plugin-view-api": pluginViewApi,
     "./remote-session-safety": safety,

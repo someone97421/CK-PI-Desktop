@@ -12,6 +12,21 @@
   draws a stroke (D297): tone and spacing carry the structure.
   Blocks render as direct children of .prose-chat.
 */
+.prose-chat,
+.message-row.user .message-bubble {
+  --reading-scale: var(--reply-font-scale, var(--font-scale));
+  --text-xs: calc(11px * var(--reading-scale));
+  --text-xs-plus: calc(11.5px * var(--reading-scale));
+  --text-sm: calc(12px * var(--reading-scale));
+  --text-sm-plus: calc(12.5px * var(--reading-scale));
+  --text-md: calc(13px * var(--reading-scale));
+  --text-base: calc(14px * var(--reading-scale));
+  --text-base-plus: calc(15px * var(--reading-scale));
+  --text-lg: calc(16px * var(--reading-scale));
+  --text-lg-plus: calc(18px * var(--reading-scale));
+  --text-xl: calc(20px * var(--reading-scale));
+}
+
 .prose-chat {
   font-family: var(--appearance-content-font, inherit);
   color: var(--ds-text-primary);

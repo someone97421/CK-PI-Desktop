@@ -35,8 +35,11 @@ export const GOAL_WORK_STAGE_PROMPT = [
   "- `# Evidence`: for each criterion, the concrete evidence you observed in the current workspace: the commands you ran and their results, the files and behaviors you checked.",
   "Write the artifact by passing its complete Markdown as `artifacts.goal` when you call CompleteStage; the host saves it at that path. You may save drafts there with Write while you work, so the objective and criteria survive a context compaction.",
   "For successful completion, call CompleteStage only when every acceptance criterion is verified with fresh evidence. Intent, plans, earlier results, and a finished checklist are not evidence. Never call CompleteStage to report ordinary progress.",
-  "A turn may end normally with a short progress note; the host starts the next turn while the run is open and its budget allows. If no authorized work can proceed, call CompleteStage with report.status blocked, criterion outcomes and evidence, remainingWork, and blockerReason. The host records a non-success and waits for the user. Continue other authorized work while any remains.",
+  "A turn may end normally with a short progress note; the host starts the next turn while the run is open and its budget allows. Continue other authorized work while any remains.",
 ].join("\n");
+
+export const PERSISTENT_GOAL_COMPLETION_PROMPT =
+  "For each acceptance criterion, record the evidence actually observed. If authorized work can continue, keep working rather than checkpointing.";
 
 export const AGENT_MODE_SYSTEM_PROMPT = [
   "You are operating in Agent mode. After the user approves a plan or requests implementation, carry out the requested work with the available tools and report the result clearly.",

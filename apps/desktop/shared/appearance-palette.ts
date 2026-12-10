@@ -151,6 +151,7 @@ export function resolveAppearance(settings: Pick<AppSettings, "theme" | "appeara
   if (panel?.buttonHighlightRadius !== undefined) {
     tokens["--appearance-button-highlight-radius"] = `${panel.buttonHighlightRadius}px`;
   }
+  if (panel?.replyFontScale !== undefined) tokens["--reply-font-scale"] = String(panel.replyFontScale);
   const colors = Boolean(panel?.accent || panel?.background || panel?.foreground);
   const uiFamily = panel?.ui?.family || settings.fontFamily;
   if (uiFamily) tokens["--font-sans"] = panel?.ui?.family ? appearanceFontStack(uiFamily) : uiFamily;

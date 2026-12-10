@@ -72,6 +72,7 @@ import { createForegroundCacheWarming } from "./runtime/foreground-cache-warming
 import { createEventPersistence } from "./runtime/event-persistence";
 import { createPlanRuntime } from "./runtime/plans";
 import { createModeServices } from "./runtime/mode-services";
+import { createGoalResumptions } from "./runtime/goal-resumptions";
 import { createRuntimeLifecycle } from "./runtime/lifecycle";
 import {
   createProviderCatalogRuntime,
@@ -1149,6 +1150,18 @@ app.on("browser-window-created", (_event, window) => {
 });
 void app.whenReady().then(() => foregroundCacheWarming.observePowerMonitor(powerMonitor));
 
+/**
+ * Due autonomous goals (issue #1995). host-core decides what is due; this only
+ * starts the turn through the same admission a user turn uses, from the
+ * scheduled runner's tick so the app keeps a single timer.
+ */
+const goalResumptions = createGoalResumptions({
+  getHost,
+  startContinuation: modeServices.runs.resumeGoalContinuation,
+  report: (error) => logger.app("runtime", "warn", "goal resumption failed", { data: String(error) }),
+  isQuitting: () => mainState.quitting,
+});
+
 registerApplicationStartup({
   queuedSteeringJournal,
   hasSingleInstanceLock,
@@ -1174,6 +1187,7 @@ registerApplicationStartup({
   registerIpc,
   bootBackends,
   planUiProbe,
+  resumeDueGoals: goalResumptions.tick,
   applyApplicationMenuSettings,
   applyDeveloperMode,
   applyMacosWindowTranslucency,

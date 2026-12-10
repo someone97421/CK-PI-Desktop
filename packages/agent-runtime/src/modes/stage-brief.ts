@@ -20,7 +20,7 @@ import {
   type ModeTurnContext,
   type ModeVariables,
 } from "@pi-desktop/shared";
-import { CONTRACT_MODE_POLICY_PROMPT, modeSystemPrompt } from "../mode-prompts.js";
+import { CONTRACT_MODE_POLICY_PROMPT, PERSISTENT_GOAL_COMPLETION_PROMPT, modeSystemPrompt } from "../mode-prompts.js";
 import { COMPLETE_STAGE_TOOL_NAME } from "./complete-stage-tool.js";
 
 /** Ceiling for one injected artifact. */
@@ -145,6 +145,7 @@ function flowLine(stage: ModeStage): string {
 export function stageBrief(definition: ModeDefinition, stage: ModeStage, turn: ModeTurnContext): string {
   const index = definition.stages.findIndex((entry) => entry.id === stage.id);
   const input = capUtf8(turn.input, MODE_RUN_INPUT_MAX_BYTES, "[truncated]");
+  const persistentGoal = definition.id === "goal" && turn.persistentGoal;
   const lines = [
     "# Mode run",
     `This turn belongs to run \`${turn.runId}\` of the ${definition.label} mode (\`${definition.id}\`), stage \`${stage.id}\` (${index + 1} of ${definition.stages.length}).`,
@@ -179,8 +180,9 @@ export function stageBrief(definition: ModeDefinition, stage: ModeStage, turn: M
     : `When the checks pass, the run finishes and the session returns to the \`${definition.returnTo}\` mode.`);
   lines.push(
     "",
-    `Call ${COMPLETE_STAGE_TOOL_NAME} with a short summary and complete artifact Markdown (\`artifacts: { <id>: <markdown> }\`) when the stage's work is done. A completed report requires fresh evidence for every criterion, no remaining work, and passing exit checks. If no authorized work can proceed, submit a blocked report with criterion outcomes, evidence, remainingWork, and blockerReason; this records non-success and waits for the user. Reports do not change the objective, budget, permissions, or user controls. Correct failed exit checks and retry; a settled outcome ends the turn.`,
+    `Call ${COMPLETE_STAGE_TOOL_NAME} with a short summary and complete artifact Markdown (\`artifacts: { <id>: <markdown> }\`) when the stage's work is done. A completed report requires fresh evidence for every criterion, no remaining work, and passing exit checks. If no authorized work can proceed${persistentGoal ? " and waiting cannot unblock it" : ""}, submit a blocked report with criterion outcomes, evidence, remainingWork, and blockerReason; this records non-success and waits for the user. Reports do not change the objective, budget, permissions, or user controls. Correct failed exit checks and retry; a settled outcome ends the turn.`,
   );
+  if (persistentGoal) lines.push(PERSISTENT_GOAL_COMPLETION_PROMPT);
   return lines.join("\n");
 }
 

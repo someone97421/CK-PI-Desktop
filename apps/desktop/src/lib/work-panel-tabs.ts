@@ -1,5 +1,6 @@
 // Tab state and command construction stay independent of stores and platform I/O.
 import type { PluginViewPlacement } from "@pi-desktop/shared";
+import { fileManagerLocation, type FileManagerOpenOptions } from "./file-manager-location.ts";
 import { newPluginViewOpenIntent, type PluginViewOpenIntent } from "./plugin-view-open-request.ts";
 
 export type WorkPanelTabKind =
@@ -204,13 +205,14 @@ export const FILE_MANAGER_PLUGIN_TAB = {
 export function fileManagerPluginTab(
   location: string,
   openRequest: PluginViewOpenIntent = newPluginViewOpenIntent(),
+  options?: FileManagerOpenOptions,
 ): WorkPanelTab {
   return {
     ...pluginWorkPanelTab(
       FILE_MANAGER_PLUGIN_TAB.pluginId,
       FILE_MANAGER_PLUGIN_TAB.viewId,
     ),
-    location,
+    location: fileManagerLocation(location, options, openRequest.id),
     openRequest,
   };
 }
