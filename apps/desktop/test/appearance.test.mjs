@@ -44,6 +44,16 @@ test("system uses the resolved mode and plugin themes never inherit new settings
   assert.deepEqual(resolveAppearance({ theme: "plugin:installed", appearance, fontFamily: "Legacy" }, "dark").tokens, { "--font-sans": "Legacy" });
 });
 
+test("按钮高亮圆角按内置主题外观独立生效，重置后使用默认样式", () => {
+  const token = "--appearance-button-highlight-radius";
+  const appearance = { light: { buttonHighlightRadius: 0 }, dark: { buttonHighlightRadius: 8 } };
+  assert.equal(resolveAppearance({ theme: "light" }, "light").tokens[token], undefined);
+  assert.equal(resolveAppearance({ theme: "system", appearance }, "light").tokens[token], "0px");
+  assert.equal(resolveAppearance({ theme: "system", appearance }, "dark").tokens[token], "8px");
+  assert.equal(resolveAppearance({ theme: "plugin:example", appearance }, "dark").tokens[token], undefined);
+  assert.equal(resolveAppearance({ theme: "dark", appearance: resetModeAppearance(appearance, "dark") }, "dark").tokens[token], undefined);
+});
+
 test("palette derives complete surfaces without changing semantic status colors", () => {
   const palette = appearancePalette("dark", { background: "#112233", foreground: "#EEDDCC", accent: "#ABCDEF" });
   for (const key of ["--ds-bg-primary", "--ds-bg-sidebar", "--ds-bg-hover", "--ds-text-muted", "--ds-border-default", "--accent-400", "--gray-750"]) assert.match(palette[key], /^#[a-f\d]{6}$/i);
@@ -61,6 +71,7 @@ test("accent and hover text both meet 4.5:1 contrast", () => {
   for (const accent of ["#000000", "#FFFFFF", "#777777", "#FF0000", "#00FF00", "#0000FF", "#ABCDE0"]) {
     const palette = appearancePalette("light", { accent });
     assert.equal(palette["--ds-on-accent"], accentForeground(accent));
+    assert.equal(palette["--ds-switch-knob-on"], undefined);
     for (const background of [accent, palette["--ds-accent-hover"]]) {
       const values = [luminance(background), luminance(palette["--ds-on-accent"])].sort((a, b) => a - b);
       assert.ok((values[1] + 0.05) / (values[0] + 0.05) >= 4.5);
@@ -91,13 +102,13 @@ test("switch cleanup removes every owned token but leaves fontScale and plugin p
   assert.deepEqual([...values], [["--font-scale", "1.25"], ["--plugin-test", "keep"]]);
 });
 
-test("all eight languages declare the same appearance keys", async () => {
+test("中英文都包含相同的外观文案", async () => {
   let expected;
   for (const locale of ["en", "zh-CN"]) {
     const text = await readFile(new URL(`../../../packages/i18n/src/locales/${locale}/index.ts`, import.meta.url), "utf8");
     const keys = [...text.matchAll(/^\s+(appearance\w+):/gm)].map((match) => match[1]).sort();
     expected ??= keys;
-    assert.equal(keys.length, 36);
+    assert.equal(keys.length, 40);
     assert.deepEqual(keys, expected);
   }
 });

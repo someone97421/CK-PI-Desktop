@@ -13,6 +13,12 @@ export const APPEARANCE_CONTRAST_MAX = 100;
 /** The built-in look: no surface or border amount is rewritten. */
 export const APPEARANCE_CONTRAST_DEFAULT = 50;
 
+export const APPEARANCE_BUTTON_HIGHLIGHT_RADIUS_MAX = 16;
+
+const isButtonHighlightRadius = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value) &&
+  value >= 0 && value <= APPEARANCE_BUTTON_HIGHLIGHT_RADIUS_MAX;
+
 export const isAppearanceContrast = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) &&
   value >= APPEARANCE_CONTRAST_MIN && value <= APPEARANCE_CONTRAST_MAX;
@@ -35,7 +41,7 @@ export function normalizeHexColor(value: unknown): string | undefined {
 
 export function resetModeAppearance(value: AppearanceSettings | undefined, mode: "light" | "dark"): AppearanceSettings {
   const panel = { ...value?.[mode] };
-  for (const key of ["accent", "background", "foreground", "contrast", "ui", "content", "code"] as const) delete panel[key];
+  for (const key of ["accent", "background", "foreground", "contrast", "buttonHighlightRadius", "ui", "content", "code"] as const) delete panel[key];
   return { ...value, [mode]: panel };
 }
 
@@ -66,6 +72,7 @@ export function isAppearanceSettings(value: unknown): value is AppearanceSetting
       if (font.weight !== undefined && !isAppearanceFontWeight(font.weight)) return false;
     }
     if (panel.contrast !== undefined && !isAppearanceContrast(panel.contrast)) return false;
+    if (panel.buttonHighlightRadius !== undefined && !isButtonHighlightRadius(panel.buttonHighlightRadius)) return false;
   }
   return true;
 }
@@ -97,6 +104,7 @@ export function normalizeAppearance(value: unknown): AppearanceSettings | undefi
     // A corrupt slider position is dropped rather than guessed at; the read path
     // treats a missing value as the default.
     if (!isAppearanceContrast(raw.contrast)) delete panel.contrast;
+    if (!isButtonHighlightRadius(raw.buttonHighlightRadius)) delete panel.buttonHighlightRadius;
     result[mode] = panel;
   }
   return result;

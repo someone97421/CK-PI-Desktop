@@ -125,7 +125,6 @@ export function appearancePalette(mode: "light" | "dark", panel: ModeAppearance)
     "--ds-switch-track-off-hover": surface(0.22),
     "--ds-switch-ring-off": surface(0.3),
     "--ds-switch-knob-off": ink(0.65),
-    "--ds-switch-knob-on": onAccent,
     "--ds-sidebar-glass-tint": surface(0.025),
     "--ds-sidebar-glass-sheen-top": "transparent",
     "--ds-sidebar-glass-sheen-bottom": "transparent",
@@ -149,6 +148,9 @@ export function resolveAppearance(settings: Pick<AppSettings, "theme" | "appeara
     ...normalizeAppearance(settings.appearance)?.[mode],
   } : undefined;
   const tokens = appearancePalette(mode, panel ?? {});
+  if (panel?.buttonHighlightRadius !== undefined) {
+    tokens["--appearance-button-highlight-radius"] = `${panel.buttonHighlightRadius}px`;
+  }
   const colors = Boolean(panel?.accent || panel?.background || panel?.foreground);
   const uiFamily = panel?.ui?.family || settings.fontFamily;
   if (uiFamily) tokens["--font-sans"] = panel?.ui?.family ? appearanceFontStack(uiFamily) : uiFamily;

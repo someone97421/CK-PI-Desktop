@@ -26,6 +26,7 @@ export type ModeAppearance = {
    * Contributed plugin themes own their own surfaces and never carry it.
    */
   contrast?: number;
+  buttonHighlightRadius?: number;
   ui?: AppearanceFont;
   content?: AppearanceFont;
   code?: AppearanceFont;

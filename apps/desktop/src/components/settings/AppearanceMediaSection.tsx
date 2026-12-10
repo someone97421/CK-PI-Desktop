@@ -4,7 +4,7 @@ import type { AppSettings, AppearanceMediaKind } from "@pi-desktop/shared";
 import { api } from "../../lib/api";
 import { refreshAppearanceMedia, useAppearanceMedia } from "../../lib/appearance-media";
 import { Button } from "../ui";
-import { SettingsCard, SettingsRow } from "../../features/settings/primitives";
+import { SettingsCard, SettingsRange, SettingsRow } from "../../features/settings/primitives";
 import defaultIcon from "../../assets/brand/logo-dark.png";
 
 type Action = `${AppearanceMediaKind}:choose` | `${AppearanceMediaKind}:reset` | "icon:apply";
@@ -119,10 +119,10 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
       })}
       <SettingsRow title={t("settings.customMediaSize")}>
         <div className="appearance-media-size">
-          <input type="range" min={64} max={500} step={4}
-            aria-label={t("settings.customMediaSize")}
+          <SettingsRange min={64} max={500} step={4}
+            label={t("settings.customMediaSize")}
             value={settings.homeMediaSize ?? 256}
-            onChange={(event) => void saveSettings({ homeMediaSize: Number(event.target.value) }).catch(() => undefined)} />
+            onChange={(value) => void saveSettings({ homeMediaSize: value }).catch(() => undefined)} />
           <span>{settings.homeMediaSize ?? 256} px</span>
         </div>
       </SettingsRow>

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   AppSettings,
@@ -62,6 +62,31 @@ export function SettingsRow({
       </div>
       <div className="settings-row-control">{children}</div>
     </div>
+  );
+}
+
+export function SettingsRange({ label, valueText, min, max, step = 1, value, onChange }: {
+  label: string;
+  valueText?: string;
+  min: number;
+  max: number;
+  step?: number;
+  value: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <input
+      className="settings-range"
+      type="range"
+      min={min}
+      max={max}
+      step={step}
+      value={value}
+      aria-label={label}
+      aria-valuetext={valueText}
+      style={{ "--settings-range-progress": (value - min) / (max - min) } as CSSProperties}
+      onChange={(event) => onChange(event.currentTarget.valueAsNumber)}
+    />
   );
 }
 

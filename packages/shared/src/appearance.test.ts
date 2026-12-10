@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAppearanceSettings, normalizeAppearance, normalizeHexColor, resetModeAppearance } from "./appearance.js";
+import { APPEARANCE_BUTTON_HIGHLIGHT_RADIUS_MAX, isAppearanceSettings, normalizeAppearance, normalizeHexColor, resetModeAppearance } from "./appearance.js";
 
 describe("optional appearance settings", () => {
   it("normalizes HEX without accepting partial or CSS values", () => {
@@ -25,11 +25,24 @@ describe("optional appearance settings", () => {
   });
 
   it("resets only the selected mode's known appearance fields", () => {
-    const appearance = { light: { accent: "#ABCDEF", ui: { weight: 600 }, future: 1 }, dark: { background: "#121212" } };
+    const appearance = { light: { accent: "#ABCDEF", ui: { weight: 600 }, buttonHighlightRadius: 0, future: 1 }, dark: { background: "#121212", buttonHighlightRadius: 8 } };
     const settings = { theme: "system", fontFamily: "Inter", fontScale: 1.2, appearance, future: "keep" };
     const next = { ...settings, appearance: resetModeAppearance(appearance, "light") };
     expect(next).toEqual({ ...settings, appearance: { light: { future: 1 }, dark: appearance.dark } });
     expect(appearance.light.accent).toBe("#ABCDEF");
+  });
+
+  it("keeps valid button highlight radii and drops only invalid stored values", () => {
+    for (const radius of [0, APPEARANCE_BUTTON_HIGHLIGHT_RADIUS_MAX]) {
+      const appearance = { light: { buttonHighlightRadius: radius } };
+      expect(isAppearanceSettings(appearance)).toBe(true);
+      expect(normalizeAppearance(appearance)).toEqual(appearance);
+    }
+    for (const radius of [-1, 1.5, APPEARANCE_BUTTON_HIGHLIGHT_RADIUS_MAX + 1, "8"]) {
+      const appearance = { light: { buttonHighlightRadius: radius, foreground: "#ABCDEF" } };
+      expect(isAppearanceSettings(appearance)).toBe(false);
+      expect(normalizeAppearance(appearance)).toEqual({ light: { foreground: "#ABCDEF" } });
+    }
   });
 
   it("preserves the complete CSS weight range including variable fractional values", () => {

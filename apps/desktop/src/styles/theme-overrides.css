@@ -206,14 +206,14 @@
 .composer-toolbar .icon-btn {
   height: 28px;
   min-width: 28px;
-  border-radius: var(--radius-full);
+  border-radius: var(--appearance-button-highlight-radius, var(--radius-full));
 }
 
 .mode-chip {
   height: 28px !important;
   padding: 0 10px !important;
   gap: 6px !important;
-  border-radius: var(--radius-full) !important;
+  border-radius: var(--appearance-button-highlight-radius, var(--radius-full)) !important;
   color: var(--ds-text-secondary) !important;
   /* Keep labels fully inked; tight line-height under overflow clips descenders. */
   line-height: var(--leading-compact);

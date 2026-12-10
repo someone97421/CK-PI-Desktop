@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  APPEARANCE_BUTTON_HIGHLIGHT_RADIUS_MAX,
   APPEARANCE_CONTRAST_MAX,
   APPEARANCE_CONTRAST_MIN,
   APPEARANCE_DEFAULT_COLORS,
@@ -15,7 +16,10 @@ import { useAppStore } from "../../stores/app-store";
 import { DEFAULT_CODE_FONT, DEFAULT_UI_FONT, readableFontFamily } from "../../lib/fonts";
 import { FontFamilyRow } from "./FontFamilyRow";
 import { FontWeightControl } from "./FontWeightControl";
-import { Button } from "../ui";
+import { Button, HelpIcon } from "../ui";
+import { SettingsRange } from "../../features/settings/primitives";
+
+const THEME_DEFAULT_RADIUS_STOP = APPEARANCE_BUTTON_HIGHLIGHT_RADIUS_MAX + 1;
 
 function ColorField({ label, value, onChange }: {
   label: string;
@@ -78,6 +82,8 @@ export function AppearancePanels({ settings, saveSettings }: {
         const panel = settings.appearance?.[mode] ?? {};
         const title = t(mode === "light" ? "settings.appearanceLight" : "settings.appearanceDark");
         const contrast = resolveAppearanceContrast(panel.contrast ?? APPEARANCE_DEFAULT_CONTRAST[mode]);
+        const radius = panel.buttonHighlightRadius;
+        const radiusText = radius === undefined ? t("settings.appearanceButtonHighlightRadiusDefault") : `${radius} px`;
         return (
           <section key={mode} className="appearance-panel" aria-label={title}>
             <div className="appearance-panel-header">
@@ -100,23 +106,37 @@ export function AppearancePanels({ settings, saveSettings }: {
               ))}
             </div>
 
-            <div className="appearance-contrast">
+            <div className="appearance-range">
               <div className="settings-row-title">{t("settings.appearanceContrast")}</div>
               <p className="settings-row-desc">{t("settings.appearanceContrastDesc")}</p>
-              <div className="appearance-contrast-slider">
-                <input
-                  type="range"
+              <div className="appearance-range-slider">
+                <SettingsRange
                   min={APPEARANCE_CONTRAST_MIN}
                   max={APPEARANCE_CONTRAST_MAX}
-                  step={1}
                   value={contrast}
-                  aria-label={t("settings.appearanceContrastMode", { mode: title })}
-                  aria-valuetext={String(contrast)}
-                  onChange={(event) => {
-                    void update(mode, { contrast: Number(event.target.value) }).catch(() => undefined);
+                  label={t("settings.appearanceContrastMode", { mode: title })}
+                  onChange={(value) => { void update(mode, { contrast: value }).catch(() => undefined); }}
+                />
+                <span className="appearance-range-value">{contrast}</span>
+              </div>
+            </div>
+            <div className="appearance-range">
+              <div className="settings-row-title">
+                {t("settings.appearanceButtonHighlightRadius")}
+                <HelpIcon label={t("settings.appearanceButtonHighlightRadiusDesc")} />
+              </div>
+              <div className="appearance-range-slider">
+                <SettingsRange
+                  min={0}
+                  max={THEME_DEFAULT_RADIUS_STOP}
+                  value={radius ?? THEME_DEFAULT_RADIUS_STOP}
+                  label={t("settings.appearanceButtonHighlightRadiusMode", { mode: title })}
+                  valueText={radiusText}
+                  onChange={(value) => {
+                    void update(mode, { buttonHighlightRadius: value === THEME_DEFAULT_RADIUS_STOP ? undefined : value }).catch(() => undefined);
                   }}
                 />
-                <span className="appearance-contrast-value">{contrast}</span>
+                <span className="appearance-range-value appearance-radius-value">{radiusText}</span>
               </div>
             </div>
             {scopes.map(([scope, label, description]) => {

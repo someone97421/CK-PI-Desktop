@@ -893,7 +893,7 @@
   align-items: center;
   justify-content: center;
   border: none;
-  border-radius: var(--radius-md);
+  border-radius: var(--appearance-button-highlight-radius, var(--radius-md));
   background: transparent;
   color: var(--ds-text-secondary);
   cursor: pointer;

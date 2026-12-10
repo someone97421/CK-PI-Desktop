@@ -786,7 +786,7 @@
   height: 22px;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-2xs);
+  border-radius: var(--appearance-button-highlight-radius, var(--radius-2xs));
   color: var(--ds-text-muted);
   opacity: 0;
   transition:

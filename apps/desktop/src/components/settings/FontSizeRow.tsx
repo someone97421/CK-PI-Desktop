@@ -8,7 +8,7 @@ import {
   resolveFontScale,
 } from "@pi-desktop/shared";
 import { SegmentedControl } from "../ui";
-import { SettingsRow } from "../../features/settings/primitives";
+import { SettingsRange, SettingsRow } from "../../features/settings/primitives";
 
 const PRESETS = [
   { scale: FONT_SCALE_PRESETS.small, key: "settings.fontSizeSmall" },
@@ -51,17 +51,16 @@ export function FontSizeRow({
           label={t("settings.fontSize")}
         />
         <div className="settings-font-size-slider">
-          <input
-            type="range"
+          <SettingsRange
             min={MIN_FONT_SCALE}
             max={MAX_FONT_SCALE}
             step={FONT_SCALE_STEP}
             value={current}
-            aria-label={t("settings.fontSizeScale")}
-            aria-valuetext={t("settings.fontSizePercent", {
+            label={t("settings.fontSizeScale")}
+            valueText={t("settings.fontSizePercent", {
               value: Math.round(current * 100),
             })}
-            onChange={(event) => commit(Number(event.target.value))}
+            onChange={commit}
           />
           <span className="settings-font-size-percent">
             {t("settings.fontSizePercent", {

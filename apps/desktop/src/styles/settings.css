@@ -257,7 +257,7 @@
   width: 100%;
   align-items: center;
   gap: 10px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--appearance-button-highlight-radius, var(--radius-sm));
   padding: 6px 10px;
   color: var(--ds-text-secondary);
   font-size: var(--text-md);
@@ -1320,10 +1320,32 @@
   gap: 8px;
 }
 
-.settings-font-size-slider input[type="range"] {
+.settings-range {
+  appearance: none;
   flex: 1;
   min-width: 0;
-  accent-color: var(--ds-accent);
+  height: 20px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.settings-range::-webkit-slider-runnable-track {
+  --range-fill: calc(7px + (100% - 14px) * var(--settings-range-progress));
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: linear-gradient(to right,
+    var(--ds-accent) var(--range-fill),
+    color-mix(in oklab, var(--ds-text-primary) 20%, transparent) var(--range-fill));
+}
+
+.settings-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -4px;
+  border-radius: var(--radius-full);
+  background: var(--ds-accent);
 }
 
 .settings-font-size-percent {

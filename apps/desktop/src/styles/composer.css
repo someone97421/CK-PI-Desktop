@@ -636,7 +636,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  border-radius: var(--radius-full);
+  border-radius: var(--appearance-button-highlight-radius, var(--radius-full));
   padding: 0 8px;
   color: var(--ds-text-secondary);
   transition:
