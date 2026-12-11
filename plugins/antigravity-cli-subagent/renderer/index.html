@@ -29,6 +29,12 @@
       <div class="actions"><button id="login" type="button" disabled>开始登录</button><button id="loginLink" type="button" hidden>重新打开本次登录链接 ↗</button></div>
       <p id="login-fallback" class="hint">没有本次登录链接？可在终端运行 <kbd>agy acp --login</kbd>。</p>
     </section>
+    <section class="quota-card" aria-labelledby="quota-title">
+      <div class="heading"><h2 id="quota-title">当前账号 · 剩余额度</h2><button id="quota-refresh" type="button" disabled>刷新额度</button></div>
+      <div id="quota-groups"></div>
+      <p id="quota-status" class="hint" role="status">尚未读取</p>
+      <template id="quota-bucket"><div class="quota-bucket"><div><span class="quota-window"></span><strong></strong></div><progress max="1"></progress><small class="hint"></small></div></template>
+    </section>
     <section aria-labelledby="models-title">
       <div class="heading"><div><h2 id="models-title">子代理模型</h2><p class="hint">勾选后可分配给子代理。</p></div><button id="refresh" type="button" disabled>刷新模型</button></div>
       <div id="models" role="group" aria-labelledby="models-title"></div>

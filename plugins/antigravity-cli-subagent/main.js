@@ -5,7 +5,7 @@ const { homedir } = require('node:os');
 const { join } = require('node:path');
 const { Acp, APPEAL_URL, describe, listModels, selectContext, selectedModels } = require('./agy');
 const { createInterface } = require('node:readline');
-const { INSTALL_URL, cliStatus, googleLoginUrl, probeModel } = require('./account-panel');
+const { INSTALL_URL, cliStatus, googleLoginUrl, probeModel, readQuota } = require('./account-panel');
 
 let catalog = [];
 let clientError;
@@ -98,6 +98,7 @@ function onUnload() {
 
 async function onPanelInvoke(channel, payload) {
   if (channel === 'state') return state();
+  if (channel === 'quota') return readQuota(selectContext());
   if (channel === 'refresh') { await refresh(); return state(); }
   if (channel === 'install') return pi.shell.openExternal(INSTALL_URL);
   if (channel === 'loginLink') {

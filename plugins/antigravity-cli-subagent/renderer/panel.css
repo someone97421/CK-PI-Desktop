@@ -41,3 +41,15 @@ code { display: block; padding: 8px 12px; border-radius: 6px; background: var(--
 #result { padding-top: 8px; border-top: 1px solid var(--line); }
 @media (max-width: 420px) { .test-controls { grid-template-columns: minmax(0, 1fr); } }
 @media (prefers-reduced-motion: reduce) { button:enabled:active { transform: none; } }
+.quota-card { gap: 6px; }
+.quota-card button { padding: 3px 10px; font-size: 12px; }
+.quota-row { display: grid; grid-template-columns: minmax(76px, .72fr) minmax(0, 2fr); align-items: center; gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); }
+.quota-row h3 { font-size: 13px; overflow-wrap: anywhere; }
+.quota-windows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; }
+.quota-bucket > div { display: flex; justify-content: space-between; gap: 4px; flex-wrap: wrap; font-size: 12px; }
+.quota-bucket strong { font-variant-numeric: tabular-nums; }
+.quota-bucket progress { display: block; width: 100%; height: 5px; margin-top: 3px; appearance: none; border: 0; border-radius: 4px; overflow: hidden; }
+.quota-bucket progress::-webkit-progress-bar { background: var(--line); }
+.quota-bucket progress::-webkit-progress-value { background: light-dark(#087e67, #42c9a6); }
+.quota-bucket small { font-size: 11px; }
+@media (max-width: 420px) { .quota-row { grid-template-columns: 1fr; gap: 3px; } }

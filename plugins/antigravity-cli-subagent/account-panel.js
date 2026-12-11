@@ -20,6 +20,26 @@ async function cliStatus({ command, env }) {
   }
 }
 
+async function readQuota({ command, env }) {
+  let result;
+  try {
+    const { stdout } = await exec(command, ['usage', '--json'], { env, timeout: 12_000, windowsHide: true });
+    result = JSON.parse(stdout);
+  } catch (error) {
+    if (error.code === 'ENOENT') throw new Error('未找到 agy，请先安装 CLI。');
+    throw new Error('额度读取失败，请确认 CLI 已登录且支持 agy usage --json。');
+  }
+  const groups = result?.command?.data?.groups;
+  if (result?.status !== 'SUCCESS' || !Array.isArray(groups)) throw new Error('CLI 未返回当前账号的额度。');
+  return groups.filter(group => typeof group?.name === 'string' && Array.isArray(group.buckets)).map(group => ({
+    name: group.name,
+    buckets: group.buckets.filter(b => typeof b?.window === 'string').map(b => ({
+      window: b.window, remaining: Number.isFinite(b.remaining_fraction) && b.remaining_fraction >= 0 && b.remaining_fraction <= 1 ? b.remaining_fraction : null,
+      resetAt: typeof b.reset_time === 'string' && Number.isFinite(Date.parse(b.reset_time)) ? b.reset_time : null,
+    })),
+  })).filter(group => group.buckets.length);
+}
+
 // 登录子进程可能同时输出文档链接；只保留本次 Google 授权地址，不记录日志。
 function googleLoginUrl(line) {
   const clean = line.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
@@ -58,4 +78,4 @@ async function probeModel(model, withAcp) {
   } finally { await rm(cwd, { recursive: true, force: true }); }
 }
 
-module.exports = { INSTALL_URL, cliStatus, googleLoginUrl, probeModel };
+module.exports = { INSTALL_URL, cliStatus, googleLoginUrl, probeModel, readQuota };
