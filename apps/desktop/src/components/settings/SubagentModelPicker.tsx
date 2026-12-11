@@ -74,7 +74,7 @@ export function SubagentModelPicker({
       group.choices.forEach((choice, index) => {
         list.push({
           id: choice.value,
-          label: choice.modelId,
+          label: choice.modelName ?? choice.modelId,
           groupName: group.providerName,
           startsGroup: index === 0,
           divided: groupIndex > 0 && index === 0,
@@ -84,7 +84,7 @@ export function SubagentModelPicker({
     if (orphanPin) {
       list.push({
         id: orphanPin,
-        label: orphanPin,
+        label: `${orphanPin} (${t("settings.catalogSourceEmpty")})`,
         groupName: "",
         startsGroup: false,
         divided: false,
@@ -99,8 +99,11 @@ export function SubagentModelPicker({
     // The provider name is part of the haystack so "opencode" narrows to that
     // provider's models without the user knowing a model id.
     return rows.filter((row) =>
-      `${row.groupName} ${row.label}`.toLowerCase().includes(needle),
-    );
+      `${row.groupName} ${row.label} ${row.id}`.toLowerCase().includes(needle),
+    ).map((row, index, matches) => ({
+      ...row,
+      startsGroup: Boolean(row.groupName) && (index === 0 || row.groupName !== matches[index - 1].groupName || row.startsGroup),
+    }));
   }, [rows, query]);
 
   const visibleIds = useMemo(() => visible.map((row) => row.id), [visible]);
@@ -139,7 +142,9 @@ export function SubagentModelPicker({
   };
 
   const selected = rows.find((row) => row.id === value) ?? null;
-  const triggerLabel = selected?.label ?? (value || emptyLabel);
+  const triggerLabel = selected?.id.startsWith("mcp:") && selected.groupName
+    ? `${selected.label} · ${selected.groupName}`
+    : selected?.label ?? (value || emptyLabel);
 
   return (
     <AnchoredMenu

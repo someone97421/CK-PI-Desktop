@@ -204,6 +204,8 @@ export type PluginManifest = {
     /** Native window background for this plugin's themes (ADR 0248). */
     windowAppearance?: PluginWindowAppearanceContrib;
     mcpServers?: PluginMcpServerContrib[];
+    /** 将本插件的 MCP 服务注册为子代理执行器，只向子代理公开选中的模型。 */
+    subagentExecutor?: { serverId: string; modelsSetting: string };
     services?: PluginServiceContrib[];
     bus?: PluginBusContrib;
     /** Surfaces the plugin docks inside the host's work panel. */
@@ -2840,6 +2842,13 @@ export function validateContributions(
     if (!result.ok) return result.error;
     if (serverIds.has(result.server.id)) return `duplicate mcp server id "${result.server.id}"`;
     serverIds.add(result.server.id);
+  }
+  const executor = contributes.subagentExecutor;
+  if (executor !== undefined) {
+    if (!executor || !serverIds.has(executor.serverId)) return "subagentExecutor.serverId must reference a declared MCP server";
+    if (!contributes.settings?.some((s) => s.key === executor.modelsSetting && s.type === "string")) {
+      return "subagentExecutor.modelsSetting must reference a declared string setting";
+    }
   }
 
   const serviceIds = new Set<string>();

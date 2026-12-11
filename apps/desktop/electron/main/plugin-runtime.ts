@@ -2158,6 +2158,14 @@ export class PluginRuntime {
     await this.hostApi(loaded).themes.setVariables(themeId, { "--nexus-backdrop-blur": blur });
   }
 
+  /** 执行器使用独立控制通道，不把整个 MCP 服务发布成普通模型工具。 */
+  subagentExecutorClient(pluginId: string) {
+    const loaded = this.loaded.get(pluginId);
+    const declaration = loaded?.manifest.contributes?.subagentExecutor;
+    if (!loaded?.ready || loaded.disposing || !declaration) return undefined;
+    return this.mcpClients.get(pluginId)?.find((client) => client.serverId === declaration.serverId);
+  }
+
   /** Manifest settings as the installed-plugin sheet reads them. Titles stay the author's language; plugin-owned UI localizes via `app.getLocale` / `appearance:changed` (ADR 0280). */
   async getPluginSettings(pluginId: string): Promise<PluginSettingDefinition[]> {
     const loaded = this.loaded.get(pluginId);
@@ -4452,6 +4460,7 @@ export class PluginRuntime {
         // The client already audited the failure; leave the server toolless.
         continue;
       }
+      if (server.id === loaded.manifest.contributes?.subagentExecutor?.serverId) continue;
       for (const tool of tools) {
         const name = pluginMcpToolKey(server.id, tool.name);
         const fullName = pluginToolName(pluginId, name);

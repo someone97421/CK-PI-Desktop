@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "id": "local.antigravity-cli-subagent",
+  "name": "Antigravity CLI 子代理",
+  "version": "0.2.2",
+  "enabledByDefault": false,
+  "description": "通过本机登录的 Antigravity CLI 执行子代理任务。",
+  "main": "main.js",
+  "permissions": ["ui.panel", "mcp.server.local", "shell.openExternal"],
+  "ui": { "panel": "renderer/index.html", "title": "Antigravity CLI 子代理", "width": 620, "height": 620 },
+  "safetyNotes": "复用本机 agy 的登录状态，不读取或保存账号凭据。CLI 自动批准工具；终端沙箱默认关闭，且不是文件访问边界。",
+  "contributes": {
+    "settings": [
+      {
+        "key": "terminalSandbox",
+        "type": "boolean",
+        "title": "启用 CLI 终端沙箱",
+        "description": "仅控制 agy 的 --sandbox 参数，不限定文件工具的访问目录。",
+        "default": false,
+        "scope": "plugin"
+      },
+      {
+        "key": "toolReportMultiplier",
+        "type": "number",
+        "title": "工具汇报系数",
+        "description": "每完成向上取整（子代理汇报间隔 × 系数）次工具调用汇报一次。",
+        "default": 4,
+        "scope": "plugin"
+      },
+      {
+        "key": "selectedModels",
+        "type": "string",
+        "title": "子代理模型",
+        "description": "在插件面板勾选，保存为包含 id 和 name 的 JSON 数组。",
+        "default": "[]",
+        "scope": "plugin"
+      }
+    ],
+    "mcpServers": [
+      {
+        "id": "agy",
+        "label": "Antigravity CLI 子代理",
+        "transport": "stdio",
+        "command": "node",
+        "args": ["mcp-server.js"],
+        "env": { "PI_AGY_SETTINGS_FILE": { "setting": "_mcpSettingsFile" } }
+      }
+    ],
+    "subagentExecutor": { "serverId": "agy", "modelsSetting": "selectedModels" }
+  }
+}

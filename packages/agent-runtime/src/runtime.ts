@@ -273,6 +273,12 @@ import type {
 } from "./subagent-persistence.js";
 import { redactSubagentData, type SubagentObservation } from "./subagent-observer.js";
 import {
+  EXTERNAL_SUBAGENT_NO_RESUME,
+  ExternalSubagentRun,
+  isExternalSubagentModel,
+  type ExternalSubagentModels,
+} from "./external-subagent.js";
+import {
   composeModeSystemPrompt,
   DEFAULT_RUNTIME_SYSTEM_PROMPT,
 } from "./mode-prompts.js";
@@ -610,6 +616,7 @@ export type DelegationRecord = {
   sessionId?: string;
   parentToolCallId?: string;
   run?: SubagentRun;
+  externalRun?: ExternalSubagentRun;
   delegationId: string;
   /** True when the delegate declares file-mutating tools (`Write` / `Edit`). */
   writable?: boolean;
@@ -666,32 +673,37 @@ export type DelegationRecord = {
 export function delegationExecutionId(delegationId: string, execution = 1): string {
   return execution === 1 ? delegationId : `${delegationId}:${execution}`;
 }
+function delegationObservation(record: DelegationRecord) {
+  return (record.externalRun ?? record.run)?.observation;
+}
 
 function delegationSummary(record: DelegationRecord): Record<string, unknown> {
   const turns = record.result?.turns ?? record.run?.modelTurns ?? record.turns;
   const startTurns = (record.execution ?? 1) === 1 ? 0 : record.executionStartTurns;
+  const external = isExternalSubagentModel(record.modelId);
+  const collaboration = delegationObservation(record)?.snapshot();
   return {
     execution: record.execution ?? 1,
     statusRevision: record.statusRevision ?? 0,
     executionId: delegationExecutionId(record.delegationId, record.execution ?? 1),
-    canResume: (!record.settling && !record.resumingLock && !record.interruptionReceipt && (record.status === "completed" || record.status === "failed") && !record.stopRequested) &&
+    canResume: !external && (!record.settling && !record.resumingLock && !record.interruptionReceipt && (record.status === "completed" || record.status === "failed") && !record.stopRequested) &&
       (record.run ? (!record.contextReleased && record.run.canResume === true) : (record.isColdDisk ? (record.durableGeneration ?? 0) > 0 && ["durable-ready", "pending-validation"].includes(record.persistenceState ?? "") : false)),
     persistenceState: record.persistenceState ?? (record.isColdDisk ? "durable-ready" : "memory-only"),
-    ...(record.persistenceState === "persistence-error" && record.persistenceReason ? { reason: record.persistenceReason } : {}),
+    ...(external ? { reason: EXTERNAL_SUBAGENT_NO_RESUME } : record.persistenceState === "persistence-error" && record.persistenceReason ? { reason: record.persistenceReason } : {}),
     source: record.source ?? (record.isColdDisk ? "disk" : "memory"),
     activeDurationMs: (record.activeDurationMs ?? 0) + (record.status === "running" ? Math.max(0, Date.now() - record.startedAt) : 0),
     sessionId: record.sessionId,
     turnId: record.taskTurnId,
-    ...(record.run ? { collaboration: record.run.observation.snapshot() } : {}),
+    ...(collaboration ? { collaboration } : {}),
     delegationId: record.delegationId,
     agent: record.agentName,
     modelId: record.modelId,
+    ...(external ? { executionSource: "mcp", modelTurnsKnown: false, ...(record.taskInstruction ? { task: record.taskInstruction } : {}) } : {}),
     thinkingLevel: record.thinkingLevel,
     status: record.status,
     startedAt: record.startedAt,
-    turns,
-    ...(startTurns !== undefined ? { executionTurns: Math.max(0, turns - startTurns) } : {}),
-    toolCalls: record.result?.toolCalls ?? record.run?.observation.snapshot().startedSteps ?? record.toolCalls,
+    ...(!external ? { turns, ...(startTurns !== undefined ? { executionTurns: Math.max(0, turns - startTurns) } : {}) } : {}),
+    toolCalls: record.result?.toolCalls ?? collaboration?.startedSteps ?? record.toolCalls,
     ...(record.lastToolName ? { lastToolName: record.lastToolName } : {}),
     ...(record.completedAt ? { completedAt: record.completedAt } : {}),
     ...(record.result?.modelFailures ? { modelFailures: record.result.modelFailures } : {}),
@@ -754,13 +766,15 @@ function formatDelegationHeartbeat(record: DelegationRecord): string {
     `${elapsedSeconds(record)}s`,
   ];
   const turns = record.result?.turns ?? record.turns;
-  const toolCalls = record.result?.toolCalls ?? record.run?.observation.snapshot().startedSteps ?? record.toolCalls;
+  const snapshot = delegationObservation(record)?.snapshot();
+  const toolCalls = record.result?.toolCalls ?? snapshot?.startedSteps ?? record.toolCalls;
   if (turns > 0) parts.push(`${turns} turns`);
   if (toolCalls > 0) parts.push(`${toolCalls} tool calls`);
   if (record.lastToolName) parts.push(`last tool ${record.lastToolName}`);
-  if (record.run) {
-    const snapshot = record.run.observation.snapshot();
-    parts.push(`${snapshot.phase}; report every ${snapshot.reportIntervalSteps} completed turns (${snapshot.intervalSource}); segment ${snapshot.segmentId}: ${snapshot.segmentCompletedSteps} turns completed`);
+  if (snapshot) {
+    parts.push(isExternalSubagentModel(record.modelId)
+      ? `${snapshot.phase}; external MCP (${record.modelId}); model-turn count unavailable${snapshot.toolReportInterval ? `; report every ${snapshot.toolReportInterval} completed tool calls` : ""}`
+      : `${snapshot.phase}; report every ${snapshot.reportIntervalSteps} completed turns (${snapshot.intervalSource}); segment ${snapshot.segmentId}: ${snapshot.segmentCompletedSteps} turns completed`);
     if (snapshot.latestReport) parts.push(`latest report ${snapshot.latestReport.reportId}, steps ${snapshot.latestReport.fromStep}-${snapshot.latestReport.toStep}`);
     if (snapshot.latestGuide) parts.push(`guide ${snapshot.latestGuide.commandId}: ${snapshot.latestGuide.status}`);
   }
@@ -1155,6 +1169,8 @@ export type AgentRuntimeOptions = {
   subagentProviders?: Record<string, RuntimeProviderConfig>;
   /** Resolved keys explicitly opted into Task.model selection; pins alone grant no override. */
   subagentModelKeys?: string[];
+  /** External executors keyed by complete mcp:<pluginId>/<modelId> pin. */
+  externalSubagentModels?: ExternalSubagentModels;
 };
 
 export type RuntimeMatchConfig = {
@@ -1178,6 +1194,7 @@ export type RuntimeMatchConfig = {
   subagentProviders?: Record<string, RuntimeProviderConfig>;
   /** Resolved keys explicitly opted into Task.model selection; pins alone grant no override. */
   subagentModelKeys?: string[];
+  externalSubagentModels?: ExternalSubagentModels;
   /** Launched summary-model candidate; changing it retires the runtime. */
   compactionProvider?: RuntimeProviderConfig;
 };
@@ -1699,16 +1716,16 @@ export type DelegateWorktreeSettlement =
   | { result: "kept" };
 
 /** The line appended to a delegate's report about its worktree. */
-export function delegateWorktreeNote(settlement: DelegateWorktreeSettlement, resume: string): string {
+export function delegateWorktreeNote(settlement: DelegateWorktreeSettlement, resume?: string): string {
   switch (settlement.result) {
     case "merged":
       return `Isolated worktree: merged ${settlement.commits} commit(s) into the session workspace.`;
     case "noChanges":
       return "Isolated worktree: no file changes; the worktree was removed.";
     case "conflict":
-      return `Isolated worktree: NOT merged. These files conflict with the session workspace: ${settlement.files.join(", ")}. Continue with ${resume} to resolve them in the subagent's worktree; the merge is retried when it ends.`;
+      return `Isolated worktree: NOT merged. These files conflict with the session workspace: ${settlement.files.join(", ")}.${resume ? ` Continue with ${resume} to resolve them in the subagent's worktree; the merge is retried when it ends.` : " The worktree was kept."}`;
     case "notMerged":
-      return `Isolated worktree: not merged yet (${settlement.reason}). Continue with ${resume} to retry.`;
+      return `Isolated worktree: not merged yet (${settlement.reason}).${resume ? ` Continue with ${resume} to retry.` : " The worktree was kept."}`;
     case "kept":
       return "Isolated worktree: the run did not complete, so its changes were kept unmerged.";
     default:
@@ -1795,6 +1812,7 @@ export class DesktopAgentRuntime {
   private subagents: SubagentDefinition[];
   private subagentProviders: Record<string, RuntimeProviderConfig>;
   private subagentModelKeys: Set<string>;
+  private readonly externalSubagentModels: ExternalSubagentModels;
   /** On-demand Task.model grants; never mixed into launch opt-in matching. */
   private subagentOverrideProviders: Record<string, RuntimeProviderConfig>;
   /**
@@ -2104,6 +2122,7 @@ export class DesktopAgentRuntime {
     this.subagents = opts.subagents ?? [];
     this.subagentProviders = opts.subagentProviders ?? {};
     this.subagentModelKeys = new Set(opts.subagentModelKeys ?? []);
+    this.externalSubagentModels = opts.externalSubagentModels ?? {};
     this.subagentOverrideProviders = {};
     if (!isCommandShellOption(opts.commandShell) || !opts.commandShell.available) {
       throw Object.assign(new Error("active command shell is invalid or unavailable"), {
@@ -2538,7 +2557,7 @@ Delegation rules:
     return this.subagentDiscovery ??= (async () => {
       const deadline = Date.now() + 5_000;
       const before = new Map([...this.delegations].filter(([, record]) =>
-        record.isColdDisk && !record.run && !record.resumingLock && !record.stopRequested && ["completed", "failed"].includes(record.status)));
+        record.isColdDisk && !isExternalSubagentModel(record.modelId) && !record.run && !record.resumingLock && !record.stopRequested && ["completed", "failed"].includes(record.status)));
       const found = new Set<string>();
       let cursor: string | undefined;
       do {
@@ -3084,6 +3103,7 @@ Delegation rules:
       ["subagents", safeJson(this.subagents) === safeJson(config.subagents ?? [])],
       ["subagentProviders", safeJson(this.subagentProviders) === safeJson(config.subagentProviders ?? {})],
       ["subagentModelKeys", safeJson([...this.subagentModelKeys].sort()) === safeJson([...new Set(config.subagentModelKeys ?? [])].sort())],
+      ["externalSubagentModels", safeJson(this.externalSubagentModels) === safeJson(config.externalSubagentModels ?? {})],
       ["trustedExtensions", trustedExtensionIds(this.trustedExtensionSpecs) === trustedExtensionIds(config.trustedExtensions ?? [])],
       ["compactionProvider", compactionProvidersEqual(this.compactionProvider, nextCompactionProvider)],
     ];
@@ -4937,7 +4957,7 @@ Delegation rules:
   private availableSubagentModelKeys(): string[] {
     const keys = new Set<string>();
     for (const key of this.subagentModelKeys) {
-      if (this.subagentProviders[key] || this.subagentOverrideProviders[key]) {
+      if (this.subagentProviders[key] || this.subagentOverrideProviders[key] || (!this.remoteWorkspace && this.externalSubagentModels[key])) {
         keys.add(key);
       }
     }
@@ -4966,7 +4986,10 @@ Delegation rules:
     for (const key of keys) {
       const provider =
         this.subagentProviders[key] ?? this.subagentOverrideProviders[key];
-      if (!provider) continue;
+      if (!provider) {
+        if (this.externalSubagentModels[key]) lines.push(`- \`${key}\``);
+        continue;
+      }
       const reasoning = provider.supportsReasoning ? "reasoning" : "standard";
       const levels = provider.supportedThinkingLevels?.length
         ? provider.supportedThinkingLevels.join("/")
@@ -5149,8 +5172,18 @@ Delegation rules:
         }
         // Primary model: definition.model pin > authorized Task.model > session.
         const modelOverride = typeof args.model === "string" ? args.model.trim() : "";
-        let provider: RuntimeProviderConfig | undefined;
-        if (!definition.model && modelOverride) {
+        const requestedModel = definition.model ? subagentModelKey(definition.model) : modelOverride;
+        let target: { kind: "external"; binding: ExternalSubagentModels[string]; cwd: string } | { kind: "provider"; provider: RuntimeProviderConfig };
+        if (isExternalSubagentModel(requestedModel)) {
+          if (!this.modeState.isAgentLevel()) return this.subagentToolError(toolCallId, "External MCP delegation is not available in read-only modes.");
+          const binding = definition.model || this.subagentModelKeys.has(requestedModel) ? this.externalSubagentModels[requestedModel] : undefined;
+          if (!binding) return this.subagentToolError(toolCallId, `External model "${requestedModel}" is not available for delegation.`);
+          if (this.remoteWorkspace) return this.subagentToolError(toolCallId, "External MCP subagents require a local workspace.");
+          const cwd = this.workspaceRoot ?? this.projectPath ?? this.scratchDir;
+          if (!cwd) return this.subagentToolError(toolCallId, "External MCP subagents require a working directory.");
+          target = { kind: "external", binding, cwd };
+        } else if (!definition.model && modelOverride) {
+          let provider: RuntimeProviderConfig | undefined;
           if (this.isSessionModelOverride(modelOverride)) {
             provider = this.provider;
           } else {
@@ -5173,20 +5206,23 @@ Delegation rules:
               `Model "${modelOverride}" is not available for delegation.${hint}`,
             );
           }
+          target = { kind: "provider", provider };
         } else {
-          provider = this.subagentProvider(definition);
+          const provider = this.subagentProvider(definition);
           if (!provider) {
             return this.subagentToolError(
               toolCallId,
               `The ${definition.name} subagent pins ${definition.model?.providerId}/${definition.model?.modelId}, which is not configured in PI-Desktop. Do this work yourself or delegate to another subagent.`,
             );
           }
+          target = { kind: "provider", provider };
         }
+        const modelId = target.kind === "external" ? requestedModel : target.provider.modelId;
         const declaredToolNames = this.delegateToolNames(definition);
         const tools = declaredToolNames
           .map((name) => this.toolCatalog.get(name))
           .filter((tool): tool is AgentTool => tool !== undefined);
-        if (tools.length === 0) {
+        if (target.kind === "provider" && tools.length === 0) {
           return this.subagentToolError(
             toolCallId,
             `The ${definition.name} subagent declares no tool available in this session.`,
@@ -5203,12 +5239,12 @@ Delegation rules:
         const delegationId = randomUUID();
         // ADR 0329: in an isolated session a delegate that can write files gets
         // its own worktree, keyed by its chain so a resume reuses it.
-        const worktreeKey = this.delegateNeedsWorktree(declaredToolNames) ? delegationId : undefined;
+        const worktreeKey = (target.kind === "external" ? Boolean(this.workspaceRoot) : this.delegateNeedsWorktree(declaredToolNames)) ? delegationId : undefined;
         const controller = new AbortController();
         if (cancelled()) return parentEnded();
         const inheritedThinkingLevel = this.thinkingLevel;
-        const requestedThinking = thinkingOverride ?? definition.thinkingLevel ?? inheritedThinkingLevel;
-        const thinkingLevel = requestedThinking === "omit" ? "omit" : clampThinkingLevel(provider, requestedThinking);
+        const requestedThinking = thinkingOverride ?? definition.thinkingLevel ?? (target.kind === "external" ? "omit" : inheritedThinkingLevel);
+        const thinkingLevel = target.kind === "external" || requestedThinking === "omit" ? requestedThinking : clampThinkingLevel(target.provider, requestedThinking);
         // Only TaskStop, user Stop, dispose, and a parent fatal error abort a
         // delegate (D328 / D352). The Task tool call returns immediately; tying
         // the background run to that call's signal would kill it when the parent
@@ -5224,10 +5260,10 @@ Delegation rules:
           sessionId: this.sessionId,
           parentToolCallId: toolCallId,
           delegationId,
-          writable: declaredToolNames.some((name) => PATH_MUTATING_TOOLS.has(name)),
+          writable: target.kind === "external" || declaredToolNames.some((name) => PATH_MUTATING_TOOLS.has(name)),
           taskTurnId: this.turnId,
           agentName: definition.name,
-          modelId: provider.modelId,
+          modelId,
           thinkingLevel,
           status: "running",
           startedAt,
@@ -5262,30 +5298,32 @@ Delegation rules:
               throw new Error("Delegation was cancelled while preparing its isolated worktree.");
             }
           }
-          record.pendingBegin = this.persistenceClient.beginExecution({
-            sessionId: this.sessionId, delegationId, expectedRevision: 0, expectedExecution: 0,
-            nextExecution: 1, executionId: delegationId,
-            instanceGeneration: this.persistenceClient.instanceGeneration,
-            commandId: `${this.sessionId}:${record.taskTurnId ?? ""}:${toolCallId}`,
-            commandDigest: simplePromptFingerprint(`1:${task}`),
-            parentTurnId: record.taskTurnId, parentToolCallId: toolCallId, instructionPayload: task,
-          });
-          const receipt = await record.pendingBegin;
-          record.durableRevision = receipt.revision;
-          record.persistenceState = this.persistenceClient.isMemoryOnly(delegationId) ? "memory-only" : "saving";
-          if (receipt.isDuplicate || record.stopRequested || abortSignal.aborted || this.disposed ||
-              this.runCancelled || this.turnHadError || record.startedEpoch !== this.turnEpoch) {
-            if (record.interruptionReceipt) await record.interruptionReceipt;
-            else this.requestDelegationStop(record, "parent");
-            if (worktreeKey) await this.settleDelegateWorktree(worktreeKey, false, delegationId);
-            record.status = "stopped";
-            resolveCompletion();
-            return this.subagentToolError(toolCallId, "Delegation was cancelled before execution began.");
+          if (target.kind === "provider") {
+            record.pendingBegin = this.persistenceClient.beginExecution({
+              sessionId: this.sessionId, delegationId, expectedRevision: 0, expectedExecution: 0,
+              nextExecution: 1, executionId: delegationId,
+              instanceGeneration: this.persistenceClient.instanceGeneration,
+              commandId: `${this.sessionId}:${record.taskTurnId ?? ""}:${toolCallId}`,
+              commandDigest: simplePromptFingerprint(`1:${task}`),
+              parentTurnId: record.taskTurnId, parentToolCallId: toolCallId, instructionPayload: task,
+            });
+            const receipt = await record.pendingBegin;
+            record.durableRevision = receipt.revision;
+            record.persistenceState = this.persistenceClient.isMemoryOnly(delegationId) ? "memory-only" : "saving";
+            if (receipt.isDuplicate || record.stopRequested || abortSignal.aborted || this.disposed ||
+                this.runCancelled || this.turnHadError || record.startedEpoch !== this.turnEpoch) {
+              if (record.interruptionReceipt) await record.interruptionReceipt;
+              else this.requestDelegationStop(record, "parent");
+              if (worktreeKey) await this.settleDelegateWorktree(worktreeKey, false, delegationId);
+              record.status = "stopped";
+              resolveCompletion();
+              return this.subagentToolError(toolCallId, "Delegation was cancelled before execution began.");
+            }
           }
         } catch (error) {
           if (worktreeKey) await this.settleDelegateWorktree(worktreeKey, false, delegationId);
           record.status = record.stopRequested ? "stopped" : "failed";
-          record.persistenceState = "persistence-error";
+          if (target.kind === "provider") record.persistenceState = "persistence-error";
           // 注册失败已由本次 Task 结果同步返回，不再作为后台完成报告补发。
           this.markDelegationReportDelivered(record);
           resolveCompletion();
@@ -5293,74 +5331,90 @@ Delegation rules:
         } finally {
           record.pendingBegin = undefined;
         }
+        const onEvent = (envelope: AgentEventEnvelope) => {
+          this.noteDelegationActivity(record, envelope);
+          this.onEvent(envelope);
+        };
+        const onObservation = (event: SubagentObservation) => this.onSubagentObservation(record, event);
         try {
-          const preparation = this.delegatePathPreparation(record, definition, tools, reportIntervalSteps);
-          const scopedTools = this.scopeDelegateTools(tools, definition, delegationId, () => record.run?.inputCapabilities ?? {
-            supportsVision: visionFromModelConfig(provider.modelConfig),
-            ...mediaCapabilitiesForProvider(provider),
-          }, worktreeKey, preparation.applyInstructions);
-          record.run = new SubagentRun({
-          delegationId,
-          reportIntervalSteps,
-          definition,
-          sessionId: this.sessionId,
-          turnId: this.turnId,
-          parentToolCallId: toolCallId,
-          scratchDir: this.scratchDir,
-          resolveWorkspace: () => ({
-            sessionId: this.sessionId,
-            workspacePath: (worktreeKey ? this.delegateWorkspaceRoots.get(worktreeKey) : undefined)
-              ?? this.workspaceRoot ?? this.projectPath ?? this.scratchDir,
-            remote: Boolean(this.remoteWorkspace),
-          }),
-          task,
-          provider,
-          providerRetryCount: this.providerRetryCount,
-          thinkingLevel,
-          thinkingOverride,
-          fallbackModels: (definition.fallbackModels ?? []).map((pin) => ({
-            key: subagentModelKey(pin),
-            provider: this.subagentProviders[subagentModelKey(pin)],
-          })),
-          inheritedThinkingLevel,
-          // The delegate re-checks any inherited summary provider against its own
-          // window, and honours the session's automatic-compaction setting.
-          ...(this.compactionProvider || this.compactionCandidate
-            ? {
-                compactionProvider:
-                  this.compactionProvider ?? this.compactionCandidate,
-              }
-            : {}),
-          compactionEnabled: this.compactionEnabled,
-          onModelChange: (next, level) => {
-            record.modelId = next.modelId;
-            record.thinkingLevel = level;
-            this.publishDelegationSettlement(record);
-          },
-          systemPrompt: composeSubagentSystemPrompt({
-            definition,
-            reportIntervalSteps,
-            guidance: this.subagentGuidance(definition, worktreeKey),
-            toolNames: declaredToolNames,
-          }),
-          tools: scopedTools,
-          beforeToolCall: preparation.beforeToolCall,
-          onTurnEnd: (message) => this.batchPlanner.settleBatch(message),
-          onEvent: (envelope) => {
-            this.noteDelegationActivity(record, envelope);
-            this.onEvent(envelope);
-          },
-          onObservation: (event) => this.onSubagentObservation(record, event),
-          // A host failure inside a delegate reaches its tool-error channel
-          // through the same bookkeeping the parent uses.
-          resolveToolOutcome: (context) => this.resolveOwnToolOutcome(context),
-          signal: abortSignal,
-        });
-          this.watchDelegationExecution(record, Promise.resolve().then(() => record.run!.run()));
+          if (target.kind === "external") {
+            const cwd = worktreeKey ? this.delegateWorkspaceRoots.get(worktreeKey) : target.cwd;
+            if (!cwd) throw new Error("Working directory unavailable");
+            const run = new ExternalSubagentRun({
+              host: this.host, binding: target.binding, modelKey: requestedModel,
+              agentName: definition.name, delegationId, sessionId: this.sessionId,
+              turnId: this.turnId, parentToolCallId: toolCallId, cwd, task, thinkingLevel,
+              systemPrompt: [definition.prompt, projectInstructionsPrompt(this.projectInstructions)].filter(Boolean).join("\n\n"),
+              reportIntervalSteps, intervalSource: definition.reportIntervalSteps === undefined ? "dispatch" : "definition",
+              signal: abortSignal, onEvent, onObservation,
+            });
+            record.externalRun = run;
+            this.watchDelegationExecution(record, Promise.resolve().then(() => run.run()));
+          } else {
+            const { provider } = target;
+            const preparation = this.delegatePathPreparation(record, definition, tools, reportIntervalSteps);
+            const scopedTools = this.scopeDelegateTools(tools, definition, delegationId, () => record.run?.inputCapabilities ?? {
+              supportsVision: visionFromModelConfig(provider.modelConfig),
+              ...mediaCapabilitiesForProvider(provider),
+            }, worktreeKey, preparation.applyInstructions);
+            const run = new SubagentRun({
+              delegationId,
+              reportIntervalSteps,
+              definition,
+              sessionId: this.sessionId,
+              turnId: this.turnId,
+              parentToolCallId: toolCallId,
+              scratchDir: this.scratchDir,
+              resolveWorkspace: () => ({
+                sessionId: this.sessionId,
+                workspacePath: (worktreeKey ? this.delegateWorkspaceRoots.get(worktreeKey) : undefined)
+                  ?? this.workspaceRoot ?? this.projectPath ?? this.scratchDir,
+                remote: Boolean(this.remoteWorkspace),
+              }),
+              task,
+              provider,
+              providerRetryCount: this.providerRetryCount,
+              thinkingLevel,
+              thinkingOverride,
+              fallbackModels: (definition.fallbackModels ?? []).map((pin) => ({
+                key: subagentModelKey(pin),
+                provider: this.subagentProviders[subagentModelKey(pin)],
+              })),
+              inheritedThinkingLevel,
+              // The delegate re-checks any inherited summary provider against its own
+              // window, and honours the session's automatic-compaction setting.
+              ...(this.compactionProvider || this.compactionCandidate
+                ? { compactionProvider: this.compactionProvider ?? this.compactionCandidate }
+                : {}),
+              compactionEnabled: this.compactionEnabled,
+              onModelChange: (next, level) => {
+                record.modelId = next.modelId;
+                record.thinkingLevel = level;
+                this.publishDelegationSettlement(record);
+              },
+              systemPrompt: composeSubagentSystemPrompt({
+                definition,
+                reportIntervalSteps,
+                guidance: this.subagentGuidance(definition, worktreeKey),
+                toolNames: declaredToolNames,
+              }),
+              tools: scopedTools,
+              beforeToolCall: preparation.beforeToolCall,
+              onTurnEnd: (message) => this.batchPlanner.settleBatch(message),
+              onEvent,
+              onObservation,
+              // A host failure inside a delegate reaches its tool-error channel
+              // through the same bookkeeping the parent uses.
+              resolveToolOutcome: (context) => this.resolveOwnToolOutcome(context),
+              signal: abortSignal,
+            });
+            record.run = run;
+            this.watchDelegationExecution(record, Promise.resolve().then(() => run.run()));
+          }
         } catch {
           this.markDelegationReportDelivered(record);
           await this.settleDelegation(record, {
-            agentName: definition.name, modelId: provider.modelId, thinkingLevel,
+            agentName: definition.name, modelId, thinkingLevel,
             status: "failed", report: "", turns: 0, toolCalls: 0,
             error: { code: "SUBAGENT_INITIALIZATION_FAILED", message: "The subagent runtime could not be initialized." },
           });
@@ -5369,7 +5423,9 @@ Delegation rules:
 
         const label = typeof args.description === "string" ? args.description.trim() : "";
         return {
-          content: [{ type: "text", text: `Delegation ${delegationId} started: ${definition.name} works in the background${label ? ` (${label})` : ""}. Reports every ${reportIntervalSteps} completed model turns without pausing. Use TaskGuide while running, TaskResume after completion for review fixes, TaskWait for progress/results, TaskStop to cancel. Job reference: ${JSON.stringify({ kind: "delegation", id: delegationId })}.` }],
+          content: [{ type: "text", text: `Delegation ${delegationId} started: ${definition.name} works in the background${label ? ` (${label})` : ""}. ${target.kind === "external"
+            ? `External MCP model ${requestedModel}. Model-turn count unavailable. Use TaskGuide, TaskInspect, TaskWait or TaskStop; TaskResume is unavailable.`
+            : `Reports every ${reportIntervalSteps} completed model turns without pausing. Use TaskGuide while running, TaskResume after completion for review fixes, TaskWait for progress/results, TaskStop to cancel.`} Job reference: ${JSON.stringify({ kind: "delegation", id: delegationId })}.` }],
           details: { ...delegationSummary(record), job: { kind: "delegation", id: delegationId } },
         };
       },
@@ -5493,7 +5549,9 @@ Delegation rules:
     merge: boolean,
     delegationId: string,
   ): Promise<string> {
-    const resume = `TaskResume(delegationId: "${delegationId}", expectedExecution: ${this.delegations.get(delegationId)?.execution ?? 1})`;
+    const record = this.delegations.get(delegationId);
+    const resume = record && isExternalSubagentModel(record.modelId) ? undefined
+      : `TaskResume(delegationId: "${delegationId}", expectedExecution: ${record?.execution ?? 1})`;
     try {
       const { settlement } = await this.host.call<{ settlement: DelegateWorktreeSettlement }>(
         "worktree.delegate.settle",
@@ -5506,7 +5564,7 @@ Delegation rules:
     } catch (error) {
       return `Isolated worktree: merge-back failed (${
         error instanceof Error ? error.message : String(error)
-      }); the subagent's changes are kept.${merge ? ` Continue with ${resume} to retry.` : ""}`;
+      }); the subagent's changes are kept.${merge && resume ? ` Continue with ${resume} to retry.` : ""}`;
     }
   }
 
@@ -5542,7 +5600,8 @@ Delegation rules:
         if (execution !== (record.execution ?? 1)) return;
         if (note) result = { ...result, report: result.report ? `${result.report}\n\n${note}` : note };
       }
-      record.status = record.interruptionReceipt ? "failed" : record.stopRequested ? "stopped" : result.status;
+      const external = isExternalSubagentModel(record.modelId);
+      record.status = external ? result.status : record.interruptionReceipt ? "failed" : record.stopRequested ? "stopped" : result.status;
       record.result = result;
       record.completedAt = Date.now();
       record.activeDurationMs = (record.activeDurationMs ?? 0) + Math.max(0, record.completedAt - record.startedAt);
@@ -5550,7 +5609,7 @@ Delegation rules:
       if (usage && record.startedEpoch === this.turnEpoch) {
         this.turnSubagentUsage = addUsage(this.turnSubagentUsage, usage);
       }
-      const snapshotStatus: "completed" | "failed" | undefined =
+      const snapshotStatus: "completed" | "failed" | undefined = external ? undefined :
         record.status === "completed"
           ? "completed"
           : record.status === "failed" && !record.stopRequested && !record.interruptionReceipt && record.run?.canResume === true
@@ -5560,7 +5619,7 @@ Delegation rules:
         this.persistenceClient.completeMemoryExecution(record.delegationId, execution, snapshotStatus);
         record.persistenceState = this.persistenceClient.isMemoryOnly(record.delegationId) ? "memory-only" : "saving";
         record.persistenceReason = undefined;
-      } else if (record.status === "failed" && !record.stopRequested && !record.interruptionReceipt) {
+      } else if (!external && record.status === "failed" && !record.stopRequested && !record.interruptionReceipt) {
         void this.persistenceClient.failExecution({
           sessionId: this.sessionId, delegationId: record.delegationId, expectedRevision: record.durableRevision ?? 0,
           expectedExecution: execution, executionId: delegationExecutionId(record.delegationId, execution),
@@ -5569,7 +5628,7 @@ Delegation rules:
         }).catch(() => undefined);
         record.persistenceState = "failed";
       }
-      if (record.stopRequested || record.status === "stopped" || record.status === "aborted") {
+      if ((!external && record.stopRequested) || record.status === "stopped" || record.status === "aborted") {
         record.status = "stopped";
         this.requestDelegationStop(record, "parent");
       }
@@ -5655,8 +5714,8 @@ Delegation rules:
     const original = record.taskMessage.toolResult;
     const details = isRecord(original) && isRecord(original.details) ? original.details : undefined;
     if (record.status === "running" && details?.modelId === record.modelId && details?.thinkingLevel === record.thinkingLevel &&
-      details?.turns === (record.run?.modelTurns ?? record.turns) &&
-      JSON.stringify(details?.collaboration) === JSON.stringify(record.run?.observation.snapshot())) return;
+      details?.turns === (isExternalSubagentModel(record.modelId) ? undefined : record.run?.modelTurns ?? record.turns) &&
+      JSON.stringify(details?.collaboration) === JSON.stringify(delegationObservation(record)?.snapshot())) return;
     record.statusRevision = Math.max(record.statusRevision ?? 0,
       typeof details?.statusRevision === "number" ? details.statusRevision : 0) + 1;
     record.taskMessage = settledDelegationMessage(record.taskMessage, delegationSummary(record));
@@ -5678,9 +5737,10 @@ Delegation rules:
     for (const record of finished.slice(0, Math.max(0, excess))) {
       record.contextReleased = !record.durableGeneration;
       record.isColdDisk = true;
-      record.source = "disk";
+      if (!isExternalSubagentModel(record.modelId)) record.source = "disk";
       this.publishDelegationSettlement(record);
       record.run = undefined;
+      record.externalRun = undefined;
       record.taskMessage = undefined;
       record.executionHistory = undefined;
     }
@@ -6289,6 +6349,7 @@ Delegation rules:
       });
       return { ok: true, ...delegationSummary(record), pending: result.details.stopPending?.map(item => item.delegationId) ?? [] };
     }
+    if (isExternalSubagentModel(record.modelId)) return { ok: true, ...delegationSummary(record) };
     this.requestDelegationStop(record, source);
     record.status = "stopped";
     record.completedAt ??= Date.now();
@@ -6300,9 +6361,9 @@ Delegation rules:
   /** 取消即刻生效；执行终态只由实际收尾确认，磁盘撤销不阻塞运行时。 */
   private requestDelegationStop(record: DelegationRecord, source: "user" | "parent"): void {
     record.stopRequested = true;
-    record.run?.stop(source);
+    (record.externalRun ?? record.run)?.stop(source);
     record.abort();
-    if (!record.stopPersistence) {
+    if (!isExternalSubagentModel(record.modelId) && !record.stopPersistence) {
       const execution = record.execution ?? 1;
       record.persistenceState = "revoked";
       record.stopPersistence = (async () => {
@@ -6337,9 +6398,10 @@ Delegation rules:
         reason: "Subagent not found in this session.",
       };
     }
-    const isResumableStatus = !this.disposed && !record.settling && !record.resumingLock && !record.interruptionReceipt && ["completed", "failed"].includes(record.status) && !record.stopRequested;
+    const external = isExternalSubagentModel(record.modelId);
+    const isResumableStatus = !external && !this.disposed && !record.settling && !record.resumingLock && !record.interruptionReceipt && ["completed", "failed"].includes(record.status) && !record.stopRequested;
     let canResume = false;
-    const source: "memory" | "disk" = record.isColdDisk ? "disk" : "memory";
+    const source = record.source ?? (record.isColdDisk ? "disk" : "memory");
     const persistenceState: SubagentPersistenceState = record.persistenceState ?? (this.persistenceClient.available ? "durable-ready" : "memory-only");
 
     if (record.isColdDisk) {
@@ -6353,6 +6415,7 @@ Delegation rules:
     if (!canResume) {
       if (this.disposed) reason = "Session runtime is disposed.";
       else if (record.status === "running") reason = "Still running; use TaskGuide.";
+      else if (external) reason = EXTERNAL_SUBAGENT_NO_RESUME;
       else if (record.stopRequested || record.status === "stopped" || record.persistenceState === "revoked") reason = "Subagent was stopped/revoked.";
       else if (record.status === "failed" || record.persistenceState === "failed") reason = "Subagent execution failed.";
       else if (record.isColdDisk && persistenceState === "pending-validation" && !record.durableGeneration) reason = "快照状态尚未查询";
@@ -6381,7 +6444,7 @@ Delegation rules:
   async subagentRecallStatusAsync(delegationId: string): Promise<SubagentRecallStatus> {
     const isLive = () => {
       const record = this.delegations.get(delegationId);
-      return record && (!record.isColdDisk || record.run || record.resumingLock || record.stopRequested);
+      return record && (isExternalSubagentModel(record.modelId) || !record.isColdDisk || record.run || record.resumingLock || record.stopRequested);
     };
     if (this.readArchivedSubagentResults && !isLive()) await this.restoreArchivedSubagentResults();
     if (isLive() || !this.persistenceClient.supported) return this.subagentRecallStatus(delegationId);
@@ -6469,7 +6532,8 @@ Delegation rules:
         const coldCandidate = record.isColdDisk && ["completed", "failed"].includes(record.status) && !record.stopRequested && (record.durableGeneration ?? 0) > 0 &&
           (record.persistenceState === "pending-validation" || record.persistenceState === "durable-ready");
         if (!coldCandidate && !this.subagentRecallStatus(record.delegationId).canResume) {
-          return this.subagentRecoveryResult(toolCallId, record, params.instruction, "The original context is not available for this execution.");
+          return this.subagentRecoveryResult(toolCallId, record, params.instruction, isExternalSubagentModel(record.modelId)
+            ? EXTERNAL_SUBAGENT_NO_RESUME : "The original context is not available for this execution.");
         }
 
         // 4. Concurrency check
@@ -6694,19 +6758,21 @@ Delegation rules:
     options: { expectedExecution?: number; source?: SubagentGuideReceipt["source"]; reportIntervalSteps?: number } = {},
   ): SubagentGuideReceipt {
     const record = this.delegations.get(delegationId);
+    const run = record?.externalRun ?? record?.run;
     const matchesExecution = options.expectedExecution === undefined || options.expectedExecution === (record?.execution ?? 1);
     // 回执丢失后的重试返回原结果，包括刚结束的执行，避免重复投递。
-    const existing = matchesExecution ? record?.run?.observation.guides.find(guide => guide.commandId === commandId) : undefined;
+    const existing = matchesExecution ? run?.observation.guides.find(guide => guide.commandId === commandId) : undefined;
     if (existing) return { ...existing };
     const refusal = !record ? "No subagent with that id exists in this session."
       : !matchesExecution ? "That subagent execution is no longer current."
       : record.startedEpoch !== this.turnEpoch ? "That subagent belongs to an earlier parent turn."
       : this.disposed || this.runCancelled ? "The session has stopped."
+      : record.externalRun && !this.modeState.isAgentLevel() ? "External MCP guidance is not available in read-only modes."
       : record.status !== "running" ? `That subagent is ${record.status}.` : undefined;
-    if (!record?.run || refusal) {
+    if (!run || refusal) {
       const receipt: SubagentGuideReceipt = {
         execution: options.expectedExecution ?? record?.execution ?? 1, delegationId, commandId,
-        instruction: record?.run?.observation.safe(instruction, 12_000) ?? redactSubagentData(instruction).slice(0, 12_000),
+        instruction: run?.observation.safe(instruction, 12_000) ?? redactSubagentData(instruction).slice(0, 12_000),
         ...(options.source ? { source: options.source } : {}),
         status: "rejected", receivedAt: Date.now(), reason: `${refusal ?? "That subagent has no active run."} Guidance was not applied.`,
       };
@@ -6714,7 +6780,7 @@ Delegation rules:
       if (record && matchesExecution) this.onSubagentObservation(record, { kind: "guide", guide: receipt });
       return receipt;
     }
-    return record.run.guide(instruction, options.reportIntervalSteps, commandId, options.source);
+    return run.guide(instruction, options.reportIntervalSteps, commandId, options.source);
   }
 
   private buildSubagentGuideTool(): AgentTool {
@@ -6755,7 +6821,9 @@ Delegation rules:
         }
         const record = this.delegations.get(String(params.delegationId));
         if (!record) return this.subagentToolError(toolCallId, "Subagent records not found in this session.");
-        if (record.isColdDisk && !record.run) {
+        const observation = delegationObservation(record);
+        const external = isExternalSubagentModel(record.modelId);
+        if (record.isColdDisk && !observation) {
           const recall = this.subagentRecallStatus(record.delegationId);
           const details: Record<string, unknown> = {
             delegationId: record.delegationId,
@@ -6765,22 +6833,23 @@ Delegation rules:
             modelId: record.modelId,
             recall,
             persistenceState: record.persistenceState,
-            source: "disk",
+            source: recall.source,
+            ...(external ? { executionSource: "mcp", modelTurnsKnown: false, task: record.taskInstruction } : { turns: record.turns }),
             lastReportSummary: record.result?.report ?? record.diskEntry?.lastReportSummary,
-            turns: record.turns,
             toolCalls: record.toolCalls,
             updatedAt: record.completedAt ?? record.startedAt,
             recordReference: "Full tool records are retained in the session transcript under toolCallId.",
           };
           return { content: [{ type: "text", text: JSON.stringify(details) }], details };
         }
-        if (!record?.run) return this.subagentToolError(toolCallId, "Subagent records not found in this session.");
-        const details = record.run.observation.inspect(params.fromStep as number | undefined, params.limit as number | undefined, params.offset as number | undefined);
+        if (!observation) return this.subagentToolError(toolCallId, "Subagent records not found in this session.");
+        const details = observation.inspect(params.fromStep as number | undefined, params.limit as number | undefined, params.offset as number | undefined);
+        if (external) Object.assign(details, { modelId: record.modelId, executionSource: "mcp", task: record.taskInstruction, modelTurnsKnown: false });
         details.recall = this.subagentRecallStatus(record.delegationId);
         details.executions = (record.executionHistory ?? []).slice(-4).map((entry) => ({
           execution: entry.execution, executionId: entry.executionId, status: entry.status,
           startedAt: entry.startedAt, completedAt: entry.completedAt, usage: entry.usage,
-          report: record.run!.observation.safe(entry.report, 1000),
+          report: observation.safe(entry.report, 1000),
         }));
         details.executionHistoryReference = "Older execution summaries are persisted as TaskExecution records; use history pages.";
         if (params.history || typeof params.toolCallId === "string" || details.historyTruncated) {
@@ -6793,9 +6862,9 @@ Delegation rules:
             (!around || message.id === around || message.toolCallId === around));
           const offset = typeof params.offset === "number" ? params.offset : 0;
           details.history = rows.map((message) => {
-            const safe = record.run!.observation.safe(message.toolResult ?? message.content, 256 * 1024);
+            const safe = observation.safe(message.toolResult ?? message.content, 256 * 1024);
             return { id: message.id, toolCallId: message.toolCallId, toolName: message.toolName,
-              args: record.run!.observation.safe(message.toolArgs, 800), text: safe.slice(offset, offset + (around ? 8000 : 1000)),
+              args: observation.safe(message.toolArgs, 800), text: safe.slice(offset, offset + (around ? 8000 : 1000)),
               nextOffset: safe.length > offset + (around ? 8000 : 1000) ? offset + (around ? 8000 : 1000) : null };
           });
           details.nextMessageBefore = response.session?.hasMoreBefore ? response.session.messageStart : null;
@@ -10790,7 +10859,13 @@ Delegation rules:
     for (const wake of this.delegationWaitWakeups) wake("aborted");
     this.acceptedSteering.clear();
     this.resolvePendingAskTools();
-    const interrupted = this.runningDelegations().filter((record) => !record.stopRequested);
+    const running = this.runningDelegations();
+    const external = running.filter((record) => isExternalSubagentModel(record.modelId));
+    for (const record of external) {
+      record.externalRun?.stop("session");
+      record.abort();
+    }
+    const interrupted = running.filter((record) => !record.stopRequested && !isExternalSubagentModel(record.modelId));
     for (const record of interrupted) {
       record.run?.stop("session");
       record.abort();
@@ -10809,7 +10884,7 @@ Delegation rules:
         if (!record.stopRequested) record.persistenceState = "persistence-error";
       });
     }
-    await Promise.all(interrupted.map((record) => record.interruptionReceipt));
+    await Promise.all([...interrupted.map((record) => record.interruptionReceipt), ...external.map((record) => record.completion)]);
     await this.persistenceClient.flush();
     this.delegationWaitTargets = undefined;
     this.pathInstructionClaims.clear();

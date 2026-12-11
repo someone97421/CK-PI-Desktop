@@ -518,7 +518,7 @@ export function createPluginServices({
         callPluginSessionHost("plugin.usage.listTurns", pluginId, input),
     },
     complete: createPluginCompletion({ getHost, resolveAgentModel, vendorOAuth }),
-    onPluginSettingsChanged: () => { void invalidateCacheWarming(); },
+    onPluginSettingsChanged: (pluginId) => sendToRenderer(IPC.event.pluginChanged, { reason: "settings", pluginId }),
     // A plugin host process dying is contained: contributions are already
     // deregistered by the runtime, we only have to tell the user and the UI.
     onPluginCrash: ({ pluginId, exitCode, exitCodeHex }) => {

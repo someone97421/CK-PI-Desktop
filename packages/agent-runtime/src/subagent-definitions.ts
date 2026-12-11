@@ -430,7 +430,11 @@ export async function resolveSubagentProviders(input: {
 }> {
   const resolved: Record<string, RuntimeProviderConfig> = {};
   const diagnostics: string[] = [];
-  const allowed = subagentPinnedProviders(input.definitions);
+  const allowed = subagentPinnedProviders(input.definitions.map((definition) => ({
+    ...definition,
+    model: definition.model?.providerId.startsWith("mcp:") ? undefined : definition.model,
+    fallbackModels: definition.fallbackModels?.filter((pin) => !pin.providerId.startsWith("mcp:")),
+  })));
   const secrets = new Map<string, string | undefined>();
 
   const pins = input.definitions.flatMap((definition) =>
@@ -439,6 +443,7 @@ export async function resolveSubagentProviders(input: {
   );
   for (const { name, pin } of pins) {
     const key = subagentModelKey(pin);
+    if (pin.providerId.startsWith("mcp:")) continue;
     if (resolved[key]) continue;
     if (!allowed.includes(pin.providerId)) {
       diagnostics.push(

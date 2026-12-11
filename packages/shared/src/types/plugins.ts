@@ -426,6 +426,7 @@ export type PluginSummary = {
   /** Declared file scope, so the page can show it next to the permissions. */
   fs?: PluginFsPolicy;
   settings?: PluginSettingDefinition[];
+  subagentExecutor?: { serverId: string; modelsSetting: string };
   /** Present while the plugin is loaded and its transform permission is granted. */
   composerTransforms?: PluginComposerTransformMeta[];
   /** A live manifest opt-in. Only affects host-rendered rows in the plugin's activation scope. */

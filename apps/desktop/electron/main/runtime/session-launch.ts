@@ -10,6 +10,7 @@ import {
   isImageOnlyChatModel,
   modelWireIdsEqual,
   normalizeMode,
+  parsePluginSubagentModels,
   readProviderRetryCount,
   resolveBindingLimits,
   trustedExtensionAgentKeyFromProviderId,
@@ -736,7 +737,18 @@ export function createSessionLaunchRuntime({
     // extra RPC round-trip. Statically pinned entries from definitions take
     // precedence — they were resolved above with stricter diagnostics.
     const imageBindings = imageGenerationBindings(settings.imageGenerationModels, settings.imageGeneration);
-    const subagentModelKeys: string[] = [];
+    const externalSubagentModels: Record<string, { serverId: string; modelId: string }> = {};
+    if (!remoteWorkspace) for (const loaded of plugins.listLoaded()) {
+      const { id } = loaded.manifest;
+      const executor = loaded.manifest.contributes?.subagentExecutor;
+      if (!executor || !pluginActiveInProject(id, projectPath) || !plugins.subagentExecutorClient(id)) continue;
+      const settings = await plugins.getPluginSettings(id);
+      const selected = settings.find((entry) => entry.key === executor.modelsSetting);
+      for (const model of parsePluginSubagentModels(selected?.value)) {
+        externalSubagentModels[`mcp:${id}/${model.id}`] = { serverId: id, modelId: model.id };
+      }
+    }
+    const subagentModelKeys: string[] = Object.keys(externalSubagentModels);
     for (const row of providers.providers) {
       if (!row.enabled) continue;
       for (const binding of row.models ?? []) {
@@ -973,6 +985,7 @@ export function createSessionLaunchRuntime({
         subagentsEnabled: sessionSubagentsEnabled(sessionId),
         subagentProviders: subagentBindings.providers,
         subagentModelKeys,
+        externalSubagentModels,
       },
     };
   }

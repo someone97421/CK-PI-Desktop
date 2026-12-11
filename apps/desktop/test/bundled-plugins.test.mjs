@@ -191,6 +191,7 @@ test("bundled plugins are packaged and located at runtime", () => {
 test("内置插件保留各自 ID 和完整资源，浏览器连接默认启用", () => {
   assert.deepEqual(BUILTIN_PLUGIN_SOURCES.map((plugin) => plugin.id), [
     "net.aiuo.session-title", "local.lan-remote-control", "local.codex-pet", "ck.follow-up",
+    "local.antigravity-cli-subagent",
   ]);
   for (const plugin of BUILTIN_PLUGIN_SOURCES) {
     const source = resolve("../../plugins", plugin.directory);
@@ -206,4 +207,12 @@ test("内置插件保留各自 ID 和完整资源，浏览器连接默认启用"
   assert.ok(preparation > 0);
   assert.ok(preparation < build.indexOf('if (mode === "dev")'));
   assert.ok(preparation < build.indexOf("await vite()"));
+});
+
+test("Antigravity 子代理只随包分发所需的运行文件", () => {
+  const plugin = BUILTIN_PLUGIN_SOURCES.find(({ id }) => id === "local.antigravity-cli-subagent");
+  assert.equal(plugin.enabledByDefault, false);
+  assert.deepEqual([...plugin.assets].sort(), [
+    "agy.js", "mcp-server.js", "renderer/index.html", "renderer/panel.css", "renderer/panel.js", "report-settings.js",
+  ]);
 });

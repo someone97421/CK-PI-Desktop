@@ -215,7 +215,9 @@ export function InstalledPluginsPanel({
                                 className="plugins-icon-btn"
                                 tooltip={t("plugins.openSettings")}
                                 ariaLabel={t("plugins.openSettings")}
-                                onClick={() => setSettingsPlugin(plugin)}
+                                onClick={() => plugin.subagentExecutor && canOpenPanel
+                                  ? void run(() => api.openPluginPanel(plugin.id))
+                                  : setSettingsPlugin(plugin)}
                               >
                                 <IconSettings size={15} />
                               </TooltipButton>

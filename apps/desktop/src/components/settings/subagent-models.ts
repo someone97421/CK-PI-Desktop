@@ -6,8 +6,11 @@
  * Composer rather than asking the user to type that string.
  */
 import {
+  isActiveInProject,
+  parsePluginSubagentModels,
   modelWireIdsEqual as sameComposerModelId,
   type ModelInfo,
+  type PluginSummary,
   type ProviderPublic,
 } from "@pi-desktop/shared";
 import { defaultModelOptions } from "./default-model";
@@ -16,9 +19,10 @@ export type SubagentModelChoice = {
   /** Frontmatter `model:` value. */
   value: string;
   modelId: string;
+  modelName?: string;
   providerId: string;
   providerName: string;
-  vendorKey: string;
+  vendorKey?: string;
 };
 
 export type SubagentModelChoiceGroup = {
@@ -81,6 +85,7 @@ export function subagentModelPinParts(
 }
 
 export function pinMatchesChoice(pin: string, choice: SubagentModelChoice): boolean {
+  if (pin.startsWith("mcp:") || choice.value.startsWith("mcp:")) return pin === choice.value;
   const parts = subagentModelPinParts(pin);
   if (!parts) return false;
   if (!sameComposerModelId(parts.modelId, choice.modelId)) return false;
@@ -107,6 +112,7 @@ export function subagentModelDisplay(
   imageGeneration?: import("@pi-desktop/shared").ImageGenerationBindings | null,
   discovered?: Record<string, readonly ModelInfo[] | undefined>,
 ): { providerId: string; providerName: string; modelId: string; status: "available" | "disabled" | "unavailable" } | null {
+  if (pin.startsWith("mcp:")) return null;
   const parts = subagentModelPinParts(pin);
   if (!parts) return null;
   const exact = providers.find((provider) => provider.id === parts.providerPart);
@@ -184,6 +190,25 @@ export function subagentModelChoices(
     });
   }
   return choices;
+}
+
+export function subagentPluginModelChoices(
+  plugins: readonly PluginSummary[],
+  projectPath: string | undefined,
+): SubagentModelChoice[] {
+  return plugins.flatMap((plugin) => {
+    const executor = plugin.subagentExecutor;
+    if (!executor || plugin.status !== "ready" || !isActiveInProject(plugin, projectPath)) return [];
+    const setting = plugin.settings?.find((item) => item.scope === "plugin" && item.key === executor.modelsSetting);
+    const providerId = `mcp:${plugin.id}`;
+    return parsePluginSubagentModels(setting?.value ?? setting?.default).map(({ id, name }) => ({
+      providerId,
+      providerName: `${plugin.name} · MCP`,
+      modelId: id,
+      modelName: name,
+      value: `${providerId}/${id}`,
+    }));
+  });
 }
 
 export function groupSubagentModelChoices(

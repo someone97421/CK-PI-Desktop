@@ -63,6 +63,8 @@ export type SubagentGuideReceipt = {
 export type SubagentCollaborationSnapshot = {
   execution?: number;
   reportIntervalSteps: number;
+  /** 外部执行器按已完成工具计数时的实际阈值；不是模型轮数。 */
+  toolReportInterval?: number;
   intervalSource: "definition" | "dispatch";
   segmentId: number;
   segmentCompletedSteps: number;

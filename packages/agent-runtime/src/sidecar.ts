@@ -17,6 +17,7 @@ import { classifyAgentError } from "./agent-errors.js";
 import { readLocalRequestErrorDetails } from "./local-request-errors.js";
 import {
   DesktopAgentRuntime,
+  type AgentRuntimeOptions,
   type PluginToolDef,
   type RuntimePrompt,
   type RuntimePromptAttachment,
@@ -157,6 +158,7 @@ type RuntimeParams = {
   subagentProviders?: Record<string, RuntimeProviderConfig>;
   /** Opted-in override keys, separate from definition-only pinned bindings. */
   subagentModelKeys?: string[];
+  externalSubagentModels?: AgentRuntimeOptions["externalSubagentModels"];
   scratchDir?: string;
   /** Per-session visualization directory; omitted for remote sessions. */
   visualizationsDir?: string;
@@ -291,6 +293,7 @@ async function runtimeFor(
     subagents,
     subagentProviders,
     subagentModelKeys,
+    externalSubagentModels: params.externalSubagentModels,
     jevApiKey: params.jevApiKey,
     projectInstructions: params.projectInstructions,
     customSystemPrompt: params.customSystemPrompt,
@@ -369,6 +372,7 @@ async function runtimeFor(
     subagents,
     subagentProviders,
     subagentModelKeys,
+    externalSubagentModels: params.externalSubagentModels,
     projectPath: params.projectPath,
     remoteWorkspace: params.remoteWorkspace,
     workspaceRoot: params.workspaceRoot,

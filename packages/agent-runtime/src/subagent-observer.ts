@@ -34,6 +34,10 @@ function clip(text: string, size: number): string {
   return text.length <= size ? text : `${text.slice(0, size)}\n[truncated; inspect transcript by toolCallId]`;
 }
 
+function isPendingGuide(guide: SubagentGuideReceipt): boolean {
+  return (guide.status === "accepted" && !guide.reason) || guide.status === "applying";
+}
+
 export type SubagentObservation =
   | { kind: "report"; report: SubagentProgressReport }
   | { kind: "guide"; guide: SubagentGuideReceipt }
@@ -67,12 +71,19 @@ export class SubagentObserver {
   /** 已排入子代理轮次队列、等待注入子上下文的指导消息（按对象身份精确回执）。 */
   private readonly steeredGuides = new Map<object, string[]>();
 
+  toolReportMultiplier?: number;
+  private get toolReportInterval(): number | undefined {
+    return this.toolReportMultiplier === undefined ? undefined
+      : Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(this.interval * this.toolReportMultiplier));
+  }
+
   constructor(
     readonly delegationId: string,
     private interval: number,
     readonly intervalSource: "definition" | "dispatch",
     private readonly notify: (event: SubagentObservation) => void,
     private readonly secrets: readonly string[] = [],
+    private readonly countsModelTurns = true,
   ) {
     if (!isReportIntervalSteps(interval)) throw new Error("reportIntervalSteps must be a positive safe integer");
   }
@@ -86,7 +97,7 @@ export class SubagentObserver {
    * 并让快照导出拒绝；送达（applied）后不再阻塞。
    */
   get hasGuides(): boolean {
-    return this.guides.some((guide) => guide.status === "accepted" || guide.status === "applying");
+    return this.guides.some(isPendingGuide);
   }
   get stopping(): boolean { return this.phase === "stopping" || this.phase === "finished"; }
 
@@ -94,8 +105,10 @@ export class SubagentObserver {
     return {
       execution: this.execution,
       reportIntervalSteps: this.interval, intervalSource: this.intervalSource,
+      ...(this.toolReportMultiplier === undefined ? {} : { toolReportInterval: this.toolReportInterval }),
       segmentId: this.segmentId, segmentCompletedSteps: this.segmentCompleted,
-      stepsSinceReport: this.pendingCount, startedSteps: this.started, completedSteps: this.completed,
+      stepsSinceReport: this.toolReportMultiplier === undefined ? this.pendingCount : this.pendingToolCount,
+      startedSteps: this.started, completedSteps: this.completed,
       phase: this.phase, ...(this.stopSource ? { stopSource: this.stopSource } : {}),
       ...(this.latestReport ? { latestReport: this.latestReport } : {}),
       ...(this.guides.length ? { latestGuide: { ...this.guides.at(-1)! } } : {}),
@@ -121,6 +134,7 @@ export class SubagentObserver {
     step.result = clip(safe, MAX_DETAIL_CHARS);
     step.truncated = safe.length > MAX_DETAIL_CHARS || step.args.length > MAX_DETAIL_CHARS;
     this.completed += 1;
+    if (this.toolReportMultiplier !== undefined) this.segmentCompleted += 1;
     this.pendingToolCount += 1;
     if (step.status !== "success") this.pendingErrors += 1;
     this.pendingFrom ??= step.seq;
@@ -129,6 +143,8 @@ export class SubagentObserver {
     if (this.pendingReport.length < MAX_REPORT_STEPS) {
       this.pendingReport.push({ ...step, args: clip(step.args, 240), result: clip(step.result, 400) });
     }
+    const threshold = this.toolReportInterval;
+    if (threshold !== undefined && this.pendingToolCount >= threshold) this.flush("interval");
     this.notify({ kind: "snapshot" });
   }
 
@@ -149,7 +165,7 @@ export class SubagentObserver {
       reportId: `${this.delegationId}:${++this.reportSeq}`, reportSeq: this.reportSeq,
       delegationId: this.delegationId, segmentId: this.segmentId,
       fromStep: this.pendingFrom ?? this.completed, toStep: this.pendingTo ?? this.completed, capturedAt: now, generatedAt: now,
-      reason, summary: `${this.pendingCount} model turn(s) completed (${this.pendingToolCount} tool calls; ${this.pendingErrors} failed or cancelled).`,
+      reason, summary: `${this.countsModelTurns ? `${this.pendingCount} model turn(s) completed ` : ""}(${this.pendingToolCount} tool calls; ${this.pendingErrors} failed or cancelled).`,
       steps: this.pendingReport.map((step) => ({ ...step })),
       truncated: this.pendingToolCount > this.pendingReport.length || this.pendingReport.some((step) => step.truncated || step.args.includes("[truncated") || step.result?.includes("[truncated")),
       ...(this.statement ? { statement: this.statement } : {}),
@@ -172,7 +188,7 @@ export class SubagentObserver {
     else if (!instruction.trim() || instruction.length > 12_000) reason = "instruction must contain 1–12000 characters.";
     else if (interval !== undefined && !isReportIntervalSteps(interval)) reason = "reportIntervalSteps must be a positive safe integer.";
     else if (interval !== undefined && this.intervalSource === "definition" && interval !== this.interval) reason = "The user's fixed report interval cannot be overridden.";
-    else if (this.guides.filter((entry) => entry.status === "accepted" || entry.status === "applying").length >= 16) reason = "Too many pending guides; wait for delivery before sending more.";
+    else if (this.guides.filter(isPendingGuide).length >= 16) reason = "Too many pending guides; wait for delivery before sending more.";
     const receipt: SubagentGuideReceipt = {
       execution: this.execution,
       delegationId: this.delegationId, commandId, instruction: this.safe(instruction, 12_000),
@@ -184,12 +200,27 @@ export class SubagentObserver {
     this.seenGuides.add(commandId);
     this.guides.push(receipt);
     while (this.guides.length > MAX_GUIDES) {
-      const settled = this.guides.findIndex((guide) => guide.status !== "accepted" && guide.status !== "applying");
+      const settled = this.guides.findIndex((guide) => !isPendingGuide(guide));
       if (settled < 0) break;
       this.guides.splice(settled, 1);
     }
     this.notify({ kind: "guide", guide: { ...receipt } });
     return { ...receipt };
+  }
+
+  /** MCP acknowledges receipt, not injection into a model turn. */
+  noteExternalGuideDelivery(commandId: string, error?: string): void {
+    const guide = this.guides.find((entry) => entry.commandId === commandId);
+    if (!guide || !isPendingGuide(guide)) return;
+    if (!error) {
+      this.flush("guide");
+      if (guide.reportIntervalSteps !== undefined) this.interval = guide.reportIntervalSteps;
+    } else {
+      guide.status = "rejected";
+    }
+    guide.reason = error ?? "Received by the MCP server; application in the model context is not observable.";
+    this.phase = this.hasGuides ? "guiding" : "running";
+    this.notify({ kind: "guide", guide: { ...guide } });
   }
 
   /**
@@ -283,7 +314,7 @@ export class SubagentObserver {
     this.stopSource = source;
     this.unboundGuideIds = [];
     this.steeredGuides.clear();
-    for (const guide of this.guides) if (guide.status === "accepted" || guide.status === "applying") {
+    for (const guide of this.guides) if (isPendingGuide(guide)) {
       guide.status = "cancelled";
       guide.reason = "Stopping takes precedence over guidance.";
       this.notify({ kind: "guide", guide: { ...guide } });
@@ -295,7 +326,7 @@ export class SubagentObserver {
     this.unboundGuideIds = [];
     this.steeredGuides.clear();
     this.flush(reason);
-    for (const guide of this.guides) if (guide.status === "accepted" || guide.status === "applying") {
+    for (const guide of this.guides) if (isPendingGuide(guide)) {
       guide.status = "cancelled";
       guide.reason = `Subagent ${reason} before guidance could apply.`;
       this.notify({ kind: "guide", guide: { ...guide } });

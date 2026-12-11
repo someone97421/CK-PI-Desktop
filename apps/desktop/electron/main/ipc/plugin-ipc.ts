@@ -138,6 +138,8 @@ export function registerPluginIpc({
         const withComposerTransforms = plugin?.id ? {
           ...withRenderer,
           composerTransforms: plugins.getComposerTransforms(plugin.id),
+          ...(plugin.enabled && loaded?.ready && !loaded.disposing && loaded.manifest.contributes?.subagentExecutor
+            ? { subagentExecutor: loaded.manifest.contributes.subagentExecutor } : {}),
           ...(plugin.enabled && plugin.status === "ready" && loaded?.ready && !loaded.disposing &&
             loaded.manifest.contributes?.sessionCollaborationSidebar === true ? { sessionCollaborationSidebar: true } : {}),
         } : withRenderer;
@@ -203,10 +205,6 @@ export function registerPluginIpc({
         String(payload?.id ?? ""),
         payload?.settings ?? {},
       );
-      sendToRenderer(IPC.event.pluginChanged,{
-        reason: "settings",
-        pluginId: String(payload?.id ?? ""),
-      });
       return { settings };
     },
   );

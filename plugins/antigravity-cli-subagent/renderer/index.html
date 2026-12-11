@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="pi-plugin-chrome" content="v2">
+  <title>Antigravity CLI 子代理</title>
+  <link rel="stylesheet" href="panel.css">
+  <script src="panel.js" defer></script>
+</head>
+<body>
+  <div class="titlebar" aria-hidden="true"></div>
+  <main>
+    <header><p class="hint">插件设置</p><h1>Antigravity CLI 子代理</h1></header>
+    <p id="notice" class="hint" role="status">正在连接宿主…</p>
+    <div id="error" class="error hint" role="alert" hidden></div>
+    <button id="appeal" type="button" hidden>打开官方申诉页 ↗</button>
+    <section aria-labelledby="cli-title">
+      <div class="heading"><h2 id="cli-title">本机 CLI</h2><span id="cli" class="badge">尚未检测</span></div>
+      <details><summary>安装与验证</summary>
+        <div class="guide">
+          <button id="install" type="button" disabled>打开官方安装页 ↗</button>
+          <div id="unix"><span class="hint">macOS / Linux · 在终端执行</span><code>curl -fsSL https://antigravity.google/cli/install.sh | bash</code></div>
+          <div id="windows"><span class="hint">Windows · 在 PowerShell 执行</span><code>irm https://antigravity.google/cli/install.ps1 | iex</code></div>
+          <p class="hint">安装后运行 <kbd>agy --version</kbd>，确认版本后点击「刷新模型」。</p>
+        </div>
+      </details>
+      <div class="heading"><h3>CLI 登录</h3><span id="login-status" class="hint" role="status"></span></div>
+      <div class="actions"><button id="login" type="button" disabled>开始登录</button><button id="loginLink" type="button" hidden>重新打开本次登录链接 ↗</button></div>
+      <p id="login-fallback" class="hint">没有本次登录链接？可在终端运行 <kbd>agy acp --login</kbd>。</p>
+    </section>
+    <section aria-labelledby="models-title">
+      <div class="heading"><div><h2 id="models-title">子代理模型</h2><p class="hint">勾选后可分配给子代理。</p></div><button id="refresh" type="button" disabled>刷新模型</button></div>
+      <div id="models" role="group" aria-labelledby="models-title"></div>
+      <p id="count" class="hint"></p>
+    </section>
+    <section aria-labelledby="health-title">
+      <div class="heading"><h2 id="health-title">登录测活</h2><span class="badge">仅手动</span></div>
+      <label for="target">测试模型</label>
+      <div class="test-controls"><select id="target" disabled></select><button id="health" type="button" class="primary" aria-describedby="health-hint" disabled>发送测试请求</button></div>
+      <p id="health-hint" class="hint">只向所选模型发送一次很短的真实请求，可能占用额度；不会改变上方的勾选。</p>
+      <p id="result" class="hint" role="status">尚未测试</p>
+    </section>
+    <section aria-labelledby="report-title">
+      <div class="heading"><h2 id="report-title">进度汇报</h2><span class="badge">按工具次数</span></div>
+      <label class="row" for="multiplier"><span>汇报间隔系数</span><input id="multiplier" type="number" step="any" value="4" aria-describedby="report-hint" required disabled></label>
+      <p id="report-hint" class="hint">例如：汇报间隔 16 × 系数 4，每完成 64 次工具调用汇报一次。更改对新任务生效。</p>
+    </section>
+    <section aria-labelledby="tools-title">
+      <h2 id="tools-title">工具权限</h2>
+      <label class="row" for="sandbox" title="只影响 CLI 终端工具，不限制文件工具的访问范围"><span>启用 CLI 终端沙箱</span><input type="checkbox" role="switch" id="sandbox" disabled></label>
+      <div class="row" title="Antigravity CLI 自动批准运行中的工具调用"><span>自动批准工具</span><span class="badge">始终开启</span></div>
+    </section>
+  </main>
+</body>
+</html>

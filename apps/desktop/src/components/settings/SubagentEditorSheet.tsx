@@ -29,6 +29,7 @@ import {
   subagentModelOrphanPin,
   subagentModelPinParts,
   subagentModelSelectValue,
+  subagentPluginModelChoices,
 } from "./subagent-models";
 import { SubagentModelPicker } from "./SubagentModelPicker";
 import { SubagentFallbackModels } from "./SubagentFallbackModels";
@@ -411,18 +412,22 @@ function ModelField({
   setDraft,
   modelChoices,
   providers,
-  modelGroups,
-  orphanModel,
 }: {
   draft: SubagentDraft;
   setDraft: (next: SubagentDraft) => void;
   modelChoices: ReturnType<typeof subagentModelChoices>;
   providers: readonly ProviderPublic[];
-  modelGroups: ReturnType<typeof groupSubagentModelChoices>;
-  orphanModel: string | null;
 }) {
   const { t } = useTranslation();
-  const modelValue = subagentModelSelectValue(draft.model, modelChoices);
+  const plugins = useAppStore((state) => state.plugins);
+  const projectPath = useAppStore((state) => state.workspace?.path);
+  const primaryChoices = useMemo(
+    () => [...modelChoices, ...subagentPluginModelChoices(plugins, projectPath)],
+    [modelChoices, plugins, projectPath],
+  );
+  const modelGroups = useMemo(() => groupSubagentModelChoices(primaryChoices), [primaryChoices]);
+  const modelValue = subagentModelSelectValue(draft.model, primaryChoices);
+  const orphanModel = subagentModelOrphanPin(draft.model, primaryChoices);
 
   return (
     <>
@@ -430,12 +435,12 @@ function ModelField({
         <Field
           label={t("extensions.subagents.model")}
           hint={
-            modelChoices.length > 0
+            primaryChoices.length > 0
               ? t("extensions.subagents.modelHint")
               : t("extensions.subagents.modelPickEmpty")
           }
         >
-          {modelChoices.length === 0 ? (
+          {primaryChoices.length === 0 && !orphanModel ? (
             <div className="ext-field-empty">
               <Button
                 variant="secondary"
@@ -481,7 +486,7 @@ function ModelField({
           />
         </Field>
       </div>
-      <SubagentFallbackModels
+      {!draft.model.startsWith("mcp:") && <SubagentFallbackModels
         primary={draft.model}
         values={draft.fallbackModels}
         choices={modelChoices}
@@ -500,7 +505,7 @@ function ModelField({
             Object.entries(draft.fallbackThinkingLevels).filter(([pin]) => fallbackModels.includes(pin)),
           ),
         })}
-      />
+      />}
     </>
   );
 }
@@ -513,8 +518,6 @@ function AdvancedFields({
   setDraft,
   modelChoices,
   providers,
-  modelGroups,
-  orphanModel,
 }: {
   open: boolean;
   onToggle: () => void;
@@ -522,8 +525,6 @@ function AdvancedFields({
   setDraft: (next: SubagentDraft) => void;
   modelChoices: ReturnType<typeof subagentModelChoices>;
   providers: readonly ProviderPublic[];
-  modelGroups: ReturnType<typeof groupSubagentModelChoices>;
-  orphanModel: string | null;
 }) {
   const { t } = useTranslation();
   return (
@@ -544,8 +545,6 @@ function AdvancedFields({
           setDraft={setDraft}
           modelChoices={modelChoices}
           providers={providers}
-          modelGroups={modelGroups}
-          orphanModel={orphanModel}
         />
         <Field label={t("extensions.subagents.reportInterval")} hint={t("extensions.subagents.reportIntervalHint")}>
           <Input
@@ -645,11 +644,6 @@ export function SubagentEditorSheet({
     () => subagentModelChoices(providers, imageGenerationBindingsFromSettings, providerModels),
     [providers, imageGenerationBindingsFromSettings, providerModels],
   );
-  const modelGroups = useMemo(
-    () => groupSubagentModelChoices(modelChoices),
-    [modelChoices],
-  );
-  const orphanModel = subagentModelOrphanPin(draft.model, modelChoices);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -843,8 +837,6 @@ export function SubagentEditorSheet({
             setDraft={setDraft}
             modelChoices={modelChoices}
             providers={providers}
-            modelGroups={modelGroups}
-            orphanModel={orphanModel}
           />
         </div>
 

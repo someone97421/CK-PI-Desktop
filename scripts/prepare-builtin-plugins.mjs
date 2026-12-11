@@ -23,6 +23,10 @@ export const BUILTIN_PLUGIN_SOURCES = [
     id: "ck.follow-up", directory: "next-reply", enabledByDefault: false,
     assets: ["panel"], browserEntries: [], rendererEntry: "renderer/index.js",
   },
+  {
+    id: "local.antigravity-cli-subagent", directory: "antigravity-cli-subagent", enabledByDefault: false,
+    assets: ["agy.js", "mcp-server.js", "report-settings.js", "renderer/index.html", "renderer/panel.css", "renderer/panel.js"], browserEntries: [],
+  },
 ];
 
 export async function prepareBuiltinPlugins(root, resources = join(root, "apps/desktop/resources/plugins")) {
@@ -74,7 +78,7 @@ export async function prepareBuiltinPlugins(root, resources = join(root, "apps/d
       await rm(destination, { recursive: true, force: true });
       await cp(join(staging, plugin.id), destination, { recursive: true });
     }
-    console.log("已准备内置插件：浏览器连接默认启用；会话标题、Codex 宠物和追问默认关闭");
+    console.log(`已准备 ${BUILTIN_PLUGIN_SOURCES.length} 个内置插件`);
   } finally {
     await rm(staging, { recursive: true, force: true });
   }

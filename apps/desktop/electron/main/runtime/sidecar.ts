@@ -30,6 +30,7 @@ import type { RuntimeState } from "./context";
 import type { FinishTurn } from "./plans";
 import type { SubagentSnapshotStore } from "./subagent-snapshot-store";
 import { dispatchSubagentPersistence } from "./subagent-snapshot-rpc";
+import { createPluginSubagentControl } from "./plugin-subagent-control";
 import type { TaskTranscript } from "./task-transcript";
 import { formatSkillToolContent, type LoadedSkillDocument } from "../skill-document";
 import { currentSystemProxyRelayUrl } from "../network-proxy";
@@ -399,6 +400,11 @@ export function createSidecarRuntime({
 
   const s = new AgentSidecar((text) => logger.child("agent", text), dataDir);
   wireSidecar(s);
+  const external = createPluginSubagentControl(plugins, (pluginId, sessionId) =>
+    runtimeState.sidecar === s && !isQuitting() && sessionProjects.has(sessionId) &&
+    pluginActiveInProject(pluginId, sessionProjects.get(sessionId)));
+  s.setProxyMethodHandler("subagents.external.call", external.call);
+  s.onExit(() => external.close());
   s.setProxyMethodHandler("fileHosting.readSecret", async ({ secretRef }) => {
     const host = runtimeState.host;
     if (runtimeState.sidecar !== s || !host) throw new Error("文件托管宿主不可用");

@@ -307,7 +307,7 @@ export function composeSubagentSystemPrompt(options: {
     .join("\n\n");
 }
 
-function boundedReport(value: string): string {
+export function boundedReport(value: string): string {
   const text = value.trim();
   if (text.length <= MAX_SUBAGENT_REPORT_CHARS) return text;
   const marker = "\n\n[subagent report truncated]\n\n";
