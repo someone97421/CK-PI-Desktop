@@ -1,6 +1,6 @@
 {
   "name": "@pi-desktop/desktop",
-  "version": "2612.1023.4712",
+  "version": "2612.1101.1627",
   "desktopName": "this-is-a-agent.desktop",
   "private": true,
   "description": "这是一个助手 — local-first AI coding agent desktop app",
@@ -149,7 +149,7 @@
     ],
     "mac": {
       "identity": "-",
-      "artifactName": "this-is-a-agent-20261210-234712-${arch}-mac.${ext}",
+      "artifactName": "this-is-a-agent-20261211-011627-${arch}-mac.${ext}",
       "target": [
         {
           "target": "dmg"
@@ -188,10 +188,10 @@
         "this-is-a-agent-macOS-open.command",
         "this-is-a-agent-macOS-opening-help.txt"
       ],
-      "bundleVersion": "2612.1023.4712"
+      "bundleVersion": "2612.1101.1627"
     },
     "dmg": {
-      "artifactName": "this-is-a-agent-20261210-234712-${arch}.${ext}",
+      "artifactName": "this-is-a-agent-20261211-011627-${arch}.${ext}",
       "window": {
         "width": 720,
         "height": 500
@@ -251,22 +251,22 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "shortcutName": "这是一个助手",
-      "artifactName": "this-is-a-agent-Setup-20261210-234712-${arch}.${ext}",
+      "artifactName": "this-is-a-agent-Setup-20261211-011627-${arch}.${ext}",
       "uninstallDisplayName": "这是一个助手",
       "deleteAppDataOnUninstall": false
     },
     "portable": {
-      "artifactName": "this-is-a-agent-Portable-20261210-234712-${arch}.${ext}",
+      "artifactName": "this-is-a-agent-Portable-20261211-011627-${arch}.${ext}",
       "requestExecutionLevel": "user",
       "unpackDirName": "this-is-a-agent-Portable"
     },
     "deb": {
       "packageName": "this-is-a-agent",
-      "artifactName": "this-is-a-agent-20261210-234712-${arch}.${ext}"
+      "artifactName": "this-is-a-agent-20261211-011627-${arch}.${ext}"
     },
     "rpm": {
       "packageName": "this-is-a-agent",
-      "artifactName": "this-is-a-agent-20261210-234712-${arch}.${ext}",
+      "artifactName": "this-is-a-agent-20261211-011627-${arch}.${ext}",
       "fpm": [
         "--rpm-rpmbuild-define",
         "_build_id_links none"
@@ -310,15 +310,15 @@
           "Comment": "这是一个助手"
         }
       },
-      "artifactName": "this-is-a-agent-20261210-234712-${arch}.${ext}"
+      "artifactName": "this-is-a-agent-20261211-011627-${arch}.${ext}"
     },
     "asar": {
       "smartUnpack": false
     },
-    "buildVersion": "2612.1023.4712.0",
+    "buildVersion": "2612.1101.1627.0",
     "extraMetadata": {
       "name": "this-is-a-agent"
     }
   },
-  "buildVersionLabel": "20261210-234712"
+  "buildVersionLabel": "20261211-011627"
 }

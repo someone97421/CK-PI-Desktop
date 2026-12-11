@@ -1,6 +1,6 @@
 {
   "name": "@pi-desktop/plugin-devkit",
-  "version": "2612.1023.4712",
+  "version": "2612.1101.1627",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
