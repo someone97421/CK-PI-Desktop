@@ -420,14 +420,16 @@ function ModelField({
 }) {
   const { t } = useTranslation();
   const plugins = useAppStore((state) => state.plugins);
-  const projectPath = useAppStore((state) => state.workspace?.path);
-  const primaryChoices = useMemo(
-    () => [...modelChoices, ...subagentPluginModelChoices(plugins, projectPath)],
-    [modelChoices, plugins, projectPath],
+  const workspace = useAppStore((state) => state.workspace);
+  const choices = useMemo(
+    () => workspace?.remote
+      ? modelChoices
+      : [...modelChoices, ...subagentPluginModelChoices(plugins, workspace?.path)],
+    [modelChoices, plugins, workspace],
   );
-  const modelGroups = useMemo(() => groupSubagentModelChoices(primaryChoices), [primaryChoices]);
-  const modelValue = subagentModelSelectValue(draft.model, primaryChoices);
-  const orphanModel = subagentModelOrphanPin(draft.model, primaryChoices);
+  const modelGroups = useMemo(() => groupSubagentModelChoices(choices), [choices]);
+  const modelValue = subagentModelSelectValue(draft.model, choices);
+  const orphanModel = subagentModelOrphanPin(draft.model, choices);
 
   return (
     <>
@@ -435,12 +437,12 @@ function ModelField({
         <Field
           label={t("extensions.subagents.model")}
           hint={
-            primaryChoices.length > 0
+            choices.length > 0
               ? t("extensions.subagents.modelHint")
               : t("extensions.subagents.modelPickEmpty")
           }
         >
-          {primaryChoices.length === 0 && !orphanModel ? (
+          {choices.length === 0 && !orphanModel ? (
             <div className="ext-field-empty">
               <Button
                 variant="secondary"
@@ -486,10 +488,10 @@ function ModelField({
           />
         </Field>
       </div>
-      {!draft.model.startsWith("mcp:") && <SubagentFallbackModels
+      <SubagentFallbackModels
         primary={draft.model}
         values={draft.fallbackModels}
-        choices={modelChoices}
+        choices={choices}
         providers={providers}
         thinkingLevels={draft.fallbackThinkingLevels}
         onThinkingChange={(pin, level) => {
@@ -505,7 +507,7 @@ function ModelField({
             Object.entries(draft.fallbackThinkingLevels).filter(([pin]) => fallbackModels.includes(pin)),
           ),
         })}
-      />}
+      />
     </>
   );
 }

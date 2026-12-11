@@ -250,6 +250,7 @@ import {
 import {
   composeSubagentSystemPrompt,
   SubagentRun,
+  boundedReport,
   SUBAGENT_LIST_TOOL_NAME,
   SUBAGENT_STOP_TOOL_NAME,
   SUBAGENT_GUIDE_TOOL_NAME,
@@ -673,6 +674,9 @@ export type DelegationRecord = {
 export function delegationExecutionId(delegationId: string, execution = 1): string {
   return execution === 1 ? delegationId : `${delegationId}:${execution}`;
 }
+type DelegateTarget = { kind: "external"; key: string; binding: ExternalSubagentModels[string]; cwd: string }
+  | { kind: "provider"; key: string; provider: RuntimeProviderConfig };
+
 function delegationObservation(record: DelegationRecord) {
   return (record.externalRun ?? record.run)?.observation;
 }
@@ -5173,15 +5177,21 @@ Delegation rules:
         // Primary model: definition.model pin > authorized Task.model > session.
         const modelOverride = typeof args.model === "string" ? args.model.trim() : "";
         const requestedModel = definition.model ? subagentModelKey(definition.model) : modelOverride;
-        let target: { kind: "external"; binding: ExternalSubagentModels[string]; cwd: string } | { kind: "provider"; provider: RuntimeProviderConfig };
+        const configuredFallbacks = definition.fallbackModels ?? [];
+        const mixed = configuredFallbacks.length > 0 && (isExternalSubagentModel(requestedModel) ||
+          configuredFallbacks.some((pin) => isExternalSubagentModel(subagentModelKey(pin))));
+        const cwd = this.workspaceRoot ?? this.projectPath ?? this.scratchDir;
+        const candidates: DelegateTarget[] = [];
+        let target: DelegateTarget | undefined;
         if (isExternalSubagentModel(requestedModel)) {
-          if (!this.modeState.isAgentLevel()) return this.subagentToolError(toolCallId, "External MCP delegation is not available in read-only modes.");
           const binding = definition.model || this.subagentModelKeys.has(requestedModel) ? this.externalSubagentModels[requestedModel] : undefined;
-          if (!binding) return this.subagentToolError(toolCallId, `External model "${requestedModel}" is not available for delegation.`);
-          if (this.remoteWorkspace) return this.subagentToolError(toolCallId, "External MCP subagents require a local workspace.");
-          const cwd = this.workspaceRoot ?? this.projectPath ?? this.scratchDir;
-          if (!cwd) return this.subagentToolError(toolCallId, "External MCP subagents require a working directory.");
-          target = { kind: "external", binding, cwd };
+          const unavailable = !this.modeState.isAgentLevel() ? "External MCP delegation is not available in read-only modes."
+            : this.remoteWorkspace ? "External MCP subagents require a local workspace."
+            : !cwd ? "External MCP subagents require a working directory."
+            : `External model "${requestedModel}" is not available for delegation.`;
+          if (binding && cwd && !this.remoteWorkspace && this.modeState.isAgentLevel()) {
+            target = { kind: "external", key: requestedModel, binding, cwd };
+          } else if (!mixed || !definition.model) return this.subagentToolError(toolCallId, unavailable);
         } else if (!definition.model && modelOverride) {
           let provider: RuntimeProviderConfig | undefined;
           if (this.isSessionModelOverride(modelOverride)) {
@@ -5206,22 +5216,46 @@ Delegation rules:
               `Model "${modelOverride}" is not available for delegation.${hint}`,
             );
           }
-          target = { kind: "provider", provider };
+          target = { kind: "provider", key: requestedModel, provider };
         } else {
           const provider = this.subagentProvider(definition);
-          if (!provider) {
+          if (!provider && !mixed) {
             return this.subagentToolError(
               toolCallId,
               `The ${definition.name} subagent pins ${definition.model?.providerId}/${definition.model?.modelId}, which is not configured in PI-Desktop. Do this work yourself or delegate to another subagent.`,
             );
           }
-          target = { kind: "provider", provider };
+          if (provider) target = { kind: "provider", key: requestedModel || `${provider.id}/${provider.modelId}`, provider };
         }
-        const modelId = target.kind === "external" ? requestedModel : target.provider.modelId;
-        const declaredToolNames = this.delegateToolNames(definition);
-        const tools = declaredToolNames
+        let catalog = this.toolCatalog;
+        let declaredToolNames = this.delegateToolNames(definition);
+        const resolveTools = () => declaredToolNames
           .map((name) => this.toolCatalog.get(name))
           .filter((tool): tool is AgentTool => tool !== undefined);
+        let tools = resolveTools();
+        if (mixed) {
+          const used = new Set<string>();
+          const add = (candidate: DelegateTarget) => {
+            const id = candidate.kind === "external" ? candidate.key : `${candidate.provider.id}/${candidate.provider.modelId}`;
+            if (used.has(id)) return;
+            used.add(id);
+            candidates.push(candidate);
+          };
+          if (target && (target.kind === "external" || tools.length)) add(target);
+          for (const pin of configuredFallbacks) {
+            const key = subagentModelKey(pin);
+            if (isExternalSubagentModel(key)) {
+              const binding = this.externalSubagentModels[key];
+              if (binding && cwd && !this.remoteWorkspace && this.modeState.isAgentLevel()) add({ kind: "external", key, binding, cwd });
+            } else if (tools.length) {
+              const provider = this.subagentProviders[key];
+              if (provider) add({ kind: "provider", key, provider });
+            }
+          }
+          target = candidates.shift();
+        }
+        if (!target) return this.subagentToolError(toolCallId, `No configured model is available for the ${definition.name} subagent.`);
+        const modelId = target.kind === "external" ? target.key : target.provider.modelId;
         if (target.kind === "provider" && tools.length === 0) {
           return this.subagentToolError(
             toolCallId,
@@ -5239,12 +5273,18 @@ Delegation rules:
         const delegationId = randomUUID();
         // ADR 0329: in an isolated session a delegate that can write files gets
         // its own worktree, keyed by its chain so a resume reuses it.
-        const worktreeKey = (target.kind === "external" ? Boolean(this.workspaceRoot) : this.delegateNeedsWorktree(declaredToolNames)) ? delegationId : undefined;
+        const hasExternal = target.kind === "external" || candidates.some(c => c.kind === "external");
+        const hasProvider = target.kind === "provider" || candidates.some(c => c.kind === "provider");
+        const worktreeKey = (hasExternal ? Boolean(this.workspaceRoot) : this.delegateNeedsWorktree(declaredToolNames)) ? delegationId : undefined;
         const controller = new AbortController();
         if (cancelled()) return parentEnded();
         const inheritedThinkingLevel = this.thinkingLevel;
-        const requestedThinking = thinkingOverride ?? definition.thinkingLevel ?? (target.kind === "external" ? "omit" : inheritedThinkingLevel);
-        const thinkingLevel = target.kind === "external" || requestedThinking === "omit" ? requestedThinking : clampThinkingLevel(target.provider, requestedThinking);
+        const levelFor = (candidate: DelegateTarget) => {
+          const level = thinkingOverride ?? (candidate.key !== requestedModel ? definition.fallbackThinkingLevels?.[candidate.key] : undefined)
+            ?? definition.thinkingLevel ?? (candidate.kind === "external" ? "omit" : inheritedThinkingLevel);
+          return candidate.kind === "external" || level === "omit" ? level : clampThinkingLevel(candidate.provider, level);
+        };
+        const thinkingLevel = levelFor(target);
         // Only TaskStop, user Stop, dispose, and a parent fatal error abort a
         // delegate (D328 / D352). The Task tool call returns immediately; tying
         // the background run to that call's signal would kill it when the parent
@@ -5298,7 +5338,7 @@ Delegation rules:
               throw new Error("Delegation was cancelled while preparing its isolated worktree.");
             }
           }
-          if (target.kind === "provider") {
+          if (hasProvider) {
             record.pendingBegin = this.persistenceClient.beginExecution({
               sessionId: this.sessionId, delegationId, expectedRevision: 0, expectedExecution: 0,
               nextExecution: 1, executionId: delegationId,
@@ -5306,10 +5346,10 @@ Delegation rules:
               commandId: `${this.sessionId}:${record.taskTurnId ?? ""}:${toolCallId}`,
               commandDigest: simplePromptFingerprint(`1:${task}`),
               parentTurnId: record.taskTurnId, parentToolCallId: toolCallId, instructionPayload: task,
-            });
+            }, { deferRegistration: mixed });
             const receipt = await record.pendingBegin;
             record.durableRevision = receipt.revision;
-            record.persistenceState = this.persistenceClient.isMemoryOnly(delegationId) ? "memory-only" : "saving";
+            record.persistenceState = mixed || this.persistenceClient.isMemoryOnly(delegationId) ? "memory-only" : "saving";
             if (receipt.isDuplicate || record.stopRequested || abortSignal.aborted || this.disposed ||
                 this.runCancelled || this.turnHadError || record.startedEpoch !== this.turnEpoch) {
               if (record.interruptionReceipt) await record.interruptionReceipt;
@@ -5336,12 +5376,14 @@ Delegation rules:
           this.onEvent(envelope);
         };
         const onObservation = (event: SubagentObservation) => this.onSubagentObservation(record, event);
-        try {
+        const createRun = (target: DelegateTarget, thinkingLevel: SubagentThinkingLevel) => {
+          record.run = undefined;
+          record.externalRun = undefined;
           if (target.kind === "external") {
             const cwd = worktreeKey ? this.delegateWorkspaceRoots.get(worktreeKey) : target.cwd;
             if (!cwd) throw new Error("Working directory unavailable");
             const run = new ExternalSubagentRun({
-              host: this.host, binding: target.binding, modelKey: requestedModel,
+              host: this.host, binding: target.binding, modelKey: target.key,
               agentName: definition.name, delegationId, sessionId: this.sessionId,
               turnId: this.turnId, parentToolCallId: toolCallId, cwd, task, thinkingLevel,
               systemPrompt: [definition.prompt, projectInstructionsPrompt(this.projectInstructions)].filter(Boolean).join("\n\n"),
@@ -5349,7 +5391,7 @@ Delegation rules:
               signal: abortSignal, onEvent, onObservation,
             });
             record.externalRun = run;
-            this.watchDelegationExecution(record, Promise.resolve().then(() => run.run()));
+            return run;
           } else {
             const { provider } = target;
             const preparation = this.delegatePathPreparation(record, definition, tools, reportIntervalSteps);
@@ -5376,7 +5418,11 @@ Delegation rules:
               providerRetryCount: this.providerRetryCount,
               thinkingLevel,
               thinkingOverride,
-              fallbackModels: (definition.fallbackModels ?? []).map((pin) => ({
+              onModelStarted: mixed ? () => {
+                this.persistenceClient.promoteExecution(delegationId, 1);
+                if (!this.persistenceClient.isMemoryOnly(delegationId)) record.persistenceState = "saving";
+              } : undefined,
+              fallbackModels: (mixed ? [] : configuredFallbacks).map((pin) => ({
                 key: subagentModelKey(pin),
                 provider: this.subagentProviders[subagentModelKey(pin)],
               })),
@@ -5409,8 +5455,47 @@ Delegation rules:
               signal: abortSignal,
             });
             record.run = run;
-            this.watchDelegationExecution(record, Promise.resolve().then(() => run.run()));
+            return run;
           }
+        };
+        try {
+          const firstRun = createRun(target, thinkingLevel);
+          const firstKey = target.key;
+          const execute = async () => {
+            let run = firstRun;
+            let key = firstKey;
+            const failures: NonNullable<SubagentRunResult["modelFailures"]> = [];
+            let priorUsage: SubagentRunResult["usage"];
+            for (;;) {
+              const result = await run.run();
+              let next = candidates.shift();
+              if (catalog !== this.toolCatalog) {
+                catalog = this.toolCatalog;
+                declaredToolNames = this.delegateToolNames(definition);
+                tools = resolveTools();
+              }
+              while (next && (next.kind === "external" ? !this.modeState.isAgentLevel() : !tools.length)) next = candidates.shift();
+              if (!next || result.status !== "failed" || !run.canFallbackBeforeStart ||
+                  abortSignal.aborted || record.stopRequested || this.disposed || this.runCancelled || this.turnHadError ||
+                  record.startedEpoch !== this.turnEpoch) {
+                if (!failures.length) return result;
+                const report = boundedReport([...failures.map(f => `Model ${f.model} failed (${f.code}): ${f.message}`), result.report].join("\n\n"));
+                return { ...result, report, modelFailures: [...failures, ...(result.modelFailures ?? [])], ...(priorUsage ? {
+                  usage: result.usage ? addUsage(priorUsage, result.usage) : priorUsage,
+                  executionUsage: result.executionUsage ? addUsage(priorUsage, result.executionUsage) : priorUsage,
+                } : {}) };
+              }
+              failures.push({ model: key, code: result.error?.code ?? "MODEL_START_FAILED", message: result.error?.message ?? result.report });
+              if (result.usage) priorUsage = addUsage(priorUsage, result.usage);
+              key = next.key;
+              record.modelId = next.kind === "external" ? key : next.provider.modelId;
+              record.thinkingLevel = levelFor(next);
+              record.writable = next.kind === "external" || declaredToolNames.some((name) => PATH_MUTATING_TOOLS.has(name));
+              run = createRun(next, record.thinkingLevel);
+              this.publishDelegationSettlement(record);
+            }
+          };
+          this.watchDelegationExecution(record, Promise.resolve().then(execute));
         } catch {
           this.markDelegationReportDelivered(record);
           await this.settleDelegation(record, {
@@ -5424,7 +5509,7 @@ Delegation rules:
         const label = typeof args.description === "string" ? args.description.trim() : "";
         return {
           content: [{ type: "text", text: `Delegation ${delegationId} started: ${definition.name} works in the background${label ? ` (${label})` : ""}. ${target.kind === "external"
-            ? `External MCP model ${requestedModel}. Model-turn count unavailable. Use TaskGuide, TaskInspect, TaskWait or TaskStop; TaskResume is unavailable.`
+            ? `External MCP model ${target.key}. Model-turn count unavailable. Use TaskGuide, TaskInspect, TaskWait or TaskStop; TaskResume is unavailable.`
             : `Reports every ${reportIntervalSteps} completed model turns without pausing. Use TaskGuide while running, TaskResume after completion for review fixes, TaskWait for progress/results, TaskStop to cancel.`} Job reference: ${JSON.stringify({ kind: "delegation", id: delegationId })}.` }],
           details: { ...delegationSummary(record), job: { kind: "delegation", id: delegationId } },
         };
@@ -5601,6 +5686,10 @@ Delegation rules:
         if (note) result = { ...result, report: result.report ? `${result.report}\n\n${note}` : note };
       }
       const external = isExternalSubagentModel(record.modelId);
+      if (external) {
+        this.persistenceClient.completeMemoryExecution(record.delegationId, execution, result.status === "completed" ? "completed" : "failed");
+        record.persistenceState = "memory-only";
+      }
       record.status = external ? result.status : record.interruptionReceipt ? "failed" : record.stopRequested ? "stopped" : result.status;
       record.result = result;
       record.completedAt = Date.now();
@@ -6549,7 +6638,7 @@ Delegation rules:
 
         try {
           const definition = this.subagents.find((candidate) => candidate.name === record.agentName);
-          if (definition && this.delegateNeedsWorktree(this.delegateToolNames(definition))) {
+          if (definition && (record.worktreeKey || this.delegateNeedsWorktree(this.delegateToolNames(definition)))) {
             record.worktreeKey = record.delegationId;
             await this.prepareDelegateWorktree(record.worktreeKey);
           }
@@ -6568,7 +6657,12 @@ Delegation rules:
             }
 
             const primary = cp.modelBinding.primaryModel ?? cp.modelBinding.provider;
-            const provider = definition.model ? this.subagentProvider(definition)
+            const mixed = [definition.model, ...(definition.fallbackModels ?? [])].some(pin => pin && isExternalSubagentModel(subagentModelKey(pin)));
+            const savedFallback = mixed ? definition.fallbackModels?.find(pin => {
+              const candidate = this.subagentProviders[subagentModelKey(pin)];
+              return candidate?.id === primary.id && candidate.modelId === primary.modelId;
+            }) : undefined;
+            const provider = savedFallback ? this.subagentProviders[subagentModelKey(savedFallback)] : definition.model ? this.subagentProvider(definition)
               : [this.provider, ...Object.values(this.subagentProviders), ...Object.values(this.subagentOverrideProviders)]
                   .find((candidate) => candidate?.id === primary.id && candidate.modelId === primary.modelId)
                 ?? this.subagentProvider(definition);
@@ -6584,12 +6678,10 @@ Delegation rules:
               ...mediaCapabilitiesForProvider(provider!),
             }, record.worktreeKey, preparation.applyInstructions);
 
-            const thinkingLevel: SubagentThinkingLevel =
-              definition.thinkingLevel === "omit"
-                ? "omit"
-                : clampThinkingLevel(provider, definition.thinkingLevel ?? this.thinkingLevel);
+            const requestedLevel = savedFallback ? cp.modelBinding.thinkingLevel : definition.thinkingLevel ?? this.thinkingLevel;
+            const thinkingLevel = requestedLevel === "omit" ? "omit" : clampThinkingLevel(provider, requestedLevel);
 
-            const fallbackModels = (definition.fallbackModels ?? []).map((pin) => ({
+            const fallbackModels = (mixed ? [] : definition.fallbackModels ?? []).map((pin) => ({
               key: subagentModelKey(pin),
               provider: this.subagentProviders[subagentModelKey(pin)],
             }));

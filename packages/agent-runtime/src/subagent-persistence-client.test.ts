@@ -51,7 +51,74 @@ describe("快照旁路客户端", () => {
     await client.flush();
   });
 
-  it("本地停止后禁止继续执行，迟到的登记不能再发出保存", async () => {
+  it("未确认普通模型开工而转由 MCP 完成时，不登记；迟到的旧轮信号无效", async () => {
+    const call = vi.fn();
+    const client = new SubagentPersistenceClient({ call } as unknown as RuntimeHost, "session");
+    await client.beginExecution(begin("task"), { deferRegistration: true });
+    client.completeMemoryExecution("task", 1);
+    client.promoteExecution("task", 1);
+    await client.beginExecution(begin("task", 2), { deferRegistration: true });
+    client.promoteExecution("task", 1);
+    await client.flush();
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("确认开工即在后台登记，重复信号不重排，中断使用同一轮的磁盘回执", async () => {
+    let started!: () => void;
+    let release!: () => void;
+    const began = new Promise<void>((resolve) => { started = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const call = vi.fn(async (_method: string, req: { operation: string }) => {
+      if (req.operation === "capabilities") return { protocolVersion: 1, settings: { enabled: true, available: true } };
+      if (req.operation === "claimSession") return { instanceGeneration: 4, available: true };
+      if (req.operation === "beginExecution") { started(); await gate; return { revision: 7 }; }
+      return { status: "interrupted" };
+    });
+    const client = new SubagentPersistenceClient({ call } as unknown as RuntimeHost, "session");
+    const request = begin("task");
+    await client.beginExecution(request, { deferRegistration: true });
+    expect(call).not.toHaveBeenCalled();
+    client.promoteExecution("task", 1);
+    await began;
+    client.promoteExecution("task", 1);
+    await client.failExecution({ sessionId: "session", delegationId: "task", expectedExecution: 1,
+      executionId: request.executionId, expectedRevision: 1, instanceGeneration: 1, status: "interrupted",
+      error: { code: "RUNTIME_DISPOSED", message: "runtime closed" } });
+    release();
+    await client.flush();
+    expect(call.mock.calls.map(([, req]) => req.operation)).toEqual([
+      "capabilities", "capabilities", "claimSession", "beginExecution", "failExecution",
+    ]);
+    expect(call.mock.calls[3][1]).toMatchObject({ ...request, instanceGeneration: 4 });
+    expect(call.mock.calls[4][1]).toMatchObject({ status: "interrupted", executionId: request.executionId,
+      expectedExecution: 1, expectedRevision: 7, instanceGeneration: 4 });
+  });
+
+  it("等待宿主认领期间撤销，不能发出登记或被迟到信号重新登记", async () => {
+    let started!: () => void;
+    let release!: () => void;
+    const claiming = new Promise<void>((resolve) => { started = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const call = vi.fn(async (_method: string, req: { operation: string }) => {
+      if (req.operation === "capabilities") return { protocolVersion: 1, settings: { enabled: true, available: true } };
+      if (req.operation === "claimSession") { started(); await gate; return { instanceGeneration: 1, available: true }; }
+      return { status: "revoked", execution: 1 };
+    });
+    const client = new SubagentPersistenceClient({ call } as unknown as RuntimeHost, "session");
+    await client.beginExecution(begin("task"), { deferRegistration: true });
+    client.promoteExecution("task", 1);
+    await claiming;
+    const revoked = client.revokeExecution({ sessionId: "session", delegationId: "task", expectedExecution: 1, source: "user", reason: "stop" });
+    release();
+    await revoked;
+    client.promoteExecution("task", 1);
+    await client.flush();
+    expect(call.mock.calls.map(([, req]) => req.operation)).toEqual([
+      "capabilities", "capabilities", "claimSession", "revokeExecution",
+    ]);
+  });
+
+  it.each([false, true])("本地停止后禁止继续执行，迟到的登记不能再发出保存（延后登记：%s）", async (deferRegistration) => {
     let registered!: () => void;
     let started!: () => void;
     const began = new Promise<void>((resolve) => { started = resolve; });
@@ -63,13 +130,16 @@ describe("快照旁路客户端", () => {
       return { status: "revoked", execution: 1 };
     });
     const client = new SubagentPersistenceClient({ call } as unknown as RuntimeHost, "session");
-    await client.beginExecution(begin("task"));
+    await client.beginExecution(begin("task"), { deferRegistration });
+    if (deferRegistration) client.promoteExecution("task", 1);
     await began;
     const stopped = client.revokeExecution({ sessionId: "session", delegationId: "task", expectedExecution: 1, source: "user", reason: "stop" });
     await expect(client.beginExecution(begin("task", 2))).rejects.toThrow("任务状态或执行轮次已变化");
     registered();
     await stopped;
-    expect(call.mock.calls.some(([, req]) => req.operation === "commitSnapshot")).toBe(false);
+    client.promoteExecution("task", 1);
     await client.flush();
+    expect(call.mock.calls.map(([, req]) => req.operation).slice(-2)).toEqual(["beginExecution", "revokeExecution"]);
+    expect(call.mock.calls.filter(([, req]) => req.operation === "beginExecution")).toHaveLength(1);
   });
 });

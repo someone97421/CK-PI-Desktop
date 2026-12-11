@@ -114,6 +114,30 @@ describe("loadSubagentDefinitions", () => {
     expect(definitions.map((d) => d.name)).toContain("code-reviewer");
   });
 
+  it("keeps MCP model pins in definitions without treating them as credentialed providers", async () => {
+    const { definitions, diagnostics } = await loadSubagentDefinitions(null, {
+      userDocuments: [{
+        id: "external-reviewer",
+        document: "---\ndescription: Fixture reviewer.\nmodel: mcp:fixture/vendor/primary\nfallbackModels: [mcp:fixture/vendor/backup, custom/local]\nfallbackThinkingLevels: [mcp:fixture/vendor/backup=high]\n---\nReview one file.\n",
+      }],
+    });
+    expect(diagnostics).toEqual([]);
+    expect(definitions.find((definition) => definition.name === "external-reviewer")).toMatchObject({
+      model: { providerId: "mcp:fixture", modelId: "vendor/primary" },
+      fallbackModels: [{ providerId: "mcp:fixture", modelId: "vendor/backup" }, { providerId: "custom", modelId: "local" }],
+      fallbackThinkingLevels: { "mcp:fixture/vendor/backup": "high" },
+    });
+    const getSecret = vi.fn(async (_id: string) => "fixture-key");
+    const resolved = await resolveSubagentProviders({
+      definitions,
+      providers: [{ id: "custom", name: "Local" }, { id: "mcp:fixture", name: "Not a chat provider" }],
+      getSecret,
+    });
+    expect(resolved.diagnostics).toEqual([]);
+    expect(Object.keys(resolved.providers)).toEqual(["custom/local"]);
+    expect(getSecret.mock.calls).toEqual([["custom"]]);
+  });
+
   it("drops a switched-off builtin from the catalog and keeps it as a builtin row", async () => {
     const { definitions, builtins, diagnostics } = await loadSubagentDefinitions(null, {
       disabledBuiltins: ["worker"],

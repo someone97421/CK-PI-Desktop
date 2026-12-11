@@ -215,6 +215,7 @@ export type SubagentRunOptions = {
   /** Original parent thinking selection, before primary-model clamping. */
   inheritedThinkingLevel?: SubagentThinkingLevel;
   onModelChange?: (provider: RuntimeProviderConfig, thinkingLevel: SubagentThinkingLevel) => void;
+  onModelStarted?: () => void;
   /** Fully composed child system prompt (see `composeSubagentSystemPrompt`). */
   systemPrompt: string;
   /** Host-backed tools, built by the session runtime so a delegate's calls
@@ -337,6 +338,10 @@ const SUBAGENT_CHECKPOINT_NOTICE =
 const SUBAGENT_CHECKPOINT_FAILURE_MESSAGE =
   "The delegate context could not be reduced below its model's safe budget, so it was not sent.";
 
+function isUnconfirmedProviderStatus(status: number): boolean {
+  return status >= 500 || status === 408 || status === 409 || status === 499;
+}
+
 /** 同一内存上下文可执行多轮；正常完成才可被父 Agent 显式召回。 */
 export class SubagentRun {
   readonly observation: SubagentObserver;
@@ -352,6 +357,10 @@ export class SubagentRun {
   private executionUsage?: MessageUsage;
   private executing = false;
   private lastStatus?: SubagentRunStatus;
+  private modelHasStarted = false;
+  private initialRequestRejected = false;
+  private unconfirmedProviderOutcome = false;
+  private hasAcceptedGuide = false;
   private currentTurnSettledOk = false;
   private streamError?: { code: string; message: string };
   private mutationTermination?: { code: string; message: string };
@@ -365,9 +374,7 @@ export class SubagentRun {
   private readonly primaryProvider: RuntimeProviderConfig;
   private readonly attemptedModels = new Set<string>();
   private readonly modelFailures: NonNullable<SubagentRunResult["modelFailures"]> = [];
-  private readonly retryState: SubagentProviderRetryState = {
-    claim: (error, phase) => this.claimProviderRetry(error, phase),
-  };
+  private readonly retryState: SubagentProviderRetryState;
   private readonly runAbortController = new AbortController();
   /**
    * Context checkpoint state is kept in the live run and serialized by
@@ -393,8 +400,31 @@ export class SubagentRun {
     };
   }
 
+  private noteModelStarted(): void {
+    if (this.modelHasStarted) return;
+    this.modelHasStarted = true;
+    this.opts.onModelStarted?.();
+  }
+
   constructor(opts: SubagentRunOptions) {
     this.opts = opts;
+    const run = this;
+    let status: SubagentProviderRetryState["status"];
+    let failure: SubagentProviderRetryState["failure"];
+    this.retryState = {
+      claim: (error, phase) => this.claimProviderRetry(error, phase),
+      // 前置请求修复可跳过 claim；保留传输证据，不让下一次响应覆盖。
+      get status() { return status; },
+      set status(value) {
+        status = value;
+        if (value !== undefined && isUnconfirmedProviderStatus(value)) run.unconfirmedProviderOutcome = true;
+      },
+      get failure() { return failure; },
+      set failure(value) {
+        failure = value;
+        if (value) run.unconfirmedProviderOutcome = true;
+      },
+    };
     this.primaryProvider = opts.primaryProvider ?? opts.provider;
     const secrets = [opts.provider, ...(opts.fallbackModels ?? []).flatMap((entry) => entry.provider ? [entry.provider] : [])]
       .flatMap((provider) => [provider.apiKey ?? "", ...Object.entries(provider.headers ?? {}).filter(([key]) => /authorization|key|token|cookie/i.test(key)).map(([, value]) => String(value))]);
@@ -522,6 +552,12 @@ export class SubagentRun {
     return this.thinkingLevel;
   }
 
+  /** 混合链仅可替换明确被拒、没有进展且没有已受理指导的首次派单。 */
+  get canFallbackBeforeStart(): boolean {
+    return this.lastStatus === "failed" && !this.executing && this.initialRequestRejected &&
+      !this.hasAcceptedGuide && !this.runSignal().aborted;
+  }
+
   get canResume(): boolean {
     if (this.executing || (this.lastStatus !== "completed" && this.lastStatus !== "failed") ||
         this.runSignal().aborted || this.observation.snapshot().stopSource !== undefined || this.observation.hasGuides) return false;
@@ -551,6 +587,7 @@ export class SubagentRun {
     // maximum-length user instruction after the execution has been registered.
     if (!instruction.trim()) throw new Error("instruction must not be empty.");
     this.setAgentMessages(this.resumableMessages());
+    this.initialRequestRejected = false;
     this.mutationTermination = undefined;
     this.turnAborted = false;
     this.executing = true;
@@ -808,6 +845,14 @@ export class SubagentRun {
       );
     }
     if (this.streamError) {
+      if (this.lastStatus === undefined && !this.opts.fallbackModels?.length && this.turns === 1 &&
+          !this.modelHasStarted && !this.unconfirmedProviderOutcome) {
+        const failed = this.agent.state.messages.at(-1);
+        // Agent 的调度异常也会生成 assistant 错误行；只有模型流结果带有本轮思考档位。
+        if (failed?.role === "assistant" && failed.stopReason === "error" && failed.thinkingLevel !== undefined) {
+          this.initialRequestRejected = this.isExplicitProviderRejection(classifyProviderError(failed, this.retryState.status));
+        }
+      }
       return this.result("failed", "", this.terminalError(this.streamError));
     }
     if (!this.lastReportText.trim()) {
@@ -1170,12 +1215,32 @@ export class SubagentRun {
     });
   }
 
+  private isExplicitProviderRejection(error: ReturnType<typeof classifyAgentError>): boolean {
+    if (error.details?.origin || error.code === "TURN_ABORTED" || error.code === "NETWORK_ERROR" ||
+        error.code === "TIMEOUT" || error.code === "STREAM_FAILED") return false;
+    // 真实的 HTTP 错误码优先；成功连接也可能在流内返回应用层拒绝。
+    const wireStatus = this.retryState.status;
+    const status = wireStatus !== undefined && wireStatus >= 400 ? wireStatus : error.details?.providerStatus;
+    if (typeof status === "number" && status >= 400) {
+      return status < 500 && !isUnconfirmedProviderStatus(status);
+    }
+    if (error.code === "PROVIDER_UNAUTHORIZED" || error.code === "MODEL_NOT_CONFIGURED" ||
+        error.code === "CONTEXT_TOO_LARGE") return true;
+    if (error.code !== "PROVIDER_ERROR") return false;
+    // 通用分类不识别这些结构化模型拒绝码；计费等终态复用通用分类。
+    return /(?:^|"code"\s*:\s*")(?:model_not_found|model_unavailable|model_not_available)\b/i.test(error.message) ||
+      (wireStatus !== undefined && wireStatus >= 200 && wireStatus < 300 && !error.retriable);
+  }
+
   private claimProviderRetry(
     error: ReturnType<typeof classifyAgentError>,
     _phase: "request" | "stream",
   ): number | undefined {
     const attempt = nextProviderRetryAttempt(error, this.providerRetryAttempt, this.opts.providerRetryCount);
-    if (attempt !== undefined) this.providerRetryAttempt = attempt;
+    if (attempt !== undefined) {
+      this.providerRetryAttempt = attempt;
+      this.unconfirmedProviderOutcome ||= !this.isExplicitProviderRejection(error);
+    }
     return attempt;
   }
 
@@ -1333,6 +1398,7 @@ export class SubagentRun {
   guide(instruction: string, interval?: number, commandId?: string, source?: SubagentGuideReceipt["source"]): SubagentGuideReceipt {
     const receipt = this.observation.guide(instruction, interval, commandId, source);
     if (receipt.status !== "accepted") return receipt;
+    this.hasAcceptedGuide = true;
     if (this.executing) this.steerAcceptedGuides();
     return receipt;
   }
@@ -1417,6 +1483,13 @@ export class SubagentRun {
    * and a delegate finishing must never end the parent's turn.
    */
   private handleEvent(event: AgentEvent): void {
+    if (!this.modelHasStarted && !this.opts.fallbackModels?.length &&
+        (event.type === "message_start" || event.type === "message_update" || event.type === "message_end") &&
+        event.message.role === "assistant" && event.message.content.some((block) => {
+          if (block.type === "text") return !!block.text.trim();
+          if (block.type === "thinking") return !!block.thinking.trim() || !!block.thinkingSignature;
+          return true; // 工具调用（含服务商托管工具）也是模型活动。
+        })) this.noteModelStarted();
     switch (event.type) {
       case "turn_start":
         this.turns += 1;
@@ -1424,7 +1497,10 @@ export class SubagentRun {
         this.opts.onObservation?.({ kind: "snapshot" });
         break;
       case "turn_end":
-        if (this.currentTurnSettledOk) this.observation.completeTurn();
+        if (this.currentTurnSettledOk) {
+          this.noteModelStarted();
+          this.observation.completeTurn();
+        }
         this.currentTurnSettledOk = false;
         this.opts.onTurnEnd?.(event.message);
         break;
@@ -1603,6 +1679,7 @@ export class SubagentRun {
         break;
       }
       case "tool_execution_start":
+        this.noteModelStarted();
         this.emit({
           type: "tool_start",
           toolCallId: event.toolCallId,
@@ -1611,6 +1688,7 @@ export class SubagentRun {
         });
         break;
       case "tool_execution_update":
+        this.noteModelStarted();
         this.emit({
           type: "tool_update",
           toolCallId: event.toolCallId,
@@ -1618,6 +1696,7 @@ export class SubagentRun {
         });
         break;
       case "tool_execution_end": {
+        this.noteModelStarted();
         this.observation.end(event.toolCallId, event.result, event.isError);
         const toolEnd = {
           type: "tool_end" as const,

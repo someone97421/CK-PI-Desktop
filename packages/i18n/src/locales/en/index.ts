@@ -3635,7 +3635,8 @@ importConfirm: "Imported extensions run inside the agent process with the same a
     subagents: {
       builtinEditLocked: "Built-in subagents can’t be edited directly. Copy one to make an editable personal subagent.",
       fallbackModels: "Fallback models",
-      fallbackModelsHint: "Try in order after model retries fail, keeping completed tool results. Each fallback can override thinking effort, adjusted to the model's supported levels at runtime. Stop cancels the whole task.",
+      fallbackModelsHint: "Try fallback models in order. If all models are regular models, fallback after retries keeps completed tool results. Each fallback can override thinking effort within the model's supported levels. Stop cancels the whole task.",
+      fallbackModelsMcpHint: "A manually configured MCP fallback can also run for a role with only read-only tools. External tools are not restricted by the role's tool list.",
       fallbackThinkingInherit: "Follow subagent thinking effort",
       fallbackAdd: "Add fallback model",
       fallbackMoveUp: "Move {{model}} up",

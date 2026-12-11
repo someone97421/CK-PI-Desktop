@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
-import { addUsage } from "../../../packages/shared/src/message-usage.ts";
+import { addUsage, summarizeUsageByModel, withUsageIdentity } from "../../../packages/shared/src/message-usage.ts";
 
 const file = new URL("../electron/main/runtime/task-transcript.ts", import.meta.url);
 const { outputText } = ts.transpileModule(readFileSync(file, "utf8"), {
@@ -12,7 +12,7 @@ const { outputText } = ts.transpileModule(readFileSync(file, "utf8"), {
 const module = { exports: {} };
 new Function("require", "exports", "module", outputText)((id) => {
   assert.equal(id, "@pi-desktop/shared");
-  return { addUsage };
+  return { addUsage, summarizeUsageByModel, withUsageIdentity };
 }, module.exports, module);
 const { TaskTranscript } = module.exports;
 
@@ -89,6 +89,46 @@ test("旧版用量与有归属用量混合时保留原有成本统计", () => {
     expected = addUsage(expected, value);
     f.message(`legacy-${i}`, { usage: value });
   });
-  assert.deepEqual(f.task.usage("session", "turn"), expected);
-  assert.equal(f.task.usage("session", "turn").costStatus, "reported");
+  const actual = f.task.usage("session", "turn");
+  assert.equal(actual.totalTokens, expected.totalTokens);
+  assert.deepEqual(actual.cost, expected.cost);
+  assert.equal(actual.costStatus, "reported");
+});
+
+test("MCP 的多个文本片段、终态用量及父轮回执只算一次，并和主模型分行", () => {
+  const f = fixture();
+  const parentToolCallId = 'task-gemini';
+  const identity = { providerId: 'mcp:local.antigravity-cli-subagent', modelId: 'gemini-4-neon' };
+  const receipt = { ...identity, operationId: 'mcp:receipt', inputTokens: 4640, outputTokens: 213,
+    cacheReadTokens: 21925, cacheWriteTokens: 0, reasoningTokens: 51, totalTokens: 26778 };
+  f.message('gpt', { usage: { ...usage('main'), modelId: 'gpt-6.2-astra' } });
+  for (const id of ['first', 'second']) assert.equal(f.message(id, { ...identity, parentToolCallId }).task.usageIncomplete, true);
+  f.observe({ type: 'usage', usage: receipt }, { parentToolCallId });
+  f.observe({ type: 'turn_end', subagentUsage: receipt });
+  const { task } = f.message('final', { ...identity, parentToolCallId });
+  assert.equal(task.usageIncomplete, false);
+  assert.equal(task.usage.totalTokens, 26788);
+  assert.deepEqual(task.usageByModel.map(m => [m.modelId, m.totalTokens]), [
+    ['mcp:local.antigravity-cli-subagent/gemini-4-neon', 26778], ['gpt-6.2-astra', 10],
+  ]);
+  assert.equal(task.usageByModel[0].cacheReadTokens, 21925);
+});
+
+test("无文本的 MCP 派单只认自己的回执，其他派单不能补齐它", () => {
+  const f = fixture();
+  const identity = { providerId: "mcp:example", modelId: "gemini" };
+  const completed = id => f.message(id, { role: "tool", toolName: "Task", toolCallId: id,
+    toolResult: { details: { modelId: "mcp:example/gemini", completedAt: 1000 } } }).task;
+  const receipt = id => f.observe({ type: "usage", usage: { ...usage(id), ...identity } }, { parentToolCallId: id });
+  f.observe({ type: "usage", usage: { ...usage("main"), modelId: "gpt" } });
+  receipt("A");
+  assert.equal(completed("A").usageIncomplete, false);
+  const missing = completed("B");
+  assert.equal(missing.usageIncomplete, true);
+  assert.equal(missing.usage.totalTokens, 20);
+  receipt("B");
+  const complete = completed("B");
+  assert.equal(complete.usageIncomplete, false);
+  assert.equal(complete.usage.totalTokens, 30);
+  assert.equal(complete.usageByModel.find(row => row.modelId === "mcp:example/gemini").totalTokens, 20);
 });

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.antigravity-cli-subagent",
   "name": "Antigravity CLI 子代理",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "enabledByDefault": false,
   "description": "通过本机登录的 Antigravity CLI 执行子代理任务。",
   "main": "main.js",

@@ -39,11 +39,11 @@ function tokenCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function terminalUsage(value: unknown, modelId: string, providerId: string): MessageUsage | undefined {
+function terminalUsage(value: unknown, modelId: string, providerId: string, operationId: string): MessageUsage | undefined {
   if (!object(value)) return undefined;
   const { inputTokens, outputTokens, totalTokens } = value;
   if (!tokenCount(inputTokens) || !tokenCount(outputTokens) || !tokenCount(totalTokens)) return undefined;
-  const usage: MessageUsage = { inputTokens, outputTokens, totalTokens, modelId, providerId, costStatus: "unknown" };
+  const usage: MessageUsage = { inputTokens, outputTokens, totalTokens, modelId, providerId, operationId, aggregation: "operation", costStatus: "unknown" };
   for (const key of ["cacheReadTokens", "cacheWriteTokens", "reasoningTokens"] as const) {
     if (tokenCount(value[key])) usage[key] = value[key];
   }
@@ -78,6 +78,7 @@ type Options = {
 export class ExternalSubagentRun {
   readonly observation: SubagentObserver;
   private runId?: string;
+  private fallbackBeforeStart = false;
   private startDispatched = false;
   private stoppingAt?: number;
   private stopRequest?: Promise<void>;
@@ -93,6 +94,9 @@ export class ExternalSubagentRun {
       options.intervalSource, options.onObservation, [], false);
   }
 
+  get canFallbackBeforeStart(): boolean { return this.fallbackBeforeStart && !this.hasAcceptedGuide; }
+  private hasAcceptedGuide = false;
+
   stop(source: "user" | "parent" | "session"): void {
     if (this.observation.snapshot().phase === "finished" || this.stoppingAt !== undefined) return;
     this.stoppingAt = Date.now();
@@ -106,6 +110,7 @@ export class ExternalSubagentRun {
     if (previous) return { ...previous };
     const receipt = this.observation.guide(instruction, interval, commandId, source);
     if (receipt.status === "accepted" && !receipt.reason) {
+      this.hasAcceptedGuide = true;
       this.pendingGuides.push({ commandId: receipt.commandId, instruction });
       void this.sendGuides();
     }
@@ -123,6 +128,11 @@ export class ExternalSubagentRun {
         cwd, model: binding.modelId, systemPrompt, task,
         ...(thinkingLevel !== "omit" ? { thinkingLevel } : {}),
       }));
+      if (started.status === "failed" && started.canFallbackBeforeStart === true && started.runId === undefined) {
+        this.fallbackBeforeStart = this.stoppingAt === undefined && !signal.aborted;
+        return this.finish(this.fallbackBeforeStart ? "failed" : "stopped", undefined,
+          { code: "MCP_SUBAGENT_NOT_STARTED", message: typeof started.error === "string" ? started.error : "MCP delegation was rejected before dispatch." });
+      }
       if (typeof started.runId !== "string" || !started.runId) throw new Error("MCP start did not return a runId.");
       this.runId = started.runId;
       const multiplier = started.toolReportMultiplier;
@@ -132,6 +142,7 @@ export class ExternalSubagentRun {
       this.sendStop();
       void this.sendGuides();
       let cursor = 0;
+      let hasExecutionEvidence = false;
       while (true) {
         const polled = mcpObject(await this.call("poll", { runId: this.runId, cursor }));
         if (typeof polled.cursor !== "number" || !Number.isSafeInteger(polled.cursor) || polled.cursor < cursor ||
@@ -143,13 +154,19 @@ export class ExternalSubagentRun {
         if (status !== "running" && status !== "completed" && status !== "failed" && status !== "stopped") {
           throw new Error("MCP poll returned an unknown run status.");
         }
+        hasExecutionEvidence ||= cursor !== 0 || (result !== undefined && result !== "") || polled.usage !== undefined;
         for (const event of polled.events) this.replayEvent(event);
         if (status !== "running") {
-          const { modelKey, binding } = this.options;
-          const usage = terminalUsage(polled.usage, binding.modelId, modelKey.slice(0, modelKey.indexOf("/")));
-          return this.finish(status, typeof result === "string" ? result : undefined,
+          const { modelKey, binding, delegationId } = this.options;
+          const usage = terminalUsage(polled.usage, binding.modelId, modelKey.slice(0, modelKey.indexOf("/")),
+            `mcp:${JSON.stringify([delegationId, modelKey, this.runId])}`);
+          if (usage) this.emit({ type: "usage", usage });
+          const outcome = this.finish(status, typeof result === "string" ? result : undefined,
             status === "failed" ? { code: typeof errorCode === "string" ? errorCode : "MCP_SUBAGENT_FAILED",
               message: typeof error === "string" ? error : "The MCP subagent failed." } : undefined, usage);
+          this.fallbackBeforeStart = status === "failed" && polled.canFallbackBeforeStart === true &&
+            !hasExecutionEvidence && this.stoppingAt === undefined && !signal.aborted;
+          return outcome;
         }
         if (this.stoppingAt !== undefined && Date.now() - this.stoppingAt >= RPC_TIMEOUT_MS) {
           throw new Error(this.stopError ? `MCP stop failed: ${this.stopError}` : "MCP stop did not reach a terminal status in time.");
@@ -160,6 +177,8 @@ export class ExternalSubagentRun {
       this.stoppingAt ??= Date.now();
       this.sendStop();
       await this.stopRequest;
+      // 此后不再 poll；只有 stop 已送达，才释放宿主记录。停止失败仍留给 sidecar 关闭时收尾。
+      if (this.runId && !this.stopError) await this.call("release", { runId: this.runId }).catch(() => {});
       return this.finish("failed", undefined, {
         code: "MCP_SUBAGENT_UNCONFIRMED",
         message: `Could not confirm MCP execution termination: ${errorMessage(error)}`,
@@ -169,7 +188,7 @@ export class ExternalSubagentRun {
     }
   }
 
-  private async call(toolName: "start" | "poll" | "guide" | "stop", args: Record<string, unknown>): Promise<string> {
+  private async call(toolName: "start" | "poll" | "guide" | "stop" | "release", args: Record<string, unknown>): Promise<string> {
     const { host, binding, sessionId, delegationId, turnId } = this.options;
     return mcpText(await host.call("subagents.external.call", {
       sessionId, delegationId, ...(turnId ? { turnId } : {}), serverId: binding.serverId, toolName, args,

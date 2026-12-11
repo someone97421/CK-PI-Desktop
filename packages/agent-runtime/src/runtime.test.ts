@@ -88,6 +88,7 @@ vi.mock("./subagent.js", async (importOriginal) => {
         // Per-instance: concurrent delegates must abort on their own signal.
         this.signal = (options as { signal?: AbortSignal }).signal;
       }
+      get canFallbackBeforeStart() { return subagentRuns.result?.confirmedStartFailure === true; }
       stop(source: "user" | "parent" | "session") { this.observation.stop(source); }
       setSystemPrompt(prompt: string) {
         this.options.systemPrompt = prompt;
@@ -202,6 +203,7 @@ function createRuntime(
     subagents: SubagentDefinition[];
     subagentProviders: Record<string, RuntimeProviderConfig>;
     subagentModelKeys: string[];
+    externalSubagentModels: NonNullable<ConstructorParameters<typeof DesktopAgentRuntime>[0]["externalSubagentModels"]>;
     pluginSkills: import("./plugin-skills-prompt.js").PluginSkillDef[];
     trustedExtensions: ConstructorParameters<typeof DesktopAgentRuntime>[0]["trustedExtensions"];
     readPluginModelContext: ConstructorParameters<typeof DesktopAgentRuntime>[0]["readPluginModelContext"];
@@ -239,6 +241,7 @@ function createRuntime(
     subagents: overrides.subagents,
     subagentProviders: overrides.subagentProviders,
     subagentModelKeys: overrides.subagentModelKeys,
+    externalSubagentModels: overrides.externalSubagentModels,
     projectInstructions: overrides.projectInstructions,
     projectMemory: overrides.projectMemory,
     pluginSkills: overrides.pluginSkills,
@@ -10890,6 +10893,141 @@ describe("DesktopAgentRuntime subagents", () => {
     expect(runtimeMatches(runtime)).toBe(true);
     expect(runtimeMatches(runtime, { subagentModelKeys: [] })).toBe(false);
     await runtime.dispose();
+  });
+
+  it.each([true, false])("仅在首调确定未执行时从普通模型切到 MCP（%s）", async (confirmedStartFailure) => {
+    const external = { providerId: "mcp:fixture", modelId: "backup" };
+    const requests: string[] = [];
+    const host = { call: vi.fn(async (method, args) => {
+      if (method !== "subagents.external.call") return undefined;
+      requests.push(args.toolName);
+      const value = args.toolName === "start" ? { runId: "r1" } : { cursor: 0, events: [], status: "completed", result: "done" };
+      return { content: [{ type: "text", text: JSON.stringify(value) }] };
+    }) };
+    const runtime = createRuntime({ subagents: [{ ...explorer, fallbackModels: [external] }], host, scratchDir: "/scratch",
+      externalSubagentModels: { "mcp:fixture/backup": { serverId: "fixture", modelId: "backup" } } });
+    subagentRuns.deferred = false;
+    subagentRuns.result = { status: "failed", report: "rejected", turns: 0, toolCalls: 0, confirmedStartFailure };
+    try {
+      const response = await taskTool(runtime).execute("mixed-start", { agent: "explorer", task: "Review." });
+      const record = (runtime as any).delegations.get(response.details.delegationId);
+      await record.completion;
+      expect(requests).toEqual(confirmedStartFailure ? ["start", "poll"] : []);
+      expect(record.status).toBe(confirmedStartFailure ? "completed" : "failed");
+      if (confirmedStartFailure) expect(record.modelId).toBe("mcp:fixture/backup");
+    } finally { subagentRuns.result = undefined; await runtime.dispose(); }
+  });
+
+  it.each([true, false])("MCP 派发前拒绝才切回普通模型，start 断线不切（%s）", async (confirmed) => {
+    const primary = { providerId: "mcp:fixture", modelId: "primary" };
+    const host = { call: vi.fn(async (method, args) => {
+      if (method !== "subagents.external.call" || args.toolName !== "start") return undefined;
+      if (!confirmed) throw new Error("lost connection");
+      return { content: [{ type: "text", text: JSON.stringify({ status: "failed", canFallbackBeforeStart: true, error: "disabled" }) }] };
+    }) };
+    const runtime = createRuntime({ subagents: [{ ...explorer, model: primary, fallbackModels: [{ providerId: "chosen", modelId: "backup" }] }],
+      externalSubagentModels: { "mcp:fixture/primary": { serverId: "fixture", modelId: "primary" } },
+      subagentProviders: { "chosen/backup": { ...provider, modelId: "backup" } }, scratchDir: "/scratch", host });
+    subagentRuns.deferred = false;
+    subagentRuns.result = undefined;
+    subagentRuns.calls.length = 0;
+    try {
+      const response = await taskTool(runtime).execute("external-primary", { agent: "explorer", task: "Review." });
+      const record = (runtime as any).delegations.get(response.details.delegationId);
+      await record.completion;
+      expect(subagentRuns.calls).toHaveLength(confirmed ? 1 : 0);
+      expect(record.status).toBe(confirmed ? "completed" : "failed");
+      if (confirmed) expect(record.modelId).toBe("backup");
+    } finally { await runtime.dispose(); }
+  });
+
+  it("远程工作区的固定 MCP 主选不可用时，直接用普通备选，不调用 MCP", async () => {
+    const primary = { providerId: "mcp:fixture", modelId: "primary" };
+    const backup = { providerId: "chosen", modelId: "backup" };
+    const backupProvider = { ...provider, id: "chosen", modelId: "backup" };
+    const host = { call: vi.fn() };
+    const runtime = createRuntime({
+      subagents: [{ ...explorer, model: primary, fallbackModels: [backup] }],
+      externalSubagentModels: { "mcp:fixture/primary": { serverId: "fixture", modelId: "primary" } },
+      subagentProviders: { "chosen/backup": backupProvider },
+      remoteWorkspace: { hostKey: "fixture-host", path: "/remote/project" },
+      host,
+    });
+    subagentRuns.deferred = false;
+    subagentRuns.result = undefined;
+    subagentRuns.calls.length = 0;
+    try {
+      const response = await taskTool(runtime).execute("remote-mcp-primary", { agent: "explorer", task: "Review." });
+      expect(response.details).toMatchObject({ delegationId: expect.any(String), modelId: "backup" });
+      const record = (runtime as any).delegations.get(response.details.delegationId);
+      await record.completion;
+      expect(record.status).toBe("completed");
+      expect(subagentRuns.calls.map((call) => call.provider)).toEqual([backupProvider]);
+      expect(host.call.mock.calls.some(([method]) => method === "subagents.external.call")).toBe(false);
+    } finally { await runtime.dispose(); }
+  });
+
+  it.each([
+    { change: "指导被拒绝", readOnly: false },
+    { change: "切到只读模式", readOnly: true },
+  ])("MCP 启动前失败仍切到普通备选：$change", async ({ readOnly }) => {
+    const primary = { providerId: "mcp:fixture", modelId: "primary" };
+    const externalBackup = { providerId: "mcp:fixture", modelId: "secondary" };
+    const backup = { providerId: "chosen", modelId: "backup" };
+    const backupProvider = { ...provider, id: "chosen", modelId: "backup" };
+    let releaseStart!: () => void;
+    const pendingStart = new Promise<void>((resolve) => { releaseStart = resolve; });
+    const host = { call: vi.fn(async (method: string, args: { toolName: string }) => {
+      if (method !== "subagents.external.call" || args.toolName !== "start") return undefined;
+      await pendingStart;
+      return { content: [{ type: "text", text: JSON.stringify({
+        status: "failed", canFallbackBeforeStart: true, error: "fixture start rejected",
+      }) }] };
+    }) };
+    const runtime = createRuntime({
+      subagents: [{ ...explorer, model: primary, fallbackModels: readOnly ? [externalBackup, backup] : [backup] }],
+      externalSubagentModels: {
+        "mcp:fixture/primary": { serverId: "fixture", modelId: "primary" },
+        "mcp:fixture/secondary": { serverId: "fixture", modelId: "secondary" },
+      },
+      subagentProviders: { "chosen/backup": backupProvider },
+      scratchDir: "/scratch",
+      host,
+    });
+    subagentRuns.deferred = false;
+    subagentRuns.result = undefined;
+    subagentRuns.calls.length = 0;
+    try {
+      const response = await taskTool(runtime).execute("mcp-before-fallback", { agent: "explorer", task: "Review." });
+      const { delegationId } = response.details;
+      const internal = runtime as any;
+      if (readOnly) {
+        runtime.setMode("plan");
+      } else {
+        const guideTool = internal.agent.state.tools.find((tool: AgentTool) => tool.name === "TaskGuide");
+        const guide = await guideTool.execute("rejected-guide", { delegationId, instruction: "Review tests.", reportIntervalSteps: 1 });
+        expect(guide.details.guide).toMatchObject({ status: "rejected", reason: expect.stringContaining("fixed report interval") });
+      }
+      releaseStart();
+      const record = internal.delegations.get(delegationId);
+      await record.completion;
+      expect(subagentRuns.calls.map((call) => call.provider)).toEqual([backupProvider]);
+      const externalCalls = host.call.mock.calls.filter(([method]) => method === "subagents.external.call");
+      expect(externalCalls.map(([, args]) => args)).toMatchObject([{ toolName: "start", args: { model: "primary" } }]);
+      expect(record).toMatchObject({ status: "completed", modelId: "backup" });
+      if (!readOnly) {
+        const wait = internal.agent.state.tools.find((tool: AgentTool) => tool.name === "TaskWait");
+        const waited = await wait.execute("mcp-fallback-report", { delegationIds: [delegationId] });
+        expect(waited.details.delegations).toMatchObject([{
+          delegationId, status: "completed", modelId: "backup", report: expect.stringContaining("done"),
+          modelFailures: [{ model: "mcp:fixture/primary", code: "MCP_SUBAGENT_NOT_STARTED", message: "fixture start rejected" }],
+        }]);
+        expect(waited.content[0].text).toContain("fixture start rejected");
+      }
+    } finally {
+      releaseStart();
+      await runtime.dispose();
+    }
   });
 
   it("allows an opted-in model for an unpinned definition and otherwise inherits the session", async () => {

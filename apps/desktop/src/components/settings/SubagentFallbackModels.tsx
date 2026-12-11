@@ -37,9 +37,10 @@ export function SubagentFallbackModels({ primary, values, choices, providers, th
   );
   const selected = new Set([primary, ...values].map((pin) => subagentModelSelectValue(pin, choices)));
   const available = choices.filter((choice) => !selected.has(choice.value));
+  const showMcpHint = available.some((choice) => choice.value.startsWith("mcp:")) || values.some((pin) => pin.startsWith("mcp:"));
   const rows = values.map((pin) => {
-    const choice = subagentModelDisplay(pin, providers, images, providerModels);
-    return { choice, text: choice ? `${choice.providerName}/${choice.modelId}` : pin };
+    const choice = subagentModelDisplay(pin, providers, images, providerModels, choices);
+    return { choice, text: choice ? `${choice.providerName}/${choice.modelName ?? choice.modelId}` : pin };
   });
   const move = (index: number, delta: number) => {
     const next = [...values];
@@ -47,7 +48,12 @@ export function SubagentFallbackModels({ primary, values, choices, providers, th
     onChange(next);
   };
   return (
-    <Field label={t("extensions.subagents.fallbackModels")} hint={t("extensions.subagents.fallbackModelsHint")}>
+    <Field
+      label={t("extensions.subagents.fallbackModels")}
+      hint={showMcpHint
+        ? `${t("extensions.subagents.fallbackModelsHint")} ${t("extensions.subagents.fallbackModelsMcpHint")}`
+        : t("extensions.subagents.fallbackModelsHint")}
+    >
       <ol className="space-y-2">
         {values.map((pin, index) => {
           const { choice, text } = rows[index];

@@ -15,6 +15,11 @@ type TaskRecord = {
 };
 type Publisher = (sessionId: string, turnId: string, message: UiMessage, echo: boolean) => Promise<void>;
 
+// MCP 一次派单的文本片段共用终态回执，不能按消息 ID 分别记账。
+function mcpChildKey(parent: string | undefined, provider: string | undefined) {
+  return parent && provider?.startsWith("mcp:") ? `mcp:${parent}` : undefined;
+}
+
 /** 任务摘要只服务于展示；不新增模型消息，也不改变运行时取消语义。 */
 export class TaskTranscript {
   private readonly records = new Map<string, TaskRecord>();
@@ -158,6 +163,8 @@ export class TaskTranscript {
       const usage = event.usage;
       if (usage.operationId) {
         record.operations.set(usage.operationId, usage);
+        const childKey = mcpChildKey(envelope.parentToolCallId, usage.providerId);
+        if (childKey) record.children.set(childKey, usage);
         changed = true;
       } else if (usage.operations?.length) {
         for (const op of usage.operations) record.operations.set(op.operationId, op);
@@ -167,6 +174,17 @@ export class TaskTranscript {
     if (event.type === "turn_end" && !child && event.subagentUsage) {
       record.childReceipts.set(envelope.ts, event.subagentUsage);
       changed = true;
+    }
+    if (event.type === "message_end" && message?.role === "tool" && message.toolName === "Task") {
+      const result = message.toolResult;
+      const details = result && typeof result === "object" && "details" in result ? result.details : undefined;
+      if (details && typeof details === "object" && "completedAt" in details && "modelId" in details && typeof details.modelId === "string") {
+        const key = mcpChildKey(message.toolCallId, details.modelId);
+        if (key && !record.children.has(key)) {
+          record.children.set(key, undefined);
+          changed = true;
+        }
+      }
     }
     if (event.type === "message_end" && message?.role === "assistant") {
       const usageMap = child ? record.children : record.main;
@@ -178,7 +196,8 @@ export class TaskTranscript {
           modelId: message.responseModelId ?? message.modelId,
         })
         : undefined;
-      if (attributed || !usageMap.has(message.id)) usageMap.set(message.id, attributed);
+      const key = mcpChildKey(envelope.parentToolCallId ?? message.parentToolCallId, message.providerId) ?? message.id;
+      if (attributed || !usageMap.has(key)) usageMap.set(key, attributed);
       if (!child && record.summary.status === "running") {
         record.finalCandidate = message.status === "complete" && !message.error && message.content.trim()
           ? message.id : undefined;

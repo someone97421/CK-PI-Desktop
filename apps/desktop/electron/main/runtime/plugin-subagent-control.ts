@@ -11,6 +11,10 @@ function mcpPayload(reply: unknown): Record<string, unknown> {
   return payload;
 }
 
+function notStarted(error: string) {
+  return { content: [{ type: "text", text: JSON.stringify({ status: "failed", canFallbackBeforeStart: true, error }) }] };
+}
+
 /** 一个 sidecar 一份控制表。后续调用绑定原会话、插件实例和 runId。 */
 export function createPluginSubagentControl(plugins: PluginRuntime, active: (pluginId: string, sessionId: string) => boolean) {
   type Run = { client: McpServerClient; pluginId: string; runId?: string; cancelled: boolean };
@@ -25,13 +29,16 @@ export function createPluginSubagentControl(plugins: PluginRuntime, active: (plu
       const client = plugins.subagentExecutorClient(pluginId);
       if (toolName === "start") {
         const decl = plugins.getLoaded(pluginId)?.manifest.contributes?.subagentExecutor;
-        if (!client || !decl || !active(pluginId, sessionId)) throw new Error("此项目的子代理执行器未启用");
         if (runs.has(id)) throw new Error("不能重复派发同一子任务");
+        if (!client || !decl || !active(pluginId, sessionId)) return notStarted("此项目的子代理执行器未启用");
         const run: Run = { pluginId, client, cancelled: false };
         runs.set(id, run);
         try {
           const settings = await plugins.getPluginSettings(pluginId);
-          if (!parsePluginSubagentModels(settings.find((s) => s.key === decl.modelsSetting)?.value).some((m) => m.id === input.model)) throw new Error("此子代理模型未启用");
+          if (!parsePluginSubagentModels(settings.find((s) => s.key === decl.modelsSetting)?.value).some((m) => m.id === input.model)) {
+            runs.delete(id);
+            return notStarted("此子代理模型未启用");
+          }
           const result = await client.callTool(toolName, input, undefined, () => {
             if (closed || run.cancelled || !active(pluginId, sessionId) || plugins.subagentExecutorClient(pluginId) !== client) throw new Error("子代理执行器已不可用");
           });
@@ -43,9 +50,12 @@ export function createPluginSubagentControl(plugins: PluginRuntime, active: (plu
             throw new Error("子代理派单已撤销");
           }
           return result;
-        } catch (error) { runs.delete(id); throw error; }
+        } catch (error) {
+          if (runs.get(id) === run) runs.delete(id);
+          throw error;
+        }
       }
-      if (toolName !== "poll" && toolName !== "guide" && toolName !== "stop") throw new Error("未知的子代理操作");
+      if (toolName !== "poll" && toolName !== "guide" && toolName !== "stop" && toolName !== "release") throw new Error("未知的子代理操作");
       const run = runs.get(id);
       if (!run || run.client !== client) { runs.delete(id); throw new Error("子代理运行已失效"); }
       if (toolName === "stop" && input.runId === undefined) {
@@ -54,10 +64,16 @@ export function createPluginSubagentControl(plugins: PluginRuntime, active: (plu
         return { content: [{ type: "text", text: "{}" }] };
       }
       if (!run.runId || run.runId !== input.runId) throw new Error("子代理运行标识不匹配");
+      if (toolName === "release") {
+        if (!run.cancelled) throw new Error("不能释放尚未请求停止的子代理");
+        runs.delete(id);
+        return { content: [{ type: "text", text: "{}" }] };
+      }
       const result = await client.callTool(toolName, input, undefined, () => {
-        if (plugins.subagentExecutorClient(pluginId) !== client || (toolName !== "stop" && !active(pluginId, sessionId))) throw new Error("子代理执行器已不可用");
+        if (runs.get(id) !== run || plugins.subagentExecutorClient(pluginId) !== client || (toolName !== "stop" && !active(pluginId, sessionId))) throw new Error("子代理执行器已不可用");
       });
-      if (toolName === "poll" && ["completed", "failed", "stopped"].includes(String(mcpPayload(result).status))) runs.delete(id);
+      if (toolName === "stop" && !(result as { isError?: boolean } | null)?.isError) run.cancelled = true;
+      if (toolName === "poll" && runs.get(id) === run && ["completed", "failed", "stopped"].includes(String(mcpPayload(result).status))) runs.delete(id);
       return result;
     },
     close() {

@@ -26,6 +26,10 @@ function answer(res: ServerResponse, model: string, tool = false) {
 async function fixture(options: {
   fail?: string[];
   failureStatus?: Record<string, number>;
+  firstFailureStatus?: number;
+  failureMessage?: string;
+  disconnectFirst?: boolean;
+  streamTimeoutFirst?: boolean;
   editFirst?: boolean;
   repeatToolRounds?: number;
   onRequest?: (request: Request) => void;
@@ -40,13 +44,19 @@ async function fixture(options: {
     requests.push(request);
     headers.push(req.headers.authorization);
     options.onRequest?.(request);
-    const status = options.failureStatus?.[request.model]
+    const status = (requests.length === 1 ? options.firstFailureStatus : undefined)
+      ?? options.failureStatus?.[request.model]
       ?? ((options.fail ?? ["primary"]).includes(request.model) ? 404 : undefined);
-    if (requests.length <= (options.repeatToolRounds ?? 0) || (options.editFirst && requests.length === 1)) {
+    if (options.disconnectFirst && requests.length === 1) {
+      req.socket.destroy();
+    } else if (options.streamTimeoutFirst && requests.length === 1) {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(`data: ${JSON.stringify({ error: { message: "upstream timed out" } })}\n\n`);
+    } else if (requests.length <= (options.repeatToolRounds ?? 0) || (options.editFirst && requests.length === 1)) {
       answer(res, request.model, true);
     } else if (status) {
       res.writeHead(status, { "content-type": "application/json", "retry-after": "0" });
-      res.end(JSON.stringify({ error: { message: status === 404 ? "model not found" : `Fixture HTTP ${status}` } }));
+      res.end(JSON.stringify({ error: { message: options.failureMessage ?? (status === 404 ? "model not found" : `Fixture HTTP ${status}`) } }));
     } else {
       answer(res, request.model);
     }
@@ -69,16 +79,95 @@ async function fixture(options: {
     name: "Edit", label: "Edit", description: "Record a mutation once.", parameters: Type.Object({}),
     execute: async () => { edits++; return { content: [{ type: "text", text: "Saved exactly once" }], details: {} }; },
   };
-  const run = (overrides: Partial<SubagentRunOptions> = {}) => new SubagentRun({
+  const createRun = (overrides: Partial<SubagentRunOptions> = {}) => new SubagentRun({
     definition: { name: "worker", description: "Fixture", tools: ["Edit"], prompt: "Finish.", source: "user" },
     sessionId: "s", parentToolCallId: "task", task: "Finish the work.", systemPrompt: "Finish the work.",
     reportIntervalSteps: 10,
     provider: provider("primary"), thinkingLevel: "off", tools: [tool],
     fallbackModels: [{ key: "secondary/secondary", provider: provider("secondary") }],
     onEvent: (event) => events.push(event), ...overrides,
-  }).run();
-  return { run, provider, requests, headers, events, edits: () => edits };
+  });
+  const run = (overrides?: Partial<SubagentRunOptions>) => createRun(overrides).run();
+  return { run, createRun, provider, requests, headers, events, edits: () => edits };
 }
+
+describe("subagent eligibility for mixed fallback", () => {
+  it.each([
+    [401, "invalid API key"],
+    [402, "payment required"],
+    [403, "access denied"],
+    [404, "model not found"],
+    [429, "insufficient_quota"],
+  ])("accepts an explicit first HTTP %i refusal before work starts", async (status, failureMessage) => {
+    const f = await fixture({ failureStatus: { primary: status }, failureMessage });
+    const run = f.createRun({ fallbackModels: [] });
+    expect(run.canFallbackBeforeStart).toBe(false);
+    const pending = run.run();
+    expect(run.canFallbackBeforeStart).toBe(false);
+    expect(await pending).toMatchObject({ status: "failed", turns: 1, toolCalls: 0 });
+    expect(run.canFallbackBeforeStart).toBe(true);
+    expect(f.requests.map((request) => request.model)).toEqual(["primary"]);
+  });
+
+  it("does not switch after an unconfirmed disconnect even if the retry is explicitly refused", async () => {
+    const f = await fixture({ disconnectFirst: true });
+    const run = f.createRun({ fallbackModels: [], providerRetryCount: 1 });
+    expect(await run.run()).toMatchObject({ status: "failed", error: { code: "MODEL_NOT_CONFIGURED" } });
+    expect(f.requests.map((request) => request.model)).toEqual(["primary", "primary"]);
+    expect(run.canFallbackBeforeStart).toBe(false);
+  });
+
+  it.each([[429, true], [503, false]] as const)(
+    "keeps the first HTTP %i result across a pre-stream retry that ends in a refusal", async (status, canFallback) => {
+      const f = await fixture({ firstFailureStatus: status });
+      const run = f.createRun({ fallbackModels: [], providerRetryCount: 1 });
+      expect(await run.run()).toMatchObject({ status: "failed", turns: 1, error: { code: "MODEL_NOT_CONFIGURED" } });
+      expect(f.requests.map((request) => request.model)).toEqual(["primary", "primary"]);
+      expect(run.canFallbackBeforeStart).toBe(canFallback);
+    },
+  );
+
+  it("retries an in-stream timeout on the same model without allowing redispatch after a refusal", async () => {
+    const f = await fixture({ streamTimeoutFirst: true });
+    const run = f.createRun({ fallbackModels: [], providerRetryCount: 1 });
+    expect(await run.run()).toMatchObject({ status: "failed", turns: 2, error: { code: "MODEL_NOT_CONFIGURED" } });
+    expect(f.requests.map((request) => request.model)).toEqual(["primary", "primary"]);
+    expect(run.canFallbackBeforeStart).toBe(false);
+  });
+
+  it.each([
+    [500, "maximum context length exceeded"],
+    [503, "insufficient_quota"],
+    [504, "model_unavailable"],
+  ])("does not treat the body of an HTTP %i gateway failure as a model refusal", async (status, failureMessage) => {
+    const f = await fixture({ failureStatus: { primary: status }, failureMessage });
+    const run = f.createRun({ fallbackModels: [], providerRetryCount: 1, compactionEnabled: false });
+    expect((await run.run()).status).toBe("failed");
+    expect(run.canFallbackBeforeStart).toBe(false);
+  });
+
+  it("does not switch after a real tool run or after cancellation", async () => {
+    const f = await fixture({ editFirst: true });
+    const run = f.createRun({ fallbackModels: [] });
+    expect(await run.run()).toMatchObject({ status: "failed", turns: 2, toolCalls: 1 });
+    expect(f.edits()).toBe(1);
+    expect(run.canFallbackBeforeStart).toBe(false);
+
+    const controller = new AbortController();
+    const cancelled = await fixture({ onRequest: () => controller.abort() });
+    const stopped = cancelled.createRun({ fallbackModels: [], signal: controller.signal });
+    expect((await stopped.run()).status).toBe("aborted");
+    expect(stopped.canFallbackBeforeStart).toBe(false);
+  });
+
+  it("keeps the accepted guide's failed-delivery receipt instead of restarting without it", async () => {
+    const f = await fixture({ onRequest: () => run.guide("Change the scope.", undefined, "guide-1") });
+    const run = f.createRun({ fallbackModels: [] });
+    expect((await run.run()).status).toBe("failed");
+    expect(run.observation.guides).toContainEqual(expect.objectContaining({ commandId: "guide-1", status: "cancelled" }));
+    expect(run.canFallbackBeforeStart).toBe(false);
+  });
+});
 
 describe("subagent model fallback over real transport", () => {
   const chain = ["primary", "secondary", "third", "fourth", "unused"];

@@ -53,6 +53,7 @@ function compact(value) {
 
 function handleUpdate(run, params) {
   if (!run.acceptUpdates || params?.sessionId !== run.sessionId) return;
+  run.hasPromptActivity = true;
   const u = params.update;
   if (u?.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text' && typeof u.content.text === 'string') {
     const { text } = u.content;
@@ -107,7 +108,7 @@ function recordPromptUsage(run, usage) {
 async function execute(run, previous) {
   const { acp } = run;
   const { cwd, model, thinkingLevel, systemPrompt, task } = run.input;
-  let status = 'failed', failure;
+  let status = 'failed', failure, promptRejected;
   try {
     await acp.initialize();
     if (run.stopping) return;
@@ -140,6 +141,8 @@ async function execute(run, previous) {
     else status = 'completed';
   } catch (cause) {
     failure = accountDisabled(run.text) ? disabled() : describe(cause);
+    // 只接受 ACP 鉴权前置条件的错误码，不从模型文本或普通失败推断未开工。
+    promptRejected = cause?.code === -32000 && !run.hasPromptActivity;
   } finally {
     run.prompting = run.acceptUpdates = false;
     run.resolveReady();
@@ -150,7 +153,9 @@ async function execute(run, previous) {
       if (tool.status === 'running') run.events.push({ ...tool, status: 'error', result: run.stopping ? '任务已停止。' : 'CLI 未报告工具结束状态。' });
     }
     run.status = run.stopping ? 'stopped' : status;
-    run.failure = run.status === 'failed' ? failure : undefined;
+    if (run.status === 'failed') {
+      run.failure = { ...failure, ...(!run.startedPrompt || promptRejected ? { canFallbackBeforeStart: true } : {}) };
+    }
     if (run.failure?.errorCode !== 'ACCOUNT_DISABLED') run.result = run.text.length > 131_072 ? `${run.text.slice(0, 131_072)}…（内容已截断）` : run.text || undefined;
     delete run.text;
     delete run.tools;
@@ -187,6 +192,7 @@ async function guide(run, text) {
   const deadline = Date.now() + 90_000;
   await run.ready;
   if (run.status !== 'running' || run.stopping || !run.prompting) throw new Error('子代理当前没有可追加指导的运行轮次。');
+  run.hasPromptActivity = true;
   const pending = run.acp.request('session/prompt', { sessionId: run.sessionId, prompt: [textBlock(text)] }, Math.max(1, deadline - Date.now()))
     .then(response => {
       recordPromptUsage(run, response?.usage);

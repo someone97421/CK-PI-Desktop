@@ -22,6 +22,7 @@ const {
   subagentModelPin,
   subagentModelPinParts,
   subagentModelSelectValue,
+  subagentPluginModelChoices,
 } = await import("../src/components/settings/subagent-models.ts");
 const { imageGenerationBindings } = await import("@pi-desktop/shared");
 
@@ -44,6 +45,34 @@ const provider = (over = {}) => ({
   authKind: "api_key_and_base_url",
   models: [binding("claude-haiku-4-5"), binding("claude-sonnet-4-6")],
   ...over,
+});
+
+test("a saved MCP model uses its configured label only when offered in this project", () => {
+  const plugin = {
+    id: "fixture", name: "Fixture", enabled: true, status: "ready",
+    scope: { mode: "projects", projects: ["/work/allowed"] },
+    subagentExecutor: { serverId: "executor", modelsSetting: "models" },
+    settings: [{ key: "models", scope: "plugin", value: '[{"id":"vendor/review","name":"Review Model"}]' }],
+  };
+  const pin = "mcp:fixture/vendor/review";
+  const choices = subagentPluginModelChoices([plugin], "/work/allowed/package");
+  assert.deepEqual(groupSubagentModelChoices(choices), [{
+    providerId: "mcp:fixture", providerName: "Fixture · MCP",
+    choices: [{ value: pin, modelId: "vendor/review", modelName: "Review Model", providerId: "mcp:fixture", providerName: "Fixture · MCP" }],
+  }]);
+  assert.equal(subagentModelSelectValue(pin, choices), pin);
+  assert.equal(subagentModelOrphanPin(pin, choices), null);
+  assert.deepEqual(subagentModelDisplay(pin, [], undefined, undefined, choices), {
+    providerId: "mcp:fixture", providerName: "Fixture · MCP", modelId: "vendor/review", modelName: "Review Model", status: "available",
+  });
+  assert.equal(subagentModelOrphanPin("mcp:fixture/vendor/REVIEW", choices), "mcp:fixture/vendor/REVIEW");
+  assert.deepEqual(subagentPluginModelChoices([plugin], undefined), []);
+  assert.deepEqual(subagentPluginModelChoices([plugin], "/work/other"), []);
+  for (const change of [{ enabled: false }, { status: "error" }, { subagentExecutor: undefined }]) {
+    assert.deepEqual(subagentPluginModelChoices([{ ...plugin, ...change }], "/work/allowed"), []);
+  }
+  assert.equal(subagentModelDisplay(pin, []), null);
+  assert.equal(subagentModelOrphanPin(pin, []), pin);
 });
 
 test("saved model identity survives disable and re-enable without changing picker eligibility", () => {
@@ -339,6 +368,14 @@ test("the editor model field is a configured-only searchable picker with an empt
   assert.match(source, /resetSubagentTemplate\(draft\)/);
 });
 
+test("both model pickers share the local project catalog, including with an MCP primary", async () => {
+  const sheet = await readFile(new URL("../src/components/settings/SubagentEditorSheet.tsx", import.meta.url), "utf8");
+  const field = sheet.slice(sheet.indexOf("function ModelField("), sheet.indexOf("function AdvancedFields("));
+  assert.match(field, /workspace\?\.remote\s*\? modelChoices\s*:\s*\[\.\.\.modelChoices, \.\.\.subagentPluginModelChoices\(plugins, workspace\?\.path\)\]/);
+  assert.match(field, /groupSubagentModelChoices\(choices\)/);
+  assert.match(field, /^\s+<SubagentFallbackModels\s+primary=\{draft.model\}\s+values=\{draft.fallbackModels\}\s+choices=\{choices\}/m);
+});
+
 test("the model menu scrolls inside itself and filters, instead of using an OS-drawn list", async () => {
   const picker = await readFile(
     new URL("../src/components/settings/SubagentModelPicker.tsx", import.meta.url),
@@ -387,7 +424,7 @@ test("model choices recompute when image metadata arrives while the sheet stays 
     "utf8",
   );
   const start = editorSource.indexOf("const modelChoices = useMemo(");
-  const end = editorSource.indexOf("const modelGroups = useMemo(");
+  const end = editorSource.indexOf("useEffect(", start);
   assert.ok(start !== -1 && end > start, "modelChoices memo block not found");
   const memoBlock = editorSource.slice(start, end);
   // The memo reads every input reactively: no getState() snapshot inside the

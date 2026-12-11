@@ -28,9 +28,11 @@
 | 工具 | 参数 | 行为与结果 |
 | --- | --- | --- |
 | `start` | `cwd`, `model`, `systemPrompt`, `task`, 可选 `thinkingLevel` | 尽快返回 `{runId, toolReportMultiplier?}`。正数系数表示本次执行按完成的工具数汇报，阈值为子代理汇报间隔乘系数后向上取整；省略则不按工具数汇报。 |
-| `poll` | `runId`, `cursor` | 返回 `{events, cursor, status, result?, error?, errorCode?, usage?}`。首次游标为 0；返回事件时游标必须推进，重读同一游标不应破坏其他调用。状态为 `running`、`completed`、`failed`、`stopped`。 |
+| `poll` | `runId`, `cursor` | 返回 `{events, cursor, status, result?, error?, errorCode?, usage?, canFallbackBeforeStart?}`。首次游标为 0；返回事件时游标必须推进，重读同一游标不应破坏其他调用。状态为 `running`、`completed`、`failed`、`stopped`。 |
 | `guide` | `runId`, `instruction` | 把新指导送入同一运行，不新建任务。成功返回 JSON 对象，投递失败返回 MCP 错误。 |
 | `stop` | `runId` | 请求终止实际工作。工具响应不等于进程已停止；`poll` 的终态用于结算。 |
+
+外部模型可作为子代理的主模型或有序备选。只有执行器确认首调被拒、任务尚未执行时，才在 `failed` 终态返回 `canFallbackBeforeStart: true`。断线、超时或已经有执行活动时不要设置；旧执行器省略该字段不会触发自动重派。
 
 `events` 中的文本项为 `{kind:"text",text}`（增量，不是累计全文）；工具项为 `{kind:"tool",id,name,status,args?,result?}`，状态为 `running`、`success` 或 `error`。一次工具调用从开始到结束使用同一 `id`；只发送可向用户展示的内容，不上传凭据或内部推理。宿主按任务归档，不接受 CLI 事件反向驱动宿主文件/终端工具。
 

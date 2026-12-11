@@ -111,8 +111,14 @@ export function subagentModelDisplay(
   providers: readonly ProviderPublic[],
   imageGeneration?: import("@pi-desktop/shared").ImageGenerationBindings | null,
   discovered?: Record<string, readonly ModelInfo[] | undefined>,
-): { providerId: string; providerName: string; modelId: string; status: "available" | "disabled" | "unavailable" } | null {
-  if (pin.startsWith("mcp:")) return null;
+  choices: readonly SubagentModelChoice[] = [],
+): { providerId: string; providerName: string; modelId: string; modelName?: string; status: "available" | "disabled" | "unavailable" } | null {
+  if (pin.startsWith("mcp:")) {
+    const choice = choices.find((choice) => choice.value === pin);
+    if (!choice) return null;
+    const { providerId, providerName, modelId, modelName } = choice;
+    return { providerId, providerName, modelId, modelName, status: "available" };
+  }
   const parts = subagentModelPinParts(pin);
   if (!parts) return null;
   const exact = providers.find((provider) => provider.id === parts.providerPart);

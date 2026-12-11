@@ -135,18 +135,20 @@ export function registerPluginIpc({
         const renderer = plugin?.id ? plugins.rendererDescriptor(plugin.id) : undefined;
         const withRenderer = renderer ? { ...withExtension, renderer } : withExtension;
         const loaded = plugin?.id ? plugins.getLoaded(plugin.id) : undefined;
+        const executor = loaded?.manifest.contributes?.subagentExecutor;
         const withComposerTransforms = plugin?.id ? {
           ...withRenderer,
           composerTransforms: plugins.getComposerTransforms(plugin.id),
-          ...(plugin.enabled && loaded?.ready && !loaded.disposing && loaded.manifest.contributes?.subagentExecutor
-            ? { subagentExecutor: loaded.manifest.contributes.subagentExecutor } : {}),
           ...(plugin.enabled && plugin.status === "ready" && loaded?.ready && !loaded.disposing &&
             loaded.manifest.contributes?.sessionCollaborationSidebar === true ? { sessionCollaborationSidebar: true } : {}),
         } : withRenderer;
-        if (!plugin?.settings?.length || !loaded) return withComposerTransforms;
+        if (!loaded || (!plugin.settings?.length && !executor)) return withComposerTransforms;
         try {
           const settings = await plugins.getPluginSettings(plugin.id);
-          return { ...withComposerTransforms, settings };
+          const subagentExecutor = executor && plugin.enabled && plugin.status === "ready" && plugins.subagentExecutorClient(plugin.id)
+            ? executor
+            : undefined;
+          return { ...withComposerTransforms, settings, ...(subagentExecutor ? { subagentExecutor } : {}) };
         } catch {
           return withComposerTransforms;
         }

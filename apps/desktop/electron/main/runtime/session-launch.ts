@@ -738,14 +738,20 @@ export function createSessionLaunchRuntime({
     // precedence — they were resolved above with stricter diagnostics.
     const imageBindings = imageGenerationBindings(settings.imageGenerationModels, settings.imageGeneration);
     const externalSubagentModels: Record<string, { serverId: string; modelId: string }> = {};
-    if (!remoteWorkspace) for (const loaded of plugins.listLoaded()) {
-      const { id } = loaded.manifest;
-      const executor = loaded.manifest.contributes?.subagentExecutor;
+    if (!remoteWorkspace) for (const { manifest } of plugins.listLoaded()) {
+      const { id } = manifest;
+      const executor = manifest.contributes?.subagentExecutor;
       if (!executor || !pluginActiveInProject(id, projectPath) || !plugins.subagentExecutorClient(id)) continue;
-      const settings = await plugins.getPluginSettings(id);
-      const selected = settings.find((entry) => entry.key === executor.modelsSetting);
-      for (const model of parsePluginSubagentModels(selected?.value)) {
-        externalSubagentModels[`mcp:${id}/${model.id}`] = { serverId: id, modelId: model.id };
+      try {
+        const settings = await plugins.getPluginSettings(id);
+        const selected = settings.find((entry) => entry.key === executor.modelsSetting);
+        for (const model of parsePluginSubagentModels(selected?.value)) {
+          externalSubagentModels[`mcp:${id}/${model.id}`] = { serverId: id, modelId: model.id };
+        }
+      } catch (error) {
+        if (!isHostUnavailable(error)) {
+          logger.app("plugin", "warn", "subagent executor settings failed", { sessionId, data: { id, error: String(error) } });
+        }
       }
     }
     const subagentModelKeys: string[] = Object.keys(externalSubagentModels);

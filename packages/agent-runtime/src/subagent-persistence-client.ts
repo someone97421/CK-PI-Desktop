@@ -21,7 +21,7 @@ interface Execution {
   execution: number;
   revision: number;
   begin?: SubagentBeginRequest;
-  registered: boolean;
+  registration: "deferred" | "scheduled" | "registered";
   diskRevision: number;
 }
 
@@ -124,32 +124,41 @@ export class SubagentPersistenceClient implements SubagentPersistencePort {
   }
 
   private async register(entry: Execution): Promise<void> {
-    if (entry.registered) return;
+    if (entry.registration === "registered") return;
     if (!this._claimed || !this._available) await this.claimSession();
     if (!this._available) throw new SubagentPersistenceError("STORAGE_UNAVAILABLE", "快照存储未启用或暂不可用");
     if (!entry.begin) throw new SubagentPersistenceError("INVALID_REQUEST", "缺少本轮快照登记信息");
     if (entry.status === "revoked" || this.stopped.has(entry.begin.delegationId) || this.closing) throw new SubagentPersistenceError("TASK_REVOKED", "任务已停止");
     const receipt = await this.call<SubagentBeginReceipt>("beginExecution", { ...entry.begin, instanceGeneration: this.instanceGeneration });
-    entry.registered = true;
+    entry.registration = "registered";
     entry.diskRevision = receipt.revision;
   }
 
-  async beginExecution(req: SubagentBeginRequest): Promise<SubagentBeginReceipt> {
+  async beginExecution(req: SubagentBeginRequest, { deferRegistration = false } = {}): Promise<SubagentBeginReceipt> {
     const previous = this.executions.get(req.delegationId);
     if (this.closing || this.stopped.has(req.delegationId) || (previous && ((previous.status !== "completed" && previous.status !== "failed") || previous.execution !== req.expectedExecution))) {
       throw new SubagentPersistenceError("EXECUTION_CONFLICT", "任务状态或执行轮次已变化");
     }
     const entry: Execution = { status: "running", execution: req.nextExecution,
-      revision: (previous?.revision ?? req.expectedRevision) + 1, begin: { ...req }, registered: false, diskRevision: 0 };
+      revision: (previous?.revision ?? req.expectedRevision) + 1, begin: { ...req }, registration: "deferred", diskRevision: 0 };
     this.executions.set(req.delegationId, entry);
-    void this.enqueue(req.delegationId, async () => {
-      if (this.closing || this.stopped.has(req.delegationId)) return;
-      await this.checkCapabilities();
-      if (this.isMemoryOnly(req.delegationId)) return;
-      await this.retry(() => this.register(entry), () => !this.stopped.has(req.delegationId));
-    }).catch(() => undefined);
+    if (!deferRegistration) this.promoteExecution(req.delegationId, entry.execution);
     return { sessionId: req.sessionId, delegationId: req.delegationId, revision: entry.revision,
       execution: req.nextExecution, executionId: req.executionId, status: "running", acquiredAt: Date.now() };
+  }
+
+  /** 混合链确认普通模型已开工后，把本轮加入原有的后台登记队列。 */
+  promoteExecution(id: string, execution: number): void {
+    const entry = this.executions.get(id);
+    if (!entry || entry.execution !== execution || entry.status !== "running" ||
+        entry.registration !== "deferred" || this.closing || this.stopped.has(id)) return;
+    entry.registration = "scheduled";
+    void this.enqueue(id, async () => {
+      if (this.closing || this.stopped.has(id)) return;
+      await this.checkCapabilities();
+      if (this.isMemoryOnly(id)) return;
+      await this.retry(() => this.register(entry), () => !this.stopped.has(id));
+    }).catch(() => undefined);
   }
 
   async commitSnapshot(req: SubagentCommitRequest): Promise<SubagentCommitReceipt> {
@@ -207,7 +216,7 @@ export class SubagentPersistenceClient implements SubagentPersistencePort {
     const result = await this.call<SubagentLoadReceipt>("loadSnapshot", req);
     if (!this.executions.has(req.delegationId)) this.executions.set(req.delegationId, {
       status: result.control.status, execution: result.control.execution, revision: result.control.revision,
-      registered: true, diskRevision: result.control.revision,
+      registration: "registered", diskRevision: result.control.revision,
     });
     return result;
   }

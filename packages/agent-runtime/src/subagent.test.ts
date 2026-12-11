@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { Type } from "typebox";
 import type { AgentEventEnvelope, SubagentDefinition } from "@pi-desktop/shared";
 import {
-  createAssistantMessageEventStream, createFauxCore, fauxAssistantMessage, type Message, type TextContent,
+  createAssistantMessageEventStream, createFauxCore, fauxAssistantMessage, type AssistantMessage, type Message, type TextContent,
 } from "@earendil-works/pi-ai";
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
 import {
   composeSubagentSystemPrompt,
   MAX_SUBAGENT_REPORT_CHARS,
@@ -21,6 +21,7 @@ import { DESKTOP_AGENT_IDENTITY } from "./agent-identity.js";
 import {
   PROVIDER_RATE_LIMIT_MAX_RETRIES,
   PROVIDER_TRANSIENT_MAX_RETRIES,
+  createProviderRetryStream,
 } from "./provider-retry.js";
 
 /** Terminal statuses a run can report (ADR 0253 removed `truncated`). */
@@ -523,6 +524,85 @@ describe("SubagentRun event forwarding", () => {
 
     expect(onTurnEnd).toHaveBeenCalledExactlyOnceWith(message);
     expect(events).toEqual([]);
+  });
+});
+
+describe("SubagentRun first-request fallback boundary", () => {
+  it.each([
+    ["none", "insufficient_quota"],
+    ["text", "insufficient_quota"],
+    ["thinking", "insufficient_quota"],
+    ["none", '{"error":{"code":"model_not_found"}}'],
+  ] as const)("considers a first in-band rejection after %s output: %s", async (output, errorMessage) => {
+    const { run } = createRun({ fallbackModels: [], providerRetryCount: 1 });
+    run.retryState.status = 200;
+    // 结构化模型拒绝码不会触发计费错误的通用终态分类。
+    run.providerRetryAttempt = 1;
+    const failure: AssistantMessage = {
+      role: "assistant", api: "openai-completions", provider: provider.id, model: provider.modelId,
+      content: [], stopReason: "error", errorMessage, timestamp: 1,
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    };
+    run.agent.streamFunction = () => {
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: "start", partial: { ...failure, stopReason: "pending", errorMessage: undefined } });
+      const delta = "The model has already started.";
+      if (output === "text") {
+        stream.push({ type: "text_delta", contentIndex: 0, delta, partial: { ...failure, content: [{ type: "text", text: delta }] } });
+      } else if (output === "thinking") {
+        stream.push({ type: "thinking_delta", contentIndex: 0, delta, partial: { ...failure, content: [{ type: "thinking", thinking: delta }] } });
+      }
+      stream.push({ type: "error", reason: "error", error: failure });
+      stream.end(failure);
+      return stream;
+    };
+    expect(await run.run()).toMatchObject({ status: "failed", turns: 1, error: { code: "PROVIDER_ERROR" } });
+    expect(run.canFallbackBeforeStart).toBe(output === "none");
+  });
+
+  it.each([[400, true], [408, false], [503, false]] as const)(
+    "keeps wire HTTP %i through an output cap repair that only sees an inferred HTTP 400", async (wireStatus, canFallback) => {
+      const { run } = createRun({ fallbackModels: [] });
+      let attempts = 0;
+      const streamFn: StreamFn = (model, context, options) => createProviderRetryStream(
+        model, context, options ?? {}, () => {
+          const first = attempts++ === 0;
+          run.retryState.status = first ? wireStatus : 404;
+          const error: AssistantMessage = {
+            role: "assistant", api: model.api, provider: model.provider, model: model.id,
+            content: [], stopReason: "error", timestamp: 1,
+            errorMessage: first ? "400 status code (no body)" : "404: model not found",
+            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          };
+          const stream = createAssistantMessageEventStream();
+          stream.push({ type: "error", reason: "error", error });
+          stream.end(error);
+          return stream;
+        }, { claim: run.retryState.claim, headers: () => undefined, status: () => run.retryState.status },
+      );
+      run.agent.streamFunction = streamFn;
+      expect(await run.run()).toMatchObject({ status: "failed", turns: 1, error: { code: "MODEL_NOT_CONFIGURED" } });
+      expect(attempts).toBe(2);
+      expect(run.canFallbackBeforeStart).toBe(canFallback);
+    },
+  );
+
+  it("does not mistake a local scheduling exception for a provider rejection", async () => {
+    const { run } = createRun({ fallbackModels: [] });
+    run.agent.transformContext = async () => { throw new Error("401: invalid API key"); };
+    expect(await run.run()).toMatchObject({ status: "failed", error: { code: "PROVIDER_UNAUTHORIZED" } });
+    expect(run.canFallbackBeforeStart).toBe(false);
+  });
+
+  it("does not switch after a successful but empty model turn", async () => {
+    const { run } = createRun({ fallbackModels: [] });
+    const faux = createFauxCore({ api: "openai-completions", provider: provider.id });
+    faux.setResponses([fauxAssistantMessage([])]);
+    run.agent.streamFunction = faux.streamSimple;
+    expect(await run.run()).toMatchObject({ status: "failed", turns: 1, error: { code: "SUBAGENT_NO_REPORT" } });
+    expect(run.canFallbackBeforeStart).toBe(false);
   });
 });
 

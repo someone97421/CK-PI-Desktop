@@ -111,8 +111,9 @@ export function summarizeUsageByModel(usage: MessageUsage | undefined): TaskMode
   if (!usage) return undefined;
   const records = atomicRecords(usage);
   const buckets = new Map<string, TaskModelUsage>();
-  const push = (modelId: string | undefined, item: Pick<MessageUsage, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "reasoningTokens" | "totalTokens">) => {
-    const key = modelId?.trim();
+  const push = (item: MessageUsage) => {
+    const modelId = item.modelId?.trim();
+    const key = modelId && item.providerId?.startsWith("mcp:") ? `${item.providerId}/${modelId}` : modelId;
     if (!key) return;
     const current = buckets.get(key) ?? { modelId: key, inputTokens: 0, outputTokens: 0, totalTokens: 0 };
     current.inputTokens += positiveTokenCount(item.inputTokens);
@@ -124,9 +125,9 @@ export function summarizeUsageByModel(usage: MessageUsage | undefined): TaskMode
     buckets.set(key, current);
   };
   if (records.length > 0) {
-    for (const record of records) push(record.modelId, record);
+    for (const record of records) push(record);
   } else if (usage.modelId) {
-    push(usage.modelId, usage);
+    push(usage);
   }
   if (!buckets.size) return undefined;
   return [...buckets.values()].sort((left, right) => right.totalTokens - left.totalTokens || left.modelId.localeCompare(right.modelId));

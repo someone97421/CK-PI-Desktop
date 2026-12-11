@@ -3582,7 +3582,8 @@ sklm: {
     subagents: {
       builtinEditLocked: "内置子代理不能直接编辑。复制为个人子代理后即可修改。",
       fallbackModels: "备用模型",
-      fallbackModelsHint: "当前模型重试失败后按顺序切换，保留已完成的工具结果。每个备用模型可单独设置思考强度，运行时按模型支持的档位适配；停止会取消整个子任务。",
+      fallbackModelsHint: "按顺序尝试备用模型。如果只配置了普通模型，重试失败后切换时会保留已完成的工具结果。每个备用模型可单独设置思考强度，实际档位由模型支持范围决定；停止会取消整个子任务。",
+      fallbackModelsMcpHint: "即使角色只配置了只读工具，也可以切到手动设置的 MCP 备选。外部工具不受角色工具清单限制。",
       fallbackThinkingInherit: "跟随子代理思考强度",
       fallbackAdd: "添加备用模型",
       fallbackMoveUp: "上移 {{model}}",
