@@ -15,6 +15,7 @@ function fixture(overrides = {}) {
     messages: [],
     isRunning: true,
     runningSessions: { session: true },
+    agentStatuses: {},
     retainedTranscripts: {},
     pendingPermissions: {},
     sessionHistory: {},

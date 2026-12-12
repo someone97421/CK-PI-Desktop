@@ -328,13 +328,14 @@ export function ComposerToolbar({
             <IconUndo2 size={15} aria-hidden="true" />
           </TooltipButton>
         ) : null}
-        {runActive && !hasDraftContent ? (
+        {runActive && (
           <StopRunPill t={t} abort={() => {
-            if (stopAllowed) void abort().catch((error) => {
+            if (stopAllowed) void abort({ preserveDraft: hasDraftContent }).catch((error) => {
               showToast(error instanceof Error ? error.message : String(error), { variant: "error" });
             });
           }} startedAt={runStartedAt} timing={runTiming} />
-        ) : revisingPlan ? (
+        )}
+        {runActive && !hasDraftContent ? null : revisingPlan ? (
           <TooltipButton
             type="button"
             className="btn btn-primary composer-plan-revision"

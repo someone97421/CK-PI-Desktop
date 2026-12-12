@@ -8,7 +8,7 @@ const { api } = await import("../src/lib/api.ts");
 
 test("a Stop hydration finishing after navigation does not stop the visible session", async t => {
   const user = { id: "prompt", role: "user", content: "pending" };
-  let state = { activeSessionId: "first", sessions: [{ id: "first" }, { id: "second" }], messages: [user], isRunning: true, runningSessions: { first: true, second: true }, pendingPermissions: {}, retainedTranscripts: {}, sessionHistory: {} };
+  let state = { activeSessionId: "first", sessions: [{ id: "first" }, { id: "second" }], messages: [user], isRunning: true, runningSessions: { first: true, second: true }, agentStatuses: {}, pendingPermissions: {}, retainedTranscripts: {}, sessionHistory: {} };
   const access = { get: () => state, set: patch => { state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) }; } };
   const runtime = createSessionRuntime(access);
   const draft = { messageCountBeforeSend: 0, draft: { text: "pending", fileReferences: [] } };
@@ -32,7 +32,7 @@ test("a Stop hydration finishing after navigation does not stop the visible sess
 
 test("a synchronous navigation at hydration commit preserves the new session's running flag", async t => {
   const user = { id: "prompt", role: "user", content: "pending" };
-  let state = { activeSessionId: "first", sessions: [{ id: "first" }], messages: [user], isRunning: true, runningSessions: { first: true, second: true }, pendingPermissions: {}, retainedTranscripts: {}, sessionHistory: {} };
+  let state = { activeSessionId: "first", sessions: [{ id: "first" }], messages: [user], isRunning: true, runningSessions: { first: true, second: true }, agentStatuses: {}, pendingPermissions: {}, retainedTranscripts: {}, sessionHistory: {} };
   const other = [{ id: "second-answer", role: "assistant", content: "stream", status: "streaming" }];
   const access = { get: () => state, set: patch => {
     const update = typeof patch === "function" ? patch(state) : patch;

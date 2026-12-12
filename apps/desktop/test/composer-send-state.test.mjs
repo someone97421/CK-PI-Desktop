@@ -58,22 +58,28 @@ test("an empty pending Plan keeps Stop available while the original turn finishe
   assert.doesNotMatch(html, /<button[^>]*class="stop-btn stop-btn-pill"[^>]*disabled|data-testid="send-plan-revision"/);
 });
 
+test("运行时有草稿仍可停止，也能发送下一条", async t => {
+  const toolbar = await composerToolbar(t, await slotSsr(t), {
+    runActive: true, value: "下一条", hasDraftContent: true,
+  });
+  const html = toolbar();
+  assert.match(html, /<button[^>]*class="stop-btn stop-btn-pill"[^>]*>/);
+  assert.match(html, /<button[^>]*class="send-btn"[^>]*>/);
+  assert.doesNotMatch(html, /<button[^>]*class="(?:stop-btn stop-btn-pill|send-btn)"[^>]*disabled/);
+});
+
 test("composer send/stop button follows draft content and the visible session's run state", () => {
   const composerRight = toolbar.match(/<div className="composer-right">[\s\S]*?<\/div>\s*<\/div>/)?.[0] ?? "";
-  // Plan mode widens the running condition: `runActive` folds an in-flight
-  // plan execution into the session's own `isRunning`. The submit slot then
-  // switches to Stop only when that session is running and the draft is empty.
-  const submitSlot = composerRight.slice(composerRight.indexOf("{runActive && !hasDraftContent ? ("));
-  assert.match(submitSlot, /<StopRunPill[\s\S]*?\) : revisingPlan \? \([\s\S]*?data-testid="send-plan-revision"[\s\S]*?\) : \([\s\S]*?className="send-btn"/);
+  const submitIndex = composerRight.indexOf("<StopRunPill");
+  const submitSlot = composerRight.slice(submitIndex);
+  assert.match(submitSlot, /runActive && !hasDraftContent \? null : revisingPlan \? \([\s\S]*?data-testid="send-plan-revision"[\s\S]*?className="send-btn"/);
   assert.match(toolbar, /className="stop-btn stop-btn-pill"/);
   assert.match(composer, /const runActive = isRunning \|\| executionActive;/);
   assert.match(composer, /const isRunning = useAppStore\(\(s\) => s\.isRunning\);/);
   assert.match(toolbar, /tooltip=\{t\("chat.stopGenerating"\)\}/);
-  assert.match(submitSlot, /if \(stopAllowed\) void abort\(\)\.catch/);
-  assert.doesNotMatch(composerRight, /\{runActive \? \(/);
+  assert.match(submitSlot, /if \(stopAllowed\) void abort\(\{ preserveDraft: hasDraftContent \}\)\.catch/);
   const modelIndex = composerRight.indexOf("<ComposerModelPicker");
   const transformIndex = composerRight.indexOf("composerTransforms.map");
-  const submitIndex = composerRight.indexOf("{runActive && !hasDraftContent ? (");
   assert.ok(
     modelIndex >= 0 && modelIndex < transformIndex && transformIndex < submitIndex,
     "Plugin Composer actions should sit between model selection and the submit slot",

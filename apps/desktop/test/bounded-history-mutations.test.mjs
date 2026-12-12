@@ -24,7 +24,7 @@ function load(relative, imports, globals = {}) {
 const row = (id, role) => ({ id, role, content: id, status: "complete" });
 const previous = [row("u1", "user"), row("t1", "tool"), row("a1", "assistant"), row("u2", "user"), row("a2", "assistant")];
 function harness(overrides = {}) {
-  let state = { activeSessionId: "s", isRunning: false, messages: [...previous], sessions: [{ id: "s", source: "desktop" }], sessionHistory: {}, retainedTranscripts: {}, pendingPermissions: {}, runningSessions: {}, ...overrides.state };
+  let state = { activeSessionId: "s", isRunning: false, messages: [...previous], sessions: [{ id: "s", source: "desktop" }], sessionHistory: {}, retainedTranscripts: {}, pendingPermissions: {}, runningSessions: {}, agentStatuses: {}, ...overrides.state };
   const calls = [];
   const api = {
     deleteSessionMessage: async (input) => { calls.push(["delete", input]); return { ok: true, deleted: true, deletedCount: 3 }; },
@@ -193,6 +193,42 @@ test("activation does not overwrite a prompt admitted while its response is pend
   } } });
   await h.actions.activateMessageRevision("u2", 1);
   assert.equal(h.state().messages.at(-1).id, "u3");
+});
+
+test("旧停止回执晚于队列补发时，新一轮仍可再次停止", async () => {
+  const firstStop = deferred();
+  const submitted = { messageCountBeforeSend: 3, draft: { text: "u2", fileReferences: [] } };
+  const h = harness({
+    state: { isRunning: true, runningSessions: { s: true }, agentStatuses: { s: { currentTurnId: "first" } } },
+    runtime: { submittedComposerDrafts: new Map([["s", submitted]]) },
+    api: { abort: () => firstStop.promise },
+  });
+  const stopping = h.actions.abort();
+  // 新轮次的状态先到，用户消息还没有显示。
+  h.runtime.submittedComposerDrafts.delete("s");
+  h.update({ agentStatuses: { s: { currentTurnId: "queued" } } });
+  firstStop.resolve();
+  await stopping;
+  assert.equal(await submitted.abortResolution, false);
+  assert.equal(h.state().isRunning, true);
+  assert.equal(h.state().runningSessions.s, true);
+  assert.equal(h.state().agentStatuses.s.currentTurnId, "queued");
+
+  h.update({ messages: [...previous, row("u3", "user"), { ...row("a3", "assistant"), status: "streaming" }] });
+  await h.actions.abort();
+  assert.equal(h.state().isRunning, false);
+  assert.equal(h.state().runningSessions.s, false);
+  assert.equal(h.state().messages.at(-1).status, "aborted");
+});
+
+test("停止时已有新草稿，不撤回上一条消息覆盖草稿", async () => {
+  const messages = previous.slice(0, 4);
+  const h = harness({ state: { messages, isRunning: true }, runtime: { loadFullSessionMessages: async () => messages } });
+  await h.actions.abort({ preserveDraft: true });
+  assert.equal(h.state().isRunning, false);
+  assert.equal(h.state().messages.at(-1).id, "u2");
+  assert.equal(h.state().composerPrefill, undefined);
+  assert.deepEqual(h.calls, []);
 });
 
 test("smart stop refuses a different pending user projected during its reload", async () => {

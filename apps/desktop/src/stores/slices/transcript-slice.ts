@@ -483,7 +483,7 @@ export function createTranscriptSlice({
       }
     },
 
-    abort: async () => {
+    abort: async (options) => {
       const stateBeforeAbort = get();
       const sessionId = stateBeforeAbort.activeSessionId;
       if (!sessionId) return;
@@ -517,12 +517,31 @@ export function createTranscriptSlice({
         return;
       }
       const submittedDraft = runtime.submittedComposerDrafts.get(sessionId);
-      const pendingUserMessageId = stateBeforeAbort.messages
+      const pendingUser = stateBeforeAbort.messages
         .slice(submittedDraft?.messageCountBeforeSend ?? 0)
-        .findLast((message) => message.role === "user")?.id;
-      const preserveSteering = stateBeforeAbort.messages
-        .slice(submittedDraft?.messageCountBeforeSend ?? 0)
-        .findLast((message) => message.role === "user")?.steering;
+        .findLast((message) => message.role === "user");
+      const pendingUserMessageId = pendingUser?.id;
+      const stoppedTurnId = stateBeforeAbort.agentStatuses[sessionId]?.currentTurnId ?? pendingUser?.taskId;
+      // 队列可能在停止请求或历史读取返回前就已接棒，旧回调只能释放自己的等待者。
+      const discardSupersededStop = () => {
+        const current = get();
+        const turnId = current.agentStatuses[sessionId]?.currentTurnId;
+        const draft = runtime.submittedComposerDrafts.get(sessionId);
+        const rows = current.activeSessionId === sessionId
+          ? current.messages
+          : runtime.sessionTranscriptCache.get(sessionId);
+        const user = rows?.findLast((message) => message.role === "user");
+        if (
+          (turnId && stoppedTurnId && turnId !== stoppedTurnId) ||
+          (draft && draft !== submittedDraft) ||
+          (pendingUserMessageId && user && !user.steering && user.id !== pendingUserMessageId)
+        ) {
+          submittedDraft?.resolveAbort?.(false);
+          if (draft === submittedDraft) runtime.submittedComposerDrafts.delete(sessionId);
+          return true;
+        }
+        return false;
+      };
       const stoppedAtMs = Date.now();
       let createdAbortResolution: Promise<boolean> | undefined;
       if (submittedDraft && !submittedDraft.abortResolution) {
@@ -571,6 +590,7 @@ export function createTranscriptSlice({
         }
         throw abortResult.reason;
       }
+      if (discardSupersededStop()) return;
       set((current) => ({
         pendingPermissions: clearSessionPermissions(
           current.pendingPermissions,
@@ -588,12 +608,13 @@ export function createTranscriptSlice({
         }));
         return;
       }
-      const smartStop = preserveSteering
+      const smartStop = options?.preserveDraft || pendingUser?.steering
         ? { kind: "settle" as const }
         : resolveComposerSmartStop(state.messages, submittedDraft);
       let retainSubmittedDraft = false;
       if (smartStop.kind === "restore") {
         const fullMessages = await runtime.loadFullSessionMessages(sessionId);
+        if (discardSupersededStop()) return;
         if (!fullMessages || get().activeSessionId !== sessionId) {
           submittedDraft?.resolveAbort?.(false);
           if (runtime.submittedComposerDrafts.get(sessionId) === submittedDraft) {
@@ -608,15 +629,16 @@ export function createTranscriptSlice({
         const merged = mergeLiveSessionMessages(fullMessages, get().messages);
         const fullStop = resolveComposerSmartStop(merged, submittedDraft);
         if (fullStop.kind === "restore") {
-          const pendingUser = merged[fullStop.kept.length];
+          const retractionTarget = merged[fullStop.kept.length];
           try {
-            if (!pendingUserMessageId || pendingUser?.id !== pendingUserMessageId) {
+            if (!pendingUserMessageId || retractionTarget?.id !== pendingUserMessageId) {
               throw new Error(i18n.t("chat.promptRetractionFailed"));
             }
             const result = await api.retractPendingSessionPrompt({
               sessionId,
               userMessageId: pendingUserMessageId,
             });
+            if (discardSupersededStop()) return;
             if (!result.retracted) {
               throw new Error(i18n.t("chat.promptRetractionFailed"));
             }
@@ -645,6 +667,7 @@ export function createTranscriptSlice({
             void flushPendingSessionConfiguration(sessionId);
             return;
           } catch (error) {
+            if (discardSupersededStop()) return;
             retainSubmittedDraft = true;
             // agent_end may have removed the old submission while abort waited.
             // Preserve it for recovery without replacing a newer submission.
