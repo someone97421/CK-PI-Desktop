@@ -278,6 +278,7 @@ function TranscriptFixture({
     contentRef,
     handleScroll,
     disclosureAnchorNotifier,
+    revealEarlierHistory,
   } = useTranscriptScroll({
     sessionId,
     messages,
@@ -296,6 +297,7 @@ function TranscriptFixture({
         className="thread-wrap"
         style={{ height: "100%", position: "relative" }}
       >
+        <button type="button" hidden data-probe-reveal-earlier onClick={revealEarlierHistory}>Earlier</button>
         <div
           ref={scrollRef}
           className="thread-scroll"
@@ -679,6 +681,7 @@ globalThis.transcriptDisclosureProbe = async () => {
     const interruptScroller = interruption.querySelector<HTMLElement>(".thread-scroll")!;
     const interruptContent = interruption.querySelector<HTMLElement>(".thread-content")!;
     const interruptTitle = interruption.querySelector<HTMLElement>(".tool-row-header")!;
+    const revealEarlier = interruption.querySelector<HTMLButtonElement>("[data-probe-reveal-earlier]")!;
     await waitForLayout({ label: "interruption mount", scroller: interruptScroller,
       content: interruptContent, title: interruptTitle,
       expected: () => interruptTitle.isConnected, direction: "initial" });
@@ -687,13 +690,13 @@ globalThis.transcriptDisclosureProbe = async () => {
       content: interruptContent, title: interruptTitle,
       expected: () => interruptTitle.getAttribute("aria-expanded") === "true", direction: "grow",
       trigger: () => {
-        interruptScroller.scrollTo({ top: 0, behavior: "smooth" });
+        revealEarlier.click();
         interruptTitle.click();
       } });
     assert(Math.abs(geometry(interruptScroller, interruptTitle).titleTop - beforeDisclosureNavigation.titleTop) < 2,
       "a pending navigation moved the manually toggled disclosure title");
     assert(interruptScroller.scrollTop > 0, "interruption fixture has no scroll range");
-    interruptScroller.scrollTo({ top: 0, behavior: "smooth" });
+    revealEarlier.click();
     const interruptedTop = interruptScroller.scrollTop;
     interruptScroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -1 }));
     // Interrupt before yielding: hidden Linux windows can finish a smooth
@@ -708,7 +711,7 @@ globalThis.transcriptDisclosureProbe = async () => {
     const interruptionResult = { interruptedTop, finalTop: interruptScroller.scrollTop };
     // Space activates a focused disclosure button; it does not scroll its
     // ancestor. A synthetic key has no default activation, isolating ownership.
-    interruptScroller.scrollTo({ top: 0, behavior: "smooth" });
+    revealEarlier.click();
     interruptTitle.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
     const controlDeadline = performance.now() + 5000;
     while (interruptScroller.scrollTop > 1 && performance.now() < controlDeadline) {
@@ -744,7 +747,7 @@ globalThis.transcriptDisclosureProbe = async () => {
     }
     const nestedInterruptionResult = { interruptedTop: nestedTop, finalTop: nestedScroller.scrollTop };
     const inputOwnership = {
-      transcript: probeScrollInputOwnership(interruptScroller),
+      transcript: probeScrollInputOwnership(interruptScroller, () => revealEarlier.click()),
       nested: probeScrollInputOwnership(nestedScroller),
     };
     assert(renderErrors.length === 0, `React render errors: ${renderErrors.map(String).join("; ")}`);

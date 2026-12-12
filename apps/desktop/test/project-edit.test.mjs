@@ -10,6 +10,7 @@ const [
   apiSource,
   protocolSource,
   hostSource,
+  groupRpcSource,
   ipcSource,
   enSource,
   zhSource,
@@ -21,6 +22,7 @@ const [
     read("../src/lib/api.ts"),
     read("../../../packages/shared/src/protocol.ts"),
     read("../../../crates/host-core/src/rpc/mod.rs"),
+    read("../../../crates/host-core/src/rpc/project_group_rpc.rs"),
     read("../electron/main/ipc/workspace-ipc.ts"),
     read("../../../packages/i18n/src/locales/en/index.ts"),
     read("../../../packages/i18n/src/locales/zh-CN/index.ts"),
@@ -66,6 +68,9 @@ test("project edit dialog promotes another folder to primary", () => {
   assert.match(dialogSource, /\{orderedFolders\.map\(\(path\) => \{/);
   assert.match(dialogSource, /project\.editSetPrimary/);
   assert.match(dialogSource, /className="project-create-folder-primary"/);
+  assert.match(dialogSource, /project\.sharedPrimaryFolder/);
+  assert.match(dialogSource, /project\.sharedSecondaryFolder/);
+  assert.match(dialogSource, /localizeProjectGroupError\(error, t\)/);
   // A remote project keeps its host-owned binding and never promotes.
   assert.match(dialogSource, /\{primary \|\| group\?\.remote \? null : \(/);
 });
@@ -77,9 +82,9 @@ test("project group update is available through the host RPC and preload API", (
     /updateProjectGroup: \([\s\S]*?groupId: string,[\s\S]*?name: string,[\s\S]*?folders: string\[\],[\s\S]*?primary\?: string,/,
   );
   assert.match(apiSource, /\.\.\.\(primary \? \{ primary \} : \{\}\)/);
-  assert.match(hostSource, /"project\.group\.update"/);
-  assert.match(hostSource, /update_project_group_with_relocation\(\s*group_id,\s*name,\s*&folders,\s*primary,\s*instructions,/);
-  assert.match(hostSource, /params\.get\("primary"\)/);
+  assert.match(hostSource, /"project\.group\.update" => project_group_rpc::update/);
+  assert.match(groupRpcSource, /update_project_group_with_relocation\(\s*group_id,\s*name,\s*&folders,\s*primary,\s*instructions,/);
+  assert.match(groupRpcSource, /params\.get\("primary"\)/);
   assert.match(ipcSource, /primary\?: unknown;/);
   assert.match(ipcSource, /\.\.\.\(safePrimary \? \{ primary: safePrimary \} : \{\}\)/);
 });

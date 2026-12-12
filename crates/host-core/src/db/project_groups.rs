@@ -8,7 +8,7 @@ use super::project_path_migration::{
 };
 use super::repositories::{
     canonical_project_path, normalize_project_memory_entries, project_display_name,
-    render_project_memory_entries, MAX_PROJECT_MEMORY_BYTES,
+    render_project_memory_entries, MAX_PROJECT_MEMORY_BYTES, PROJECT_MEMORY_NAMESPACE,
 };
 
 fn is_missing_root(path: &str) -> bool {
@@ -22,6 +22,13 @@ pub const MAX_PROJECT_GROUP_NAME_CHARS: usize = 80;
 pub const MAX_PROJECT_GROUP_INSTRUCTIONS_BYTES: usize = 32 * 1024;
 
 pub const REMOTE_PROJECT_PREFIX: &str = "remote-project:";
+
+#[derive(Debug, thiserror::Error)]
+#[error("folder is already the primary root of project {owner_name}: {path}")]
+pub(crate) struct ProjectPrimaryConflict {
+    pub owner_name: String,
+    pub path: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -246,23 +253,98 @@ impl Database {
         Ok(groups)
     }
 
-    pub fn project_group_for_path(&self, path: &str) -> Result<Option<ProjectGroupRecord>> {
+    /// Resolve the owner of an exact project path, including a standalone
+    /// legacy projection. Secondary membership never conveys ownership.
+    pub fn primary_group_for_path(&self, path: &str) -> Result<Option<ProjectGroupRecord>> {
         let Some(canonical) = canonical_project_path(path) else {
             return Ok(None);
         };
-        Ok(self
-            .list_project_groups()?
-            .into_iter()
-            .find(|group| group.roots.iter().any(|root| root.path == canonical)))
+        Ok(Self::primary_owner(&self.list_project_groups()?, &canonical)?.cloned())
     }
 
-    /// The stored (non-legacy) project group that owns `path` as one of its
-    /// roots, if any. A legacy group is only the projection of the project row
-    /// itself, so it is never returned here.
-    pub fn stored_project_group_for_path(&self, path: &str) -> Result<Option<ProjectGroupRecord>> {
-        Ok(self
-            .project_group_for_path(path)?
-            .filter(|group| !group.legacy))
+    fn primary_owner<'a>(
+        groups: &'a [ProjectGroupRecord],
+        path: &str,
+    ) -> Result<Option<&'a ProjectGroupRecord>> {
+        let mut owners = groups.iter().filter(|group| group.primary_path == path);
+        let owner = owners.next();
+        if owners.next().is_some() {
+            return Err(anyhow!(
+                "multiple project groups have the same primary folder: {path}"
+            ));
+        }
+        Ok(owner)
+    }
+
+    /// Compatibility for path-scoped data formerly associated with a single
+    /// group. Prefer the primary owner and use a secondary membership only
+    /// when it is unambiguous.
+    pub(crate) fn primary_or_unique_member_group<'a>(
+        groups: &'a [ProjectGroupRecord],
+        path: &str,
+    ) -> Result<Option<&'a ProjectGroupRecord>> {
+        if let Some(primary) = Self::primary_owner(groups, path)? {
+            return Ok(Some(primary));
+        }
+        let mut members = groups
+            .iter()
+            .filter(|group| group.roots.iter().any(|root| root.path == path));
+        Ok(members.next().filter(|_| members.next().is_none()))
+    }
+
+    pub(crate) fn session_project_group_for_path(
+        &self,
+        path: &str,
+    ) -> Result<Option<ProjectGroupRecord>> {
+        let Some(canonical) = canonical_project_path(path) else {
+            return Ok(None);
+        };
+        let groups = self.list_project_groups()?;
+        Ok(Self::primary_or_unique_member_group(&groups, &canonical)?.cloned())
+    }
+
+    pub(crate) fn ensure_primary_available(
+        groups: &[ProjectGroupRecord],
+        path: &str,
+        group_id: Option<&str>,
+    ) -> Result<()> {
+        if let Some(owner) = Self::primary_owner(groups, path)? {
+            if !owner.legacy && Some(owner.id.as_str()) != group_id {
+                return Err(ProjectPrimaryConflict {
+                    owner_name: owner.name.clone(),
+                    path: path.to_string(),
+                }
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    // 在借用前固定旧项目的归属。普通副目录加入后也可能有会话，不能在读取时猜测。
+    fn prepare_group_roots(
+        &self,
+        primary: &str,
+        secondary: &[String],
+        current_id: Option<&str>,
+    ) -> Result<Vec<ProjectGroupRecord>> {
+        let mut groups = self.list_project_groups()?;
+        Self::ensure_primary_available(&groups, primary, current_id)?;
+        for group in &mut groups {
+            if !group.legacy
+                || Some(group.id.as_str()) == current_id
+                || !secondary.contains(&group.primary_path)
+                || !project_path_owns_data(&self.conn, &group.primary_path)?
+            {
+                continue;
+            }
+            group.id = Uuid::new_v4().to_string();
+            group.legacy = false;
+            self.kv_set(GROUP_NAMESPACE, &group.id, &serde_json::to_value(&*group)?)?;
+            if let Some(memory) = self.kv_get(PROJECT_MEMORY_NAMESPACE, &group.primary_path)? {
+                self.kv_set(GROUP_MEMORY_NAMESPACE, &group.id, &memory)?;
+            }
+        }
+        Ok(groups)
     }
 
     /// Delete a stored project group record together with its group-scoped
@@ -295,17 +377,13 @@ impl Database {
             if canonical_paths.iter().any(|candidate| candidate == &path) {
                 continue;
             }
-            if self
-                .project_group_for_path(&path)?
-                .is_some_and(|group| !group.legacy)
-            {
-                return Err(anyhow!("folder already belongs to a project group: {path}"));
-            }
             canonical_paths.push(path);
         }
-        if canonical_paths.is_empty() {
-            return Err(anyhow!("project group requires at least one folder"));
-        }
+        let primary = canonical_paths
+            .first()
+            .ok_or_else(|| anyhow!("project group requires at least one folder"))?;
+        let transaction = self.conn.unchecked_transaction()?;
+        self.prepare_group_roots(primary, &canonical_paths[1..], None)?;
 
         let now = now_ms();
         let roots = canonical_paths
@@ -323,7 +401,7 @@ impl Database {
         let group = ProjectGroupRecord {
             id: Uuid::new_v4().to_string(),
             name: name.to_string(),
-            primary_path: canonical_paths[0].clone(),
+            primary_path: primary.clone(),
             roots,
             created_at: now,
             updated_at: now,
@@ -334,6 +412,7 @@ impl Database {
             remote: None,
         };
         self.kv_set(GROUP_NAMESPACE, &group.id, &serde_json::to_value(&group)?)?;
+        transaction.commit()?;
         Ok(group)
     }
 
@@ -411,11 +490,6 @@ impl Database {
             if selected.iter().any(|candidate| candidate == &path) {
                 continue;
             }
-            if let Some(other) = self.project_group_for_path(&path)? {
-                if other.id != current.id && !other.legacy {
-                    return Err(anyhow!("folder already belongs to a project group: {path}"));
-                }
-            }
             selected.push(path);
         }
         let primary = match requested_primary {
@@ -430,6 +504,12 @@ impl Database {
         };
         let mut ordered = vec![primary.clone()];
         ordered.extend(selected.into_iter().filter(|path| path != &primary));
+        let other_roots: std::collections::HashSet<_> = self
+            .prepare_group_roots(&primary, &ordered[1..], Some(&current.id))?
+            .into_iter()
+            .filter(|group| !group.legacy && group.id != current.id)
+            .flat_map(|group| group.roots.into_iter().map(|root| root.path))
+            .collect();
 
         let removed = current
             .roots
@@ -453,7 +533,10 @@ impl Database {
             // otherwise the stale root detaches as before.
             let mut stale = Vec::new();
             for path in &removed {
-                if is_missing_root(path) && project_path_owns_data(&self.conn, path)? {
+                if (*path == current_primary || !other_roots.contains(*path))
+                    && is_missing_root(path)
+                    && project_path_owns_data(&self.conn, path)?
+                {
                     stale.push(path.to_string());
                 }
             }
@@ -474,7 +557,7 @@ impl Database {
         };
         let mut removed_without_sessions = Vec::new();
         for path in &removed {
-            if relocation_source.as_deref() == Some(*path) {
+            if relocation_source.as_deref() == Some(*path) || other_roots.contains(*path) {
                 continue;
             }
             let has_sessions: bool = self.conn.query_row(
@@ -550,11 +633,12 @@ impl Database {
             remote: None,
         };
         if current.legacy {
-            // A legacy project may already have path-scoped memory. Merge the
-            // memory of every selected legacy root into the new group so
-            // upgrading a project never silently discards user context.
+            // 只继承本项目的路径记忆，借用目录的独立记忆留在所属组。
             let mut merged_entries = Vec::new();
             for (root_index, path) in ordered.iter().enumerate() {
+                if other_roots.contains(path) {
+                    continue;
+                }
                 let memory = self.get_project_memory(path)?;
                 if let Some(entries) = memory.entries {
                     merged_entries.extend(entries.into_iter().map(|entry| {
@@ -605,7 +689,8 @@ impl Database {
         id: &str,
         path: &str,
     ) -> Result<Option<ProjectGroupRecord>> {
-        let Some(current) = self.group_by_id(id.trim())? else {
+        let groups = self.list_project_groups()?;
+        let Some(current) = groups.iter().find(|group| group.id == id.trim()).cloned() else {
             return Err(anyhow!("project group not found"));
         };
         if current.legacy {
@@ -636,6 +721,7 @@ impl Database {
         }
         // The primary moves to the first remaining root when it is removed.
         let primary = if current.primary_path == removed {
+            Self::ensure_primary_available(&groups, &remaining[0], Some(&current.id))?;
             remaining[0].clone()
         } else {
             current.primary_path.clone()
@@ -810,7 +896,7 @@ impl Database {
         &self,
         path: &str,
     ) -> Result<Option<ProjectGroupContextRecord>> {
-        let Some(group) = self.project_group_for_path(path)? else {
+        let Some(group) = self.session_project_group_for_path(path)? else {
             return Ok(None);
         };
         if group.legacy {

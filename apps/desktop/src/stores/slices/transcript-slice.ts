@@ -66,7 +66,7 @@ export function createTranscriptSlice({
     compactContext: async () => {
       const state = get();
       const sessionId = state.activeSessionId;
-      if (!sessionId || state.isRunning) return;
+      if (!sessionId || state.isRunning) return false;
       set((current) => ({
         isRunning: true,
         runningSessions: {
@@ -75,16 +75,10 @@ export function createTranscriptSlice({
         },
       }));
       try {
-        await api.compact({ sessionId });
+        const result = await api.compact({ sessionId });
+        if (result.accepted) return true;
+        throw new Error(i18n.t("contextCompaction.failed"));
       } catch (error) {
-        set((current) => ({
-          isRunning:
-            current.activeSessionId === sessionId ? false : current.isRunning,
-          runningSessions: {
-            ...current.runningSessions,
-            [sessionId]: false,
-          },
-        }));
         if ((error as { code?: string })?.code !== "CONTEXT_COMPACTION_FAILED") {
           get().showToast(
             error instanceof Error
@@ -92,6 +86,15 @@ export function createTranscriptSlice({
               : i18n.t("contextCompaction.failed"),
             { variant: "error" },
           );
+        }
+        return false;
+      } finally {
+        // 压缩回包可能先于结束事件，续发前就要释放本次占用。
+        if (get().runningSessions[sessionId] && !runtime.submittedComposerDrafts.has(sessionId)) {
+          set((current) => ({
+            isRunning: current.activeSessionId === sessionId ? false : current.isRunning,
+            runningSessions: { ...current.runningSessions, [sessionId]: false },
+          }));
         }
       }
     },

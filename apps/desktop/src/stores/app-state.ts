@@ -282,7 +282,7 @@ export type AppState = {
   sendQueuedNow: (promptId: string) => Promise<void>;
   refreshQueuedPrompts: (sessionId: string) => Promise<void>;
   applyQueueChanged: (event: AgentQueueChangedEvent) => void;
-  compactContext: () => Promise<void>;
+  compactContext: () => Promise<boolean>;
   retryAssistantMessage: (messageId: string) => Promise<void>;
   /** Read canonical text before opening a user-message editor. */
   prepareUserMessageEdit: (messageId: string, signal?: AbortSignal) => Promise<UiMessage | null>;
@@ -334,12 +334,12 @@ export type AppState = {
   /**
    * Delete a project and its stored sessions on the host, then drop every
    * renderer-local record of it. A path the host has no durable row for is
-   * still removed locally instead of being reported as missing. The Projects
-   * page can opt into deleting every root in a group.
+   * still removed locally instead of being reported as missing. Group deletion
+   * covers the primary root and exclusive secondary roots, not shared folders.
    */
   deleteProject: (
     path: string,
-    options?: { paths?: readonly string[]; deleteGroup?: boolean },
+    options?: { deleteGroup?: boolean },
   ) => Promise<void>;
   toggleSessionPinned: (id: string) => void;
   toggleSessionArchived: (id: string) => void;

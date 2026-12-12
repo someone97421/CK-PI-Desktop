@@ -112,7 +112,7 @@ async function createNamedProjectGroup(
     if (!runtime.navigationIntentIsCurrent(intent)) return;
     const selectedPath = normalizeProjectPath(orderedFolders[0]);
     const existing = groups.find((group) =>
-      group.roots.some((root) => normalizeProjectPath(root.path) === selectedPath),
+      normalizeProjectPath(group.primaryPath) === selectedPath,
     );
     if (existing) {
       const existingPrimary = existing.primaryPath || orderedFolders[0];
@@ -456,13 +456,9 @@ export function createProjectSlice({
     },
 
     deleteProject: async (path, options) => {
-      const key = normalizeProjectPath(path);
-      if (!key) return;
-      // A path the host has no durable row for is not a failure: the local
-      // records cleared below are the only thing that can keep such a row
-      // visible, so an already-removed project still leaves the desktop.
+      if (!normalizeProjectPath(path)) return;
       const result = await api.removeProject(path, options);
-      const deletedKeys = collectDeletedProjectKeys(path, options?.paths, result.removedPaths);
+      const deletedKeys = collectDeletedProjectKeys(result.removedPaths);
       const deletedSet = new Set(deletedKeys);
       const removedSessionIds = get()
         .sessions.filter((session) => deletedSet.has(normalizeProjectPath(session.projectPath) ?? ""))
@@ -475,7 +471,7 @@ export function createProjectSlice({
         for (const deletedKey of deletedKeys) delete projectMeta[deletedKey];
         return { projectMeta };
       });
-      clearRecentProjectPaths([path, ...deletedKeys]);
+      clearRecentProjectPaths(deletedKeys);
       await closeDeletedProjectPaths({ get, set, runtime }, deletedKeys);
       persistCurrentSidebar(get);
       await get().refreshSessions();

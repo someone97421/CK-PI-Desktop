@@ -154,7 +154,7 @@ function getThemeSnapshot(): ThemeMode {
   return document.documentElement.dataset.theme === "light" ? "light" : "dark";
 }
 
-function useThemeMode(): ThemeMode {
+export function useThemeMode(): ThemeMode {
   return useSyncExternalStore(subscribeTheme, getThemeSnapshot, getThemeSnapshot);
 }
 
@@ -172,7 +172,7 @@ function tokenStyle(token: ThemedToken): CSSProperties | undefined {
 }
 
 /* Rows are cached by reference in the line cache, so settled lines memo-skip. */
-const TokenLine = memo(function TokenLine({ line }: { line: ThemedToken[] }) {
+export const TokenLine = memo(function TokenLine({ line }: { line: ThemedToken[] }) {
   return (
     <>
       {line.map((token, i) => (

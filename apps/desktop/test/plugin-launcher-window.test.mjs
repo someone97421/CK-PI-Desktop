@@ -59,14 +59,14 @@ test("launcher refreshes settings safely and cleans up subscriptions", () => {
     launcher,
     /const result = await api\.getSettings\(\);\s*if \(disposed \|\| currentRequest !== requestId\) return;/,
   );
-  assert.match(launcher, /settings = \{ \.\.\.result, \.\.\.pendingPatch \}/);
+  assert.match(launcher, /settings = \{ \.\.\.result, \.\.\.pendingPatch \};\s*setKeybindings\(settings\.keybindings\);/);
   assert.match(
     launcher,
     /const onShown = \(\) => \{[\s\S]*?void refreshSettings\(\);\s*reset\(\);\s*\}/,
   );
   assert.match(
     launcher,
-    /const offSettings = api\.onSettingsChanged\(\(patch\) => \{\s*if \(disposed\) return;[\s\S]*?pendingPatch = \{ \.\.\.pendingPatch, \.\.\.update \};\s*settings = \{ \.\.\.settings, \.\.\.update \};/,
+    /const offSettings = api\.onSettingsChanged\(\(patch\) => \{\s*if \(disposed\) return;[\s\S]*?pendingPatch = \{ \.\.\.pendingPatch, \.\.\.update \};\s*settings = \{ \.\.\.settings, \.\.\.update \};\s*setKeybindings\(settings\.keybindings\);/,
   );
   assert.match(
     launcher,
@@ -100,6 +100,9 @@ test("launcher renderer supports keyboard selection and has no window controls",
   // Opening goes through the launcher channels, which can carry a payload.
   assert.match(launcher, /api\.launcherOpenPlugin\(/);
   assert.match(launcher, /api\.launcherOpenApp\(/);
+  assert.match(launcher, /formatLauncherShortcut\(/);
+  assert.match(launcher, /resolveLauncherBrowseView\(/);
+  assert.doesNotMatch(launcher, /platform === "darwin" \? "⌥ Space" : "Alt \+ Space"/);
   assert.match(launcher, /loadPromiseRef/);
   assert.match(launcher, /inputRef\.current\?\.focus\(\)/);
   assert.doesNotMatch(launcher, /requestAnimationFrame\(\(\) => inputRef/);

@@ -9,7 +9,7 @@ pub(crate) fn strip_obsolete_plan_approval_permission_mode(value: &mut Value) ->
         .is_some()
 }
 
-const PROJECT_MEMORY_NAMESPACE: &str = "projectMemory";
+pub(super) const PROJECT_MEMORY_NAMESPACE: &str = "projectMemory";
 pub(crate) const MAX_PROJECT_MEMORY_BYTES: usize = 32 * 1024;
 
 pub(crate) fn normalize_project_path(path: &str) -> Option<String> {

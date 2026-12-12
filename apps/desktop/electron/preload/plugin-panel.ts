@@ -90,10 +90,15 @@ const bridge = {
       if (!event?.eventPhase || !event.dataTransfer) return false;
       composerDragStart = undefined;
       // The native data store is writable only during this dragstart.
-      const token: unknown = ipcRenderer.sendSync(PLUGIN_PANEL_COMPOSER_FILE_DRAG_CHANNEL, payload);
-      if (typeof token !== "string") return false;
-      event.dataTransfer.setData(COMPOSER_FILE_DRAG_TYPE, token);
-      return true;
+      try {
+        const token: unknown = ipcRenderer.sendSync(PLUGIN_PANEL_COMPOSER_FILE_DRAG_CHANNEL, payload);
+        if (typeof token !== "string") return false;
+        event.dataTransfer.setData(COMPOSER_FILE_DRAG_TYPE, token);
+        return true;
+      } catch {
+        // 聊天引用登记失败不应中断文件树内的拖动。
+        return false;
+      }
     },
   } : {}),
   ...pluginViewTransport,
@@ -249,7 +254,11 @@ function resetEmbeddedSurfaceChrome(): void {
  * different WebContentsView and intentionally keeps the page's own styling.
  */
 function installPluginScrollbarStyle(): void {
-  if (!document.documentElement || document.getElementById("pi-plugin-scrollbars")) {
+  if (
+    process.platform === "darwin" ||
+    !document.documentElement ||
+    document.getElementById("pi-plugin-scrollbars")
+  ) {
     return;
   }
 

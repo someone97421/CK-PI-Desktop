@@ -12,11 +12,17 @@ import {
   isThemeColorScheme,
   resolveFontScale,
   type AppSettings,
+  type KeybindingOverrides,
   type LauncherCatalog,
 } from "@pi-desktop/shared";
 import { api } from "../lib/api";
 import { resolveLauncherContentHeight } from "../lib/launcher-height";
 import { applyAppearance, resolveAppearance } from "../lib/appearance";
+import {
+  formatLauncherShortcut,
+  resolveLauncherBrowseView,
+  resolveLauncherShortcutPlatform,
+} from "../lib/launcher-view";
 import {
   LAUNCHER_COLUMNS,
   buildLauncherAllPluginsSection,
@@ -156,6 +162,9 @@ export function PluginLauncher() {
   const [error, setError] = useState<string | null>(null);
   const [pinsFull, setPinsFull] = useState(false);
   const [pinsPulse, setPinsPulse] = useState(0);
+  const [keybindings, setKeybindings] = useState<KeybindingOverrides | undefined>(
+    undefined,
+  );
   const loadPromiseRef = useRef<Promise<void> | null>(null);
   const scanRetriesRef = useRef(0);
 
@@ -246,6 +255,7 @@ export function PluginLauncher() {
         if (disposed || currentRequest !== requestId) return;
         // Events received during this read take precedence over its snapshot.
         settings = { ...result, ...pendingPatch };
+        setKeybindings(settings.keybindings);
         applyTheme();
       } catch {
         if (!disposed && currentRequest === requestId) applyTheme();
@@ -262,6 +272,7 @@ export function PluginLauncher() {
       const update = patch as Partial<AppSettings>;
       pendingPatch = { ...pendingPatch, ...update };
       settings = { ...settings, ...update };
+      setKeybindings(settings.keybindings);
       applyTheme();
     });
     const offShown = api.onPluginLauncherShown(onShown);
@@ -314,19 +325,45 @@ export function PluginLauncher() {
   );
 
   const searching = query.trim().length > 0;
+  const browseState = useMemo(
+    () =>
+      resolveLauncherBrowseView({
+        searching,
+        showAllPlugins,
+        recentCount: recentSection.tiles.length,
+        pinnedCount: pinnedSection.tiles.length,
+        allPluginsCount: allPluginsSection.tiles.length,
+      }),
+    [
+      searching,
+      showAllPlugins,
+      recentSection.tiles.length,
+      pinnedSection.tiles.length,
+      allPluginsSection.tiles.length,
+    ],
+  );
   const navTiles = useMemo(() => {
-    if (searching) return matchSection.tiles;
-    if (showAllPlugins) return allPluginsSection.tiles;
-    if (!recentSection.tiles.length && !pinnedSection.tiles.length) return allPluginsSection.tiles;
-    return [...recentSection.tiles, ...pinnedSection.tiles];
+    if (browseState.mode === "search") return matchSection.tiles;
+    if (browseState.mode === "all-plugins") return allPluginsSection.tiles;
+    if (browseState.mode === "home") {
+      return [...recentSection.tiles, ...pinnedSection.tiles];
+    }
+    return [];
   }, [
-    searching,
-    showAllPlugins,
+    browseState.mode,
     matchSection.tiles,
     allPluginsSection.tiles,
     recentSection.tiles,
     pinnedSection.tiles,
   ]);
+  const shortcutLabel = useMemo(
+    () =>
+      formatLauncherShortcut(
+        keybindings,
+        resolveLauncherShortcutPlatform(window.piDesktop?.platform),
+      ),
+    [keybindings],
+  );
 
   useEffect(() => {
     setActiveIndex((current) =>
@@ -415,7 +452,7 @@ export function PluginLauncher() {
       }
       if (event.key === "Escape") {
         event.preventDefault();
-        if (showAllPlugins) {
+        if (browseState.canLeaveAllPluginsView) {
           // The full list is a view inside the panel, not a separate window:
           // the first Escape leaves it and a second one dismisses the panel.
           setShowAllPlugins(false);
@@ -451,7 +488,7 @@ export function PluginLauncher() {
         moveActive(-1);
       }
     },
-    [activeIndex, moveActive, navTiles, openTile, showAllPlugins],
+    [activeIndex, browseState.canLeaveAllPluginsView, moveActive, navTiles, openTile],
   );
 
   /**
@@ -552,6 +589,16 @@ export function PluginLauncher() {
     </button>
   );
 
+  const showAllPluginsAction: LauncherAction = {
+    label: t("pluginLauncher.showAllPlugins"),
+    title: t("pluginLauncher.allPlugins"),
+    onSelect: () => {
+      setExpanded(false);
+      setShowAllPlugins(true);
+      setActiveIndex(0);
+    },
+  };
+
   const recentActions: LauncherAction[] = [];
   if (recentSection.total > recentSection.tiles.length || expanded) {
     recentActions.push({
@@ -562,20 +609,16 @@ export function PluginLauncher() {
       onSelect: () => setExpanded((current) => !current),
     });
   }
-  if (allPluginsSection.total > 0) {
-    recentActions.push({
-      label: t("pluginLauncher.showAllPlugins"),
-      title: t("pluginLauncher.allPlugins"),
-      onSelect: () => {
-        setExpanded(false);
-        setShowAllPlugins(true);
-        setActiveIndex(0);
-      },
-    });
+  if (browseState.allPluginsActionTarget === "recent") {
+    recentActions.push(showAllPluginsAction);
   }
+  const pinnedActions: LauncherAction[] | undefined =
+    browseState.allPluginsActionTarget === "pinned"
+      ? [showAllPluginsAction]
+      : undefined;
 
   const renderResults = () => {
-    if (searching) {
+    if (browseState.mode === "search") {
       if (matchSection.tiles.length) {
         return (
           <LauncherSectionGrid
@@ -612,31 +655,23 @@ export function PluginLauncher() {
       );
     }
 
-    if (showAllPlugins) {
-      if (allPluginsSection.tiles.length) {
-        return (
-          <LauncherSectionGrid
-            title={t("pluginLauncher.allPlugins")}
-            variant="all"
-            section={allPluginsSection}
-            startIndex={0}
-            activeIndex={activeIndex}
-            disabled={openingId !== null}
-            pinnedIds={store.pins}
-            onOpen={(tile) => void openTile(tile)}
-            onTogglePin={togglePin}
-          />
-        );
-      }
+    if (browseState.mode === "all-plugins") {
       return (
-        <div className="plugin-launcher-empty" role="status">
-          <IconPlug size={20} aria-hidden />
-          <span>{emptyText}</span>
-        </div>
+        <LauncherSectionGrid
+          title={t("pluginLauncher.allPlugins")}
+          variant="all"
+          section={allPluginsSection}
+          startIndex={0}
+          activeIndex={activeIndex}
+          disabled={openingId !== null}
+          pinnedIds={store.pins}
+          onOpen={(tile) => void openTile(tile)}
+          onTogglePin={togglePin}
+        />
       );
     }
 
-    if (recentSection.tiles.length || pinnedSection.tiles.length) {
+    if (browseState.mode === "home") {
       return (
         <>
           <LauncherSectionGrid
@@ -664,26 +699,11 @@ export function PluginLauncher() {
                 pinnedIds={store.pins}
                 onOpen={(tile) => void openTile(tile)}
                 onTogglePin={togglePin}
+                actions={pinnedActions}
               />
             </div>
           ) : null}
         </>
-      );
-    }
-
-    if (allPluginsSection.tiles.length) {
-      return (
-        <LauncherSectionGrid
-          title={t("pluginLauncher.allPlugins")}
-          variant="all"
-          section={allPluginsSection}
-          startIndex={0}
-          activeIndex={activeIndex}
-          disabled={openingId !== null}
-          pinnedIds={store.pins}
-          onOpen={(tile) => void openTile(tile)}
-          onTogglePin={togglePin}
-        />
       );
     }
 
@@ -731,9 +751,11 @@ export function PluginLauncher() {
             }}
             onKeyDown={handleKeyDown}
           />
-          <span className="plugin-launcher-shortcut" aria-hidden>
-            {window.piDesktop?.platform === "darwin" ? "⌥ Space" : "Alt + Space"}
-          </span>
+          {shortcutLabel ? (
+            <span className="plugin-launcher-shortcut" aria-hidden>
+              {shortcutLabel}
+            </span>
+          ) : null}
         </div>
 
         <div

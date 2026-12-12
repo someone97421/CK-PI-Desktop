@@ -1,9 +1,7 @@
 /**
  * Shared context-compaction primitives (ADR 0049).
  *
- * The main runtime and a delegate spend the same context window under the same
- * provider rules, so the budget numbers, the shape of a checkpoint, the summary
- * request and its failure handling are defined once here instead of twice.
+ * 主会话和子代理共用检查点、摘要请求和失败处理，预算由 context-budget 统一计算。
  * Both callers keep their own policy on top of these primitives: the session
  * runtime persists a checkpoint into the transcript (`ContextCompactionRecord`),
  * a delegate holds its checkpoint in memory for the rest of the run.
@@ -11,7 +9,8 @@
 
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { compact } from "./pi-runtime-compaction-summary.js";
-import { ESTIMATED_TEXT_CHARS_PER_TOKEN, estimateContextTokens, estimateTokens } from "./pi-runtime-estimates.js";
+import { ESTIMATED_TEXT_CHARS_PER_TOKEN, estimateTokens } from "./pi-runtime-estimates.js";
+import type { ContextBudget } from "./context-budget.js";
 import type { CompactionPreparation, FileOperations } from "./pi-runtime-types.js";
 import { collectMessageFileOperations } from "./pi-runtime-compaction-plan.js";
 import { PI_FILE_OP_TOOL_NAMES } from "./pi-file-ops.js";
@@ -20,7 +19,6 @@ import type { ThinkingLevel } from "@pi-desktop/shared";
 import { assistantContent } from "./agent-messages.js";
 import { withCompactionRequestHeaders } from "./compaction-request.js";
 import {
-  DEFAULT_CONTEXT_WINDOW,
   DEFAULT_MAX_TOKENS,
   type RuntimeProviderConfig,
 } from "./provider-binding.js";
@@ -31,27 +29,7 @@ import {
   COMPACTION_SUMMARY_RETRY_POLICY,
   estimateSummaryPromptTokens,
 } from "./compaction-summary-input.js";
-/**
- * Tokens held back from the context window for the summary prompt and the
- * model's own output. Compaction thresholds are derived from the active model's
- * window rather than configured, and this floor reproduces the reserve that
- * used to be the default setting, so the hard safety boundary is unchanged.
- */
-export const COMPACTION_RESERVE_FLOOR_TOKENS = 16_384;
-/**
- * Retained-tail target as a share of the safe budget, bounded so a 32K window
- * still keeps a usable tail and a 1M window does not carry the whole session
- * forward. A single fixed token count cannot serve both.
- */
-export const COMPACTION_KEEP_RECENT_RATIO = 0.2;
-export const COMPACTION_MIN_KEEP_RECENT_TOKENS = 8_000;
-export const COMPACTION_MAX_KEEP_RECENT_TOKENS = 64_000;
-/**
- * Cap on the user messages carried across a compaction boundary, matching
- * Codex's `COMPACT_USER_MESSAGE_MAX_TOKENS`. Clamped against the safe budget so
- * a small model window is not filled by retention alone.
- */
-export const COMPACTION_RETAINED_USER_MESSAGE_MAX_TOKENS = 20_000;
+
 export const COMPACTION_FALLBACK_KEEP_RECENT_RATIO = 0.25;
 export const COMPACTION_FALLBACK_MAX_SUMMARY_CHARS = 12_000;
 export const COMPACTION_SUMMARY_PROMPT_SAFETY_TOKENS = 2_048;
@@ -63,24 +41,6 @@ export const COMPACTION_FALLBACK_NO_SUMMARY =
 
 const CHECKPOINT_TRUNCATION_MARKER =
   "\n\n[checkpoint truncated: this message crossed the retained context budget]\n\n";
-
-/**
- * Context thresholds derived from the active model's window.
- *
- * `hardLimit` is the safety boundary: the next provider request must not be
- * issued while the context is at or above it. Compaction happens inline at that
- * boundary, the way Codex does it — there is no off-critical-path variant.
- */
-export type ContextBudget = {
-  /** Estimated tokens in the reconstructed model context. */
-  tokens: number;
-  /** Point where an uncompacted provider request is no longer allowed. */
-  hardLimit: number;
-  /** Tokens reserved for the request's own prompt and output. */
-  requestHeadroom: number;
-  /** Approximate recent-context tokens a checkpoint should retain. */
-  keepRecentTokens: number;
-};
 
 export type CompactionRetentionMode = "active_turn" | "completed_turn";
 
@@ -228,78 +188,6 @@ export function estimatePromptOverheadTokens(
     }
   }
   return Math.ceil(chars / ESTIMATED_TEXT_CHARS_PER_TOKEN);
-}
-
-/**
- * The budget the next request is measured against.
- *
- * `promptOverheadTokens` is counted only while the transcript carries no
- * provider usage: once an assistant message reports usage, the window that
- * measured already includes the prompt and the tools, and counting them again
- * would compact early. A caller that omits it — the session runtime — keeps the
- * previous numbers exactly.
- */
-export function computeContextBudget(input: {
-  messages: readonly AgentMessage[];
-  /** Active model window; falls back to the runtime default. */
-  contextWindow?: number;
-  /** Active model output cap; clamped to a share of the window. */
-  maxTokens?: number;
-  promptOverheadTokens?: number;
-}): ContextBudget {
-  const contextWindow = Math.max(
-    1,
-    Math.round(input.contextWindow || DEFAULT_CONTEXT_WINDOW),
-  );
-  const modelOutputBudget = Math.min(
-    Math.max(1, Math.round(input.maxTokens || DEFAULT_MAX_TOKENS)),
-    Math.max(1, Math.floor(contextWindow * 0.25)),
-  );
-  const reserveFloor = Math.min(
-    COMPACTION_RESERVE_FLOOR_TOKENS,
-    Math.max(1, Math.floor(contextWindow * 0.5)),
-  );
-  const requestHeadroom = Math.min(
-    contextWindow - 1,
-    Math.max(reserveFloor, modelOutputBudget, Math.ceil(contextWindow * 0.05)),
-  );
-  const hardLimit = Math.max(1, contextWindow - requestHeadroom);
-  const keepRecentTokens = Math.min(
-    Math.max(
-      COMPACTION_MIN_KEEP_RECENT_TOKENS,
-      Math.min(
-        COMPACTION_MAX_KEEP_RECENT_TOKENS,
-        Math.floor(hardLimit * COMPACTION_KEEP_RECENT_RATIO),
-      ),
-    ),
-    Math.max(1, Math.floor(hardLimit * 0.5)),
-  );
-  const estimate = estimateContextTokens([...input.messages]);
-  const overhead =
-    estimate.lastUsageIndex === null
-      ? Math.max(0, Math.round(input.promptOverheadTokens ?? 0))
-      : 0;
-  return {
-    tokens: estimate.tokens + overhead,
-    hardLimit,
-    requestHeadroom,
-    keepRecentTokens,
-  };
-}
-
-/**
- * Cap on the active user message a checkpoint carries forward. Codex uses a
- * flat 20k; the clamp keeps a small model window from being filled by
- * retention alone, which would leave the summary no room.
- */
-export function retainedUserMessageBudget(budget: ContextBudget): number {
-  return Math.max(
-    1,
-    Math.min(
-      COMPACTION_RETAINED_USER_MESSAGE_MAX_TOKENS,
-      Math.floor(budget.hardLimit * 0.5),
-    ),
-  );
 }
 
 /**

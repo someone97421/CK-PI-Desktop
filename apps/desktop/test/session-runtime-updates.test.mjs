@@ -61,6 +61,21 @@ function harness(messages, background = []) {
   return { ...access, runtime, writes: () => writes };
 }
 
+test("手动压缩结束只释放压缩本身，不打断已提交的续发回合", () => {
+  for (const resumed of [false, true]) {
+    const { runtime, get, set } = harness([]);
+    set({ isRunning: true, refreshQueuedPrompts: async () => {}, showToast() {} });
+    if (resumed) runtime.submittedComposerDrafts.set("active", { content: "继续" });
+    get().handleAgentEvent({
+      sessionId: "active", ts: 1,
+      event: { type: "compaction_end", reason: "manual", ok: true },
+    });
+    assert.equal(get().isRunning, resumed);
+    assert.equal(get().runningSessions.active, resumed);
+    assert.equal(get().runningSessions.background, true);
+  }
+});
+
 function withFrames(run) {
   const originalRequest = globalThis.requestAnimationFrame;
   const originalCancel = globalThis.cancelAnimationFrame;

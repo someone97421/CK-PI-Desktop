@@ -67,7 +67,7 @@ import {
   ProjectRunBadge,
   ProjectRunRail,
 } from "./ProjectRunIndicator";
-import { ErrorCodes, formatSessionLink } from "@pi-desktop/shared";
+import { formatSessionLink } from "@pi-desktop/shared";
 import type { ProjectRecord, SessionSummary } from "@pi-desktop/shared";
 import type {
   ProjectMeta,
@@ -94,6 +94,8 @@ import {
 } from "../lib/sidebar-menu";
 import { useSessionDeleteProgress } from "../hooks/use-session-delete-progress";
 import { useArmedDelete } from "../hooks/use-armed-delete";
+import { hasRootRemovalConflict } from "../lib/project-archive";
+import { localizeProjectDeleteError } from "../lib/project-group-errors";
 import { ProjectDeleteDialog } from "./ProjectDeleteDialog";
 import { ProjectEditDialog } from "./ProjectEditDialog";
 import { SessionRenameDialog } from "./SessionRenameDialog";
@@ -1354,21 +1356,20 @@ export function Sidebar({
     }
     setArmedDelete(null);
     closeMenus(false);
-    if (sessions.some((session) =>
-      normalizeProjectPath(session.projectPath) === entry.key && runningSessions[session.id] === true,
-    )) {
-      setDeleteProjectFor(entry);
-      return;
-    }
     try {
+      if (sessions.some((session) =>
+        normalizeProjectPath(session.projectPath) === entry.key && runningSessions[session.id] === true,
+      )) {
+        const { groups } = await api.listProjectGroups();
+        if (!hasRootRemovalConflict(entry.path, groups)) {
+          setDeleteProjectFor(entry);
+          return;
+        }
+      }
       await deleteProjectAction(entry.path);
       showToast(t("project.deleted", { name: entry.name }), { variant: "success" });
     } catch (error) {
-      reportError(
-        (error as { code?: unknown } | null)?.code === ErrorCodes.CONFLICT
-          ? new Error(t("project.deleteRunningBlocked"))
-          : error,
-      );
+      reportError(localizeProjectDeleteError(error, t));
     }
   };
 

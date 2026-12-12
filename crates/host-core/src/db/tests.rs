@@ -1639,13 +1639,12 @@ fn project_group_roundtrips_roots_and_shared_context() {
             .unwrap(),
         "Keep changes backwards compatible."
     );
-    let context = db
-        .project_group_context_for_path(&second.to_string_lossy())
-        .unwrap()
-        .unwrap();
-    assert_eq!(context.group_id, group.id);
-    assert_eq!(context.instructions, "Keep changes backwards compatible.");
-    assert_eq!(context.memory.content, "## Stack\n\nUse Rust for services.");
+    for path in [canonical_first.as_str(), second.to_str().unwrap()] {
+        let context = db.project_group_context_for_path(path).unwrap().unwrap();
+        assert_eq!(context.group_id, group.id);
+        assert_eq!(context.instructions, "Keep changes backwards compatible.");
+        assert_eq!(context.memory.content, "## Stack\n\nUse Rust for services.");
+    }
 
     let renamed = db
         .rename_project_group(&group.id, "Renamed workspace")
@@ -1664,7 +1663,7 @@ fn project_edit_promotes_legacy_only_for_nonempty_instructions() {
     let path = crate::db::canonical_project_path(&root.to_string_lossy()).unwrap();
     let db = Database::open(&dir.path().join("pi.sqlite")).unwrap();
     let project_id = db.ensure_project(&path, false).unwrap();
-    let legacy = db.project_group_for_path(&path).unwrap().unwrap();
+    let legacy = db.primary_group_for_path(&path).unwrap().unwrap();
     let folders = std::slice::from_ref(&path);
     let save = |id, instructions| {
         db.update_project_group_with_relocation(id, "App", folders, None, instructions, |_| {
@@ -2639,8 +2638,12 @@ fn editing_a_legacy_project_with_an_extra_folder_upgrades_it_to_a_group() {
     assert!(!upgraded.legacy);
     let memory = db.get_project_group_memory(&upgraded.id).unwrap();
     assert!(memory.content.contains("Remember this."));
-    assert!(memory.content.contains("Remember the extra root too."));
-    assert_eq!(db.list_project_groups().unwrap().len(), 1);
+    assert!(!memory.content.contains("Remember the extra root too."));
+    let owner = db.primary_group_for_path(&extra.to_string_lossy()).unwrap().unwrap();
+    assert!(!owner.legacy);
+    assert_ne!(owner.id, upgraded.id);
+    assert_eq!(db.get_project_group_memory(&owner.id).unwrap().content, "Remember the extra root too.");
+    assert_eq!(db.list_project_groups().unwrap().len(), 2);
 }
 
 #[test]

@@ -479,6 +479,7 @@ export const IPC = {
     composerPickPhotos: "pi-desktop/composer/pickPhotos",
     composerImportFiles: "pi-desktop/composer/importFiles",
     composerPasteFiles: "pi-desktop/composer/pasteFiles",
+    composerBrowserElementResult: "pi-desktop/composer/browserElementResult",
     composerReadClipboardDirectories: "pi-desktop/composer/readClipboardDirectories",
     clipboardRecordPaste: "pi-desktop/clipboard/recordPaste",
     composerCommands: "pi-desktop/composer/commands",
@@ -573,6 +574,8 @@ export const IPC = {
      */
     pluginComposerSuggestion: "pi-desktop/plugin/composer/event/suggestion",
     composerFileLines: "pi-desktop/composer/event/fileLines",
+    /** A picked Browser element attachment request, or cancellation of that request. */
+    composerBrowserElement: "pi-desktop/composer/event/browserElement",
     windowMaximized: "pi-desktop/window/event/maximized",
     closePrompt: "pi-desktop/window/event/closePrompt",
     windowFullScreen: "pi-desktop/window/event/fullscreen",

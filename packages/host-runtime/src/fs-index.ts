@@ -228,6 +228,18 @@ export async function getWorkspaceFileIndex(root: string): Promise<FsIndexResult
   return (await slotFor(root)).index;
 }
 
+/** Search and chat references need the listing beyond the composer's snapshot. */
+export async function getWorkspaceFileListing(root: string): Promise<Listing> {
+  const slot = await slotFor(root);
+  return slot.walked && !slot.listing.complete
+    ? (slot.deeper ??= walkListing(
+        root,
+        FS_SEARCH_MAX_ENTRIES,
+        Date.now() + SEARCH_WALK_TIMEOUT_MS,
+      ))
+    : slot.listing;
+}
+
 /** Entries scored between event-loop yields; keeps one slice well under a frame. */
 const FS_SEARCH_CHUNK = 4000;
 /** Latest query per root: a newer query supersedes the older one mid-scan. */
@@ -255,15 +267,7 @@ export async function searchWorkspaceFiles(
   searchGenerations.set(root, generation);
   const superseded = () => searchGenerations.get(root) !== generation;
   try {
-    const slot = await slotFor(root);
-    const listing =
-      slot.walked && !slot.listing.complete
-        ? await (slot.deeper ??= walkListing(
-            root,
-            FS_SEARCH_MAX_ENTRIES,
-            Date.now() + SEARCH_WALK_TIMEOUT_MS,
-          ))
-        : slot.listing;
+    const listing = await getWorkspaceFileListing(root);
     const key = (hit: { entry: FsIndexEntry; score: number }) => ({
       score: hit.score,
       text: hit.entry.path,

@@ -59,6 +59,7 @@ import { BROWSER_PARTITION, BrowserPane } from "../browser-view";
 import { createChromeCookieSyncer } from "../browser-cookie-sync";
 import { BrowserBackingHost } from "../browser-backing-host";
 import { BrowserHost, BROWSER_PLUGIN_ID } from "../browser-host";
+import { createBrowserElementPickChannels, publishBrowserElementAttachment } from "../browser-element-pick-channels";
 import type { VendorOAuth } from "../oauth";
 import type { ClipboardHistory } from "../clipboard-history";
 import type { TurnEndedPayload } from "../runtime/session-coordination";
@@ -222,6 +223,10 @@ export function createPluginServices({
           payload = { ...payload, __workspaceScope: workspace };
           return plugins.invokePanelBridge(pluginId, channel, payload, { ...context, workspaceScope: workspace });
         }
+      }
+      if (context?.senderId !== undefined) {
+        const pick = browserElementPicks.invoke(pluginId, channel, payload);
+        if (pick) return pick;
       }
       return plugins.invokePanelBridge(pluginId, channel, payload, context);
     },
@@ -521,23 +526,24 @@ export function createPluginServices({
     onPluginSettingsChanged: (pluginId) => sendToRenderer(IPC.event.pluginChanged, { reason: "settings", pluginId }),
     // A plugin host process dying is contained: contributions are already
     // deregistered by the runtime, we only have to tell the user and the UI.
-    onPluginCrash: ({ pluginId, exitCode, exitCodeHex }) => {
+    onPluginCrash: ({ pluginId, exitCode, exitCodeHex, reason }) => {
       logger.app("plugin", "error", "plugin host process crashed", {
         pluginId,
         code: "PLUGIN_CRASHED",
         data: {
           exitCode,
           ...(exitCodeHex ? { exitCodeHex } : {}),
+          ...(reason ? { reason } : {}),
         },
       });
-      // No toast here: the runtime already raised one through `showToast` on the
-      // same code path, and a second identical message reads as two failures.
-      // The view's page outlived the process behind its bridge, so it is a dead
-      // surface. Drop it; the renderer re-opens it on the pluginChanged event if
-      // the tab is still active and the plugin came back.
+      // The runtime owns crash toasts. Drop the old view; its page outlived
+      // the host process behind its bridge.
       pluginViews.closePlugin(pluginId);
       if (pluginId === BROWSER_PLUGIN_ID) browserHost.disposeGuest();
       sendToRenderer(IPC.event.pluginChanged,{ reason: "crash", pluginId });
+    },
+    onPluginRecovered: (pluginId) => {
+      sendToRenderer(IPC.event.pluginChanged, { reason: "reload", pluginId });
     },
     // Supervision state is UI-only: the runtime owns restarts, the renderer just
     // reflects what happened.
@@ -839,6 +845,11 @@ export function createPluginServices({
     onPresentationState: emitBrowserPresentationState,
     onRevealView: (sessionId, tabId, location) =>
       sendToRenderer(IPC.event.browserPreview, { sessionId, tabId, ...(location ?? { revealOnly: true }) }),
+  });
+  const browserElementPicks = createBrowserElementPickChannels({
+    host: () => browserHost,
+    canUseBrowser: () => plugins.getLoaded(BROWSER_PLUGIN_ID)?.permissions.has("browser.cdp") === true,
+    publish: (attachment, signal) => publishBrowserElementAttachment(getMainWindow()?.webContents, attachment, signal),
   });
   pluginViews.onSurface = (surface) => {
     browserHost.setChromeSurface(surface);

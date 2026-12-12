@@ -3,12 +3,15 @@ import test from "node:test";
 import {
   INITIAL_VISIBLE_SESSION_COUNT,
   buildProjectIndex,
+  countProjectSessions,
   displayedProjectSessions,
   filterArchiveItems,
   groupArchiveRows,
+  hasRootRemovalConflict,
   neighborPath,
   nextArchiveOpenPath,
   projectBucket,
+  projectDeletionPaths,
   projectMatchesQuery,
   sessionMatchesIndexProject,
   sessionMatchesQuery,
@@ -157,4 +160,61 @@ test("one row click opens that row's card and closes the open one", () => {
   // missing: the click re-selected the row and the card stayed up.
   assert.equal(nextArchiveOpenPath("/a", "/a"), null);
   assert.equal(nextArchiveOpenPath(null, "/a"), "/a");
+});
+
+test("a shared root contributes to search and counts while its owner keeps the session rows", () => {
+  const owner = {
+    id: "owner", name: "Owner", primaryPath: "/shared", lastOpenedAt: 0,
+    roots: [{ path: "/shared", name: "Shared", position: 0 }],
+  };
+  const borrower = {
+    id: "borrower", name: "Borrower", primaryPath: "/borrower", lastOpenedAt: 0,
+    roots: [
+      { path: "/borrower", name: "Borrower", position: 0 },
+      { path: "/shared", name: "Shared", position: 1 },
+    ],
+  };
+  const sharedSession = { id: "s1", title: "Find this conversation", projectPath: "/shared" };
+  const sessions = [sharedSession];
+  for (const durableProjects of [[borrower, owner], [owner, borrower]]) {
+    const items = buildProjectIndex({
+      durableProjects, recents: [], sessionProjects: [{ path: "/shared", updatedAt: 50 }],
+      projectMeta: {},
+    });
+    const ownerItem = items.find((item) => item.groupId === owner.id);
+    const borrowerItem = items.find((item) => item.groupId === borrower.id);
+    assert.equal(ownerItem.openedAt, 50);
+    assert.equal(borrowerItem.openedAt, 0);
+    assert.equal(countProjectSessions(items, sessions).get("/borrower"), 1);
+    assert.equal(filterArchiveItems(items, sessions, "Find this conversation").length, 2);
+    assert.equal(filterArchiveItems(items, [], "/shared").length, 2);
+    const owned = projectDeletionPaths(ownerItem, durableProjects);
+    const borrowed = projectDeletionPaths(borrowerItem, durableProjects);
+    assert.deepEqual([...borrowed], ["/borrower"]);
+    assert.deepEqual(displayedProjectSessions(sessions, ownerItem, "", owned).displayed, sessions);
+    assert.deepEqual(displayedProjectSessions(sessions, borrowerItem, "", borrowed).displayed, []);
+  }
+});
+
+test("group deletion keeps secondary roots shared by multiple projects even without a primary owner", () => {
+  const root = (path, position) => ({ path, name: path, position });
+  const target = {
+    groupId: "target",
+    path: "/target",
+    roots: [root("/target", 0), root("/shared/", 1), root("/exclusive/", 2)],
+  };
+  const groups = [
+    { id: "target", primaryPath: "/target", roots: target.roots },
+    { id: "other", primaryPath: "/other", roots: [root("/other", 0), root("/shared", 1)] },
+    { id: "legacy", primaryPath: "/exclusive", legacy: true, roots: [root("/exclusive", 0)] },
+  ];
+  assert.deepEqual([...projectDeletionPaths(target, groups)], ["/target", "/exclusive"]);
+  assert.equal(hasRootRemovalConflict("/shared", groups), true);
+  assert.equal(hasRootRemovalConflict("/target", groups), false);
+  const withOwner = [...groups, {
+    id: "owner", primaryPath: "/shared", roots: [root("/shared", 0)],
+  }];
+  assert.equal(hasRootRemovalConflict("/shared", withOwner), false);
+  assert.equal(hasRootRemovalConflict("/target", withOwner), true);
+  assert.equal(hasRootRemovalConflict("/other", withOwner), true);
 });

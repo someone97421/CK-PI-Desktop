@@ -9,6 +9,7 @@ import { runBackupLockProcess } from "./storage/backup-lock";
 import { ignoreBrokenStdio } from "./logger";
 import { hasGpuFallbackMarker } from "./renderer-crash-loop";
 import { installMainProcessErrorHandlers } from "./main-process-errors";
+import { applyPlatformChromiumSwitches } from "./chromium-switches";
 import { readStoragePreferences, STORAGE_PREFERENCE_FILE } from "./storage/preferences";
 import { sameStorageRoots } from "./storage/startup-recovery";
 import { initialTemporaryWorkspaceCommandLine } from "./temporary-workspace";
@@ -84,7 +85,7 @@ if (!isBackupLockProcess) {
       else pendingMacWorkspacePaths.push(workspacePath);
     });
   }
-  app.commandLine.appendSwitch("disable-renderer-accessibility");
+  applyPlatformChromiumSwitches(app.commandLine);
   if (process.platform === "win32") app.setAppUserModelId(app.isPackaged ? APP_ID : `${APP_ID}.dev`);
   app.on("will-quit", () => {
     if (startupDataDirectoryEnvironment === undefined) delete process.env.PI_DESKTOP_DATA_DIR;

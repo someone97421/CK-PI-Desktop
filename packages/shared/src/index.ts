@@ -18,6 +18,7 @@ export * from "./browser-reference.js";
 export * from "./plugin-reference.js";
 export * from "./plugin-subagent-models.js";
 export * from "./file-line-reference.js";
+export * from "./browser-element-attachment.js";
 export * from "./inline-attachments.js";
 export * from "./session-link.js";
 export * from "./fuzzy.js";

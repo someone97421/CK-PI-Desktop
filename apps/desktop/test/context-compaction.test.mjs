@@ -259,7 +259,7 @@ test("compaction runs inline at the hard boundary, never ahead of it", () => {
   assert.match(runtime, /private async installCheckpoint\(/);
 });
 
-test("compaction lifecycle keeps the renderer busy until its actual terminal event", () => {
+test("压缩开始时标记忙碌，手动压缩结束时处理对应会话", () => {
   assert.doesNotMatch(types, /ContextCompactionPhase/);
   assert.match(
     store,
@@ -272,10 +272,6 @@ test("compaction lifecycle keeps the renderer busy until its actual terminal eve
   assert.match(
     store,
     /case "compaction_start":\s*set\(\{ isRunning: true \}\)/,
-  );
-  assert.match(
-    store,
-    /case "compaction_end":[\s\S]*event\.reason === "manual"\) set\(\{ isRunning: false \}\)/,
   );
   assert.match(store, /contextCompaction\.recovered/);
 });

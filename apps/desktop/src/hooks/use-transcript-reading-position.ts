@@ -55,14 +55,25 @@ export function useTranscriptReadingPosition({
   const [restoreRevision, setRestoreRevision] = useState(0);
   const alignmentUntilRef = useRef(0);
   const wasVisibleRef = useRef(false);
+  const rememberTimerRef = useRef<number | null>(null);
+  const captureInputsRef = useRef({ contentVersion, historical, windowSize });
+  const clearRememberTimer = useCallback(() => {
+    if (rememberTimerRef.current !== null) {
+      window.clearTimeout(rememberTimerRef.current);
+      rememberTimerRef.current = null;
+    }
+  }, []);
   const cancel = useCallback(() => {
+    clearRememberTimer();
     pendingRef.current = undefined;
     requestRef.current?.abort();
-  }, []);
+  }, [clearRememberTimer]);
   const remember = useCallback(() => {
+    clearRememberTimer();
     const scroller = scrollRef.current;
     const content = contentRef.current;
     if (!sessionId || !visible || !scroller || !content || pendingRef.current) return;
+    const { contentVersion, historical, windowSize } = captureInputsRef.current;
     const position = captureTranscriptReadingPosition(
       scroller,
       content,
@@ -72,13 +83,27 @@ export function useTranscriptReadingPosition({
       historical,
     );
     if (position) sessionReadingState(sessionId).position = position;
-  }, [contentRef, contentVersion, historical, pinnedRef, scrollRef, sessionId, visible, windowSize]);
+  }, [clearRememberTimer, contentRef, pinnedRef, scrollRef, sessionId, visible]);
   const isRestoring = useCallback(
     () => Boolean(pendingRef.current) && alignedRef.current !== pendingRef.current,
     [],
   );
-  const callbacks = useRef({ remember, onMissing, onStale });
-  callbacks.current = { remember, onMissing, onStale };
+  const callbacks = useRef({ remember, onMissing, onStale, sessionId });
+  callbacks.current = { remember, onMissing, onStale, sessionId };
+  const scheduleRemember = useCallback(() => {
+    if (!sessionId || !visible || pendingRef.current) return;
+    clearRememberTimer();
+    rememberTimerRef.current = window.setTimeout(() => {
+      rememberTimerRef.current = null;
+      remember();
+    }, 120);
+  }, [clearRememberTimer, remember, sessionId, visible]);
+
+  // A stream can change the tail revision without changing the layout size.
+  useLayoutEffect(() => {
+    captureInputsRef.current = { contentVersion, historical, windowSize };
+    scheduleRemember();
+  }, [contentVersion, historical, scheduleRemember, windowSize]);
 
   // 仅在打开会话或恢复旧阅读位置时检查新输出；当前阅读由用户控制。
   useLayoutEffect(() => {
@@ -182,13 +207,19 @@ export function useTranscriptReadingPosition({
 
   // Save laid-out geometry as well as native scrolls (e.g. disclosure changes).
   useLayoutEffect(() => {
-    if (!visible) return;
+    if (!sessionId || !visible) return;
     const content = contentRef.current;
-    const observer = content && typeof ResizeObserver !== "undefined" ? new ResizeObserver(remember) : null;
+    const observer = content && typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleRemember) : null;
     if (content) observer?.observe(content);
     remember();
-    return () => observer?.disconnect();
-  }, [contentRef, remember, visible]);
+    return () => {
+      observer?.disconnect();
+      if (rememberTimerRef.current === null) return;
+      // A reused scroller may already show another session during cleanup.
+      if (callbacks.current.sessionId === sessionId) remember();
+      else clearRememberTimer();
+    };
+  }, [clearRememberTimer, contentRef, remember, scheduleRemember, sessionId, visible]);
 
-  return { initialPosition, pendingRef, remember, cancel, isRestoring };
+  return { initialPosition, pendingRef, remember, scheduleRemember, cancel, isRestoring };
 }

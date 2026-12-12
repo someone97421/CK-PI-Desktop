@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { ProjectGroupRecord } from "@pi-desktop/shared";
-import { ErrorCodes } from "@pi-desktop/shared";
+import { localizeProjectDeleteError } from "../lib/project-group-errors";
 import { useAppStore } from "../stores/app-store";
 import { api } from "../lib/api";
 import { Button, TooltipButton, SegmentedControl, cx } from "../components/ui";
@@ -36,9 +36,10 @@ import {
   displayedProjectSessions,
   filterArchiveItems,
   groupArchiveRows,
+  hasRootRemovalConflict,
   neighborPath,
   nextArchiveOpenPath,
-  sessionMatchesIndexProject,
+  projectDeletionPaths,
   type ProjectIndexItem,
   type SessionIndexRecord,
   type SortMode,
@@ -48,10 +49,8 @@ import { ProjectDetailPanel } from "../features/projects/ProjectDetailPanel";
 
 type ProjectDeleteTarget = Pick<ProjectIndexItem, "name" | "path" | "groupId" | "legacy" | "roots">;
 
-function projectDeleteOptions(project: ProjectDeleteTarget) {
-  return !project.legacy && project.roots.length > 1
-    ? { paths: project.roots.map((root) => root.path), deleteGroup: true }
-    : undefined;
+function deletesProjectGroup(project: ProjectDeleteTarget): boolean {
+  return !project.legacy && project.roots.length > 1;
 }
 
 export function ProjectsPage() {
@@ -98,9 +97,7 @@ export function ProjectsPage() {
     roots?: ProjectGroupRecord["roots"];
     legacy?: boolean;
   } | null>(null);
-  // `roots` rides along so the dialog can keep deriving the project's live
-  // running sessions while it is open, instead of a snapshot taken on click.
-  const [deleteFor, setDeleteFor] = useState<(ProjectDeleteTarget & { sessionCount: number }) | null>(null);
+  const [deleteFor, setDeleteFor] = useState<ProjectDeleteTarget | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const [instructionsFor, setInstructionsFor] = useState<{
     name: string;
@@ -179,7 +176,7 @@ export function ProjectsPage() {
 
   const project = filtered.find((item) => item.path === openPath) ?? null;
   const selectedSessions = project
-    ? displayedProjectSessions(sessions, project, query)
+    ? displayedProjectSessions(sessions, project, query, projectDeletionPaths(project, durableProjects))
     : { related: [] as SessionIndexRecord[], displayed: [] as SessionIndexRecord[], sessionSearchMatch: false };
 
   const activate = async (path: string): Promise<boolean> => {
@@ -236,21 +233,27 @@ export function ProjectsPage() {
   };
 
   const finishProjectDelete = (project: ProjectDeleteTarget) => {
-    const removedKeys = new Set([project.path, ...project.roots.map((root) => root.path)].map(normalizeProjectPath));
+    const removedKey = normalizeProjectPath(project.path);
     setDurableProjects((current) => current.filter((group) =>
-      group.id !== project.groupId && !removedKeys.has(normalizeProjectPath(group.primaryPath)),
+      group.id !== project.groupId && normalizeProjectPath(group.primaryPath) !== removedKey,
     ));
-    setOpenPath((current) => removedKeys.has(normalizeProjectPath(current)) ? null : current);
+    setOpenPath((current) => normalizeProjectPath(current) === removedKey ? null : current);
     setDeleteFor(null);
     setDurableRefreshNonce((nonce) => nonce + 1);
     setRecents(loadRecentProjects());
     showToast(t("project.deleted", { name: project.name }), { variant: "success" });
   };
 
+  const sessionsForProjectDelete = (project: ProjectDeleteTarget) => {
+    if (project.legacy && hasRootRemovalConflict(project.path, durableProjects)) return [];
+    const paths = projectDeletionPaths(project, durableProjects);
+    return sessions.filter((session) => paths.has(normalizeProjectPath(session.projectPath) ?? ""));
+  };
+
   /** 首次点击标记删除，二次点击删除空闲项目或确认停止运行中的会话。 */
   const projectDeleteKey = (path: string) => `project:${normalizeProjectPath(path)}`;
 
-  const requestDeleteProject = async (project: ProjectIndexItem, totalSessions: number) => {
+  const requestDeleteProject = async (project: ProjectIndexItem) => {
     const key = projectDeleteKey(project.path);
     if (armedDelete !== key) {
       setArmedDelete(key);
@@ -258,33 +261,16 @@ export function ProjectsPage() {
     }
     setArmedDelete(null);
     setMenuFor(null);
-    const hasLiveSession = sessions.some(
-      (session) =>
-        sessionMatchesIndexProject(session, project) && runningSessions[session.id] === true,
-    );
-    if (hasLiveSession) {
-      setDeleteFor({
-        name: project.name,
-        path: project.path,
-        groupId: project.groupId,
-        legacy: project.legacy,
-        sessionCount: totalSessions,
-        roots: project.roots,
-      });
+    if (sessionsForProjectDelete(project).some((session) => runningSessions[session.id] === true)) {
+      setDeleteFor(project);
       return;
     }
     try {
-      await deleteProjectAction(project.path, projectDeleteOptions(project));
+      await deleteProjectAction(project.path, deletesProjectGroup(project) ? { deleteGroup: true } : undefined);
       finishProjectDelete(project);
     } catch (error) {
-      showToast(
-        (error as { code?: unknown } | null)?.code === ErrorCodes.CONFLICT
-          ? t("project.deleteRunningBlocked")
-          : error instanceof Error
-            ? error.message
-            : String(error),
-        { variant: "error" },
-      );
+      const localized = localizeProjectDeleteError(error, t);
+      showToast(localized instanceof Error ? localized.message : String(localized), { variant: "error" });
     }
   };
 
@@ -335,6 +321,7 @@ export function ProjectsPage() {
   const addProject = () =>
     void openProject().then(() => setRecents(loadRecentProjects()));
 
+  const deleteSessions = deleteFor ? sessionsForProjectDelete(deleteFor) : [];
   const searching = query.trim().length > 0;
   const displayedSessions = selectedSessions.displayed;
   const visibleCount =
@@ -342,9 +329,6 @@ export function ProjectsPage() {
     INITIAL_VISIBLE_SESSION_COUNT;
   const visibleSessions = displayedSessions.slice(0, visibleCount);
   const hiddenSessionCount = displayedSessions.length - visibleSessions.length;
-  const totalSessions = project
-    ? (sessionCounts.get(project.path) ?? selectedSessions.related.length)
-    : 0;
   const menuOpen = Boolean(project && menuFor === project.path);
   const selectedActive =
     project != null &&
@@ -661,7 +645,7 @@ export function ProjectsPage() {
                           data-armed={
                             armedDelete === projectDeleteKey(project.path) ? "true" : undefined
                           }
-                          onClick={() => void requestDeleteProject(project, totalSessions)}
+                          onClick={() => void requestDeleteProject(project)}
                         >
                           <IconTrash size={14} />
                           {armedDelete === projectDeleteKey(project.path)
@@ -756,13 +740,14 @@ export function ProjectsPage() {
       ) : null}
       {deleteFor ? (
         <ProjectDeleteDialog
-          project={{ ...deleteFor, ...projectDeleteOptions(deleteFor) }}
-          runningSessionIds={sessions
-            .filter(
-              (session) =>
-                sessionMatchesIndexProject(session, deleteFor) &&
-                runningSessions[session.id] === true,
-            )
+          project={{
+            name: deleteFor.name,
+            path: deleteFor.path,
+            sessionCount: deleteSessions.length,
+            deleteGroup: deletesProjectGroup(deleteFor),
+          }}
+          runningSessionIds={deleteSessions
+            .filter((session) => runningSessions[session.id] === true)
             .map((session) => session.id)}
           onClose={() => setDeleteFor(null)}
           onDeleted={() => finishProjectDelete(deleteFor)}

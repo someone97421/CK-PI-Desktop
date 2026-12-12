@@ -8,6 +8,7 @@ import {
 } from "../../../../lib/transcript-reading-position";
 import {
   captureTranscriptTextAnchor,
+  isTranscriptTextAnchorInViewport,
   resolveTranscriptTextAnchor,
   transcriptReaderMovement,
   type TranscriptTextAnchor,
@@ -15,6 +16,7 @@ import {
 
 type Hold = {
   position: TranscriptReadingPosition;
+  rowHeight: number;
   point?: TranscriptTextAnchor;
   settled: boolean;
   stableFrames: number;
@@ -44,6 +46,7 @@ function messageRow(content: HTMLElement, position: TranscriptReadingPosition) {
     const row = content.querySelector<HTMLElement>(selector);
     if (row && isTranscriptElementShown(row) && row.getBoundingClientRect().height > 0) return row;
   }
+  return null;
 }
 
 function contentPoint(scroller: HTMLElement, content: HTMLElement, position: TranscriptReadingPosition) {
@@ -105,7 +108,8 @@ export function useTranscriptHistoryPaging({ scrollRef, contentRef, visible, sou
     if (!scroller || !content) return null;
     const position = captureTranscriptReadingPosition(scroller, content, false, windowSize)
       ?? { pinned: false, offset: 0, scrollTop: scroller.scrollTop, windowSize };
-    return { position, point: contentPoint(scroller, content, position), settled: false, stableFrames: 0, page, windowSize,
+    const row = messageRow(content, position);
+    return { position, rowHeight: row?.getBoundingClientRect().height ?? 0, point: captureTranscriptTextAnchor(scroller, row), settled: false, stableFrames: 0, page, windowSize,
       sourceHead: sourceHeadRef.current, alignedHead: sourceHeadRef.current,
       height: scroller.scrollHeight, top: scroller.scrollTop, viewport: scroller.clientHeight, scroller };
   }, [contentRef, scrollRef]);
@@ -128,32 +132,37 @@ export function useTranscriptHistoryPaging({ scrollRef, contentRef, visible, sou
       anchorOffset: held.position.anchorOffset === undefined ? undefined : held.position.anchorOffset - movement,
       scrollTop: scroller.scrollTop };
     if (held.point) held.point.offset -= movement;
-    if (!layoutChanged(held, sourceHeadRef.current) &&
-      !isTranscriptReadingAnchorVisible(scroller, content, held.position)) {
+    const unchangedLayout = !layoutChanged(held, sourceHeadRef.current);
+    const rowVisible = unchangedLayout && held.rowHeight > 0
+      ? held.position.offset < scroller.clientHeight && held.position.offset + held.rowHeight > 0
+      : isTranscriptReadingAnchorVisible(scroller, content, held.position);
+    if (unchangedLayout && !rowVisible) {
       const position = captureTranscriptReadingPosition(scroller, content, false, held.windowSize);
       if (position) {
+        const row = messageRow(content, position);
         held.position = position;
-        held.point = contentPoint(scroller, content, position);
+        held.rowHeight = row?.getBoundingClientRect().height ?? 0;
+        held.point = captureTranscriptTextAnchor(scroller, row);
       }
     }
-    const rect = held.point && resolveTranscriptTextAnchor(messageRow(content, held.position), held.point);
-    if (!layoutChanged(held, sourceHeadRef.current) && (!held.point || (rect &&
-      (held.point.offset >= scroller.clientHeight || held.point.offset + rect.height <= 0)))) {
+    if (unchangedLayout && (!held.point || !isTranscriptTextAnchorInViewport(held.point, scroller.clientHeight))) {
       held.point = contentPoint(scroller, content, held.position);
     }
     held.top = scroller.scrollTop;
   }, [captureHold, contentRef, readingHold, scrollRef]);
-  const restore = useCallback(() => {
+  const restore = useCallback((rowResized = false) => {
     const held = readingHold();
     const scroller = scrollRef.current;
     const content = contentRef.current;
     if (!held || !scroller || !content) return false;
+    const changed = layoutChanged(held, sourceHeadRef.current);
+    if (!holdRef.current && !changed && !rowResized) return false;
     track();
     const before = scroller.scrollTop;
-    const changed = layoutChanged(held, sourceHeadRef.current);
     const row = messageRow(content, held.position);
     const rect = held.point && resolveTranscriptTextAnchor(row, held.point);
     if (held.point && rect) {
+      held.point.height = rect.height;
       const delta = rect.top - scroller.getBoundingClientRect().top - held.point.offset;
       const target = scroller.scrollTop + delta;
       if (Math.abs(delta) > 0.5) scroller.scrollTop = target;
@@ -164,7 +173,9 @@ export function useTranscriptHistoryPaging({ scrollRef, contentRef, visible, sou
       restoreTranscriptReadingPosition(scroller, content, held.position);
       held.point = contentPoint(scroller, content, held.position);
     }
-    if (row) held.position = { ...held.position, offset: row.getBoundingClientRect().top - scroller.getBoundingClientRect().top };
+    const rowRect = row?.getBoundingClientRect();
+    if (rowRect) held.position = { ...held.position, offset: rowRect.top - scroller.getBoundingClientRect().top };
+    held.rowHeight = rowRect?.height ?? 0;
     held.height = scroller.scrollHeight;
     held.viewport = scroller.clientHeight;
     held.alignedHead = sourceHeadRef.current;
@@ -244,11 +255,12 @@ export function useTranscriptHistoryPaging({ scrollRef, contentRef, visible, sou
     const content = contentRef.current;
     const scroller = scrollRef.current;
     if (!content || !scroller) return;
-    const observer = new ResizeObserver(() => {
+    const observer = new ResizeObserver((entries) => {
       const held = readingHold();
       if (!held) return;
       const before = scroller.scrollTop;
-      restore();
+      // Opposing row resizes can move the anchor without changing scrollHeight.
+      restore(entries.some(({ target }) => target !== content && target !== scroller));
       if (Math.abs(scroller.scrollTop - before) > 1) held.stableFrames = 0;
     });
     observer.observe(content, { box: "border-box" });

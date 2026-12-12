@@ -6,6 +6,8 @@ import ReactMarkdown from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 import {
   fileDirOf,
   getToolPreviewTarget,
@@ -53,6 +55,9 @@ function assertMarkdownLinkClick(markup, expectedPath) {
 test("Windows Markdown file links survive parsing and sanitization without changing their paths", () => {
   const paths = [
     String.raw`D:\person\test.js`,
+    String.raw`D:\person\.tmp\test.js`,
+    String.raw`D:\person\_reports\报告 2026.js`,
+    String.raw`\\server\share\.tmp\报告 2026.js`,
     "D:/person/test.js",
     String.raw`D:\person\dir name\报告 2026.js`,
     "D:/person/dir name/报告 2026.js",
@@ -67,12 +72,10 @@ test("Windows Markdown file links survive parsing and sanitization without chang
     assertMarkdownLinkClick(markup, path);
   }
 
-  const plainMarkdown = String.raw`[test.js](D:\person\test.js)`;
-  const plainMarkup = renderSanitizedMarkdown(plainMarkdown);
-  assert.match(plainMarkup, /<a href="D%3A%5Cperson%5Ctest\.js">test\.js<\/a>/);
-  assertMarkdownLinkClick(plainMarkup, String.raw`D:\person\test.js`);
+  const plainMarkdown = String.raw`[test.js](D:\person\.tmp\test.js)`;
+  assertMarkdownLinkClick(renderSanitizedMarkdown(plainMarkdown), String.raw`D:\person\.tmp\test.js`);
 
-  const referencePath = String.raw`D:\person\dir name\报告 2026.js`;
+  const referencePath = String.raw`D:\person\.tmp\dir name\报告 2026.js`;
   const referenceMarkup = renderSanitizedMarkdown(
     `[file][local]\n\n[local]: <${referencePath}>`,
   );
@@ -80,6 +83,11 @@ test("Windows Markdown file links survive parsing and sanitization without chang
   assert.ok(referenceHref, `reference-style link lost href: ${referenceMarkup}`);
   assert.equal(decodeURIComponent(referenceHref), referencePath);
   assertMarkdownLinkClick(referenceMarkup, referencePath);
+
+  const escapedMarkup = renderSanitizedMarkdown(String.raw`[file](D:\\person\\.tmp\\test.js)`);
+  assertMarkdownLinkClick(escapedMarkup, String.raw`D:\person\.tmp\test.js`);
+  const entityMarkup = renderSanitizedMarkdown(String.raw`[file](D:\person\.tmp\report-&#116;est.js)`);
+  assertMarkdownLinkClick(entityMarkup, String.raw`D:\person\.tmp\report-test.js`);
 
   const encodedPath = "D%3A%5Cperson%5Cdir%20name%5C%E6%8A%A5%E5%91%8A.js";
   const encodedMarkup = renderSanitizedMarkdown(`[file](${encodedPath})`);
@@ -719,20 +727,8 @@ test("linkifyMdastTree ignores a missing tree instead of reading type", () => {
 });
 
 test("remarkChatFileLinks is a unified attacher, not a transformer", () => {
-  const plugin = remarkChatFileLinks(ROOT);
-  // unified.use(plugin) calls plugin() at freeze with no tree.
-  const transformer = plugin();
-  assert.equal(typeof transformer, "function");
-  const tree = {
-    type: "root",
-    children: [
-      {
-        type: "paragraph",
-        children: [{ type: "text", value: "See apps/desktop/src/App.tsx" }],
-      },
-    ],
-  };
-  transformer(tree);
+  const processor = unified().use(remarkParse).use(remarkChatFileLinks(ROOT));
+  const tree = processor.runSync(processor.parse("See apps/desktop/src/App.tsx"));
   assert.equal(tree.children[0].children[1].type, "link");
   assert.equal(tree.children[0].children[1].url, "apps/desktop/src/App.tsx");
 });
@@ -1055,5 +1051,152 @@ test("an absolute Markdown link to an extensionless file still reaches the file 
     assert.equal(handled, true, source);
     assert.equal(prevented, true, source);
     assert.deepEqual(calls, [expected], source);
+  }
+});
+
+test("Windows paths keep backslashes before ASCII punctuation in Markdown links and definitions (issue #2859)", () => {
+  const cases = [
+    [
+      String.raw`[report.md](C:\Users\Alice\.pi-desktop\scratch\3c8d960a-7e83-47cb-8366-57d0a5c1a2ce\report.md)`,
+      String.raw`C:\Users\Alice\.pi-desktop\scratch\3c8d960a-7e83-47cb-8366-57d0a5c1a2ce\report.md`,
+    ],
+    [
+      String.raw`[report.md](<C:\Users\Alice\.pi-desktop\dir name\报告 (1).md>)`,
+      String.raw`C:\Users\Alice\.pi-desktop\dir name\报告 (1).md`,
+    ],
+    [
+      String.raw`[report.md](C:\Users\Alice\_dir\-sub\.env\report.md "title")`,
+      String.raw`C:\Users\Alice\_dir\-sub\.env\report.md`,
+    ],
+    [
+      "[file][ref]\n\n" + String.raw`[ref]: C:\Users\Alice\.pi-desktop\scratch\report.md`,
+      String.raw`C:\Users\Alice\.pi-desktop\scratch\report.md`,
+    ],
+    [
+      "[file][ref]\n\n" + String.raw`[ref]: <C:\Users\Alice\.pi-desktop\dir name\report.md>`,
+      String.raw`C:\Users\Alice\.pi-desktop\dir name\report.md`,
+    ],
+    [
+      String.raw`[unc](\\server\share\.hidden\report.md)`,
+      String.raw`\\server\share\.hidden\report.md`,
+    ],
+    [
+      String.raw`[` + "`a](b)`" + String.raw`](C:\Users\Alice\.pi-desktop\a.md)`,
+      String.raw`C:\Users\Alice\.pi-desktop\a.md`,
+    ],
+    [
+      String.raw`[report.md](/C:\Users\Alice\.pi-desktop\report.md)`,
+      String.raw`C:\Users\Alice\.pi-desktop\report.md`,
+    ],
+  ];
+
+  for (const [source, expectedPath] of cases) {
+    const markup = renderSanitizedMarkdown(source);
+    const href = markup.match(/<a href="([^"]+)"/)?.[1];
+    assert.ok(href, source);
+    assert.equal(decodeURIComponent(href), expectedPath, source);
+    assertMarkdownLinkClick(markup, expectedPath);
+  }
+
+  // Positioned Windows link containing `\.` also keeps its backslash and line/col.
+  const positionedMarkup = renderSanitizedMarkdown(
+    String.raw`[report.md](C:\Users\Alice\.pi-desktop\report.md:12:3)`,
+  );
+  const positionedHref = positionedMarkup.match(/<a href="([^"]+)"/)?.[1];
+  assert.ok(positionedHref, positionedMarkup);
+  const positionedCalls = [];
+  assert.equal(
+    handleMarkdownFileLinkClick(
+      { preventDefault() {} },
+      positionedHref,
+      "D:\\person",
+      undefined,
+      (...args) => positionedCalls.push(args),
+    ),
+    true,
+  );
+  assert.deepEqual(positionedCalls, [[
+    String.raw`C:\Users\Alice\.pi-desktop\report.md`,
+    undefined,
+    undefined,
+    { line: 12, column: 3, allowDirectory: true },
+  ]]);
+
+  // Link labels that spell out a Windows path preserve `\.` as well.
+  const labelPath = String.raw`C:\Users\Alice\.pi-desktop\report.md`;
+  const labeledMarkup = renderSanitizedMarkdown(`[${labelPath}](${labelPath})`);
+  assert.match(labeledMarkup, />C:\\Users\\Alice\\\.pi-desktop\\report\.md<\/a>/);
+  assertMarkdownLinkClick(labeledMarkup, labelPath);
+
+  const referenceMarkup = renderSanitizedMarkdown(`[${labelPath}][file]\n\n[file]: target.md`);
+  assert.equal(referenceMarkup, `<p><a href="target.md">${labelPath}</a></p>`);
+});
+
+test("Windows paths keep backslashes before ASCII punctuation in prose text nodes (issue #2859)", () => {
+  const simplePath = String.raw`C:\Users\Alice\.pi-desktop\scratch\report.md`;
+  assertMarkdownLinkClick(renderSanitizedMarkdown(`Open ${simplePath} now`), simplePath);
+
+  const spacedPath = String.raw`C:\Users\Alice Smith\.pi-desktop\scratch\report.md`;
+  assertMarkdownLinkClick(renderSanitizedMarkdown(`Open ${spacedPath} now`), spacedPath);
+
+  const uncPath = String.raw`\\server\share\.hidden\report.md`;
+  assertMarkdownLinkClick(renderSanitizedMarkdown(`Open ${uncPath} now`), uncPath);
+
+  // Markdown escapes outside the Windows path remain unescaped.
+  const escapedProseMarkup = renderSanitizedMarkdown(
+    String.raw`1\. Open C:\Users\Alice\.pi-desktop\report.md and \*bold\*`,
+  );
+  assert.match(escapedProseMarkup, /^<p>1\. Open <a /);
+  assert.match(escapedProseMarkup, /and \*bold\*<\/p>$/);
+  assertMarkdownLinkClick(
+    escapedProseMarkup,
+    String.raw`C:\Users\Alice\.pi-desktop\report.md`,
+  );
+
+  // Multi-line blockquote preserves each line's prefix and restores the path.
+  const quoteMarkup = renderSanitizedMarkdown(
+    "> line 1\n> " + String.raw`C:\Users\Alice\.pi-desktop\report.md`,
+  );
+  assertMarkdownLinkClick(quoteMarkup, String.raw`C:\Users\Alice\.pi-desktop\report.md`);
+
+  // Multiple paths on one line resolve independently without merging prose between them.
+  const twoMarkup = renderSanitizedMarkdown(
+    String.raw`Compare C:\a\.b\x.md and D:\c\.d\y.md`,
+  );
+  const hrefs = [...twoMarkup.matchAll(/<a href="([^"]+)"/g)].map((m) => decodeURIComponent(m[1]));
+  assert.deepEqual(hrefs, [String.raw`C:\a\.b\x.md`, String.raw`D:\c\.d\y.md`]);
+
+  // Bare extensionless Windows directory keeps `\.` in rendered text without turning into a broken path.
+  const bareDirMarkup = renderSanitizedMarkdown(
+    String.raw`Dir C:\Users\Alice\.pi-desktop\scratch`,
+  );
+  assert.equal(bareDirMarkup, String.raw`<p>Dir C:\Users\Alice\.pi-desktop\scratch</p>`);
+});
+
+test("escaped prose after a Windows file path keeps its Markdown meaning", () => {
+  for (const [source, path, suffix] of [
+    [String.raw`See C:\Users\alice\readme.md or foo\_bar`, String.raw`C:\Users\alice\readme.md`, " or foo_bar"],
+    [String.raw`Check C:\a\b.txt and regex a\.b`, String.raw`C:\a\b.txt`, " and regex a.b"],
+    [
+      String.raw`请看 C:\Users\张 三\.hidden\报告 2026.md 然后输入 foo\_bar`,
+      String.raw`C:\Users\张 三\.hidden\报告 2026.md`,
+      " 然后输入 foo_bar",
+    ],
+  ]) {
+    const markup = renderSanitizedMarkdown(source);
+    assertMarkdownLinkClick(markup, path);
+    assert.ok(markup.endsWith(`</a>${suffix}</p>`), markup);
+  }
+});
+
+test("deliberately double-escaped Windows Markdown paths are not double-backslash corrupted", () => {
+  const expected = String.raw`C:\Users\Alice\.pi-desktop\scratch\report.md`;
+  for (const source of [
+    String.raw`[report.md](C:\\Users\\Alice\\.pi-desktop\\scratch\\report.md)`,
+    String.raw`[report.md](C:\Users\Alice\\.pi-desktop\scratch\report.md)`,
+    String.raw`Open C:\\Users\\Alice\\.pi-desktop\\scratch\\report.md`,
+  ]) {
+    const markup = renderSanitizedMarkdown(source);
+    assertMarkdownLinkClick(markup, expected);
   }
 });

@@ -52,13 +52,12 @@ describe("contextBudgetFor", () => {
   });
 
   it("clamps the retained tail for a small model context window", () => {
-    // A 32K window cannot spare 20% for the tail: the half-budget clamp wins,
-    // which lands exactly on the minimum rather than below it.
+    // 16K 安全预算留一半用于保留内容，其中近期对话、用户原文各占 4K。
     expect(contextBudgetLimitsFor({ contextWindow: 32_000, maxTokens: 8_000 }))
       .toEqual({
         hardLimit: 16_000,
         requestHeadroom: 16_000,
-        keepRecentTokens: 8_000,
+        keepRecentTokens: 4_000,
       });
   });
 
@@ -116,8 +115,9 @@ describe("contextBudgetFor", () => {
       expect(budget.keepRecentTokens).toBeLessThanOrEqual(
         COMPACTION_MAX_KEEP_RECENT_TOKENS,
       );
-      // The minimum only applies while half the budget can still cover it.
-      if (budget.hardLimit * 0.5 >= COMPACTION_MIN_KEEP_RECENT_TOKENS) {
+      const pool = Math.max(2, Math.floor(budget.hardLimit / 2));
+      expect(budget.keepRecentTokens + retainedUserMessageBudget(budget)).toBeLessThanOrEqual(pool);
+      if (Math.ceil(pool / 2) >= COMPACTION_MIN_KEEP_RECENT_TOKENS) {
         expect(budget.keepRecentTokens).toBeGreaterThanOrEqual(
           COMPACTION_MIN_KEEP_RECENT_TOKENS,
         );
@@ -147,9 +147,9 @@ describe("retainedUserMessageBudget", () => {
     );
   });
 
-  it("clamps against half of the hard limit on a small window", () => {
-    expect(retainedUserMessageBudget({ hardLimit: 16_000 })).toBe(8_000);
-    expect(retainedUserMessageBudget({ hardLimit: 2_000 })).toBe(1_000);
+  it("小窗口保留用户消息和最近对话，不重复使用同一笔预算", () => {
+    expect(retainedUserMessageBudget({ hardLimit: 16_000 })).toBe(4_000);
+    expect(retainedUserMessageBudget({ hardLimit: 2_000 })).toBe(500);
   });
 
   it("stays positive when half the budget rounds to zero", () => {

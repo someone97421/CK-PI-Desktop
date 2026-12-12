@@ -365,13 +365,14 @@ export function createEventsSlice({
           ),
         }));
       } else if (event.type === "compaction_end" && event.reason === "manual") {
-        set((state) => ({
-          runningSessions: {
-            ...state.runningSessions,
-            [envelope.sessionId]: false,
-          },
-        }));
-        void flushPendingSessionConfiguration(envelope.sessionId);
+        // 续发可能已提交，迟到的压缩事件不能把新回合改为空闲。
+        if (!runtime.submittedComposerDrafts.has(envelope.sessionId)) {
+          set((state) => ({
+            runningSessions: { ...state.runningSessions, [envelope.sessionId]: false },
+            isRunning: state.activeSessionId === envelope.sessionId ? false : state.isRunning,
+          }));
+          void flushPendingSessionConfiguration(envelope.sessionId);
+        }
         void get().refreshQueuedPrompts(envelope.sessionId);
       } else if (event.type === "agent_end" || event.type === "error") {
         set((state) => ({
@@ -582,7 +583,6 @@ export function createEventsSlice({
           set({ isRunning: true });
           break;
         case "compaction_end":
-          if (event.reason === "manual") set({ isRunning: false });
           if (event.ok) {
             get().showToast(i18n.t("contextCompaction.longThreadWarning"), {
               variant: "warning",

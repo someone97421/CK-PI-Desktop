@@ -3,18 +3,10 @@ import { removeRecentProject } from "../../lib/recent-projects";
 import type { AppState } from "../app-state";
 import type { SessionRuntime } from "../runtime/session-runtime";
 
-/**
- * Deduplicated normalized keys for every path touched by a project delete:
- * the requested path, any group roots supplied by the caller, and any
- * canonicalized paths reported back by the host.
- */
-export function collectDeletedProjectKeys(
-  path: string,
-  extraPaths: readonly string[] = [],
-  removedPaths: readonly string[] = [],
-): string[] {
+/** Normalize and deduplicate the paths returned by the host. */
+export function collectDeletedProjectKeys(removedPaths: readonly string[] = []): string[] {
   const keys = new Set<string>();
-  for (const raw of [path, ...extraPaths, ...removedPaths]) {
+  for (const raw of removedPaths) {
     const key = normalizeProjectPath(raw);
     if (key) keys.add(key);
   }
