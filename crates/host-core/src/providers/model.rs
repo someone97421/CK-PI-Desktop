@@ -119,7 +119,27 @@ pub struct ProviderUpdateInput {
     pub enabled: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoTransport {
+    Base64,
+    Url,
+}
+
+impl VideoTransport {
+    fn deserialize_optional<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Option<Self>, D::Error> {
+        Ok(match Option::<String>::deserialize(deserializer)?.as_deref() {
+            Some("base64") => Some(Self::Base64),
+            Some("url") => Some(Self::Url),
+            // 旧的 provider-file 与未知值都沿用缺省传输。
+            _ => None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelBinding {
     pub id: String,
@@ -164,8 +184,16 @@ pub struct ModelBinding {
     pub supports_audio: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_video: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub video_transport: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "VideoTransport::deserialize_optional"
+    )]
+    pub video_transport: Option<VideoTransport>,
+    #[serde(rename = "maxInlineAudioMB", default, skip_serializing_if = "Option::is_none")]
+    pub max_inline_audio_mb: Option<f64>,
+    #[serde(rename = "maxInlineVideoMB", default, skip_serializing_if = "Option::is_none")]
+    pub max_inline_video_mb: Option<f64>,
     /// Whether this model may be selected for AI-driven subagent delegation.
     /// None/false keeps the opt-in disabled for existing provider records.
     #[serde(default, skip_serializing_if = "Option::is_none")]

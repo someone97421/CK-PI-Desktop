@@ -1,10 +1,14 @@
 import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEventStream, type TranscriptContext, type Model, type Api, type Message, type ImageContent, type ProviderStreams, type StreamOptions } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
-import { GEMINI_EXTERNAL_FILE_BYTES, GEMINI_INLINE_REQUEST_BYTES, base64ByteLength, mediaUploadOptions, mediaReferenceOf, externalMediaReferenceOf, mediaMimeType, supportsMediaMime, type ExternalMediaReference, type MediaInputCapabilities } from "@pi-desktop/shared";
+import {
+  GEMINI_EXTERNAL_FILE_BYTES, GEMINI_INLINE_REQUEST_BYTES, base64ByteLength, inlineMediaSizeError,
+  mediaUploadOptions, mediaReferenceOf, externalMediaReferenceOf, mediaMimeType, supportsMediaMime,
+  type ExternalMediaReference, type FileHostingSettings, type MediaInputCapabilities,
+} from "@pi-desktop/shared";
 import { mediaStore, type MediaStore } from "./media-store.js";
 import { applyGoogleMediaUrls } from "./google-media-url.js";
-import { applyChatVideoInput } from "./chat-video-input.js";
-import { uploadVideo, type MediaTransportOptions } from "./video-upload.js";
+import { applyOpenAIMediaInput } from "./openai-media-input.js";
+import { uploadMedia } from "./video-upload.js";
 
 function findLastMessageIndex(messages: readonly Message[], predicate: (message: Message) => boolean): number {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -28,7 +32,7 @@ export function withMediaInput(
   capabilities: MediaInputCapabilities,
   requestLimitBytes?: number,
   store: MediaStore = mediaStore,
-  transportOptions: MediaTransportOptions = {},
+  fileHosting?: FileHostingSettings,
 ): ProviderStreams {
   // Session-scoped memory: avoid repeating a 400 round-trip on every turn after a gateway rejects fileData.
   let preferInline = false;
@@ -36,9 +40,8 @@ export function withMediaInput(
   function uploadFor(part: ImageContent, model: Model<Api>, inline = false) {
     if (inline || preferInline) return undefined;
     const upload = mediaUploadOptions(part.mimeType, capabilities);
-    if (model.api === "google-generative-ai" && upload?.transport === "url" &&
-        (GEMINI_2_0_MODEL.test(model.id) ||
-        (mediaReferenceOf(part)?.size ?? Buffer.byteLength(part.data, "base64")) > GEMINI_EXTERNAL_FILE_BYTES)) return undefined;
+    if (upload?.inlineFallback && (GEMINI_2_0_MODEL.test(model.id) ||
+      (mediaReferenceOf(part)?.size ?? Buffer.byteLength(part.data, "base64")) > upload.maxBytes)) return undefined;
     return upload;
   }
 
@@ -60,11 +63,12 @@ export function withMediaInput(
   function prepare(model: Model<Api>, context: TranscriptContext, forceInline = false) {
     const gemini = model.api === "google-generative-ai";
     const chat = model.api === "openai-completions";
-    const supportsMime = (mime: string) => supportsMediaMime(mime, capabilities) && (gemini || (chat && mime.startsWith("video/")));
+    const supportsMime = (mime: string) => supportsMediaMime(mime, capabilities);
+    const lastAssistant = findLastMessageIndex(context.messages, (message) => message.role === "assistant");
     let hasMedia = false;
     const externalFiles = new Map<string, ExternalMediaReference>();
     let externalError: Error | undefined;
-    let messages: Message[] = context.messages.map((message) => {
+    let messages: Message[] = context.messages.map((message, index) => {
       if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") return message;
       return { ...message, content: message.content.map((part) => {
         const mediaRef = mediaReferenceOf(part);
@@ -75,7 +79,8 @@ export function withMediaInput(
             return { type: "text" as const, text: `[外部媒体 ${mediaUrl.mimeType} 的临时链接已过期，本次未附带素材；需要继续理解时请重新上传原文件。]` };
           }
           const supported = mediaUrl.mimeType.startsWith("image/")
-            ? gemini && model.input.includes("image") : supportsMime(mediaUrl.mimeType);
+            ? gemini && model.input.includes("image")
+            : supportsMime(mediaUrl.mimeType) && (gemini || (chat && mediaUrl.mimeType.startsWith("video/")));
           if (!supported || (gemini && GEMINI_2_0_MODEL.test(model.id))) {
             externalError = new Error("当前模型不支持此媒体的外部 URL 输入，请切换支持的模型或使用本地附件。");
           }
@@ -97,7 +102,11 @@ export function withMediaInput(
           const upload = uploadFor(part, model, forceInline);
           const size = mediaRef?.size ?? Buffer.byteLength(part.data, "base64");
           if (upload && size > upload.maxBytes) externalError = new Error(`媒体文件超过当前传输方式的 ${(upload.maxBytes / 1_000_000).toFixed(0)}MB 上限。`);
-          if (gemini && capabilities.videoTransport === "provider-file") externalError = new Error("Gemini 音视频请选择 Base64 或 HTTP URL 传输。");
+          if (!upload) {
+            const error = inlineMediaSizeError(size, part.mimeType, capabilities);
+            if (error && index < lastAssistant) return { type: "text" as const, text: `[历史媒体未附带：${error}]` };
+            if (error) externalError = new Error(error);
+          }
         }
         hasMedia = true;
         return part;
@@ -107,7 +116,7 @@ export function withMediaInput(
     const hasPayload = messages.some((message) =>
       (message.role === "user" || message.role === "toolResult") &&
       Array.isArray(message.content) && message.content.some((part) => part.type === "image"));
-    const budget = requestLimitBytes ?? ((gemini && hasPayload) || hasMedia ? GEMINI_INLINE_REQUEST_BYTES : undefined);
+    const budget = requestLimitBytes ?? (gemini && hasPayload ? GEMINI_INLINE_REQUEST_BYTES : undefined);
     if (budget !== undefined) {
       let estimatedBytes = estimate({ ...context, messages }, model, forceInline);
       const newestRead = findLastMessageIndex(messages, (message) => message.role === "toolResult" && message.toolName === "Read");
@@ -148,7 +157,7 @@ export function withMediaInput(
       if (fetchedBytes > GEMINI_INLINE_REQUEST_BYTES) externalError = new Error("外部媒体文件合计超过 Gemini 100MB 获取上限，请减少素材。");
     }
 
-    if ((gemini || chat) && hasMedia) {
+    if (hasMedia) {
       // 工具结果保留来源文本，媒体按原顺序放到相邻 user 内容中。
       const lifted: Message[] = [];
       let pending: ImageContent[] = [];
@@ -219,9 +228,9 @@ export function withMediaInput(
             const source = ref ?? await store.putBase64(part.data, part.mimeType);
             let uploaded: ExternalMediaReference;
             try {
-              uploaded = await uploadVideo(source, store, upload.transport, preparedModel, transportOptions, options);
+              uploaded = await uploadMedia(source, store, fileHosting, options?.signal);
             } catch (error) {
-              if (preparedModel.api !== "google-generative-ai" || upload.transport !== "url" || options?.signal?.aborted) throw error;
+              if (!upload.inlineFallback || options?.signal?.aborted) throw error;
               return undefined;
             }
             const marker = `pi-external-media:${randomUUID()}`;
@@ -287,11 +296,12 @@ export function withMediaInput(
       ...options,
       onPayload: async (payload: unknown, model: Model<Api>) => {
         const translated = model.api === "google-generative-ai" ? applyGoogleMediaUrls(payload, externalFiles)
-          : model.api === "openai-completions" ? applyChatVideoInput(payload, externalFiles) : payload;
+          : applyOpenAIMediaInput(payload, externalFiles);
         const replaced = await options?.onPayload?.(translated, model);
         const current = replaced ?? translated;
+        if (budget === undefined) return current;
         const bytes = Buffer.byteLength(JSON.stringify(current), "utf8");
-        if (budget !== undefined && bytes > budget) {
+        if (bytes > budget) {
           throw new Error(`媒体请求 ${(bytes / 1_000_000).toFixed(2)}MB 超过 ${(budget / 1_000_000).toFixed(0)}MB 上限（包含 Base64、历史消息及其他请求内容），请裁剪、转码或分段后重试。`);
         }
         return current;

@@ -26,6 +26,27 @@ describe("provider sync boundary", () => {
     expect(parsed.providers[0]!.input.models![0]!.maxTokens).toBe(8000);
     expect(parsed.providers[0]!.input.temperature).toBe(0);
   });
+  it.each(["base64", "url"])("preserves fractional media limits with %s transport", (videoTransport) => {
+    const value = payload();
+    Object.assign(value.providers[0]!.input.models[0]!, { videoTransport, maxInlineAudioMB: 2.5, maxInlineVideoMB: 21.75 });
+    expect(parseProviderImportPayload(value)).toEqual(value);
+  });
+  it("omits legacy provider-file transport without changing the source or other settings", () => {
+    const value = payload();
+    const original = value.providers[0]!.input.models[0]!;
+    Object.assign(original, { videoTransport: "provider-file", maxInlineAudioMB: 2.5 });
+    const parsed = parseProviderImportPayload(value).providers[0]!.input.models![0]!;
+    expect(parsed).toEqual({ ...model, maxInlineAudioMB: 2.5 });
+    expect(parsed).not.toHaveProperty("videoTransport");
+    expect(original).toHaveProperty("videoTransport", "provider-file");
+  });
+  it.each([0, -0.5, Infinity, NaN, "2.5", null])("rejects an invalid inline media limit: %j", (limit) => {
+    const value = payload();
+    for (const key of ["maxInlineAudioMB", "maxInlineVideoMB"]) {
+      value.providers[0]!.input.models[0] = { ...model, thinkingLevels: [...model.thinkingLevels], [key]: limit };
+      expect(() => parseProviderImportPayload(value)).toThrow("Invalid provider import payload");
+    }
+  });
   it("allows user-created API-key and unauthenticated network providers", () => {
     expect(isSyncableProvider(provider)).toBe(true);
     expect(isSyncableProvider({ ...provider, authKind: "none", hasSecret: false })).toBe(true);
@@ -50,6 +71,8 @@ describe("provider sync boundary", () => {
     { models: [{ ...model, supportsDocuments: "yes" }] }, { defaultModelId: "missing" },
     { models: [{ ...model, supportsAudio: "yes" }] }, { models: [{ ...model, supportsVideo: "yes" }] },
     { models: [{ ...model, supportsReasoningEffort: "true" }] },
+    { models: [{ ...model, videoTransport: "unsupported" }] },
+    { models: [{ ...model, maxInlineAudioMb: 2.5 }] },
   ])("rejects malformed inputs without echoing diagnostics: %j", (patch) => {
     const value = payload();
     Object.assign(value.providers[0]!.input, patch);

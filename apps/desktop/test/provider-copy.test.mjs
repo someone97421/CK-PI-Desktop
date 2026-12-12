@@ -13,6 +13,7 @@ const source = () => ({
     thinkingLevels: ['off', 'high'], defaultThinkingLevel: 'high',
     supportsImages: true, supportsDocuments: null, availableForSubagents: true,
     contextWindowSource: 'catalog', maxTokensSource: 'user',
+    videoTransport: 'url', maxInlineAudioMB: 2.5, maxInlineVideoMB: 21.75,
     secretValue: 'never-copy' }],
 });
 test('copy drafts carry only editable non-credential fields, with independent models', () => {
@@ -27,11 +28,25 @@ test('copy drafts carry only editable non-credential fields, with independent mo
   assert.equal(copy.models[0].contextWindowSource, 'catalog');
   assert.equal(copy.models[0].maxTokensSource, 'user');
   assert.equal(copy.models[0].availableForSubagents, true);
+  assert.equal(copy.models[0].videoTransport, 'url');
+  assert.equal(copy.models[0].maxInlineAudioMB, 2.5);
+  assert.equal(copy.models[0].maxInlineVideoMB, 21.75);
   assert.ok(!JSON.stringify(copy).includes('never-copy'));
   copy.name='Changed'; copy.apiStyle='anthropic_messages';
   copy.models[0].alias='Changed'; copy.models[0].thinkingLevels.push('low');
   copy.models.push({...copy.models[0],id:'another'});
   assert.deepEqual(original,before);
+});
+test('copy omits legacy video transport and unset media limits', () => {
+  const original = source();
+  original.models[0].videoTransport = 'provider-file';
+  delete original.models[0].maxInlineAudioMB;
+  delete original.models[0].maxInlineVideoMB;
+  const [model] = copyProviderConfiguration(original, 'Copy').models;
+  assert.ok(!Object.hasOwn(model, 'videoTransport'));
+  assert.ok(!Object.hasOwn(model, 'maxInlineAudioMB'));
+  assert.ok(!Object.hasOwn(model, 'maxInlineVideoMB'));
+  assert.equal(original.models[0].videoTransport, 'provider-file');
 });
 test('each new copy has its own model settings and no stored-provider identity', () => {
   const original=source();

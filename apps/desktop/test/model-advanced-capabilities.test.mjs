@@ -290,16 +290,26 @@ test("Google retains its thinking, audio, video and native search controls", () 
   assert.match(advancedSource, /\{googleGenerativeAi \? \([\s\S]*?settings\.googleThinkingHint[\s\S]*?\) : \(\s*<SettingsMenuSelect/);
   assert.match(advancedSource, /const showVideoInput = !apiStyle \|\| apiStyle === "chat_completions" \|\| googleGenerativeAi/);
   assert.match(advancedSource, /\{showVideoInput \? \(\s*<CapabilityToggle[\s\S]*?supportsVideo: next/);
-  assert.match(advancedSource, /\{googleGenerativeAi \? \(\s*<CapabilityToggle[\s\S]*?supportsAudio: next/);
+  assert.match(advancedSource, /const showAudioInput = showVideoInput \|\| apiStyle === "responses"/);
+  assert.match(advancedSource, /\{showAudioInput \? \(\s*<CapabilityToggle[\s\S]*?supportsAudio: next/);
   assert.match(pickerSource, /nativeWebSearchSupportedOn\(apiStyle, lookupContext\?\.baseUrl\)/);
   assert.match(advancedSource, /googleGenerativeAi\s*\? "settings\.nativeWebSearchGoogleHint"/);
   assert.match(advancedSource, /disabled=\{!nativeWebSearchWireCapable\}/);
 });
 
 test("media transport supports audio-only and video-only Gemini bindings and stays video-only for Chat Completions", () => {
-  assert.match(advancedSource, /const showMediaTransport = googleGenerativeAi\s*\? binding\.supportsAudio === true \|\| binding\.supportsVideo === true\s*: showVideoInput && binding\.supportsVideo === true/);
+  assert.match(advancedSource, /const showMediaTransport = videoEnabled \|\| \(googleGenerativeAi && audioEnabled\)/);
   assert.match(advancedSource, /googleGenerativeAi \? "settings\.audioVideoTransport" : "settings\.videoTransport"/);
   assert.match(advancedSource, /googleGenerativeAi \? "settings\.audioVideoTransportHint" : "settings\.videoTransportHint"/);
-  assert.match(advancedSource, /\{showMediaTransport \? \([\s\S]*?<HelpIcon label=\{mediaTransportHint\} \/>[\s\S]*?label=\{mediaTransportLabel\}[\s\S]*?value=\{binding\.videoTransport \?\? "base64"\}\s*disabled=\{busy\}[\s\S]*?videoTransport: value as VideoTransport/);
-  assert.match(advancedSource, /\{ id: "base64", label: t\("settings\.videoTransportBase64"\) \},\s*\{ id: "url", label: t\("settings\.videoTransportUrl"\) \},\s*\.\.\.\(!googleGenerativeAi \|\| binding\.videoTransport === "provider-file" \? \[\s*\{\s*id: "provider-file",[\s\S]*?\.\.\.\(googleGenerativeAi \? \{ disabled: true \} : \{\}\)/);
+  assert.match(advancedSource, /const mediaTransport = binding\.videoTransport \?\? "base64"/);
+  assert.match(advancedSource, /value=\{mediaTransport\}\s*disabled=\{busy\}/);
+  assert.match(advancedSource, /id: "base64", label: t\("settings\.videoTransportBase64"\)[\s\S]*?id: "url", label: t\("settings\.videoTransportUrl"\)/);
+  assert.doesNotMatch(advancedSource, /provider-file/);
+});
+
+test("只显示当前模型实际使用 Base64 的音视频上限", () => {
+  assert.match(advancedSource, /const showAudioLimit = audioEnabled && \(!googleGenerativeAi \|\| mediaTransport === "base64"\)/);
+  assert.match(advancedSource, /const showVideoLimit = videoEnabled && mediaTransport === "base64"/);
+  assert.match(advancedSource, /\{showAudioLimit \? \(\s*<InlineLimitField[\s\S]*?defaultMB=\{DEFAULT_INLINE_AUDIO_MB\}\s*value=\{binding\.maxInlineAudioMB\}/);
+  assert.match(advancedSource, /\{showVideoLimit \? \(\s*<InlineLimitField[\s\S]*?defaultMB=\{DEFAULT_INLINE_VIDEO_MB\}\s*value=\{binding\.maxInlineVideoMB\}/);
 });

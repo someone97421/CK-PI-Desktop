@@ -38,6 +38,8 @@ export type ModelConfig = {
   supportsAudio?: boolean;
   supportsVideo?: boolean;
   videoTransport?: VideoTransport;
+  maxInlineAudioMB?: number;
+  maxInlineVideoMB?: number;
   reasoning: boolean;
   reasoningOptions?: ModelReasoningOption[];
   thinkingProtocol?: ThinkingProtocol;

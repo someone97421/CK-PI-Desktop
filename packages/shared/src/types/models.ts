@@ -245,6 +245,9 @@ export type ModelBinding = {
   supportsAudio?: boolean | null;
   supportsVideo?: boolean | null;
   videoTransport?: VideoTransport;
+  /** 内联音视频大小上限（MB），不设置则使用运行时默认值。 */
+  maxInlineAudioMB?: number;
+  maxInlineVideoMB?: number;
   /**
    * Whether this model is available for AI-driven subagent delegation.
    * When true, the model appears in the delegation model catalog so the

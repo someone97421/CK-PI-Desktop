@@ -121,6 +121,8 @@ pub(crate) fn discovered_plugin_bindings(db: &Database, provider_id: &str) -> Re
                 supports_audio: None,
                 supports_video: None,
                 video_transport: None,
+                max_inline_audio_mb: None,
+                max_inline_video_mb: None,
                 available_for_subagents: None,
                 native_web_search: None,
                 fast_mode_allowed: None,

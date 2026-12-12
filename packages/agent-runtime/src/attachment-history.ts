@@ -16,7 +16,7 @@ import {
   supportsMediaMime,
   mediaInlineBytes,
   mediaUploadOptions,
-  GEMINI_INLINE_REQUEST_BYTES,
+  inlineMediaLimitBytes,
   type MediaInputCapabilities,
   type MessageAttachment,
   type UiMessage,
@@ -156,9 +156,9 @@ export async function hydrateAttachmentHistory(
         ? probeImageDimensions(await readImageHeader(canonical))
         : undefined;
       const canInline = media
-        ? upload && !upload.inlineFallback
+        ? upload && (!upload.inlineFallback || size <= upload.maxBytes)
           ? size <= upload.maxBytes
-          : mediaInlineBytes(size, attachment.mimeType, params) < GEMINI_INLINE_REQUEST_BYTES
+          : attachment.mimeType !== undefined && size <= inlineMediaLimitBytes(attachment.mimeType, params)
         : supportsVision && attachment.kind === "image" && size <= MAX_INLINE_IMAGE_BYTES
           && !imageExceedsInlineDimensions(dimensions);
       if (canInline) return { attachment, canonicalPath: canonical, size };
@@ -187,7 +187,7 @@ export async function hydrateAttachmentHistory(
   // screenshot keeps the path fallback (#1913) and must not starve an older
   // image that still fits. Images past the remaining budget are not read.
   let remainingBytes = maxInlinedImageBytes;
-  let remainingMediaBytes = GEMINI_INLINE_REQUEST_BYTES;
+  let remainingMediaBytes = params.maxInlineRequestBytes ?? Infinity;
   const inlineCandidates: ResolvedAttachment[] = [];
   for (let messageIndex = resolvedHistory.length - 1; messageIndex >= 0; messageIndex--) {
     const resolved = resolvedHistory[messageIndex];

@@ -38,7 +38,7 @@ import {
   supportsMediaMime,
   mediaInlineBytes,
   mediaUploadOptions,
-  GEMINI_INLINE_REQUEST_BYTES,
+  inlineMediaSizeError,
   type MediaInputCapabilities,
   type AgentPromptAttachment,
   type MessageAttachment,
@@ -346,14 +346,15 @@ export async function preparePromptAttachments(
       throw new Error(`${mediaLabel}超过当前传输方式的 ${(upload.maxBytes / 1_000_000).toFixed(0)}MB 文件上限。`);
     }
     if (inline) {
-      inlineBytes += mediaInlineBytes(size, mimeType, mediaCapabilities);
-      if ((mediaCapabilities.supportsAudio || mediaCapabilities.supportsVideo) && inlineBytes >= GEMINI_INLINE_REQUEST_BYTES) {
-        const canUseUrl = mediaCapabilities.videoTransport !== "url"
-          && (mediaCapabilities.maxExternalMediaBytes === undefined || size <= mediaCapabilities.maxExternalMediaBytes);
-        const mediaLabel = mediaCapabilities.supportsAudio ? "音视频" : "视频";
-        throw new Error(canUseUrl
-          ? `附件的 Base64 合计已达到 100MB 请求上限，请减少附件、缩小文件或选择${mediaLabel} URL 传输。`
-          : "附件的 Base64 合计已达到 100MB 请求上限，请减少附件、缩小文件或分段发送。");
+      const encodedSize = mediaInlineBytes(size, mimeType, mediaCapabilities);
+      if (mediaEnabled && encodedSize > 0) {
+        const error = inlineMediaSizeError(size, mimeType, mediaCapabilities);
+        if (error) throw new Error(`${name}：${error}`);
+      }
+      inlineBytes += encodedSize;
+      const budget = mediaCapabilities.maxInlineRequestBytes;
+      if (budget !== undefined && inlineBytes >= budget) {
+        throw new Error(`附件的 Base64 合计已达到 ${budget / 1_000_000} MB 请求上限，请减少附件、缩小文件或分段发送。`);
       }
     }
     const stored = inline

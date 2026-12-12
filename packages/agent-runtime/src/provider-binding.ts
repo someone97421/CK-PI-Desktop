@@ -46,8 +46,6 @@ import {
   type FileHostingSettings,
   GEMINI_EXTERNAL_FILE_BYTES,
   GEMINI_INLINE_REQUEST_BYTES,
-  LITTERBOX_MAX_FILE_BYTES,
-  MOONSHOT_MAX_FILE_BYTES,
 } from "@pi-desktop/shared";
 import { genericModelConfig } from "./model-capabilities.js";
 import { sessionAffinityCompat } from "./session-affinity.js";
@@ -251,14 +249,15 @@ export function apiBindingForProviderModel(provider: RuntimeProviderConfig): Api
 export function mediaCapabilitiesForProvider(provider: RuntimeProviderConfig): MediaInputCapabilities {
   const api = apiBindingForProviderModel(provider).api;
   const gemini = api === "google-generative-ai";
-  const videoTransport = provider.modelConfig?.videoTransport ?? "base64";
+  const chat = api === "openai-completions";
+  const config = provider.modelConfig;
   return {
-    supportsAudio: gemini && provider.modelConfig?.supportsAudio === true,
-    supportsVideo: (gemini || api === "openai-completions") && provider.modelConfig?.supportsVideo === true,
-    videoTransport,
-    maxVideoBytes: gemini ? GEMINI_INLINE_REQUEST_BYTES
-      : videoTransport === "provider-file" ? MOONSHOT_MAX_FILE_BYTES : LITTERBOX_MAX_FILE_BYTES,
-    ...(gemini ? { maxExternalMediaBytes: GEMINI_EXTERNAL_FILE_BYTES } : {}),
+    supportsAudio: (gemini || chat || api === "openai-responses") && config?.supportsAudio === true,
+    supportsVideo: (gemini || chat) && config?.supportsVideo === true,
+    videoTransport: config?.videoTransport === "url" ? "url" : "base64",
+    maxInlineAudioMB: config?.maxInlineAudioMB,
+    maxInlineVideoMB: config?.maxInlineVideoMB,
+    ...(gemini ? { maxExternalMediaBytes: GEMINI_EXTERNAL_FILE_BYTES, maxInlineRequestBytes: GEMINI_INLINE_REQUEST_BYTES } : {}),
   };
 }
 
@@ -562,12 +561,8 @@ export function createProviderModels(
   }, {
     ...operations,
     models: [model, ...(operations?.models ?? [])],
-    api: withMediaInput(withGoogleNativeFeatures(apiBindingForProviderModel(provider).adapter()), mediaCapabilitiesForProvider(provider), requestLimitBytes, undefined, {
-      fileHosting: provider.fileHosting,
-      providerId: provider.id,
-      authKind: provider.authKind,
-      headers: provider.headers,
-    }),
+    api: withMediaInput(withGoogleNativeFeatures(apiBindingForProviderModel(provider).adapter()),
+      mediaCapabilitiesForProvider(provider), requestLimitBytes, undefined, provider.fileHosting),
   });
 }
 /** Build a pi-ai model collection for a trusted extension-owned agent. */

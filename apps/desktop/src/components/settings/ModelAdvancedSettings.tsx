@@ -1,5 +1,8 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  DEFAULT_INLINE_AUDIO_MB,
+  DEFAULT_INLINE_VIDEO_MB,
   THINKING_LEVELS,
   bindingDefaultThinkingMenuLevels,
   modelMatchesFilter,
@@ -69,9 +72,13 @@ export function ModelAdvancedSettings({
   const publishedDocuments = info ? modelMatchesFilter(info, "pdf") : false;
   const googleGenerativeAi = apiStyle === "google_generative_ai";
   const showVideoInput = !apiStyle || apiStyle === "chat_completions" || googleGenerativeAi;
-  const showMediaTransport = googleGenerativeAi
-    ? binding.supportsAudio === true || binding.supportsVideo === true
-    : showVideoInput && binding.supportsVideo === true;
+  const showAudioInput = showVideoInput || apiStyle === "responses";
+  const audioEnabled = showAudioInput && binding.supportsAudio === true;
+  const videoEnabled = showVideoInput && binding.supportsVideo === true;
+  const mediaTransport = binding.videoTransport ?? "base64";
+  const showMediaTransport = videoEnabled || (googleGenerativeAi && audioEnabled);
+  const showAudioLimit = audioEnabled && (!googleGenerativeAi || mediaTransport === "base64");
+  const showVideoLimit = videoEnabled && mediaTransport === "base64";
   const mediaTransportLabel = t(
     googleGenerativeAi ? "settings.audioVideoTransport" : "settings.videoTransport",
   );
@@ -265,7 +272,7 @@ export function ModelAdvancedSettings({
               onChange={(next) => updateBinding(binding.id, { supportsVideo: next })}
             />
           ) : null}
-          {googleGenerativeAi ? (
+          {showAudioInput ? (
             <CapabilityToggle
               label={t("settings.audioInput")}
               published={false}
@@ -342,7 +349,7 @@ export function ModelAdvancedSettings({
               className="provider-chosen-thinking-select"
               fullWidth
               label={mediaTransportLabel}
-              value={binding.videoTransport ?? "base64"}
+              value={mediaTransport}
               disabled={busy}
               onChange={(value) =>
                 updateBinding(binding.id, { videoTransport: value as VideoTransport })
@@ -350,15 +357,30 @@ export function ModelAdvancedSettings({
               options={[
                 { id: "base64", label: t("settings.videoTransportBase64") },
                 { id: "url", label: t("settings.videoTransportUrl") },
-                ...(!googleGenerativeAi || binding.videoTransport === "provider-file" ? [
-                  {
-                    id: "provider-file",
-                    label: t("settings.videoTransportProviderFile"),
-                    ...(googleGenerativeAi ? { disabled: true } : {}),
-                  },
-                ] : []),
               ]}
             />
+          </div>
+        ) : null}
+        {showAudioLimit || showVideoLimit ? (
+          <div className="provider-chosen-limits">
+            {showAudioLimit ? (
+              <InlineLimitField
+                label={t("settings.maxInlineAudioMB")}
+                defaultMB={DEFAULT_INLINE_AUDIO_MB}
+                value={binding.maxInlineAudioMB}
+                disabled={busy}
+                onChange={(maxInlineAudioMB) => updateBinding(binding.id, { maxInlineAudioMB })}
+              />
+            ) : null}
+            {showVideoLimit ? (
+              <InlineLimitField
+                label={t("settings.maxInlineVideoMB")}
+                defaultMB={DEFAULT_INLINE_VIDEO_MB}
+                value={binding.maxInlineVideoMB}
+                disabled={busy}
+                onChange={(maxInlineVideoMB) => updateBinding(binding.id, { maxInlineVideoMB })}
+              />
+            ) : null}
           </div>
         ) : null}
       </section>
@@ -389,6 +411,42 @@ function ImageModelToggle({
       />
       <HelpIcon label={t("settings.imageModelChatExclusionHint")} />
     </span>
+  );
+}
+
+function InlineLimitField({ label, defaultMB, value, disabled, onChange }: {
+  label: string;
+  defaultMB: number;
+  value: number | undefined;
+  disabled: boolean;
+  onChange: (value: number | undefined) => void;
+}) {
+  const { t } = useTranslation();
+  const [draft, setDraft] = useState<string>();
+  return (
+    <div className="provider-limit-field-head">
+      <span className="provider-chosen-field-label">
+        {label}
+        <HelpIcon label={t("settings.inlineLimitHint", { defaultMB })} />
+      </span>
+      <Input
+        type="number"
+        step="any"
+        inputMode="decimal"
+        aria-label={label}
+        className="provider-limit-input"
+        placeholder={String(defaultMB)}
+        value={draft ?? value ?? ""}
+        disabled={disabled}
+        onChange={({ currentTarget: input }) => {
+          setDraft(input.value);
+          if (input.validity.badInput) return;
+          if (input.value === "") onChange(undefined);
+          else if (input.valueAsNumber > 0) onChange(input.valueAsNumber);
+        }}
+        onBlur={() => setDraft(undefined)}
+      />
+    </div>
   );
 }
 

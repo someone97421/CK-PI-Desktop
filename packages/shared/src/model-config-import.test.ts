@@ -97,6 +97,25 @@ describe("parseOpenCodeModelConfig", () => {
     expect(drafts[0].hasSecret).toBe(true);
   });
 
+  it("imports per-model fractional media limits and ignores legacy video transport", () => {
+    const [draft] = parseOpenCodeModelConfig({
+      provider: {
+        ink: {
+          options: { baseURL: "https://api.oj.ink/v1" },
+          models: {
+            current: { supportsVideo: true, videoTransport: "url", maxInlineAudioMB: 2.5, maxInlineVideoMB: 21.75 },
+            legacy: { supportsVideo: true, videoTransport: "provider-file", maxInlineAudioMB: 0, maxInlineVideoMB: "2.5" },
+          },
+        },
+      },
+    });
+    expect(draft?.models[0]).toMatchObject({ id: "current", videoTransport: "url", maxInlineAudioMB: 2.5, maxInlineVideoMB: 21.75 });
+    expect(draft?.models[1]).toMatchObject({ id: "legacy", supportsVideo: true });
+    expect(draft?.models[1]).not.toHaveProperty("videoTransport");
+    expect(draft?.models[1]).not.toHaveProperty("maxInlineAudioMB");
+    expect(draft?.models[1]).not.toHaveProperty("maxInlineVideoMB");
+  });
+
   it("does not attach a bare default model onto providers that already list models", () => {
     const drafts = parseOpenCodeModelConfig({
       model: "other-default",

@@ -42,7 +42,6 @@ import {
   addUsage,
   usageForEvent,
   cumulativeDelta,
-  GEMINI_INLINE_REQUEST_BYTES,
   isCertificateVerificationError,
   subagentCanMutate,
   subagentToolsLabel,
@@ -896,7 +895,6 @@ export class SubagentRun {
       sessionId: this.opts.sessionId,
       resolveWorkspace: this.opts.resolveWorkspace,
       maxTokens: this.opts.definition.maxTokens,
-      requestLimitBytes: ["native-media-analyst", "media-analyst"].includes(this.opts.definition.name) ? GEMINI_INLINE_REQUEST_BYTES : undefined,
       onUsage: usage => this.recordUsage(usage),
       uniqueToolCalls: this.uniqueToolCalls,
     }, this.retryState);
@@ -945,8 +943,7 @@ export class SubagentRun {
     return {
       provider: zcodeWorkspaceProvider(provider, this.opts.resolveWorkspace?.() ?? { sessionId: this.opts.sessionId }),
       model,
-      models: createProviderModels(provider, model,
-        ["native-media-analyst", "media-analyst"].includes(this.opts.definition.name) ? GEMINI_INLINE_REQUEST_BYTES : undefined),
+      models: createProviderModels(provider, model),
       thinkingLevel: compactionThinkingLevel(provider, this.thinkingLevel),
     };
   }

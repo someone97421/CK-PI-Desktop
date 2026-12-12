@@ -959,6 +959,8 @@ function bindingFromGenericModel(
   const maxTokens = positiveInt(
     record?.maxTokens ?? record?.max_tokens ?? record?.maxOutputTokens ?? limit?.output,
   );
+  const maxInlineAudioMB = positiveNumber(record?.maxInlineAudioMB);
+  const maxInlineVideoMB = positiveNumber(record?.maxInlineVideoMB);
   return {
     ...base,
     contextWindow: contextWindow ?? base.contextWindow,
@@ -973,9 +975,11 @@ function bindingFromGenericModel(
       (maxTokens === undefined ? base.maxTokensSource : "user"),
     ...(typeof record?.supportsAudio === "boolean" ? { supportsAudio: record.supportsAudio } : {}),
     ...(typeof record?.supportsVideo === "boolean" ? { supportsVideo: record.supportsVideo } : {}),
-    ...(record?.videoTransport === "base64" || record?.videoTransport === "url" || record?.videoTransport === "provider-file"
+    ...(record?.videoTransport === "base64" || record?.videoTransport === "url"
       ? { videoTransport: record.videoTransport }
       : {}),
+    ...(maxInlineAudioMB !== undefined ? { maxInlineAudioMB } : {}),
+    ...(maxInlineVideoMB !== undefined ? { maxInlineVideoMB } : {}),
     ...(record?.nativeWebSearch === true || record?.native_web_search === true
       ? { nativeWebSearch: true }
       : {}),
@@ -1026,6 +1030,10 @@ function dedupeBindings(models: ModelBinding[]): ModelBinding[] {
     out.push({ ...model, id });
   }
   return out;
+}
+
+function positiveNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
 function positiveInt(value: unknown): number | undefined {

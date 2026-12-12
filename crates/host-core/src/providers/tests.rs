@@ -254,7 +254,9 @@ fn model_bindings_roundtrip_and_legacy_model_migrates_on_read() {
                     supports_documents: None,
                     supports_audio: Some(true),
                     supports_video: Some(false),
-                    video_transport: None,
+                    video_transport: Some(VideoTransport::Url),
+                    max_inline_audio_mb: Some(2.5),
+                    max_inline_video_mb: Some(21.75),
                     available_for_subagents: Some(true),
                     native_web_search: None,
                     fast_mode_allowed: Some(true),
@@ -276,6 +278,8 @@ fn model_bindings_roundtrip_and_legacy_model_migrates_on_read() {
                     supports_audio: None,
                     supports_video: None,
                     video_transport: None,
+                    max_inline_audio_mb: None,
+                    max_inline_video_mb: None,
                     available_for_subagents: None,
                     native_web_search: None,
                     fast_mode_allowed: None,
@@ -346,6 +350,14 @@ fn model_bindings_roundtrip_and_legacy_model_migrates_on_read() {
     assert_eq!(provider.models[0].supports_video, Some(false));
     assert!(config["models"][1].get("supportsAudio").is_none());
     assert!(config["models"][1].get("supportsVideo").is_none());
+    assert_eq!(config["models"][0]["videoTransport"], "url");
+    assert_eq!(provider.models[0].video_transport, Some(VideoTransport::Url));
+    assert_eq!(config["models"][0]["maxInlineAudioMB"].as_f64(), Some(2.5));
+    assert_eq!(config["models"][0]["maxInlineVideoMB"].as_f64(), Some(21.75));
+    assert_eq!(provider.models[0].max_inline_audio_mb, Some(2.5));
+    assert_eq!(provider.models[0].max_inline_video_mb, Some(21.75));
+    assert!(config["models"][1].get("maxInlineAudioMB").is_none());
+    assert!(config["models"][1].get("maxInlineVideoMB").is_none());
 
     let legacy = create_provider(
         &db,
@@ -405,6 +417,8 @@ fn binding_with_alias(id: &str, alias: Option<&str>) -> ModelBinding {
         supports_audio: None,
         supports_video: None,
         video_transport: None,
+        max_inline_audio_mb: None,
+        max_inline_video_mb: None,
         available_for_subagents: None,
         native_web_search: None,
         fast_mode_allowed: None,
@@ -1707,6 +1721,8 @@ fn binding_with_limits(id: &str, context_window: u32, max_tokens: u32) -> ModelB
         supports_audio: None,
         supports_video: None,
         video_transport: None,
+        max_inline_audio_mb: None,
+        max_inline_video_mb: None,
         available_for_subagents: None,
         native_web_search: None,
         fast_mode_allowed: None,

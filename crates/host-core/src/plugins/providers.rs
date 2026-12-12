@@ -51,7 +51,7 @@ fn protocol_for_api_style(api_style: &str) -> &'static str {
 }
 
 /// One provider a plugin declared in `contributes.providers`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DeclaredPluginProvider {
     pub id: String,
     pub name: String,
@@ -190,6 +190,8 @@ pub(crate) fn declared_providers(manifest: &PluginManifest) -> Vec<DeclaredPlugi
                                 supports_audio: None,
                                 supports_video: None,
                                 video_transport: None,
+                                max_inline_audio_mb: None,
+                                max_inline_video_mb: None,
                                 available_for_subagents: None,
                                 native_web_search: None,
                                 fast_mode_allowed: None,

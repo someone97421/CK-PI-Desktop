@@ -7,12 +7,14 @@ import { externalMediaBlock, GEMINI_EXTERNAL_FILE_BYTES, mediaReferenceBlock } f
 import { applyGoogleMediaUrls } from "./google-media-url.js";
 import { encodeAgentMessages, decodeAgentMessages } from "./subagent-checkpoint.js";
 import { MediaStore } from "./media-store.js";
-import { uploadVideo } from "./video-upload.js";
+import { uploadMedia } from "./video-upload.js";
 
-vi.mock("./video-upload.js", () => ({ uploadVideo: vi.fn() }));
+vi.mock("./video-upload.js", () => ({ uploadMedia: vi.fn() }));
+
+const geminiAudioUrl = { supportsAudio: true, videoTransport: "url", maxExternalMediaBytes: GEMINI_EXTERNAL_FILE_BYTES } as const;
 
 afterEach(() => {
-  vi.mocked(uploadVideo).mockReset();
+  vi.mocked(uploadMedia).mockReset();
   vi.unstubAllGlobals();
 });
 
@@ -82,7 +84,7 @@ function requestWithLocalAudio(status: 401 | 403 | 429 | 503) {
   const url = "https://litter.catbox.moe/local.mp3";
   const store = new MediaStore();
   const read = vi.spyOn(store, "read").mockResolvedValue(data);
-  const upload = vi.mocked(uploadVideo).mockResolvedValue({ url, mimeType: ref.mimeType, size: ref.size });
+  const upload = vi.mocked(uploadMedia).mockResolvedValue({ url, mimeType: ref.mimeType, size: ref.size });
   const requests: unknown[] = [];
   vi.stubGlobal("fetch", async (_input: unknown, init?: RequestInit) => {
     requests.push(JSON.parse(String(init?.body)));
@@ -90,7 +92,7 @@ function requestWithLocalAudio(status: 401 | 403 | 429 | 503) {
     return Response.json({ error: { code: status, message: "Unable to fetch the URL specified by fileUri.", status: reason } }, { status });
   });
   const context = normalizeContext({ messages: [{ role: "user", content: [mediaReferenceBlock(ref)], timestamp: 0 }] });
-  const stream = withMediaInput(google, { supportsAudio: true, videoTransport: "url" }, undefined, store)
+  const stream = withMediaInput(google, geminiAudioUrl, undefined, store)
     .streamSimple({ ...model, baseUrl: "https://gemini.test/v1beta" }, context, { apiKey: "fixture-key" });
   return { stream, requests, ref, url, data, read, upload };
 }
@@ -102,7 +104,7 @@ describe("Gemini 本地音视频 URL 回退", () => {
     const url = "https://litter.catbox.moe/local.mp3";
     const store = new MediaStore();
     const read = vi.spyOn(store, "read").mockResolvedValue(data);
-    const upload = vi.mocked(uploadVideo).mockResolvedValue({ url, mimeType: ref.mimeType, size: ref.size });
+    const upload = vi.mocked(uploadMedia).mockResolvedValue({ url, mimeType: ref.mimeType, size: ref.size });
     const requests: unknown[] = [];
     vi.stubGlobal("fetch", async (_input: unknown, init?: RequestInit) => {
       requests.push(JSON.parse(String(init?.body)));
@@ -117,7 +119,7 @@ describe("Gemini 本地音视频 URL 回退", () => {
       return new Response(`data: ${JSON.stringify(reply)}\n\n`, { headers: { "content-type": "text/event-stream" } });
     });
     const context = normalizeContext({ messages: [{ role: "user", content: [mediaReferenceBlock(ref)], timestamp: 0 }] });
-    const streams = withMediaInput(google, { supportsAudio: true, videoTransport: "url" }, undefined, store);
+    const streams = withMediaInput(google, geminiAudioUrl, undefined, store);
     const target = { ...model, baseUrl: "https://gemini.test/v1beta" };
     const stream = streams.streamSimple(target, context, { apiKey: "fixture-key" });
     const events = [];
@@ -144,7 +146,7 @@ describe("Gemini 本地音视频 URL 回退", () => {
     const ref = { ref: `attachments/${"b".repeat(64)}`, mimeType: "video/mp4", size: 3 };
     const store = new MediaStore();
     vi.spyOn(store, "read").mockResolvedValue(data);
-    vi.mocked(uploadVideo).mockRejectedValueOnce(new Error("视频使用 URL 传输，但 Litterbox 文件托管尚未开启。"));
+    vi.mocked(uploadMedia).mockRejectedValueOnce(new Error("视频使用 URL 传输，但文件托管尚未开启。"));
     const requests: unknown[] = [];
     vi.stubGlobal("fetch", async (_input: unknown, init?: RequestInit) => {
       requests.push(JSON.parse(String(init?.body)));
@@ -166,7 +168,7 @@ describe("Gemini 本地音视频 URL 回退", () => {
     const largeRef = { ref: `attachments/${"d".repeat(64)}`, mimeType: "audio/mpeg", size: GEMINI_EXTERNAL_FILE_BYTES + 1 };
     const store = new MediaStore();
     vi.spyOn(store, "read").mockResolvedValue(data);
-    const upload = vi.mocked(uploadVideo).mockResolvedValue({
+    const upload = vi.mocked(uploadMedia).mockResolvedValue({
       url: "https://litter.catbox.moe/zh.mp3", mimeType: smallRef.mimeType, size: smallRef.size,
     });
     const requests: unknown[] = [];
@@ -179,13 +181,13 @@ describe("Gemini 本地音视频 URL 回退", () => {
       return new Response(`data: ${JSON.stringify(reply)}\n\n`, { headers: { "content-type": "text/event-stream" } });
     });
     const target = { ...model, baseUrl: "https://gemini.test/v1beta" };
-    const zhRes = await withMediaInput(google, { supportsAudio: true, videoTransport: "url" }, undefined, store)
+    const zhRes = await withMediaInput(google, geminiAudioUrl, undefined, store)
       .streamSimple(target, normalizeContext({ messages: [{ role: "user", content: [mediaReferenceBlock(smallRef)], timestamp: 0 }] }), { apiKey: "fixture-key" }).result();
     expect(zhRes).toMatchObject({ stopReason: "stop", content: [{ type: "text", text: "ZhOK" }] });
     expect(upload).toHaveBeenCalledTimes(1);
 
     upload.mockClear();
-    const largeRes = await withMediaInput(google, { supportsAudio: true, videoTransport: "url" }, undefined, store)
+    const largeRes = await withMediaInput(google, { ...geminiAudioUrl, maxInlineAudioMB: 20 }, undefined, store)
       .streamSimple(target, normalizeContext({ messages: [{ role: "user", content: [mediaReferenceBlock(largeRef)], timestamp: 0 }] }), { apiKey: "fixture-key" }).result();
     expect(largeRes).toMatchObject({ stopReason: "stop", content: [{ type: "text", text: "ZhOK" }] });
     expect(upload).not.toHaveBeenCalled();
@@ -196,7 +198,7 @@ describe("Gemini 本地音视频 URL 回退", () => {
     const oldData = "A".repeat(1600);
     const newData = "B".repeat(1600);
     vi.spyOn(store, "read").mockImplementation(async (ref) => ref.ref.endsWith("1") ? oldData : newData);
-    vi.mocked(uploadVideo).mockRejectedValue(new Error("Litterbox unavailable"));
+    vi.mocked(uploadMedia).mockRejectedValue(new Error("文件托管不可用"));
     const requests: unknown[] = [];
     vi.stubGlobal("fetch", async (_input: unknown, init?: RequestInit) => {
       requests.push(JSON.parse(String(init?.body)));
@@ -211,7 +213,7 @@ describe("Gemini 本地音视频 URL 回退", () => {
       { role: "toolResult", toolCallId: "new", toolName: "Read", isError: false, timestamp: 1,
         content: [{ type: "text", text: "new.mp3" }, mediaReferenceBlock(newRef)] },
     ];
-    const result = await withMediaInput(google, { supportsAudio: true, videoTransport: "url" }, 2600, store)
+    const result = await withMediaInput(google, geminiAudioUrl, 2600, store)
       .streamSimple({ ...model, baseUrl: "https://gemini.test/v1beta" }, normalizeContext({ messages }), { apiKey: "fixture-key" }).result();
     expect(result).toMatchObject({ stopReason: "stop", content: [{ type: "text", text: "TrimmedOK" }] });
     expect(requests).toHaveLength(1);
@@ -271,5 +273,45 @@ describe("媒体请求预算", () => {
     const payload = { text: "x".repeat(89) };
     await expect(options!.onPayload!(payload, model)).resolves.toEqual(payload);
     await expect(options!.onPayload!({ text: "x".repeat(90) }, model)).rejects.toThrow("超过");
+  });
+});
+
+describe("原生音频输入", () => {
+  it.each(["openai-responses", "openai-completions"] as const)("%s 将 Read 音频放进用户消息，不要求开启视觉", async api => {
+    const target = { ...model, api, input: ["text" as const] };
+    const streamSimple = vi.fn<ProviderStreams["streamSimple"]>();
+    const adapter = { stream: vi.fn<ProviderStreams["stream"]>(), streamSimple };
+    const audio = { type: "image" as const, mimeType: "audio/mpeg", data: "AQID" };
+    const context = normalizeContext({ messages: [{
+      role: "toolResult", toolCallId: "read", toolName: "Read", isError: false, timestamp: 0,
+      content: [{ type: "text", text: "clip.mp3" }, audio],
+    }] });
+    withMediaInput(adapter, { supportsAudio: true, videoTransport: "url" }).streamSimple(target, context);
+    const [wireModel, sent, options] = streamSimple.mock.calls[0];
+    expect(wireModel.input).toContain("image");
+    expect(sent.messages).toMatchObject([
+      { role: "toolResult", content: [{ type: "text", text: "clip.mp3" }] },
+      { role: "user", content: [{ type: "text" }, audio] },
+    ]);
+    const url = "data:audio/mpeg;base64,AQID";
+    const payload = api === "openai-responses"
+      ? { input: [{ role: "user", content: [{ type: "input_image", image_url: url }] }] }
+      : { messages: [{ role: "user", content: [{ type: "image_url", image_url: { url } }] }] };
+    expect(await options?.onPayload?.(payload, wireModel)).toEqual(api === "openai-responses"
+      ? { input: [{ role: "user", content: [{ type: "input_audio", audio_url: url }] }] }
+      : { messages: [{ role: "user", content: [{ type: "input_audio", input_audio: { data: "AQID", format: "mp3" } }] }] });
+    expect(uploadMedia).not.toHaveBeenCalled();
+  });
+
+  it("Gemini URL 上传失败后遵守默认音频上限，不读取超限文件", async () => {
+    const store = new MediaStore();
+    const read = vi.spyOn(store, "read");
+    vi.mocked(uploadMedia).mockRejectedValueOnce(new Error("文件托管不可用"));
+    const ref = { ref: `attachments/${"e".repeat(64)}`, mimeType: "audio/wav", size: 10_000_001 };
+    const context = normalizeContext({ messages: [{ role: "user", content: [mediaReferenceBlock(ref)], timestamp: 0 }] });
+    const result = await withMediaInput(google, geminiAudioUrl, undefined, store).streamSimple(model, context).result();
+    expect(uploadMedia).toHaveBeenCalledTimes(1);
+    expect(read).not.toHaveBeenCalled();
+    expect(result.errorMessage).toContain("10 MB");
   });
 });

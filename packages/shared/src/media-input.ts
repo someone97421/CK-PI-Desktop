@@ -1,4 +1,4 @@
-export type VideoTransport = "base64" | "url" | "provider-file";
+export type VideoTransport = "base64" | "url";
 export type LitterboxExpiration = "1h" | "12h" | "24h" | "72h";
 export type FileHostingHostId = "tflink" | "litterbox" | "uguu" | "storageto" | "tmpfiles" | "imgbed";
 export type FileHostingHost = { id: FileHostingHostId; enabled: boolean };
@@ -23,43 +23,41 @@ export type FileHostingTestResult = {
 export const GEMINI_INLINE_REQUEST_BYTES = 100_000_000;
 export const GEMINI_EXTERNAL_FILE_BYTES = 15_000_000;
 export const LITTERBOX_MAX_FILE_BYTES = 1_000_000_000;
-export const MOONSHOT_MAX_FILE_BYTES = 100 * 1024 * 1024;
+export const DEFAULT_INLINE_AUDIO_MB = 10;
+export const DEFAULT_INLINE_VIDEO_MB = 20;
 
 export type MediaInputCapabilities = {
   supportsAudio?: boolean;
   supportsVideo?: boolean;
   videoTransport?: VideoTransport;
-  maxVideoBytes?: number;
+  maxInlineAudioMB?: number;
+  maxInlineVideoMB?: number;
+  maxInlineRequestBytes?: number;
   maxExternalMediaBytes?: number;
 };
 
-export function videoUploadByteLimit(mime: string | undefined, capabilities: MediaInputCapabilities): number | undefined {
-  const normalized = mediaMimeType(mime) ?? mime?.split(";", 1)[0]?.trim().toLowerCase();
-  if (!normalized?.startsWith("video/") || !capabilities.supportsVideo ||
-      !capabilities.videoTransport || capabilities.videoTransport === "base64") return undefined;
-  return capabilities.maxVideoBytes ?? (capabilities.videoTransport === "provider-file"
-    ? MOONSHOT_MAX_FILE_BYTES : LITTERBOX_MAX_FILE_BYTES);
+export function mediaUploadOptions(mime: string | undefined, capabilities: MediaInputCapabilities) {
+  if (capabilities.videoTransport !== "url") return undefined;
+  const normalized = mediaMimeType(mime);
+  if (!supportsMediaMime(normalized, capabilities)) return undefined;
+  if (capabilities.maxExternalMediaBytes !== undefined) {
+    return { maxBytes: capabilities.maxExternalMediaBytes, inlineFallback: true };
+  }
+  // Chat 的 URL 选项只作用于视频，音频始终内联。
+  return normalized?.startsWith("video/") ? { maxBytes: LITTERBOX_MAX_FILE_BYTES, inlineFallback: false } : undefined;
 }
 
-export function mediaUploadOptions(
-  mime: string | undefined,
-  capabilities: MediaInputCapabilities,
-): { transport: Exclude<VideoTransport, "base64">; maxBytes: number; inlineFallback?: true } | undefined {
-  const transport = capabilities.videoTransport;
-  if (transport === undefined || transport === "base64") return undefined;
-  const normalized = mediaMimeType(mime) ?? mime?.split(";", 1)[0]?.trim().toLowerCase();
-  if (normalized?.startsWith("audio/")) {
-    // Provider capabilities enable audio only for Gemini.
-    if (capabilities.supportsAudio === true && transport === "url") {
-      return { transport, maxBytes: capabilities.maxExternalMediaBytes ?? GEMINI_EXTERNAL_FILE_BYTES, inlineFallback: true };
-    }
-    return undefined;
-  }
-  const maxBytes = videoUploadByteLimit(normalized, capabilities);
-  if (maxBytes !== undefined && transport === "url" && capabilities.maxExternalMediaBytes !== undefined) {
-    return { transport, maxBytes: capabilities.maxExternalMediaBytes, inlineFallback: true };
-  }
-  return maxBytes === undefined ? undefined : { transport, maxBytes };
+export function inlineMediaLimitBytes(mime: string, capabilities: MediaInputCapabilities): number {
+  if (mime.startsWith("audio/")) return (capabilities.maxInlineAudioMB ?? DEFAULT_INLINE_AUDIO_MB) * 1_000_000;
+  if (mime.startsWith("video/")) return (capabilities.maxInlineVideoMB ?? DEFAULT_INLINE_VIDEO_MB) * 1_000_000;
+  return Infinity;
+}
+
+export function inlineMediaSizeError(size: number, mime: string, capabilities: MediaInputCapabilities): string | undefined {
+  const limit = inlineMediaLimitBytes(mime, capabilities);
+  if (size <= limit) return undefined;
+  const kind = mime.startsWith("audio/") ? "音频" : "视频";
+  return `${kind}文件 ${size / 1_000_000} MB 超过当前模型的 Base64 单文件上限 ${limit / 1_000_000} MB，可在模型高级设置中调整。`;
 }
 
 export function mediaInlineBytes(size: number, mime: string | undefined, capabilities: MediaInputCapabilities): number {

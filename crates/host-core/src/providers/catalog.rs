@@ -82,11 +82,13 @@ pub(crate) fn normalize_model_bindings(bindings: &[ModelBinding]) -> Vec<ModelBi
                 supports_documents: binding.supports_documents,
                 supports_audio: binding.supports_audio,
                 supports_video: binding.supports_video,
-                video_transport: binding
-                    .video_transport
-                    .as_deref()
-                    .filter(|transport| matches!(*transport, "base64" | "url" | "provider-file"))
-                    .map(str::to_string),
+                video_transport: binding.video_transport,
+                max_inline_audio_mb: binding
+                    .max_inline_audio_mb
+                    .filter(|mb| mb.is_finite() && *mb > 0.0),
+                max_inline_video_mb: binding
+                    .max_inline_video_mb
+                    .filter(|mb| mb.is_finite() && *mb > 0.0),
                 available_for_subagents: binding.available_for_subagents,
                 native_web_search: binding.native_web_search,
                 fast_mode_allowed: binding.fast_mode_allowed,
@@ -116,6 +118,8 @@ fn legacy_model_binding(model_id: Option<String>) -> Vec<ModelBinding> {
                 supports_audio: None,
                 supports_video: None,
                 video_transport: None,
+                max_inline_audio_mb: None,
+                max_inline_video_mb: None,
                 available_for_subagents: None,
                 native_web_search: None,
                 fast_mode_allowed: None,
@@ -550,6 +554,8 @@ mod tests {
             supports_audio: None,
             supports_video: None,
             video_transport: None,
+            max_inline_audio_mb: None,
+            max_inline_video_mb: None,
             available_for_subagents: None,
             native_web_search: None,
             fast_mode_allowed: None,
@@ -561,6 +567,30 @@ mod tests {
     /// not locatable, which is half of what issue #784 reports.
     fn read(raw: &str) -> Vec<ModelBinding> {
         config_model_bindings(raw, None, "provider-under-test")
+    }
+
+    #[test]
+    fn legacy_video_transport_and_nonpositive_limits_read_as_unset() {
+        let raw = r#"{"keep":"unchanged","models":[
+            {"id":"legacy","alias":"keep alias","supportsVideo":true,
+             "videoTransport":"provider-file","maxInlineAudioMB":0,"maxInlineVideoMB":-0.5},
+            {"id":"explicit-inline","videoTransport":"base64"}
+        ]}"#;
+        let bindings = read(raw);
+        assert_eq!(bindings.len(), 2);
+        assert_eq!(bindings[0].video_transport, None);
+        assert_eq!(bindings[0].max_inline_audio_mb, None);
+        assert_eq!(bindings[0].max_inline_video_mb, None);
+        let saved = config_with_model_bindings(raw, &bindings).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(value["keep"], "unchanged");
+        let model = &value["models"][0];
+        assert_eq!(model["alias"], "keep alias");
+        assert_eq!(model["supportsVideo"], true);
+        assert!(model.get("videoTransport").is_none());
+        assert!(model.get("maxInlineAudioMB").is_none());
+        assert!(model.get("maxInlineVideoMB").is_none());
+        assert_eq!(value["models"][1]["videoTransport"], "base64");
     }
 
     /// The settings surface round-trips a provider through `config_json`, so a

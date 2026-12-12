@@ -104,6 +104,8 @@ export function modelConfigWithBinding(
         | "supportsAudio"
         | "supportsVideo"
         | "videoTransport"
+        | "maxInlineAudioMB"
+        | "maxInlineVideoMB"
         | "nativeWebSearch"
         | "allowEmptyThinkingSignature"
       >
@@ -196,6 +198,8 @@ export function modelConfigWithBinding(
     supportsAudio: binding.supportsAudio === true,
     supportsVideo: binding.supportsVideo === true,
     videoTransport: binding.videoTransport ?? "base64",
+    maxInlineAudioMB: binding.maxInlineAudioMB,
+    maxInlineVideoMB: binding.maxInlineVideoMB,
     ...(binding.nativeWebSearch === true ? { webSearch: true } : {}),
   };
 }

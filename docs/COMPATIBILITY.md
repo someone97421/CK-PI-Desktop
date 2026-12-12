@@ -34,7 +34,7 @@
 | COMPAT-018 | 保留 | 旧单文件夹项目与附加指令 | 2026-12-06 |
 | COMPAT-019 | 部分保留 | 旧聊天设置、技能文本与 Anthropic 模型绑定 | 2026-12-02 |
 | COMPAT-020 | 已移除 | 子代理状态栏的旧执行计数回退 | 2026-12-02 |
-| COMPAT-022 | 保留 | Gemini 音视频共用原视频传输配置 | 2026-12-01 |
+| COMPAT-022 | 保留 | 模型音视频传输与 Base64 单文件上限 | 2026-12-12 |
 | COMPAT-021 | 保留 | 工具参数别名及旧转录中的路径 | 2026-11-28 |
 | COMPAT-023 | 保留 | 上游数据库 schema 33→36、旧队列与回报 | 2026-12-02 |
 | COMPAT-024 | 保留 | Litterbox 单站配置扩展为公网托管链 | 2026-12-03 |
@@ -210,9 +210,11 @@
 - **当前路径**：[参数校验](../packages/agent-runtime/src/tool-param-aliases.ts)继续接受单个别名和同值写法。不同值的当前调用返回 `INVALID_ARGUMENT`，重试时传一个规范参数即可。[转录压缩](../packages/agent-runtime/src/pi-runtime-compaction-plan.ts)沿原顺序读取已执行的历史记录。
 - **复核与移除条件**：已静态核对执行入口、压缩路径及回归用例。确认受支持模型可以稳定使用规范参数，且旧转录仍可完整读取后，再评估收窄别名范围。
 
-### COMPAT-022：Gemini 音视频共用原视频传输配置
+### COMPAT-022：模型音视频传输与 Base64 单文件上限
 
-模型绑定继续读写 `videoTransport`，缺省为 `base64`。Gemini 的 `url` 同时适用于已启用的音频和视频，Chat Completions 的该配置用于视频。仅在引入带迁移的新绑定格式后考虑改名。入口与断言见 `packages/shared/src/media-input.ts`、`packages/agent-runtime/src/media-provider.test.ts`。
+模型绑定沿用 `videoTransport`，缺省为 `base64`。旧 `provider-file` 按未设置读取，不再使用厂商文件 ID，也不会自动改传公网。`url` 在 Gemini 用于音视频，在 Chat Completions 仅用于视频；Chat 和 Responses 的音频使用 Base64。
+
+`maxInlineAudioMB`、`maxInlineVideoMB` 按原始单文件大小计算（1 MB = 1,000,000 字节），未配置的旧模型也使用 10/20 MB 默认值。URL 回退到 Base64 时同样生效。通过 SSH 同步自定义上限时，接收端须支持这两个字段。
 
 ### COMPAT-023　数据库 schema 33→36
 
@@ -224,7 +226,7 @@
 
 `fileHosting` 新增总开关、有序 `hosts`、`cacheHours` 和站点公开参数，旧 `litterbox.enabled/expiration` 继续可读。总开关优先取新 `enabled`，缺失时沿用旧开关，缺省关闭；未保存过平台列表时采用 tfLink → Litterbox → uguu → storage.to → tmpfiles.org → 图床小镇，开启后按此顺序回退。原 Litterbox 有效期保留。图床小镇需要本机配置 Token，tfLink 支持匿名或成对填写用户 ID 与 Token。
 
-普通设置只保存公开参数；Token 使用既有 Host 密钥存储，不随托管设置导出。旧文件局部导入合并当前托管配置，缺失项保留。公网链接缓存仍为上传进程内缓存，重启清空，与 Moonshot 文件引用分开；配置变化、凭据变化和清缓存均不会复用对应旧链接。
+普通设置只保存公开参数；Token 使用既有 Host 密钥存储，不随托管设置导出。旧文件局部导入合并当前托管配置，缺失项保留。公网链接缓存仍为上传进程内缓存，重启清空；配置变化、凭据变化和清缓存均不会复用对应旧链接。
 
 入口为 `packages/shared/src/file-hosting.ts`、`config-transfer-settings.ts`、`packages/agent-runtime/src/public-file-hosting.ts` 和桌面设置卡片。保留旧字段直至不再支持旧托管配置导入；无数据库迁移。新增配置与回退回归用例，本轮仅做相关静态检查，未运行测试、构建或真实上传。
 
