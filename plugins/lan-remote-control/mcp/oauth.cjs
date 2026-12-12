@@ -102,7 +102,7 @@ function createOAuth({ store, getConfig, verifyCredentials, active }) {
   function route(path) {
     const root = prefix();
     if (path === `/.well-known/oauth-protected-resource${root}/mcp/oauth` || path === "/.well-known/oauth-protected-resource") return "resource";
-    if (path === `/.well-known/oauth-authorization-server${root}` || path === `${root}/.well-known/openid-configuration`) return "server";
+    if (path === `/.well-known/oauth-authorization-server${root}` || path === `${root}/.well-known/oauth-authorization-server` || path === `${root}/.well-known/openid-configuration`) return "server";
     const normalized = root && path.startsWith(`${root}/`) ? path.slice(root.length) : path;
     return paths.has(normalized) ? normalized : null;
   }
@@ -146,11 +146,29 @@ function createOAuth({ store, getConfig, verifyCredentials, active }) {
     if (found.token_endpoint_auth_method !== method || (method !== "none" && !equal(found.client_secret, supplied))) throw fail("invalid_client", "客户端认证失败");
     return found;
   }
-  function redirect(res, target, values) {
+  function redirect(req, res, target, values) {
     const url = new URL(target);
     for (const [key, value] of Object.entries(values)) if (value !== undefined && value !== null) url.searchParams.set(key, value);
-    res.writeHead(302, { Location: url.href, "Cache-Control": "no-store" });
-    res.end();
+    res.setHeader("Cache-Control", "no-store");
+    if (!req.headers.accept?.includes("text/html")) {
+      res.writeHead(302, { Location: url.href });
+      res.end();
+      return;
+    }
+    // 先结束登录表单的 POST，再由新文档导航，避免 form-action 拦截回调的后续跳转。
+    const href = escape(url.href);
+    const title = values.error ? "已取消授权" : "已同意授权";
+    res.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Referrer-Policy": "no-referrer",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+    });
+    res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      <meta http-equiv="refresh" content="0;url=${href}"><title>${title} · 这是一个助手</title>
+      <style>body{font:16px/1.6 system-ui;color:#1d2527;background:#f5f6f7;text-align:center;padding:12vh 20px}a{color:#146b56}</style></head>
+      <body><main><h1>${title}</h1><p>正在返回 ${escape(url.origin)}…</p>
+      <a href="${href}" rel="noreferrer">未自动跳转？点击继续</a></main></body></html>`);
   }
   function form(res, ticket, item, message = "") {
     const cookiePath = `${prefix()}/oauth/authorize`;
@@ -164,15 +182,37 @@ function createOAuth({ store, getConfig, verifyCredentials, active }) {
   function prune() {
     for (const collection of [pending, codes]) for (const [key, value] of collection) if (value.until <= Date.now()) collection.delete(key);
   }
+  // 只接收内部步骤名、状态码和协议错误码，不保留请求内容。
+  const diagnostics = [];
+  function record(stage, status, error) {
+    diagnostics.unshift({ at: Date.now(), stage, status, error });
+    if (diagnostics.length > 20) diagnostics.pop();
+  }
   return {
     route,
+    record,
+    status() {
+      prune();
+      const waiting = new Set(Array.from(codes.values(), item => item.grantId));
+      const { keys, grants } = store.list();
+      for (const grant of grants) {
+        if (waiting.has(grant.id)) grant.phase = "pending";
+        else if (!store.eventGrant(grant.id)) grant.phase = "expired";
+        else grant.phase = grant.lastUsedAt ? "connected" : "issued";
+      }
+      return { keys, grants, oauthDiagnostics: diagnostics.slice() };
+    },
     resource,
     metadataUrl: () => `${new URL(base()).origin}/.well-known/oauth-protected-resource${prefix()}/mcp/oauth`,
     clearClientCache: () => clientCache.clear(),
-    reset: () => { pending.clear(); codes.clear(); clientCache.clear(); },
+    reset: () => { pending.clear(); codes.clear(); clientCache.clear(); diagnostics.length = 0; },
     async handle(req, res, url) {
       const endpoint = route(url.pathname);
       if (!endpoint) return false;
+      let stage = { resource: "发现 MCP 资源", server: "发现授权服务", "/oauth/register": "注册客户端",
+        "/oauth/authorize": req.method === "GET" ? "打开授权页" : "提交授权",
+        "/oauth/token": "交换令牌", "/oauth/revoke": "撤销令牌" }[endpoint];
+      let problem;
       try {
         requireActive();
         prune();
@@ -211,19 +251,26 @@ function createOAuth({ store, getConfig, verifyCredentials, active }) {
           const item = pending.get(input.ticket);
           const cookie = String(req.headers.cookie || "").split(/;\s*/).find((part) => part.startsWith("mcp_authorize="))?.slice(14);
           if (!item || item.until <= Date.now() || !equal(cookie, input.ticket)) throw fail("invalid_request", "授权页面已过期，请重新连接");
-          if (input.decision === "deny") { pending.delete(input.ticket); redirect(res, item.redirectUri, { error: "access_denied", state: item.state }); return true; }
+          if (input.decision === "deny") {
+            stage = "取消授权";
+            pending.delete(input.ticket);
+            redirect(req, res, item.redirectUri, { error: "access_denied", state: item.state });
+            return true;
+          }
           if (input.decision !== "allow") throw fail("invalid_request", "请选择授权或取消");
           if (!loginLimit.take(`${req.socket.remoteAddress}:${String(input.username || "").slice(0, 64)}`)) throw fail("temporarily_unavailable", "登录尝试过多，请稍后再试");
           const verified = await verifyCredentials(input.username, input.password);
           requireActive();
-          if (!verified) { form(res, input.ticket, item, "账号或密码不正确"); return true; }
+          if (!verified) { stage = "登录未通过"; form(res, input.ticket, item, "账号或密码不正确"); return true; }
           if (pending.get(input.ticket) !== item) throw fail("invalid_request", "授权请求已处理");
           pending.delete(input.ticket);
           const grant = await store.grant(item.client);
           const code = secret("");
           codes.set(digest(code), { ...item, grantId: grant.id, until: Date.now() + 60_000 });
-          redirect(res, item.redirectUri, { code, state: item.state, iss: base() });
+          stage = "返回授权码，等待换码";
+          redirect(req, res, item.redirectUri, { code, state: item.state, iss: base() });
         } else {
+          if (endpoint === "/oauth/token" && input.grant_type === "refresh_token") stage = "刷新令牌";
           const found = await authenticateClient(req, input);
           requireActive();
           if (endpoint === "/oauth/revoke") {
@@ -250,7 +297,10 @@ function createOAuth({ store, getConfig, verifyCredentials, active }) {
       } catch (error) {
         const supported = new Set(["invalid_request", "invalid_client", "invalid_client_metadata", "invalid_redirect_uri", "invalid_grant", "invalid_target", "invalid_scope", "unsupported_grant_type", "temporarily_unavailable"]);
         const code = supported.has(error.code) ? error.code : "server_error";
+        problem = code;
         sendJson(res, code === "invalid_client" ? 401 : code === "server_error" ? 500 : 400, { error: code, error_description: code === "server_error" ? "授权服务暂时不可用" : error.message });
+      } finally {
+        record(stage, res.statusCode, problem);
       }
       return true;
     },

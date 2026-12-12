@@ -138,14 +138,14 @@ test("plugin content is offset below the strict 46px host drag band", () => {
   assert.match(preloadSource, /prefers-reduced-motion: reduce/);
 });
 
-test("plugin panel documents use native macOS scrollbars and compact reveal rules elsewhere", () => {
+test("插件面板在 macOS 上也沿用透明轨道与细滑块", () => {
   assert.match(preloadSource, /function installPluginScrollbarStyle\(\)/);
-  assert.match(preloadSource, /process\.platform === "darwin"/);
+  assert.doesNotMatch(preloadSource, /function installPluginScrollbarStyle\(\): void \{[^}]*process\.platform/);
   assert.match(
     preloadSource,
     /::-webkit-scrollbar\s*\{[\s\S]*?width: 6px;[\s\S]*?height: 6px;/,
   );
-  assert.match(preloadSource, /::-webkit-scrollbar-track[\s\S]*?background: transparent/);
+  assert.match(preloadSource, /::-webkit-scrollbar-track,\s*::-webkit-scrollbar-corner\s*\{\s*background: transparent/);
   assert.match(preloadSource, /:focus-within::\-webkit-scrollbar-thumb/);
   assert.match(preloadSource, /\[data-scrolling\]::\-webkit-scrollbar-thumb/);
   assert.match(preloadSource, /document\.addEventListener\("scroll", onScroll/);

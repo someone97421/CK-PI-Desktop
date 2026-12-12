@@ -120,7 +120,7 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
     return { ...settings, localUrl: `${base}/mcp`, oauthUrl: `${base}/mcp/oauth`,
       lanUrls: settings.allowLan ? network.listenerAddresses().filter((item) => !local(item.address)).map((item) => ({ address: item.address, keyUrl: `http://${item.address}:${port}/mcp`, oauthUrl: `http://${item.address}:${port}/mcp/oauth` })) : [],
       publicKeyUrl: settings.externalBaseUrl ? `${settings.externalBaseUrl}/mcp` : null, publicOAuthUrl: settings.externalBaseUrl ? `${settings.externalBaseUrl}/mcp/oauth` : null,
-      ...store.list(), error: failure };
+      ...oauth.status(), error: failure };
   }
   function originAllowed(req, oauthEndpoint) {
     if (!req.headers.origin || oauthEndpoint || req.headers.authorization) return true;
@@ -132,6 +132,7 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
     const principal = authorized(req, kind);
     if (!principal) {
       const challenge = kind === "oauth" && settings.externalBaseUrl ? `Bearer resource_metadata="${oauth.metadataUrl()}", scope="mcp"` : "Bearer";
+      if (kind === "oauth" && req.headers.authorization) oauth.record("MCP 认证", 401, "UNAUTHORIZED");
       sendJson(res, 401, { error: "UNAUTHORIZED", message: "请提供有效的 Bearer 凭据" }, { "WWW-Authenticate": challenge });
     }
     return principal;
@@ -179,7 +180,11 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
       if (!principal) return true;
       const sessionId = req.headers["mcp-session-id"];
       let session = typeof sessionId === "string" ? sessions.get(sessionId) : null;
-      if (sessionId && (!session || session.actorId !== principal.actorId || session.kind !== kind)) { sendJson(res, 404, { error: "SESSION_EXPIRED", message: "MCP 会话已失效，请重新初始化" }); return true; }
+      if (sessionId && (!session || session.actorId !== principal.actorId || session.kind !== kind)) {
+        if (isOAuth) oauth.record("恢复 MCP 会话", 404, "SESSION_EXPIRED");
+        sendJson(res, 404, { error: "SESSION_EXPIRED", message: "MCP 会话已失效，请重新初始化" });
+        return true;
+      }
       if (session) session.lastSeen = Date.now();
       if (req.method === "GET") {
         if (!session) sendJson(res, 400, { error: "SESSION_REQUIRED" });
@@ -199,6 +204,10 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
       if (rpc.jsonrpc !== "2.0" || typeof rpc.method !== "string" || (rpc.id !== undefined && typeof rpc.id !== "string" && typeof rpc.id !== "number")) { sendJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32600, message: "请求格式无效" } }); return true; }
       if (rpc.method.startsWith("notifications/")) { res.writeHead(202); res.end(); return true; }
       if (rpc.id === undefined) { sendJson(res, 400, { error: "REQUEST_ID_REQUIRED" }); return true; }
+      if (isOAuth && (rpc.method === "initialize" || rpc.method === "tools/list")) {
+        const stage = rpc.method === "initialize" ? "初始化 MCP" : "获取工具列表";
+        res.once("finish", () => oauth.record(stage, res.statusCode, res.statusCode === 400 && !session ? "SESSION_REQUIRED" : undefined));
+      }
       const permission = rpc.method === "tools/call" ? tools.permissionFor(rpc.params?.name) : rpc.method.startsWith("events/") ? "read" : undefined;
       const tracked = { actorId: current.actorId, permission, res };
       requests.add(tracked);

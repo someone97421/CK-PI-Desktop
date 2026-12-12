@@ -103,6 +103,13 @@ function endpointGroup(title, endpoints, hint) {
   return group;
 }
 const dates = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+const logTime = new Intl.DateTimeFormat('zh-CN', { timeStyle: 'medium', hour12: false });
+const phases = {
+  pending: '等待客户端换取令牌',
+  issued: '已签发令牌，等待首次访问',
+  connected: '已通过 MCP 认证',
+  expired: '已失效，需重新关联',
+};
 const permissionOptions = [
   ['read', '可读', '查看项目、会话、模型、历史消息、日报和状态；读取文件及运行事件。OAuth 可接收完成事件。'],
   ['messages', '收发消息', '发送、排队、立即发送和答复；选择项目，管理会话、切换模型、停止或中止运行。'],
@@ -113,7 +120,14 @@ function record(entry, kind) {
   const isKey = kind === 'key';
   const name = entry.name || entry.clientId;
   const item = element('div', 'mcp-group');
-  item.append(element('h3', '', name));
+  const heading = element('div', 'section-heading');
+  heading.append(element('h3', '', name));
+  if (!isKey) {
+    const badge = element('span', 'badge', phases[entry.phase]);
+    badge.dataset.tone = entry.phase === 'connected' ? 'online' : entry.phase === 'expired' ? 'error' : 'neutral';
+    heading.append(badge);
+  }
+  item.append(heading);
   if (isKey) item.append(copyRow(`${name} 的 Key`, entry.key));
   else if (entry.clientId !== name) item.append(element('code', 'mcp-value', entry.clientId));
   const used = entry.lastUsedAt ? dates.format(new Date(entry.lastUsedAt)) : '尚未使用';
@@ -158,16 +172,22 @@ function render() {
   );
   for (const [list, count, entries, kind, empty] of [
     ['mcp-keys', 'mcp-key-count', status.keys, 'key', '暂无访问 Key。'],
-    ['mcp-grants', 'mcp-client-count', status.grants, 'grant', '暂无已授权的客户端。'],
+    ['mcp-grants', 'mcp-client-count', status.grants, 'grant', '暂无授权记录。'],
   ]) {
     byId(count).textContent = String(entries.length);
     byId(list).replaceChildren(...(entries.length ? entries.map((entry) => record(entry, kind)) : [element('p', 'empty hint', empty)]));
   }
+  const rows = status.oauthDiagnostics.map(({ at, stage, status: code, error }) => {
+    const row = element('div', 'hint', `${logTime.format(at)} · ${stage} · HTTP ${code}${error ? ` · ${error}` : ''}`);
+    if (code >= 400) row.dataset.tone = 'error';
+    return row;
+  });
+  byId('mcp-diagnostics').replaceChildren(...(rows.length ? rows : [element('p', 'hint', '暂无连接记录。')]));
 }
 function unavailable(preview) {
   byId('mcp-state').textContent = preview ? '设置预览' : '读取失败';
   byId('mcp-state').dataset.tone = preview ? 'neutral' : 'error';
-  for (const id of ['mcp-endpoints', 'mcp-keys', 'mcp-grants']) {
+  for (const id of ['mcp-endpoints', 'mcp-keys', 'mcp-grants', 'mcp-diagnostics']) {
     byId(id).replaceChildren(element('p', 'empty hint', preview ? '连接主机后显示。' : '暂时无法读取。'));
   }
 }

@@ -220,7 +220,7 @@ async function assertOAuthError(response, error) {
   assert.equal((await response.json()).error, error);
 }
 
-async function oauthClient(fx) {
+async function oauthClient(fx, callbackUri = redirectUri) {
   const root = fx.root();
   const base = `${root}/connector`;
   await fx.panel("mcp.configure", { enabled: true, oauthEnabled: true, externalBaseUrl: base });
@@ -242,7 +242,7 @@ async function oauthClient(fx) {
   assert.equal(endpoints.issuer, base);
   assert.ok(endpoints.code_challenge_methods_supported.includes("S256"));
   const registered = await http(root, new URL(endpoints.registration_endpoint).pathname, {
-    body: { client_name: "HTTP 回归客户端", redirect_uris: [redirectUri], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] },
+    body: { client_name: "HTTP 回归客户端", redirect_uris: [callbackUri], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] },
   });
   assert.equal(registered.status, 201);
   const client = await registered.json();
@@ -386,6 +386,69 @@ test("Key 默认只读，改权立即作用于原会话，撤销后断连，网�
   assert.equal(fx.root(), root);
   await rpc(root, otherKey.key, "tools/list", { sessionId: otherSession, status: 503 });
   await assertWebAccess(root, web);
+});
+
+test("浏览器授权结束表单后独立导航，保留 Google 回调参数且诊断不包含凭据", timeout, async (context) => {
+  const fx = await fixture(context);
+  const root = fx.root();
+  const callback = "https://oauth-redirect.googleusercontent.com/r/example?source=web";
+  const client = await oauthClient(fx, callback);
+  const metadata = await http(root, "/connector/.well-known/oauth-authorization-server");
+  assert.equal((await metadata.json()).issuer, client.issuer);
+  const status = async () => (await fx.panel("mcp.status")).status;
+  const verifier = randomBytes(32).toString("base64url");
+  const state = 'private+state&"<test>';
+  const url = new URL(client.authorization_endpoint);
+  url.search = new URLSearchParams({ client_id: client.client_id, resource: client.resource, state,
+    redirect_uri: callback, response_type: "code", code_challenge_method: "S256",
+    code_challenge: createHash("sha256").update(verifier).digest("base64url") });
+  async function submit(decision) {
+    const form = await http(root, url.pathname + url.search);
+    const cookie = form.headers.get("Set-Cookie").split(";", 1)[0];
+    const ticket = /name="ticket" value="([^"]+)"/.exec(await form.text())[1];
+    const response = await oauthForm(root, url, { ...account, ticket, decision }, { Cookie: cookie, Accept: "text/html,application/xhtml+xml" });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Location"), null);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    assert.equal(response.headers.get("Referrer-Policy"), "no-referrer");
+    const page = await response.text();
+    assert.doesNotMatch(page, /<script|<form|<test>/i);
+    assert.ok(!page.includes(ticket) && !page.includes(account.password));
+    const target = /http-equiv="refresh" content="0;url=([^"]+)"/.exec(page)[1];
+    assert.equal(/<a href="([^"]+)"/.exec(page)[1], target);
+    const result = new URL(target.replaceAll("&amp;", "&"));
+    assert.equal(result.origin + result.pathname, new URL(callback).origin + new URL(callback).pathname);
+    assert.equal(result.searchParams.get("source"), "web");
+    assert.equal(result.searchParams.get("state"), state);
+    return result.searchParams;
+  }
+  const denied = await submit("deny");
+  assert.equal(denied.get("error"), "access_denied");
+  assert.equal(denied.has("code"), false);
+  assert.equal((await status()).grants.length, 0);
+  const approved = await submit("allow");
+  const code = approved.get("code");
+  assert.ok(code);
+  assert.equal((await status()).grants[0].phase, "pending");
+  const exchange = { grant_type: "authorization_code", client_id: client.client_id, code, redirect_uri: callback, code_verifier: verifier };
+  await assertOAuthError(await oauthForm(root, client.token_endpoint, { ...exchange, code_verifier: "incorrect" }), "invalid_grant");
+  const response = await oauthForm(root, client.token_endpoint, exchange);
+  assert.equal(response.status, 200);
+  const tokens = await response.json();
+  assert.equal((await status()).grants[0].phase, "issued");
+  const session = await initialize(root, tokens.access_token, client.path);
+  await listTools(root, tokens.access_token, session, client.path);
+  const { grants, oauthDiagnostics } = await status();
+  assert.equal(grants[0].phase, "connected");
+  assert.equal(oauthDiagnostics[0].stage, "获取工具列表");
+  assert.ok(oauthDiagnostics.some(item => item.status === 400 && item.error === "invalid_grant"));
+  for (const value of [state, encodeURIComponent(state), callback, verifier, code, tokens.access_token, tokens.refresh_token, account.password]) {
+    assert.ok(!JSON.stringify(oauthDiagnostics).includes(value));
+  }
+  await submit("allow");
+  const later = Date.now() + 61_000;
+  context.mock.method(Date, "now", () => later);
+  assert.deepEqual((await status()).grants.map(grant => grant.phase), ["connected", "expired"]);
 });
 
 test("OAuth 用远控账号授权，检查 PKCE 和资源，刷新重放废弃授权令牌，撤销立即关闭流", timeout, async (context) => {

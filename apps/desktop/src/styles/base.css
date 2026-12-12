@@ -123,38 +123,30 @@ html {
   accent-color: var(--ds-accent);
 }
 
-/*
-  Scrollbars are quiet at rest: on macOS (`[data-platform="darwin"]`) Chromium
-  renders native GPU-composited overlay scrollbars with zero main-thread
-  repaints, so custom `::-webkit-scrollbar` pseudo-elements are scoped to
-  non-macOS platforms where classic bars would otherwise stay visible. On those
-  platforms scrollbars stay 6px, trackless, and transparent at rest, revealing
-  on `:hover`, `:focus-within`, or `[data-scrolling]` (set by
-  lib/scrollbar-reveal.ts for a short hold after the last scroll event) and
-  strengthening under the pointer. Partials must not set `scrollbar-width` or
-  `scrollbar-color`.
-*/
-:root:not([data-platform="darwin"]) ::-webkit-scrollbar {
+/* macOS 也可能使用常驻滚动条。统一透明轨道，滚动时由 scrollbar-reveal 标记。 */
+::-webkit-scrollbar {
   width: 6px;
   height: 6px;
-}
-:root:not([data-platform="darwin"]) ::-webkit-scrollbar-track {
   background: transparent;
 }
-:root:not([data-platform="darwin"]) ::-webkit-scrollbar-thumb {
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
   background: transparent;
   border-radius: var(--radius-full);
   border: 1px solid transparent;
   background-clip: content-box;
 }
-:root:not([data-platform="darwin"]) :hover::-webkit-scrollbar-thumb,
-:root:not([data-platform="darwin"]) :focus-within::-webkit-scrollbar-thumb,
-:root:not([data-platform="darwin"]) [data-scrolling]::-webkit-scrollbar-thumb {
+:hover::-webkit-scrollbar-thumb,
+:focus-within::-webkit-scrollbar-thumb,
+[data-scrolling]::-webkit-scrollbar-thumb {
   background: color-mix(in oklab, var(--ds-text-primary) 16%, transparent);
   background-clip: content-box;
 }
-:root:not([data-platform="darwin"]) ::-webkit-scrollbar-thumb:hover,
-:root:not([data-platform="darwin"]) ::-webkit-scrollbar-thumb:active {
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
   background: color-mix(in oklab, var(--ds-text-primary) 28%, transparent);
   background-clip: content-box;
 }

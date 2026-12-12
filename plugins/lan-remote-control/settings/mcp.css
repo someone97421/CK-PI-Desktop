@@ -17,6 +17,11 @@
 .mcp-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .mcp-group + .mcp-group { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
 .mcp-group h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.mcp-group .section-heading { margin: 0; }
+.mcp-diagnostics { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.mcp-diagnostics summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.mcp-diagnostics .rows { max-height: 15em; overflow: auto; gap: 4px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+.mcp-diagnostics [data-tone="error"] { color: var(--danger); }
 .mcp-copy-row { padding: 4px 4px 4px 12px; background: var(--soft); border-radius: var(--radius); }
 .mcp-value { font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
 .mcp-actions { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }

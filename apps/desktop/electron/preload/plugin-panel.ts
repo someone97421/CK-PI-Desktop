@@ -254,11 +254,7 @@ function resetEmbeddedSurfaceChrome(): void {
  * different WebContentsView and intentionally keeps the page's own styling.
  */
 function installPluginScrollbarStyle(): void {
-  if (
-    process.platform === "darwin" ||
-    !document.documentElement ||
-    document.getElementById("pi-plugin-scrollbars")
-  ) {
+  if (!document.documentElement || document.getElementById("pi-plugin-scrollbars")) {
     return;
   }
 
@@ -268,8 +264,10 @@ function installPluginScrollbarStyle(): void {
     ::-webkit-scrollbar {
       width: 6px;
       height: 6px;
+      background: transparent;
     }
-    ::-webkit-scrollbar-track {
+    ::-webkit-scrollbar-track,
+    ::-webkit-scrollbar-corner {
       background: transparent;
     }
     ::-webkit-scrollbar-thumb {

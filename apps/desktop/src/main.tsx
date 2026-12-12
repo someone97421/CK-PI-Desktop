@@ -31,9 +31,7 @@ async function bootRenderer() {
   if (document.documentElement.dataset.platform === "darwin") {
     document.documentElement.style.setProperty("--ds-traffic-light-edge", `${MAC_TRAFFIC_LIGHT_EDGE_DIP}px`);
   }
-  if (document.documentElement.dataset.platform !== "darwin") {
-    installScrollbarReveal(document);
-  }
+  installScrollbarReveal(document);
 
   const locale = resolveLocale(resolveOsLocale());
   const resources = Object.fromEntries(

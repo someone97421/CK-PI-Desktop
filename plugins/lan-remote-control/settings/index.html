@@ -99,8 +99,13 @@
         <div id="mcp-keys" class="rows"><p class="hint">正在读取 Key…</p></div>
       </section>
       <section class="panel" aria-labelledby="mcp-client-title">
-        <div class="section-heading"><h2 id="mcp-client-title">授权客户端 <span id="mcp-client-count" class="count">—</span></h2></div>
+        <div class="section-heading"><h2 id="mcp-client-title">OAuth 授权记录 <span id="mcp-client-count" class="count">—</span></h2></div>
         <div id="mcp-grants" class="rows"><p class="hint">正在读取客户端…</p></div>
+        <details class="mcp-diagnostics">
+          <summary>OAuth 连接诊断</summary>
+          <p class="hint">最近 20 步，仅本次运行可见。点击「刷新状态」更新。</p>
+          <div id="mcp-diagnostics" class="rows"></div>
+        </details>
       </section>
       <footer class="console-footer"><output id="mcp-feedback" class="hint" role="status"></output><button id="mcp-refresh" class="text-button" type="button" disabled>刷新状态</button></footer>
     </div>
