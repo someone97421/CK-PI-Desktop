@@ -33,6 +33,7 @@ import { registerPullsIpc } from "./pulls-ipc";
 import { registerScheduledIpc } from "./scheduled-ipc";
 import { registerSessionIpc } from "./session-ipc";
 import { registerSettingsIpc } from "./settings-ipc";
+import { registerComputerIpc } from "./computer-ipc";
 import { registerSidebarCollaborationIpc } from "./sidebar-collaboration-ipc";
 import { registerConfigSyncIpc } from "./config-sync-ipc";
 import { registerGoalsIpc } from "./goals-ipc";
@@ -80,6 +81,7 @@ export type RegisterIpcDependencies = {
   setNotificationViewingSessionId: (sessionId: string | null) => void;
   setCacheWarmingViewingSession: (sessionId: string | null) => void;
   applyForegroundCacheWarming: (settings?: { foregroundCacheWarmingEnabled?: unknown } | null) => void;
+  publishComputerGrant: (grant: import("@pi-desktop/shared").ComputerGrantView | null) => void;
   /** The session on screen, as the shell reported it (plugin `session:activated`). */
   setActivePluginSession: (
     next: { sessionId: string; projectPath: string | null } | null,
@@ -371,7 +373,9 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
       getAgentHostBridge()?.agentHost.forgetSession(sessionId);
     },
   });
+  registerComputerIpc({ registrar, getHost, publishGrant: dependencies.publishComputerGrant });
   registerSettingsIpc({
+    clearComputerGrant: () => dependencies.publishComputerGrant(null),
     registrar,
     getHost,
     getSidecar,

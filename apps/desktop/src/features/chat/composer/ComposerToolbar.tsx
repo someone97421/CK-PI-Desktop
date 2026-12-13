@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import type { Dispatch, SetStateAction } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { Dispatch, ReactNode, SetStateAction } from "react";
 import type { TFunction } from "i18next";
 import {
   keybindingDisplayParts,
@@ -32,6 +32,47 @@ import type { useComposerModelMenu } from "./hooks/useComposerModelMenu";
 
 type ModelMenuController = ReturnType<typeof useComposerModelMenu>;
 type ContextUsage = Parameters<typeof ContextUsageInspector>[0];
+
+function ToolbarScroll({ children }: { children: ReactNode }) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current!;
+    const track = trackRef.current!;
+    const updateEdges = () => {
+      const max = viewport.scrollWidth - viewport.clientWidth;
+      viewport.toggleAttribute("data-more-left", viewport.scrollLeft > 0.5);
+      viewport.toggleAttribute("data-more-right", max - viewport.scrollLeft > 0.5);
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+      const before = viewport.scrollLeft;
+      const unit = event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? viewport.clientWidth : 1;
+      viewport.scrollLeft += event.deltaY * unit;
+      if (viewport.scrollLeft !== before) event.preventDefault();
+    };
+    const observer = new ResizeObserver(updateEdges);
+    observer.observe(viewport);
+    observer.observe(track);
+    updateEdges();
+    viewport.addEventListener("scroll", updateEdges);
+    viewport.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      observer.disconnect();
+      viewport.removeEventListener("scroll", updateEdges);
+      viewport.removeEventListener("wheel", onWheel);
+    };
+  }, []);
+
+  return (
+    <div className="composer-toolbar-rail">
+      <div className="composer-toolbar-scroll" ref={viewportRef}>
+        <div className="composer-toolbar-track" ref={trackRef}>{children}</div>
+      </div>
+    </div>
+  );
+}
 
 export type ComposerToolbarProps = {
   t: TFunction;
@@ -186,8 +227,8 @@ export function ComposerToolbar({
       showToast(error instanceof Error ? error.message : String(error), { variant: "error" });
     }
   };
-  return (
-    <div className="composer-toolbar">
+  const controls = (
+    <ToolbarScroll>
       <div className="composer-left">
         <div className="composer-plus">
           <TooltipButton
@@ -328,6 +369,14 @@ export function ComposerToolbar({
             <IconUndo2 size={15} aria-hidden="true" />
           </TooltipButton>
         ) : null}
+      </div>
+    </ToolbarScroll>
+  );
+
+  return (
+    <div className="composer-toolbar composer-toolbar-chat">
+      {controls}
+      <div className="composer-toolbar-actions">
         {runActive && (
           <StopRunPill t={t} abort={() => {
             if (stopAllowed) void abort({ preserveDraft: hasDraftContent }).catch((error) => {

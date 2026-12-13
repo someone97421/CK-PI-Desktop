@@ -11,6 +11,15 @@ import "./styles/globals.css";
 
 async function bootRenderer() {
   await initializeWebPreloadBridge();
+  const rendererSurface = new URLSearchParams(window.location.search).get("surface");
+  if (rendererSurface) document.documentElement.dataset.surface = rendererSurface;
+  const rootEl = document.getElementById("root");
+  if (!rootEl) throw new Error("root element missing");
+  if (rendererSurface === "computer-cursor") {
+    const { ComputerCursor } = await import("./features/computer-use/ComputerCursor");
+    ReactDOM.createRoot(rootEl).render(<ComputerCursor />);
+    return;
+  }
   const [{ default: App }, { PluginLauncher }, { initLanguageSync, resolveOsLocale }] = await Promise.all([
     import("./App"), import("./components/PluginLauncher"), import("./lib/app-language"),
   ]);
@@ -24,8 +33,6 @@ async function bootRenderer() {
     });
     window.addEventListener("pi-desktop:remote-reconnected", () => { void refresh().catch(console.error); });
   }
-  const rendererSurface = new URLSearchParams(window.location.search).get("surface");
-  if (rendererSurface) document.documentElement.dataset.surface = rendererSurface;
   document.documentElement.dataset.theme = "dark";
   document.documentElement.dataset.platform = window.piDesktop?.platform ?? "darwin";
   if (document.documentElement.dataset.platform === "darwin") {
@@ -48,8 +55,6 @@ async function bootRenderer() {
   });
   initLanguageSync();
 
-  const rootEl = document.getElementById("root");
-  if (!rootEl) throw new Error("root element missing");
   try {
     ReactDOM.createRoot(rootEl).render(
       <React.StrictMode>

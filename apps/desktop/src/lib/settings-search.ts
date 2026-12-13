@@ -182,6 +182,9 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
       "settings.foregroundCacheWarming",
       "settings.foregroundCacheWarmingDesc",
       "settings.largePasteThreshold",
+      "computerUse.title",
+      "computerUse.model",
+      "computerUse.requestPermission",
     ],
   },
   {

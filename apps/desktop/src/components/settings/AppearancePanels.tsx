@@ -17,7 +17,9 @@ import { useAppStore } from "../../stores/app-store";
 import { DEFAULT_CODE_FONT, DEFAULT_UI_FONT, readableFontFamily } from "../../lib/fonts";
 import { FontFamilyRow } from "./FontFamilyRow";
 import { FontWeightControl } from "./FontWeightControl";
-import { Button, HelpIcon } from "../ui";
+import { IconMoon, IconSun } from "../icons";
+import { useThemeMode } from "../Markdown";
+import { Button, HelpIcon, SegmentedControl } from "../ui";
 import { SettingsRange } from "../../features/settings/primitives";
 
 const THEME_DEFAULT_RADIUS_STOP = APPEARANCE_BUTTON_HIGHLIGHT_RADIUS_MAX + 1;
@@ -63,6 +65,10 @@ export function AppearancePanels({ settings, saveSettings }: {
   saveSettings: (patch: Partial<AppSettings>) => Promise<void>;
 }) {
   const { t } = useTranslation();
+  const themeMode = useThemeMode();
+  const [selection, setSelection] = useState<"light" | "dark">();
+  const editing = selection ?? themeMode;
+  const titles = { light: t("settings.appearanceLight"), dark: t("settings.appearanceDark") };
   const [resetVersion, setResetVersion] = useState({ light: 0, dark: 0 });
   const update = (mode: "light" | "dark", patch: Partial<ModeAppearance>, reset = false) => {
     const current = useAppStore.getState().settings ?? settings;
@@ -78,23 +84,33 @@ export function AppearancePanels({ settings, saveSettings }: {
   ] as const;
   return (
     <div className="appearance-panels">
-      <p className="settings-row-desc">{t("settings.appearanceAutoSave")}</p>
+      <div className="appearance-panel-header">
+        <div className="appearance-mode-picker">
+          <SegmentedControl<"light" | "dark">
+            label={t("settings.appearance")}
+            value={editing}
+            onChange={setSelection}
+            options={[
+              { value: "light", label: <><IconSun size={14} aria-hidden />{titles.light}</> },
+              { value: "dark", label: <><IconMoon size={14} aria-hidden />{titles.dark}</> },
+            ]}
+          />
+          <HelpIcon label={t("settings.appearanceAutoSave")} />
+        </div>
+        <Button variant="secondary" size="sm" aria-label={t("settings.appearanceResetMode", { mode: titles[editing] })}
+          onClick={() => {
+            setResetVersion((value) => ({ ...value, [editing]: value[editing] + 1 }));
+            void update(editing, {}, true).catch(() => undefined);
+          }}>{t("settings.appearanceReset")}</Button>
+      </div>
       {(["light", "dark"] as const).map((mode) => {
         const panel = settings.appearance?.[mode] ?? {};
-        const title = t(mode === "light" ? "settings.appearanceLight" : "settings.appearanceDark");
+        const title = titles[mode];
         const contrast = resolveAppearanceContrast(panel.contrast ?? APPEARANCE_DEFAULT_CONTRAST[mode]);
         const radius = panel.buttonHighlightRadius;
         const radiusText = radius === undefined ? t("settings.appearanceButtonHighlightRadiusDefault") : `${radius} px`;
         return (
-          <section key={mode} className="appearance-panel" aria-label={title}>
-            <div className="appearance-panel-header">
-              <h2 className="settings-card-heading">{title}</h2>
-              <Button variant="secondary" aria-label={t("settings.appearanceResetMode", { mode: title })}
-                onClick={() => {
-                  setResetVersion((value) => ({ ...value, [mode]: value[mode] + 1 }));
-                  void update(mode, {}, true).catch(() => undefined);
-                }}>{t("settings.appearanceReset")}</Button>
-            </div>
+          <section key={mode} className="appearance-panel" aria-label={title} hidden={mode !== editing}>
             <div className="appearance-colors">
               {([
                 ["accent", "settings.appearanceAccent"],
@@ -108,8 +124,10 @@ export function AppearancePanels({ settings, saveSettings }: {
             </div>
 
             <div className="appearance-range">
-              <div className="settings-row-title">{t("settings.appearanceContrast")}</div>
-              <p className="settings-row-desc">{t("settings.appearanceContrastDesc")}</p>
+              <div className="settings-row-title">
+                {t("settings.appearanceContrast")}
+                <HelpIcon label={t("settings.appearanceContrastDesc")} />
+              </div>
               <div className="appearance-range-slider">
                 <SettingsRange
                   min={APPEARANCE_CONTRAST_MIN}
@@ -137,7 +155,7 @@ export function AppearancePanels({ settings, saveSettings }: {
                     void update(mode, { buttonHighlightRadius: value === THEME_DEFAULT_RADIUS_STOP ? undefined : value }).catch(() => undefined);
                   }}
                 />
-                <span className="appearance-range-value appearance-radius-value">{radiusText}</span>
+                <span className="appearance-range-value">{radiusText}</span>
               </div>
             </div>
             <div className="appearance-range">
@@ -147,7 +165,7 @@ export function AppearancePanels({ settings, saveSettings }: {
                   value={(panel.replyFontScale ?? resolveFontScale(settings)) * 100} label={t("settings.replyFontScale")}
                   onChange={(percent) => { void update(mode, { replyFontScale: normalizeFontScale(percent / 100) }).catch(() => undefined); }} />
                 <span className="appearance-range-value">{Number(((panel.replyFontScale ?? resolveFontScale(settings)) * 100).toFixed(1))}%</span>
-                <Button variant="secondary" disabled={panel.replyFontScale === undefined}
+                <Button size="sm" variant="secondary" disabled={panel.replyFontScale === undefined}
                   onClick={() => { void update(mode, { replyFontScale: undefined }).catch(() => undefined); }}>{t("settings.followInterfaceSize")}</Button>
               </div>
             </div>

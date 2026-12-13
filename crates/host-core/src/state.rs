@@ -88,6 +88,10 @@ pub struct AppState {
     /// Session-scoped Read/Edit snapshot store (ADR 0087). Interior mutex so
     /// tool execution does not hold the AppState lock.
     pub hashline: crate::tools::HashlineStore,
+    /// The active computer-use grant is process-local and does not survive a restart.
+    pub computer_grant: Option<crate::computer::Grant>,
+    /// A user stop temporarily blocks the agent from minting a new grant.
+    pub computer_stopped_at: Option<Instant>,
     /// Exit codes of staged-mode run gates until modes.gateResult consumes them.
     pub mode_gate_executions: crate::mode_runs::GateExecutions,
 }
@@ -190,6 +194,8 @@ impl AppState {
             pending_bash_aborts: HashMap::new(),
             pending_tool_aborts: HashMap::new(),
             hashline: crate::tools::HashlineStore::new(),
+            computer_grant: None,
+            computer_stopped_at: None,
             mode_gate_executions: crate::mode_runs::GateExecutions::default(),
         })
     }

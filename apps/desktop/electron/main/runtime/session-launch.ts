@@ -928,6 +928,7 @@ export function createSessionLaunchRuntime({
         // The session `/fast` switch only reaches a model the user allowed it
         // for in model settings (ADR 0334).
         fastMode: session.fastMode === true && storedModel?.fastModeAllowed === true,
+        ...(mode === "agent" && settings.computerUse?.enabled === true ? { computerUseEnabled: true } : {}),
         ...(jevApiKey ? { jevApiKey } : {}),
         commandShell,
         scratchDir,

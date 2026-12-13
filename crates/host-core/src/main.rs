@@ -3,6 +3,7 @@ mod agent_capabilities;
 mod artifacts;
 mod background_tasks;
 mod audit;
+mod computer;
 mod config_sync;
 mod connector_project_file;
 mod data_relocation;
@@ -68,6 +69,9 @@ async fn main() -> anyhow::Result<()> {
     if data_relocation::run_cli()? {
         return Ok(());
     }
+
+    #[cfg(target_os = "windows")]
+    computer::declare_process_awareness();
 
     tracing_subscriber::fmt()
         .with_env_filter(

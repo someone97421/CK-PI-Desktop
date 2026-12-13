@@ -26,6 +26,7 @@ import { installInsecureEndpointNotice } from "./network-notice";
 import {
   APP_VERSION,
   IPC,
+  type ComputerGrantView,
   IPC_WHITELIST,
   PLUGIN_REFERENCE_OFFER,
   isActiveInProject,
@@ -68,6 +69,7 @@ import {
 } from "./temporary-workspace";
 import { createHostRuntime } from "./runtime/host";
 import { createSidecarRuntime } from "./runtime/sidecar";
+import { createComputerCursorOverlay } from "./computer-use/cursor-overlay";
 import { createForegroundCacheWarming } from "./runtime/foreground-cache-warming";
 import { createEventPersistence } from "./runtime/event-persistence";
 import { createPlanRuntime } from "./runtime/plans";
@@ -891,7 +893,17 @@ const subagentSnapshots = new SubagentSnapshotStore({
   sessionAuthority: createSubagentSessionAuthority(dataDir, getHost),
 });
 
+const computerCursorOverlay = createComputerCursorOverlay({
+  log: (message, data) => logger.app("runtime", "warn", message, data),
+});
+function publishComputerGrant(grant: ComputerGrantView | null): void {
+  sendToRenderer(IPC.event.computerGrantChanged, { grant });
+  if (!grant || grant.state !== "active") computerCursorOverlay.close();
+}
+
 const sidecarRuntime = createSidecarRuntime({
+  computerCursorOverlay,
+  publishComputerGrant,
   runtimeState,
   taskTranscript: sessionCoordination.taskTranscript,
   subagentSnapshots,
@@ -1001,6 +1013,7 @@ const localApps: LocalAppCatalog = {
 
 function registerIpc() {
   return registerIpcHandlers({
+    publishComputerGrant,
     modeServices,
     traySessions: applicationLifecycle!.traySessions,
     taskbarUnreadBadge: applicationLifecycle!.taskbarUnreadBadge,

@@ -1,6 +1,6 @@
 import { FILE_HOSTING_SECRET_REFS } from "@pi-desktop/shared";
 import { resolveSessionWorkspace } from "./session-workspace";
-import { IPC, type AgentEventEnvelope, type UiMessage, type AppSettings } from "@pi-desktop/shared";
+import { IPC, type AgentEventEnvelope, type ComputerGrantView, type UiMessage, type AppSettings } from "@pi-desktop/shared";
 import {
   findSubagentProviderSource,
   modelConfigWithBinding,
@@ -14,6 +14,9 @@ import {
   loadBuiltinSkillBody,
 } from "../builtin-skills";
 import { createImageGenerationTool } from "../services/image-generation-service";
+import { createComputerUseTool } from "../computer-use/service";
+import { resolveComputerUseProvider } from "../computer-use/provider";
+import type { ComputerCursorOverlay } from "../computer-use/cursor-overlay";
 import { registerPluginDevTools } from "../plugin-dev-tools";
 import { resolveLocalFile } from "../browser-view";
 import { catalogModelConfigFor } from "../models-dev-catalog";
@@ -65,6 +68,8 @@ export type SidecarRuntimeDependencies = {
   modelsDevCatalog: ModelsDevCatalog;
   effectiveSubagentModelConfig: (...args: any[]) => any;
   browserHost: BrowserHost;
+  computerCursorOverlay: Pick<ComputerCursorOverlay, "apply">;
+  publishComputerGrant: (grant: ComputerGrantView | null) => void;
   plugins: PluginRuntime;
   sessionProjects: Map<string, string | null>;
   loadUserSkillBody: (
@@ -102,6 +107,8 @@ export function createSidecarRuntime({
   modelsDevCatalog,
   effectiveSubagentModelConfig,
   browserHost,
+  computerCursorOverlay,
+  publishComputerGrant,
   plugins,
   sessionProjects,
   loadUserSkillBody,
@@ -626,6 +633,20 @@ export function createSidecarRuntime({
     },
     // Fake-IP tolerance belongs to the network policy, not to the proxy switch.
     allowFakeIp: () => relaxedNetworkPolicyEnabled(),
+  }));
+  s.setLocalTool("Computer", createComputerUseTool({
+    getHost: () => runtimeState.host,
+    overlay: computerCursorOverlay,
+    resolveProvider: async (binding) => {
+      if (!runtimeState.host) return null;
+      return resolveComputerUseProvider({
+        host: runtimeState.host,
+        binding,
+        resolveAuth: providerId => vendorOAuth.resolveAuth(providerId),
+      });
+    },
+    onGrant: publishComputerGrant,
+    log: (message, data) => logger.app("runtime", "warn", message, data),
   }));
   s.setLocalTool("BrowserPreview", async ({ args, sessionId }) => {
     const raw = String((args as { path?: unknown })?.path ?? "").trim();

@@ -86,6 +86,7 @@ export type AppSettings = {
   imageGeneration?: import("../image-generation.js").ImageGenerationBinding | null;
   /** All models marked for image generation; absent falls back to imageGeneration. */
   imageGenerationModels?: import("../image-generation.js").ImageGenerationBinding[] | null;
+  computerUse?: import("../computer-use.js").ComputerUseSettings;
   defaultProviderId?: string;
   defaultModelId?: string;
   /**

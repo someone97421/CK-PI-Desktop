@@ -88,6 +88,7 @@ import { CloseBehaviorSection, DeveloperSection } from "./developer-sections";
 import { PluginScenicThemesDestination } from "../../components/settings/PluginScenicThemesDestination";
 import { ConfigSyncPage } from "../../components/settings/ConfigSyncPage";
 import { StorageSettingsSection } from "./StorageSettingsSection";
+import { ComputerUseSettings } from "./computer-use/ComputerUseSettings";
 import { ModesSettingsPage } from "../modes/ModesSettingsPage";
 import { GoalBudgetSettingsRow } from "../modes/GoalBudgetSettingsRow";
 import {
@@ -130,6 +131,7 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
   );
   const setPage = useAppStore((s) => s.setPage);
   const settings = useAppStore((s) => s.settings);
+  const providers = useAppStore((s) => s.providers);
   const version = useAppStore((s) => s.version);
   const refreshProviders = useAppStore((s) => s.refreshProviders);
   const platform = (window.piDesktop?.platform ?? "darwin") as ShortcutPlatform;
@@ -608,14 +610,14 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
           )}
 
           {tab === "appearance" && settings && (
-            <div className="settings-stack">
-              <SettingsCard title={t("settings.appearance")}>
+            <div className="appearance-settings">
+              <div className="appearance-basics">
                 <ThemeRow settings={settings} saveSettings={saveSettings} />
                 <FontSizeRow settings={settings} saveSettings={saveSettings} />
-              </SettingsCard>
-              <AppearanceMediaSection settings={settings} saveSettings={saveSettings} />
+              </div>
               {saveError && <p className="appearance-error" role="alert">{t("settings.appearanceSaveError")}</p>}
-              <AppearancePanels settings={settings} saveSettings={saveSettings} />
+              <AppearancePanels key={settings.theme} settings={settings} saveSettings={saveSettings} />
+              <AppearanceMediaSection settings={settings} saveSettings={saveSettings} />
             </div>
           )}
 
@@ -699,6 +701,7 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
                 />
               </SettingsCard>
 
+              <ComputerUseSettings t={t} settings={settings} providers={providers} saveSettings={saveSettings} />
             </div>
           )}
           {tab === "shortcuts" && settings && (

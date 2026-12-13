@@ -78,7 +78,6 @@ export function ComposerModelPicker({
       role="menu"
       align="end"
       side="top"
-      initialFocus="input"
       onMenuKeyDown={onMenuKeyDown}
       trigger={(ref) => (
         <TooltipButton

@@ -59,6 +59,7 @@ import { useComposerTransforms } from "../features/chat/composer/hooks/useCompos
 import { ComposerInput } from "../features/chat/composer/ComposerInput";
 import { useComposerModelMenu } from "../features/chat/composer/hooks/useComposerModelMenu";
 import { ComposerToolbar } from "../features/chat/composer/ComposerToolbar";
+import { ComputerUseIndicator } from "../features/computer-use/ComputerUseIndicator";
 import { ComposerStatus } from "../features/chat/composer/ComposerStatus";
 import { SubagentStrip } from "../features/chat/composer/SubagentStrip";
 import { useComposerPlaceholder } from "../hooks/useComposerPlaceholder";
@@ -681,6 +682,12 @@ export function Composer({
               persistDraft();
             }}
           />
+          {localToolsAllowed && (
+            <ComputerUseIndicator
+              sessionId={activeSessionId}
+              abort={() => abort({ preserveDraft: hasDraftContent })}
+            />
+          )}
           <ComposerToolbar
             t={t}
             mode={mode}

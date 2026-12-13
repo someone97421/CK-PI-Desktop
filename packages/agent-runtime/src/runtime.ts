@@ -26,6 +26,7 @@ import { readLocalRequestErrorDetails } from "./local-request-errors.js";
 import { isValidToolCall, recoverMalformedToolCalls } from "./tool-call-recovery.js";
 import { textToolCallDiagnostic } from "./text-tool-call.js";
 import { imageGenerationDescription, imageGenerationParameters } from "./image-generation/tool.js";
+import { computerUseDescription, computerUseParameters } from "./computer-use/tool.js";
 import { todoWriteDescription, todoWriteParameters } from "./todo-tool.js";
 import { createJevClassifierTool } from "./jev-classifier-tool.js";
 import { createGoogleSearchTool, GOOGLE_SEARCH_TOOL_NAME } from "./google-search-tool.js";
@@ -1103,6 +1104,7 @@ export type AgentRuntimeOptions = {
   subagentsEnabled?: boolean;
   /** TypeSafe Jev credential, resolved by Electron main only when enabled. */
   jevApiKey?: string;
+  computerUseEnabled?: boolean;
   systemPrompt?: string;
   /** pi-compatible SYSTEM.md / APPEND_SYSTEM.md resolved for the session. */
   customSystemPrompt?: CustomSystemPrompt;
@@ -1182,6 +1184,7 @@ export type RuntimeMatchConfig = {
   provider: RuntimeProviderConfig;
   thinkingLevel: SessionThinkingLevel;
   jevApiKey?: string;
+  computerUseEnabled?: boolean;
   pluginTools?: PluginToolDef[];
   pluginSkills?: PluginSkillDef[];
   trustedExtensions?: TrustedExtensionSpec[];
@@ -1949,6 +1952,7 @@ export class DesktopAgentRuntime {
   private fastMode = false;
   private subagentsEnabled = true;
   private jevApiKey?: string;
+  private readonly computerUseEnabled: boolean;
   private providerRetryInProgress = false;
   private suppressProviderRetryRunEnd = false;
   private providerRetryAbort?: AbortController;
@@ -2105,6 +2109,7 @@ export class DesktopAgentRuntime {
     this.fastMode = opts.fastMode === true;
     this.subagentsEnabled = opts.subagentsEnabled !== false;
     this.jevApiKey = opts.jevApiKey;
+    this.computerUseEnabled = opts.computerUseEnabled === true;
     this.host = opts.host;
     this.persistenceClient = new SubagentPersistenceClient(opts.host, opts.sessionId);
     this.batchPlanner = new BatchPlanner(this.host, this.sessionId);
@@ -3093,6 +3098,7 @@ Delegation rules:
       ["disposed", !this.disposed],
       ["mode", this.mode === config.mode],
       ["jevApiKey", this.jevApiKey === config.jevApiKey],
+      ["computerUseEnabled", this.computerUseEnabled === (config.computerUseEnabled === true)],
       ["thinkingLevel", this.thinkingLevel === clampThinkingLevel(config.provider, config.thinkingLevel)],
       ["pluginTools", current === next],
       ["commandShell", safeJson(this.commandShell) === safeJson(config.commandShell)],
@@ -3682,6 +3688,7 @@ Delegation rules:
       " An explicit path outside the workspace and session scratch roots requires permission unless the effective mode is Auto.";
     const describe = (toolName: string): string => {
       if (toolName === "GenerateImages") return imageGenerationDescription;
+      if (toolName === "Computer") return computerUseDescription;
       if (scheduledToolDescriptions[toolName]) return scheduledToolDescriptions[toolName];
       switch (toolName) {
         case "BrowserPreview":
@@ -3737,6 +3744,7 @@ Delegation rules:
     // stopped being readable.
     const parameters: Record<string, Parameters<typeof Type.Object>[0]> = {
       GenerateImages: imageGenerationParameters,
+      Computer: computerUseParameters,
       TodoWrite: todoWriteParameters,
       Read: {
         path: pathParam(
@@ -3926,9 +3934,9 @@ Delegation rules:
           : undefined;
         // Read-only core tools may be abandoned locally if host-core is still
         // waiting on a blocking read/search. Mutating, MCP, and plugin calls
-        // must settle before the turn is reported stopped. Bash and image
-        // generation retain their host process-abort path and grace window.
-        const hostAbortsProcess = isBash || toolName === "GenerateImages";
+        // must settle before the turn is reported stopped. Host-cancelled tools
+        // retain their grace window for returning partial output.
+        const hostAbortsProcess = isBash || toolName === "GenerateImages" || toolName === "Computer";
         const canAbandonWait = READ_ONLY_CORE_TOOLS.has(toolName);
         const abortedMarker = Symbol("tool-aborted");
         let resolveAborted: (marker: typeof abortedMarker) => void = () => undefined;
@@ -4449,6 +4457,7 @@ Delegation rules:
         : ["Read", "Glob", "Grep", "BrowserPreview", "Bash", "Write", "Edit"];
     if (agentLevel) tools.push("PluginScaffold", "PluginPack", "GenerateImages");
     if (agentLevel && this.modeState.offersAgentModeOnlyTools()) {
+      if (this.computerUseEnabled) tools.push("Computer");
       tools.push(...Object.keys(scheduledToolParameters));
     }
     const builtins = tools.map(exec);

@@ -608,6 +608,63 @@
   padding: 4px 8px 8px;
 }
 
+.composer-toolbar-chat,
+.composer-toolbar-actions {
+  gap: 4px;
+}
+
+.composer-toolbar-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+.composer-toolbar-rail {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.composer-toolbar-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ds-accent) 55%, transparent) transparent;
+  margin-block: -3px;
+  padding-block: 3px;
+}
+
+.composer-toolbar-track {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: max-content;
+  min-width: 100%;
+}
+
+.composer-toolbar-rail::before,
+.composer-toolbar-rail::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset-block: 0;
+  width: 14px;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(to right, var(--ds-accent), color-mix(in srgb, var(--ds-accent) 22%, transparent) 2px, transparent);
+  mask-image: linear-gradient(transparent, black 30% 70%, transparent);
+  transition: opacity var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.composer-toolbar-rail::before { left: 0; }
+.composer-toolbar-rail::after { right: 0; transform: scaleX(-1); }
+.composer-toolbar-rail:has(> [data-more-left])::before,
+.composer-toolbar-rail:has(> [data-more-right])::after {
+  opacity: 1;
+}
+
 .composer-left,
 .composer-right {
   display: flex;

@@ -136,6 +136,7 @@ type RuntimeParams = {
   askToolTimeoutMinutes?: number;
   /** Session `/fast` switch AND the model's opt-in, resolved by main (ADR 0334). */
   fastMode?: boolean;
+  computerUseEnabled?: boolean;
   subagentsEnabled?: boolean;
   /** Opt-in TypeSafe classifier credential resolved by Electron main. */
   jevApiKey?: string;
@@ -295,6 +296,7 @@ async function runtimeFor(
     subagentModelKeys,
     externalSubagentModels: params.externalSubagentModels,
     jevApiKey: params.jevApiKey,
+    computerUseEnabled: params.computerUseEnabled === true,
     projectInstructions: params.projectInstructions,
     customSystemPrompt: params.customSystemPrompt,
     projectMemory: params.projectMemory,
@@ -360,6 +362,7 @@ async function runtimeFor(
     fastMode: params.fastMode === true,
     subagentsEnabled: params.subagentsEnabled !== false,
     jevApiKey: params.jevApiKey,
+    computerUseEnabled: config.computerUseEnabled,
     history,
     compaction,
     ...(compaction ? { readArchivedSubagentResults: () => readSessionSubagentResults(hostProxy, sessionId) } : {}),

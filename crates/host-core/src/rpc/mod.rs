@@ -1,4 +1,5 @@
 mod background_jobs;
+mod computer_rpc;
 mod config_sync_rpc;
 mod file_batches;
 mod gen_ui;
@@ -2182,6 +2183,10 @@ async fn handle_request(
         return file_batches::handle(state, method, params).await;
     }
 
+    if method.starts_with("computer.") {
+        return computer_rpc::handle(state, method, params).await;
+    }
+
     if method.starts_with("goals.") {
         return goals_rpc::handle(state, &tx, method, params).await;
     }
@@ -2591,12 +2596,19 @@ async fn handle_request(
             {
                 gate_default_command_shell_setting(&st)?;
             }
+            let computer_changed = params.get("computerUse").is_some_and(|next| {
+                stored.as_ref().and_then(|s| s.get("computerUse")) != Some(next)
+            });
             let mut settings = normalize_settings_value(merge_settings_value(stored, params));
             prune_unresolvable_image_bindings(&st.db, &mut settings)
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             st.db
                 .set_setting("app", &settings)
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            // 旧授权持有创建时的截图范围，不能带入修改后的设置。
+            if computer_changed {
+                st.computer_grant = None;
+            }
             // 保存后同步内存中的市场渠道及自定义 URL；网络刷新由界面触发，
             // 避免远程请求在设置写入期间占用状态锁。
             let (channel, custom_url) =
@@ -4449,7 +4461,9 @@ async fn handle_request(
             // Register before permission evaluation so tools.abort can cancel
             // an approval wait as well as an already-spawned Bash process.
             // Bash and image generation share the process cancellation registry.
-            let cancellation_receiver = if matches!(p.tool_name.as_str(), "Bash" | "GenerateImages") {
+            let cancellation_receiver = if matches!(
+                p.tool_name.as_str(), "Bash" | "GenerateImages" | "Computer"
+            ) {
                 let mut st = state.lock().await;
                 match st.register_bash_cancellation(&p.session_id, &p.tool_call_id) {
                     Ok(receiver) => Some(receiver),
@@ -5199,7 +5213,9 @@ async fn handle_request(
             let mut st = state.lock().await;
             let permission_found = st.cancel_pending_permission(session_id, tool_call_id);
             let (cancellation_found, queued) = match tool_name {
-                Some("Bash" | "GenerateImages") => st.abort_or_queue_bash(session_id, tool_call_id),
+                Some("Bash" | "GenerateImages" | "Computer") => {
+                    st.abort_or_queue_bash(session_id, tool_call_id)
+                }
                 Some(name) => st.abort_or_queue_tool(session_id, tool_call_id, name),
                 None => {
                     let active_tool = st.abort_active_tool(session_id, tool_call_id);
@@ -10022,6 +10038,11 @@ mod tests {
         assert_tool_approval_cancelled("GenerateImages").await;
     }
 
+    #[tokio::test]
+    async fn tools_abort_cancels_a_pending_computer_approval() {
+        assert_tool_approval_cancelled("Computer").await;
+    }
+
     async fn assert_tool_approval_cancelled(tool_name: &'static str) {
         let data_dir = tempfile::tempdir().unwrap();
         let project = data_dir.path().join("project");
@@ -10071,7 +10092,7 @@ mod tests {
             )
             .await
         });
-        if tool_name == "GenerateImages" {
+        if matches!(tool_name, "GenerateImages" | "Computer") {
             wait_for_bash_registration(&state, &session.id, "write-stop-pending-approval").await;
         } else {
             wait_for_tool_registration(&state, &session.id, "write-stop-pending-approval", tool_name).await;

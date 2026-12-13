@@ -27,7 +27,7 @@ const CACHE_WARMING_SETTINGS = [
   "scheduledTasksEnabled", "defaultCommandShell", "jevEnabled",
   "runStatusReminderMinutes", "compactionProviderId", "compactionModelId",
   "defaultProviderId", "defaultModelId", "defaultMode", "language",
-  "imageGeneration", "imageGenerationModels",
+  "imageGeneration", "imageGenerationModels", "computerUse",
   "fileHosting",
 ] as const satisfies readonly (keyof AppSettings)[];
 
@@ -43,6 +43,7 @@ export type SettingsIpcDependencies = {
   getSidecar: () => AgentSidecar | null;
   getMainWindow: () => BrowserWindow | null;
   sendToRenderer: (channel: string, payload: unknown) => void;
+  clearComputerGrant: () => void;
   dataDir: string;
   normalizeSettings: (settings: unknown) => unknown;
   validateSettingsWrite: (settings: unknown) => any;
@@ -74,6 +75,7 @@ export function registerSettingsIpc({
   getSidecar,
   getMainWindow,
   sendToRenderer,
+  clearComputerGrant,
   dataDir,
   normalizeSettings,
   validateSettingsWrite,
@@ -172,6 +174,10 @@ export function registerSettingsIpc({
       result = await owner.call<{ ok: true }>("settings.set", validatedSettings);
       settingsSaved = true;
       if (getHost() === owner) {
+        if (validatedSettings?.computerUse && currentSettings.computerUse?.enabled &&
+            JSON.stringify(currentSettings.computerUse) !== JSON.stringify(prospectiveSettings.computerUse)) {
+          clearComputerGrant();
+        }
         const invalidation = cacheWarmingSettingsChanged(validatedSettings, currentSettings, prospectiveSettings)
           ? getSidecar()?.call("agent.invalidateCacheWarming", { all: true }).catch(() => undefined)
           : undefined;

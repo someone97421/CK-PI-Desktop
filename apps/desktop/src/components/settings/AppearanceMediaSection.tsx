@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { AppSettings, AppearanceMediaKind } from "@pi-desktop/shared";
 import { api } from "../../lib/api";
 import { refreshAppearanceMedia, useAppearanceMedia } from "../../lib/appearance-media";
-import { Button } from "../ui";
+import { Button, HelpIcon } from "../ui";
 import { SettingsCard, SettingsRange, SettingsRow } from "../../features/settings/primitives";
 import defaultIcon from "../../assets/brand/logo-dark.png";
 
@@ -77,44 +77,43 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
           ? systemIcon?.supported ? "settings.customAppIconSystemDesc" : "settings.customAppIconDesc"
           : "settings.customHomeMediaDesc";
         return (
-          <SettingsRow key={kind} title={title} description={t(description)}>
-            <div className="appearance-media-control">
-              <div className="appearance-media-preview" aria-hidden="true">
-                {asset?.mimeType.startsWith("video/") && !previewFailed ? (
-                  <video key={asset.url} src={asset.url} autoPlay muted loop playsInline disablePictureInPicture onError={onPreviewError} />
-                ) : (
-                  <img src={!previewFailed ? asset?.url ?? defaultIcon : defaultIcon} alt="" onError={onPreviewError} />
-                )}
-              </div>
-              <div className="appearance-media-actions">
-                <span className="appearance-media-name" title={asset?.originalName}>
-                  {asset?.originalName ?? t("settings.customMediaDefault")}
-                </span>
-                <div className="appearance-media-buttons">
-                  <Button variant="secondary" disabled={!!busy} onClick={() => void update(kind, "choose")}>
-                    {t("settings.customMediaChoose")}
-                  </Button>
-                  {asset && <Button variant="secondary" disabled={!!busy} onClick={() => void update(kind, "reset")}>
-                    {t("settings.customMediaReset")}
-                  </Button>}
-                  {kind === "icon" && systemIcon?.supported && (
-                    <Button variant="secondary" disabled={!!busy || (!systemIcon.pending && !systemIcon.message && !systemError)} onClick={() => void applySystemIcon()}>
-                      {t(busy === "icon:apply" ? "settings.customAppIconApplying" : "settings.customAppIconApply")}
-                    </Button>
-                  )}
-                </div>
-                {kind === "icon" && systemIcon?.supported && (
-                  <span className="appearance-media-name" role="status">
-                    {t(systemIcon.pending ? "settings.customAppIconPending" : "settings.customAppIconApplied")}
-                  </span>
-                )}
-                {kind === "icon" && (systemError || systemIcon?.message) && (
-                  <span role="alert" className="appearance-error">{systemError || systemIcon?.message}</span>
-                )}
-                {(error === kind || previewFailed) && <span role="alert" className="appearance-error">{t("settings.customMediaError")}</span>}
-              </div>
+          <div key={kind} className="appearance-media-control" role="group" aria-label={title}>
+            <div className="appearance-media-preview" aria-hidden="true">
+              {asset?.mimeType.startsWith("video/") && !previewFailed ? (
+                <video key={asset.url} src={asset.url} autoPlay muted loop playsInline disablePictureInPicture onError={onPreviewError} />
+              ) : (
+                <img src={!previewFailed ? asset?.url ?? defaultIcon : defaultIcon} alt="" onError={onPreviewError} />
+              )}
             </div>
-          </SettingsRow>
+            <div className="appearance-media-copy">
+              <div className="settings-row-title">{title}<HelpIcon label={t(description)} /></div>
+              <span className="appearance-media-name" title={asset?.originalName}>
+                {asset?.originalName ?? t("settings.customMediaDefault")}
+              </span>
+            </div>
+            <div className="appearance-media-buttons">
+              <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => void update(kind, "choose")}>
+                {t("settings.customMediaChoose")}
+              </Button>
+              {asset && <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => void update(kind, "reset")}>
+                {t("settings.customMediaReset")}
+              </Button>}
+            </div>
+            {kind === "icon" && systemIcon?.supported && (
+              <div className="appearance-media-system">
+                <Button size="sm" variant="secondary" disabled={!!busy || (!systemIcon.pending && !systemIcon.message && !systemError)} onClick={() => void applySystemIcon()}>
+                  {t(busy === "icon:apply" ? "settings.customAppIconApplying" : "settings.customAppIconApply")}
+                </Button>
+                <span className="appearance-media-name" role="status">
+                  {t(systemIcon.pending ? "settings.customAppIconPending" : "settings.customAppIconApplied")}
+                </span>
+              </div>
+            )}
+            {kind === "icon" && (systemError || systemIcon?.message) && (
+              <span role="alert" className="appearance-error">{systemError || systemIcon?.message}</span>
+            )}
+            {(error === kind || previewFailed) && <span role="alert" className="appearance-error">{t("settings.customMediaError")}</span>}
+          </div>
         );
       })}
       <SettingsRow title={t("settings.customMediaSize")}>
