@@ -80,6 +80,10 @@ describe("sidecar mode parameters", () => {
     expect(parseModePromptTurn(TURN, launch)).toEqual(TURN);
     const persistent = { ...TURN, persistentGoal: true };
     expect(parseModePromptTurn(persistent, launch)).toEqual(persistent);
+    const contract = { ...TURN, goalAcceptance: "保留现有配置", goalAcceptanceRevision: 3 };
+    expect(parseModePromptTurn(contract, launch)).toEqual(contract);
+    const review = parseModeLaunchParams({ mode: "reviewer", modeDefinition: { ...goal(), id: "reviewer", source: "user" } });
+    expect(parseModePromptTurn(contract, review)).toEqual(TURN);
     expect(parseModePromptTurn(undefined, launch)).toBeUndefined();
   });
 
@@ -89,6 +93,7 @@ describe("sidecar mode parameters", () => {
     ["an unknown origin", { ...TURN, origin: "plugin" }],
     ["a non-boolean enteredStage", { ...TURN, enteredStage: "yes" }],
     ["a non-boolean persistentGoal", { ...TURN, persistentGoal: "yes" }],
+    ["无效验收版本", { ...TURN, goalAcceptanceRevision: 0 }],
     ["an empty run id", { ...TURN, runId: " " }],
     ["an invalid artifact path map", { ...TURN, artifactPaths: { goal: 3 } }],
     ["an undeclared stage", { ...TURN, stageId: "deploy" }],

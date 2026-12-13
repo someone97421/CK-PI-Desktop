@@ -212,7 +212,7 @@ test("Windows and Linux use menu-free frameless chrome with window controls", ()
   );
   assert.match(
     stylesSource,
-    /\.window-controls\s*\{[^}]*height:\s*var\(--ds-toolbar-height\)[^}]*padding-left:\s*8px;[^}]*background:\s*var\(--ds-bg-primary\);/s,
+    /\.window-controls\s*\{[^}]*height:\s*var\(--ds-toolbar-height\)[^}]*padding:\s*0 8px;[^}]*background:\s*var\(--ds-bg-primary\);/s,
   );
   // D297: no side seam between the control band and the titlebar.
   assert.doesNotMatch(stylesSource, /\.window-controls\s*\{[^}]*border-left/s);
@@ -387,7 +387,10 @@ test("macOS activation resurfaces a tray-hidden window", () => {
     mainSource,
     /registerApplicationActivation\(\{[\s\S]*restoreMainWindow,/,
   );
-  assert.match(activationSource, /app\.on\("activate", restoreMainWindow\)/);
+  assert.match(
+    activationSource,
+    /app\.on\("activate", \(\) => \{\s*if \(isApplicationBooted\(\) && !isQuitting\(\)\) restoreMainWindow\(\);\s*\}\);/,
+  );
   assert.match(
     activationSource,
     /app\.on\("did-become-active", \(\) => \{[\s\S]*restoreMainWindow\(\);/,

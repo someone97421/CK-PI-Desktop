@@ -79,13 +79,30 @@ async function post(sub, payload, id, signal) {
     request.end(body);
   });
 }
-async function verify(sub, signal, send = post) {
+// 仅供本地诊断，不能把底层异常或回调内容带入日志和 RPC。
+function verificationFailure(error, diagnostic) {
+  const code = error.code;
+  const reason = error.data?.reason;
+  if (reason === "timeout" || code === "ETIMEDOUT") return "timeout";
+  if (reason === "invalid_address" || reason === "invalid_url") return reason;
+  if (reason === "challenge_failed") return "challenge_invalid";
+  if (["ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "CERT_HAS_EXPIRED", "ERR_TLS_CERT_ALTNAME_INVALID", "UNABLE_TO_VERIFY_LEAF_SIGNATURE"].includes(code)) diagnostic.networkCode = code;
+  if (error.syscall === "getaddrinfo" || code === "ENOTFOUND" || code === "EAI_AGAIN") return "dns";
+  if (typeof code === "string" && /^(ERR_TLS_|ERR_SSL_|CERT_|UNABLE_TO_|DEPTH_ZERO_|SELF_SIGNED_|EPROTO$)/.test(code)) return "tls";
+  return code === "ABORT_ERR" ? "aborted" : "network";
+}
+async function verify(sub, signal, send = post, diagnostic = {}) {
   const challenge = randomBytes(32).toString("base64url");
   try {
     const result = await send(sub, { type: "verification", challenge }, `verify_${randomUUID()}`, signal);
     const echo = Buffer.from(typeof result.challenge === "string" ? result.challenge : "");
     if (result.status >= 200 && result.status < 300 && echo.length === challenge.length && timingSafeEqual(echo, Buffer.from(challenge))) return;
+    if (Number.isInteger(result.status)) diagnostic.httpStatus = result.status;
+    diagnostic.reason = result.status < 200 || result.status >= 300 ? "http_non_2xx" : echo.length ? "challenge_mismatch" : "challenge_invalid";
     throw callbackError("challenge_failed");
-  } catch (error) { throw error.code === -32015 ? error : callbackError("challenge_failed"); }
+  } catch (error) {
+    diagnostic.reason ??= verificationFailure(error, diagnostic);
+    throw error.code === -32015 ? error : callbackError("challenge_failed");
+  }
 }
 module.exports = { callbackUrl, signingKey, publicAddress, post, verify };

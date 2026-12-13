@@ -3,8 +3,7 @@ import { registerHooks } from "node:module";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
-import { resolveFontScale } from "../../../packages/shared/src/font-size.ts";
-import { resetModeAppearance } from "../../../packages/shared/src/appearance.ts";
+import { resolveFontScale, resetModeAppearance } from "@pi-desktop/shared";
 
 const moduleUrl = new URL("../src/lib/appearance.ts", import.meta.url);
 const paletteUrl = new URL("../shared/appearance-palette.ts", import.meta.url);
@@ -12,9 +11,6 @@ const resolution = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (context.parentURL === moduleUrl.href || context.parentURL === paletteUrl.href) {
       if (specifier === "../../shared/appearance-palette") return nextResolve(paletteUrl.href, context);
-      if (specifier === "@pi-desktop/shared") {
-        return nextResolve(new URL("../../../packages/shared/src/appearance.ts", import.meta.url).href, context);
-      }
     }
     return nextResolve(specifier, context);
   },
@@ -115,7 +111,7 @@ test("中英文都包含相同的外观文案", async () => {
 
 test("system appearance changes update overrides and native background; cleanup detaches the listener", async () => {
   const source = await readFile(new URL("../src/features/app/useAppShellRuntime.tsx", import.meta.url), "utf8");
-  const start = source.indexOf('    const preference = settings?.theme ?? "system";');
+  const start = source.indexOf("    const preference = settings?.theme");
   const end = source.indexOf("  }, [settings?.theme, settings?.appearance", start);
   assert.ok(start >= 0 && end > start);
   const body = ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -130,18 +126,19 @@ test("system appearance changes update overrides and native background; cleanup 
   let listener;
   const mq = { matches: true, addEventListener: (_, fn) => { listener = fn; }, removeEventListener: () => { listener = undefined; } };
   const calls = [];
-  const effect = new Function("settings", "pluginThemes", "document", "window", "api", "resolveAppearance", "applyAppearance", "isThemeColorScheme", "PLUGIN_THEME_STYLE_ID", "accentInkTokens", body);
+  const effect = new Function("settings", "pluginThemes", "document", "window", "api", "resolveAppearance", "applyAppearance", "isThemeColorScheme", "applyRendererPalette", "accentInkTokens", body);
   const cleanup = effect({ theme: "system", appearance: { light: { background: "#EEEEEE" }, dark: { background: "#111111", code: { weight: 600 } } } }, [],
     { documentElement: root, getElementById: () => null }, { matchMedia: () => mq },
     { setWindowBackgroundColor: (...args) => { calls.push(args); return Promise.resolve(); } },
-    resolveAppearance, applyAppearance, (value) => ["light", "dark", "system"].includes(value), "pi-plugin-theme", accentInkTokens);
+    resolveAppearance, applyAppearance, (value) => ["light", "dark", "system"].includes(value),
+    (theme) => { root.dataset.theme = theme; }, accentInkTokens);
   assert.equal(root.dataset.theme, "light");
   assert.equal(values.get("--ds-bg-primary"), "#EEEEEE");
   mq.matches = false;
   listener();
   assert.equal(root.dataset.theme, "dark");
   assert.equal(values.get("--appearance-code-weight"), "600");
-  assert.deepEqual(calls, [["light", "#EEEEEE"], ["dark", "#111111"]]);
+  assert.deepEqual(calls, [["light", "#EEEEEE", undefined], ["dark", "#111111", undefined]]);
   cleanup();
   assert.equal(listener, undefined);
   assert.equal(values.size, 0);
@@ -217,12 +214,12 @@ test("launcher re-reads appearance on show without a broadcast and preserves rea
     addEventListener: (_, listener) => { onSystem = listener; },
     removeEventListener: () => { onSystem = undefined; },
   };
-  const effect = new Function("document", "window", "api", "reset", "isThemeColorScheme", "resolveAppearance", "applyAppearance", "resolveFontScale", body);
+  const effect = new Function("document", "window", "api", "reset", "isThemeColorScheme", "resolveAppearance", "applyAppearance", "resolveFontScale", "setKeybindings", body);
   const cleanup = effect({ documentElement: root }, { matchMedia: () => mq }, {
     getSettings: () => new Promise((resolve) => reads.push(resolve)),
     onSettingsChanged: (listener) => { onSettings = listener; return () => { onSettings = undefined; }; },
     onPluginLauncherShown: (listener) => { onShown = listener; return () => { onShown = undefined; }; },
-  }, () => {}, (value) => value === "light" || value === "dark", resolveAppearance, applyAppearance, resolveFontScale);
+  }, () => {}, (value) => value === "light" || value === "dark", resolveAppearance, applyAppearance, resolveFontScale, () => {});
 
   onShown();
   const settings = { theme: "system", fontScale: 1.25, appearance: {

@@ -21,7 +21,7 @@ export function ProcessActivityGroup({
 }: {
   items: readonly AssistantActivityItem[];
   active: boolean;
-  disclosure: ReturnType<typeof useAutomaticDisclosure>;
+  disclosure: ReturnType<typeof useAutomaticDisclosure<HTMLButtonElement>>;
   children: ReactNode;
   preview?: string;
 }) {

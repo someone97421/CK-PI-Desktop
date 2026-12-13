@@ -131,7 +131,15 @@ test("scenic background is a host root layer, not an app-shell pseudo-element", 
 
 test("core Settings navigation dismisses an active plugin destination", () => {
   const source = readFileSync(join(desktopRoot, "src/features/settings/SettingsPage.tsx"), "utf8");
-  assert.match(source, /setActiveExtension\(null\);\s*setSettingsTab\(item\.id\);/s);
+  const interaction = readFileSync(join(desktopRoot, "src/stores/slices/interaction-slice.ts"), "utf8");
+  const history = readFileSync(join(desktopRoot, "src/features/app/useCompactHistory.ts"), "utf8");
+  // 即使重选同一个内置标签，也必须覆盖当前插件目标。
+  assert.match(source, /onClick=\{\(\) => setSettingsTab\(item\.id\)\}/);
+  assert.match(interaction, /setSettingsTab: \(settingsTab\) => \{[^}]*settingsTab,\s*settingsTabNonce: state\.settingsTabNonce \+ 1/);
+  assert.match(history, /if \(next\.settingsTabNonce !== prev\.settingsTabNonce \|\|[^\n]*\{\s*const anchor = [^;]+;\s*requestCompactSettingsNavigation\("settings-detail", `builtin:\$\{next\.settingsTab\}\$\{anchor\}`\)/);
+  assert.match(source, /parseCompactSettingsTarget\(navigation\.settingsTarget\)/);
+  assert.match(source, /const extensionRef = compactTarget\?\.kind === "extension" \? compactTarget\.ref : null;/);
+  assert.match(source, /const activeExtension = extensions\?\.find\(\(entry\) => entry\.ref === extensionRef\);/);
 });
 
 test("host window-control band inherits the active theme palette without plugin geometry", () => {

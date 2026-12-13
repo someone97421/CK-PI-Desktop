@@ -54,11 +54,22 @@ export function useFollowedHistoryTrim({ scrollRef, contentRef, mounted, enabled
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => { frame = requestAnimationFrame(check); });
     };
+    // 回到底部后解除选区或交互状态，不一定会再产生滚动事件。
+    const recheck = () => schedule();
+    const selectionChanged = () => {
+      if (scroller.ownerDocument.getSelection()?.isCollapsed) schedule();
+    };
     schedule();
     scroller.addEventListener("scrollend", schedule);
+    scroller.ownerDocument.addEventListener("selectionchange", selectionChanged);
+    scroller.addEventListener("focusout", recheck);
+    scroller.addEventListener("toggle", recheck, true);
     return () => {
       cancelAnimationFrame(frame);
       scroller.removeEventListener("scrollend", schedule);
+      scroller.ownerDocument.removeEventListener("selectionchange", selectionChanged);
+      scroller.removeEventListener("focusout", recheck);
+      scroller.removeEventListener("toggle", recheck, true);
     };
   }, [enabled, mounted, scrollRef]);
 }

@@ -33,7 +33,7 @@ import type { HostProcess } from "../host-process";
 import { syncPluginDisplayLocale } from "../plugin-display-locale";
 import { createPowerSaveBlockerController } from "../keep-awake";
 import type { PluginAppearance } from "../../shared/plugin-panel-chrome";
-import { readAppearanceIconPath } from "../appearance-media";
+import { defaultAppIconPath, readAppearanceIconPath } from "../appearance-media";
 import { resolveAppearance as resolveAppearanceTokens } from "../../../shared/appearance-palette";
 import { resolvePluginAppearance } from "../plugin-appearance";
 
@@ -139,15 +139,6 @@ export function createApplicationLifecycle({
 
   function customIconPath(): string | null {
     return readAppearanceIconPath(dataDir);
-  }
-
-  function defaultAppIconPath(): string | null {
-    if (app.isPackaged) {
-      const icon = join(process.resourcesPath, "icon.png");
-      return existsSync(icon) ? icon : null;
-    }
-    const root = join(app.getAppPath(), "build");
-    return ["icon_1024.png", "icon.png"].map((name) => join(root, name)).find((icon) => existsSync(icon)) ?? null;
   }
 
   function applyDevelopmentBranding() {

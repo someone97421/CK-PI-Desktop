@@ -212,6 +212,14 @@ impl ModeRun {
         self.pending_gate = None;
     }
 
+    /// 旧目标的检查结果和审批不能用来完成修改后的目标。
+    pub(super) fn invalidate_goal_review(&mut self) {
+        self.completion_report = None;
+        if self.pending_gate.take().is_some() || self.wait_reason == Some(WaitReason::Approval) {
+            self.set_state(RunState::Paused);
+        }
+    }
+
     pub fn set_waiting(&mut self, reason: WaitReason) {
         self.state = RunState::Waiting;
         self.wait_reason = Some(reason);

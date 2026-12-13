@@ -1220,6 +1220,8 @@ deleteRunningSessionBlocked: "请先停止运行中的会话，再删除它。",
       remoteUnsupported: "远程工作区暂不支持分阶段模式。",
       invalidEdit: "请检查目标和预算：轮数 1–10000，Token 至少 1000，留空为不限。",
       runClosed: "这个运行已经结束。",
+      budgetExhausted: "目标预算已用完。请先提高预算，再恢复运行。",
+      goalNotRunnable: "当前目标无法继续运行，请检查目标状态和剩余预算。",
     },
     settings: {
       title: "模式",

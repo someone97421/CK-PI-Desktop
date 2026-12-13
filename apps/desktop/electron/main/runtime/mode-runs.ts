@@ -86,6 +86,7 @@ export function createModeRunCoordinator(deps: {
   /** Durable turn id → the run it holds a claim on. */
   const turnRuns = new Map<string, { sessionId: string; runId: string }>();
   const pendingContinuations = new Set<string>();
+  const unclaimedGoalContinuations = new Map<string, string>();
   const goalContinuations = new Map<string, { runId: string; nextDueAt: number }>();
   const timedGoalTurns = new Set<string>();
   const pendingReturns = new Map<string, Promise<boolean>>();
@@ -115,8 +116,9 @@ export function createModeRunCoordinator(deps: {
     });
   }
 
-  function scheduleContinuation(sessionId: string, origin: Exclude<ModeTurnOrigin, "user">): void {
+  function scheduleContinuation(sessionId: string, origin: Exclude<ModeTurnOrigin, "user">, run: ModeRunResult["run"]): void {
     if (deps.isQuitting() || pendingContinuations.has(sessionId)) return;
+    if (run?.modeId === "goal") unclaimedGoalContinuations.set(sessionId, run.id);
     pendingContinuations.add(sessionId);
     setTimeout(() => {
       pendingContinuations.delete(sessionId);
@@ -221,6 +223,7 @@ export function createModeRunCoordinator(deps: {
         if (input.origin !== "user") throw Object.assign(new Error("mode run claim rejected"), { errorCode: "MODE_CLAIM_REJECTED" });
         return undefined;
       }
+      unclaimedGoalContinuations.delete(input.sessionId);
       turnRuns.set(input.turnId, { sessionId: input.sessionId, runId: claim.run.id });
       const definition = claim.definition ?? selected;
       if (!definition) {
@@ -257,9 +260,13 @@ export function createModeRunCoordinator(deps: {
       const entry = turnRuns.get(turnId);
       if (!entry || entry.sessionId !== sessionId) {
         // A rejected timer must not retry as an ordinary continuation.
-        if (timed) return;
-        const { run } = await this.get(sessionId);
-        if (run?.modeId === "goal" && run.state === "running" && !run.activeTurnId) scheduleContinuation(sessionId, "host");
+        const expected = unclaimedGoalContinuations.get(sessionId);
+        if (timed || entry || !expected || pendingContinuations.has(sessionId)) return;
+        unclaimedGoalContinuations.delete(sessionId);
+        const { run } = await host().call<ModeRunResult>("modes.get", { sessionId });
+        if (run?.id === expected && run.state === "running" && !run.activeTurnId) {
+          scheduleContinuation(sessionId, "host", run);
+        }
         return;
       }
       turnRuns.delete(turnId);
@@ -271,7 +278,7 @@ export function createModeRunCoordinator(deps: {
         outcome: end.reason,
         ...(end.reason === "error" && end.errorCode ? { error: end.errorCode } : {}),
       });
-      if (result.continue) scheduleContinuation(sessionId, "host");
+      if (result.continue) scheduleContinuation(sessionId, "host", result.run);
     },
 
     async get(sessionId: string): Promise<ModeRunResult> {
@@ -297,7 +304,7 @@ export function createModeRunCoordinator(deps: {
             data: String(error),
           }));
       }
-      if (result.continue) scheduleContinuation(request.sessionId, "host");
+      if (result.continue) scheduleContinuation(request.sessionId, "host", result.run);
       return { goal: result.goal };
     },
 
@@ -338,7 +345,7 @@ export function createModeRunCoordinator(deps: {
           })().catch(warn("mode run remove could not release the turn"));
         }
       }
-      if (result.continue) scheduleContinuation(request.sessionId, "approval");
+      if (result.continue) scheduleContinuation(request.sessionId, "approval", result.run);
       return result;
     },
 
@@ -351,7 +358,7 @@ export function createModeRunCoordinator(deps: {
     async resolve(request: ModeResolveRequest): Promise<ModeSettleResult> {
       await assertLocalSession(request.sessionId);
       const result = await host().call<ModeSettleResult>("modes.resolve", request);
-      if (result.continue) scheduleContinuation(request.sessionId, "approval");
+      if (result.continue) scheduleContinuation(request.sessionId, "approval", result.run);
       return result;
     },
 
@@ -363,6 +370,7 @@ export function createModeRunCoordinator(deps: {
      */
     async settleReturn(sessionId: string, run: { id: string; state: string }): Promise<boolean> {
       if (run.state !== "finished" && run.state !== "stopped") return false;
+      if (unclaimedGoalContinuations.get(sessionId) === run.id) unclaimedGoalContinuations.delete(sessionId);
       const key = JSON.stringify([sessionId, run.id]);
       const existing = pendingReturns.get(key);
       if (existing) return existing;

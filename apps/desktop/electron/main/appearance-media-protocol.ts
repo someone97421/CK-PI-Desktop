@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { net, protocol, type CustomScheme } from "electron";
+import { nativeImage, net, protocol, type CustomScheme } from "electron";
 import { APPEARANCE_MEDIA_SCHEME } from "@pi-desktop/shared";
-import { resolveAppearanceMediaProtocolPath } from "./appearance-media";
+import { defaultAppIconPath, readAppearanceIconPath, resolveAppearanceMediaProtocolPath } from "./appearance-media";
 
 const MIME_TYPES: Record<string, string> = {
   png: "image/png",
@@ -30,10 +32,38 @@ export const APPEARANCE_MEDIA_SCHEME_PRIVILEGES: CustomScheme = {
 };
 
 export function installAppearanceMediaProtocol(dataDir: string): void {
+  // 外观素材每次替换都会生成新路径，只保留当前图标的派生资源。
+  let iconPath: string | undefined;
+  let revision = "";
+  const icons = new Map<number, Uint8Array<ArrayBuffer>>();
+  function appIcon(pathname: string): Response {
+    const match = /^\/(32|180|192|512)\.png$/.exec(pathname);
+    if (!match && pathname !== "/version") return notFound();
+    const path = readAppearanceIconPath(dataDir) ?? defaultAppIconPath();
+    if (!path) return notFound();
+    if (path !== iconPath) {
+      revision = createHash("sha256").update(readFileSync(path)).digest("hex").slice(0, 16);
+      icons.clear();
+      iconPath = path;
+    }
+    const headers = { "cache-control": "no-store" };
+    if (!match) return new Response(revision, { headers });
+    const size = Number(match[1]);
+    let png = icons.get(size);
+    if (!png) {
+      const image = nativeImage.createFromPath(path);
+      if (image.isEmpty()) return notFound();
+      png = new Uint8Array(image.resize({ width: size, height: size, quality: "best" }).toPNG());
+      icons.set(size, png);
+    }
+    return new Response(png, { headers: { ...headers, "content-type": "image/png" } });
+  }
+
   protocol.handle(APPEARANCE_MEDIA_SCHEME, async (request) => {
     let fileName: string;
     try {
       const url = new URL(request.url);
+      if (url.hostname === "app-icon") return appIcon(url.pathname);
       if (url.hostname !== "local") return notFound();
       fileName = decodeURIComponent(url.pathname.replace(/^\/+/, ""));
     } catch {

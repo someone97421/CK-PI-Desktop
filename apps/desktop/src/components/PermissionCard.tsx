@@ -99,7 +99,7 @@ export function PermissionCard({
         </div>
       ) : null}
       <div className="permission-card-meta">
-        <span title={workspace}>
+        <span title={workspace ?? undefined}>
           {t("permission.workspace", {
             workspace: workspace || t("permission.temporarySession"),
           })}

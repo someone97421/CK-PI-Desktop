@@ -593,6 +593,37 @@ fn approval_finishes_the_goal_after_the_asking_turn_has_settled() {
 }
 
 #[test]
+fn acceptance_edit_invalidates_pending_approval_but_budget_edit_does_not() {
+    let fx = fixture();
+    let sid = goal_session(&fx);
+    let mut snapshot = goal_snapshot();
+    snapshot["stages"][0]["exit"].as_array_mut().unwrap().push(json!({ "kind": "ask" }));
+    configure(&fx.db, &sid, "goal", Some(&snapshot)).unwrap();
+    let run = start_run(&fx, &sid, "t1").run;
+    let asked = complete(&fx, &run, "t1", artifact(SUFFICIENT)).unwrap();
+    assert_eq!(asked.status, StageStatus::AwaitingApproval);
+    settle(&fx, &asked.run, "t1", TurnOutcome::Completed);
+    let goal = session_goals::read_goal(&fx.db, &sid).unwrap().unwrap();
+    let edited = session_goals::update_goal(
+        &fx.db, &sid, goal.revision, None, None, Some(Some(50)), None,
+    ).unwrap();
+    let pending = open_run(&fx.db, &sid).unwrap().unwrap();
+    assert_eq!(pending.wait_reason, Some(WaitReason::Approval));
+    session_goals::update_goal(
+        &fx.db, &sid, edited.revision, None, Some(Some("补齐验证")), None, None,
+    ).unwrap();
+    let current = open_run(&fx.db, &sid).unwrap().unwrap();
+    assert!(current.revision > pending.revision);
+    assert_eq!(current.state, RunState::Paused);
+    assert!(current.completion_report.is_none());
+    let error = resolve(&fx.db, ResolveParams {
+        session_id: sid, run_id: run.id, expected_revision: current.revision,
+        action: ResolveAction::Approve,
+    }).unwrap_err();
+    assert_eq!(code(&error), "MODE_NOT_AWAITING_APPROVAL");
+}
+
+#[test]
 fn completion_rejects_a_stale_acceptance_revision_after_text_is_restored() {
     let fx = fixture();
     let sid = goal_session(&fx);

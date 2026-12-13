@@ -988,7 +988,8 @@ test("retired Sonnet 4.5 metadata remains available only as an exact relay fallb
   assert.equal(await catalog.ensureLoaded(), true);
   assert.equal(await catalog.refresh(), true);
 
-  const relay = { vendorKey: "custom", baseUrl: "https://relay.example/v1" };
+  const relay = { baseUrl: "https://relay.example/v1" };
+  const custom = { ...relay, vendorKey: "custom" };
   const modelId = "claude-sonnet-4-5";
   for (const id of [modelId, "claude-sonnet-4-5-20250929"]) {
     const config = catalog.modelConfigFor({ ...relay, modelId: id });
@@ -996,6 +997,8 @@ test("retired Sonnet 4.5 metadata remains available only as an exact relay fallb
     assert.equal(config.maxTokens, 64_000);
     assert.equal(config.toolCall, true);
     assert.equal(config.baseUrl, relay.baseUrl);
+    assert.equal(catalog.findModel({ ...custom, modelId: id }), undefined);
+    assert.equal(catalog.modelConfigFor({ ...custom, modelId: id }).contextWindow, 128_000);
   }
   assert.equal(catalog.findModel({ ...relay, modelId })?.cost, undefined);
   assert.equal(catalog.findModel({ ...relay, modelId: `${modelId}-thinking` }), undefined);
@@ -1004,6 +1007,7 @@ test("retired Sonnet 4.5 metadata remains available only as an exact relay fallb
   snapshot = { anthropic: { models: { [modelId]: { id: modelId, limit: { context: 123_456 } } } } };
   assert.equal(await catalog.refresh(), true);
   assert.equal(catalog.findModel({ ...relay, modelId })?.limit.context, 123_456);
+  assert.equal(catalog.findModel({ ...custom, modelId }), undefined);
 });
 
 test("unique leaf enrichment coexists with exact-id borrowing and unknown misses", async (t) => {

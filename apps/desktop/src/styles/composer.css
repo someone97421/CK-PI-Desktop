@@ -635,6 +635,23 @@
   padding-block: 3px;
 }
 
+@supports selector(::-webkit-scrollbar) {
+  .composer-toolbar-scroll {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+
+  .composer-toolbar-scroll::-webkit-scrollbar {
+    height: 6px;
+  }
+
+  .composer-toolbar-scroll::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: var(--radius-full);
+    background: color-mix(in srgb, var(--ds-accent) 55%, transparent) content-box;
+  }
+}
+
 .composer-toolbar-track {
   display: flex;
   align-items: center;

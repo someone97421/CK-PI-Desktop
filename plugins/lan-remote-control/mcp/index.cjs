@@ -197,6 +197,13 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
       const body = await readJsonBody(req, { maxBytes: 2 * 1024 * 1024 });
       if (!body.ok) { sendJson(res, body.status, { error: body.code }); if (body.closeConnection) res.once("finish", () => req.socket.destroy()); return true; }
       const rpc = body.value;
+      if (["events/list", "events/subscribe", "events/unsubscribe"].includes(rpc?.method)) {
+        const method = rpc.method;
+        console.info("MCP Events 入口", { method, kind });
+        res.once("finish", () => {
+          if (res.statusCode >= 400) console.warn("MCP Events HTTP 失败", { method, status: res.statusCode });
+        });
+      }
       const token = bearer(req);
       const current = authorized(req, kind);
       if (!current) { authenticate(req, res, kind); return true; }
@@ -253,11 +260,17 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
               break;
             }
             case "events/list": case "events/subscribe": case "events/unsubscribe": {
-              if (kind !== "oauth") { sendJson(res, 200, { jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "不支持的方法" } }); return true; }
+              if (kind !== "oauth") {
+                console.warn("MCP Events 失败", { method: rpc.method, stage: "route", code: -32601 });
+                sendJson(res, 200, { jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "不支持的方法" } }); return true;
+              }
+              const diagnostic = { method: rpc.method, stage: "params" };
               try {
-                result = await completion.handle(rpc.method, rpc.params, current.actorId, () => authorized(req, kind)?.permissions.read === true);
+                result = await completion.handle(rpc.method, rpc.params, current.actorId, () => authorized(req, kind)?.permissions.read === true, diagnostic);
               } catch (error) {
                 const known = [-32602, -32015, -32001].includes(error.code);
+                if (error.code === -32001) diagnostic.stage = "auth";
+                console.warn("MCP Events 失败", { ...diagnostic, code: known ? error.code : -32000 });
                 if (!res.destroyed) sendJson(res, 200, { jsonrpc: "2.0", id: rpc.id, error: known
                   ? { code: error.code, message: error.message, ...(error.data && { data: error.data }) }
                   : { code: -32000, message: "无法访问会话或保存订阅" } });

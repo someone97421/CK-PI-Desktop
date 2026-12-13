@@ -331,7 +331,8 @@ test("a rejected timed claim does not start the ordinary unclaimed-turn continua
 
   await coordinator.settleTurn("s1", "user-turn", { reason: "completed" });
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.deepEqual(ordinary, ["s1"]);
+  assert.deepEqual(ordinary, [], "无待续跑请求的普通轮次不能启动替换后的目标");
+  assert.deepEqual(hostStub.calls.map(({ method }) => method), ["modes.get"]);
 });
 
 test("a changed deadline prevents the timed turn from claiming even the same run", async () => {

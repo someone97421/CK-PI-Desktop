@@ -23,14 +23,14 @@ export function createRendererStallRecovery(
       event: "rendererStallFailed", data: { stage },
     });
 
-    const start = () => {
+    const start = (loaded: boolean) => {
       stop();
-      const pid = contents.getOSProcessId();
-      const canRecover = () => isCurrent() && !contents.isLoadingMainFrame() &&
-        !contents.isCrashed() && contents.getOSProcessId() === pid;
+      const loadedPid = loaded ? contents.getOSProcessId() : undefined;
+      const canRecover = () => isCurrent() && !contents.isCrashed() &&
+        (loadedPid === undefined || (!contents.isLoadingMainFrame() && contents.getOSProcessId() === loadedPid));
       const foreground = () => window.isFocused() && window.isVisible() && !window.isMinimized() &&
         window.isEnabled() && !contents.isDevToolsOpened();
-      const record = (reason: string, elapsedMs?: number) => {
+      const record = (reason: string, elapsedMs?: number, pid = contents.getOSProcessId()) => {
         let metrics: Electron.ProcessMetric[] = [];
         try {
           metrics = app.getAppMetrics();
@@ -48,13 +48,14 @@ export function createRendererStallRecovery(
           },
         });
       };
-      const { port1, port2 } = new MessageChannelMain();
+      const channel = loaded ? new MessageChannelMain() : null;
       const monitor = createRendererStallMonitor({
         canRecover,
         isForeground: foreground,
-        probe: id => port1.postMessage(id),
+        probe: id => channel?.port1.postMessage(id),
         confirm: async (reason, elapsedMs, signal) => {
-          record(reason, elapsedMs);
+          const pid = contents.getOSProcessId();
+          record(reason, elapsedMs, pid);
           const catalog = catalogs[resolveLocale(getLocale())];
           const labels = catalog.rendererStall;
           const manual = reason === "tray";
@@ -63,13 +64,13 @@ export function createRendererStallRecovery(
             buttons: [manual ? catalog.common.cancel : labels.wait, labels.recover],
             defaultId: 0, cancelId: 0, noLink: true, signal,
           });
-          return response === 1;
+          return response === 1 && !signal.aborted && isCurrent() && contents.getOSProcessId() === pid;
         },
         recover: () => {
           // A normal reload may wait forever on the hung renderer. The existing
           // render-process-gone handler alone reloads it in a fresh process.
           logger.app("diagnostics", "info", "renderer stall recovery requested", {
-            event: "rendererStallRecovery", data: { pid },
+            event: "rendererStallRecovery", data: { pid: contents.getOSProcessId() },
           });
           contents.forcefullyCrashRenderer();
         },
@@ -83,6 +84,15 @@ export function createRendererStallRecovery(
         monitor.request();
       };
       request = manual;
+      const disposeMonitor = () => {
+        if (request === manual) request = undefined;
+        monitor.dispose();
+      };
+      if (!channel) {
+        detach = disposeMonitor;
+        return;
+      }
+      const { port1, port2 } = channel;
       const tick = () => monitor.tick(Date.now());
       const timer = setInterval(tick, PROBE_INTERVAL_MS);
       const noteUnresponsive = () => {
@@ -93,13 +103,12 @@ export function createRendererStallRecovery(
       window.on("hide", monitor.blur);
       window.on("minimize", monitor.blur);
       detach = () => {
-        if (request === manual) request = undefined;
+        disposeMonitor();
         clearInterval(timer);
         contents.off("unresponsive", noteUnresponsive);
         window.off("blur", monitor.blur);
         window.off("hide", monitor.blur);
         window.off("minimize", monitor.blur);
-        monitor.dispose();
         port1.close();
       };
       port1.on("message", ({ data }) => monitor.reply(data));
@@ -112,10 +121,10 @@ export function createRendererStallRecovery(
         failed("connect"); // The manual tray action remains available.
       }
     };
-    contents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
-      if (mainFrame && !inPlace) stop();
+    contents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+      if (isMainFrame && !isSameDocument) start(false);
     });
-    contents.on("did-finish-load", start);
+    contents.on("did-finish-load", () => start(true));
     contents.on("render-process-gone", stop);
     contents.once("destroyed", stop);
     window.once("closed", stop);

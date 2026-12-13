@@ -284,7 +284,7 @@ function resolveStaticPath(rootDir, pathname) {
  * `lstat` and the resolved real path must stay inside the real root, so neither
  * a link nor a reparse point can escape into the plugin or the user's disk.
  */
-async function serveStaticFile(req, res, { rootDir, rootRealDir, pathname, renderer = false, projection = false }) {
+async function serveStaticFile(req, res, { rootDir, rootRealDir, pathname, renderer = false, projection = false, headLinks }) {
   const resolved = resolveStaticPath(rootDir, pathname);
   if (!resolved.ok) return resolved;
   const mime = mimeForFile(resolved.filePath);
@@ -319,8 +319,11 @@ async function serveStaticFile(req, res, { rootDir, rootRealDir, pathname, rende
     let content = source.replace(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, (tag) =>
       /\bhttp-equiv\s*=\s*(["'])Content-Security-Policy\1/i.test(tag) ? "" : tag,
     ).replace(/\b(src|href)=(['"])\.\/assets\//g, "$1=$2/assets/");
+    let adapter = headLinks ? await headLinks() : "";
     if (projection) {
-      const adapter = '<link rel="stylesheet" href="/__lan-remote/file-actions.css"><script src="/__lan-remote/file-actions.js"></script><script src="/__lan-remote/browser-grip.js"></script><script src="/__lan-remote/projection.js"></script>';
+      adapter += '<link rel="stylesheet" href="/__lan-remote/file-actions.css"><script src="/__lan-remote/file-actions.js"></script><script src="/__lan-remote/browser-grip.js"></script><script src="/__lan-remote/projection.js"></script>';
+    }
+    if (adapter) {
       content = /<\/head>/i.test(content) ? content.replace(/<\/head>/i, `${adapter}</head>`) : `${adapter}${content}`;
     }
     const body = Buffer.from(content, "utf8");

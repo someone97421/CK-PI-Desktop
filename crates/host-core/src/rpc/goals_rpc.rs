@@ -96,6 +96,8 @@ pub(super) async fn handle(
             if let Some(run) = stopped {
                 response["run"] = run.wire();
                 changed_run = Some(run);
+            } else if goal.last_run_id.is_some() {
+                changed_run = crate::mode_runs::open_run(&st.db, &goal.session_id).map_err(error)?;
             }
             (response, announce)
         }
@@ -112,7 +114,7 @@ pub(super) async fn handle(
                 p.max_tokens,
             )
             .map_err(error)?;
-            if p.objective.is_some() || p.max_turns.is_some() || p.max_tokens.is_some() {
+            if p.objective.is_some() || p.acceptance.is_some() || p.max_turns.is_some() || p.max_tokens.is_some() {
                 changed_run = crate::mode_runs::open_run(&st.db, &p.session_id)
                     .map_err(error)?
                     .filter(|r| goal.last_run_id.as_deref() == Some(r.id.as_str()));

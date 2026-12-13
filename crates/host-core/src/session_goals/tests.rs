@@ -746,6 +746,10 @@ fn pausing_and_resuming_the_goal_pauses_and_resumes_its_open_run() {
     .unwrap()
     .run;
     let goal = start_goal(&db, &session, "Objective", None, budget(Some(5))).unwrap();
+    let bound = mode_runs::open_run(&db, &session).unwrap().unwrap();
+    assert_eq!(bound.id, run.id);
+    assert_eq!(bound.input, goal.objective);
+    assert_eq!(bound.max_turns, Some(5));
 
     let paused = set_goal_status(&db, &session, GoalStatus::Paused, goal.revision).unwrap();
     assert_eq!(
@@ -759,14 +763,8 @@ fn pausing_and_resuming_the_goal_pauses_and_resumes_its_open_run() {
         crate::mode_runs::RunState::Running,
         "resuming the goal must resume its paused run"
     );
-    // Closing leaves the run alone, but the goal has no pending timer.
     set_goal_next_due(&db, &session, Some(10_000)).unwrap();
     let closed = set_goal_status(&db, &session, GoalStatus::Achieved, resumed.revision).unwrap();
     assert_eq!(closed.next_due_at, None);
-    assert_eq!(
-        mode_runs::open_run(&db, &session).unwrap().unwrap().state,
-        crate::mode_runs::RunState::Running,
-        "closing does not forcibly stop an open run"
-    );
-    drop(run);
+    assert!(mode_runs::open_run(&db, &session).unwrap().is_none());
 }

@@ -229,6 +229,9 @@ pub(crate) fn start_goal_with_run(
     }
     let goal = new_goal(session_id, objective, acceptance, max_turns, max_tokens, existing.as_ref(), open.as_ref())?;
     repository::write(&tx, &goal)?;
+    if open.is_some() {
+        mode_runs::sync_goal_contract(&tx, &goal, true)?;
+    }
     tx.commit()?;
     Ok((goal, stopped))
 }
@@ -300,14 +303,17 @@ pub fn update_goal(
         return Err(goal_error("GOAL_CLOSED"));
     }
     let mut changed = false;
+    let mut review_changed = false;
     if let Some(text) = objective.filter(|text| *text != goal.objective) {
         goal.objective = text.to_string();
+        review_changed = true;
         changed = true;
     }
     if let Some(value) = acceptance {
         if goal.acceptance != value {
             goal.acceptance = value;
             goal.acceptance_revision = next_revision(goal.acceptance_revision)?;
+            review_changed = true;
             changed = true;
         }
     }
@@ -330,12 +336,12 @@ pub fn update_goal(
     goal.updated_at = now_ms();
     let tx = conn.unchecked_transaction()?;
     repository::update(&tx, &goal, expected_revision)?;
-    mode_runs::sync_goal_contract(&tx, &goal)?;
+    mode_runs::sync_goal_contract(&tx, &goal, review_changed)?;
     tx.commit()?;
     Ok(goal)
 }
 
-pub(crate) fn edit_from_run(conn: &Connection, run: &ModeRun) -> Result<()> {
+pub(crate) fn edit_from_run(conn: &Connection, run: &mut ModeRun) -> Result<()> {
     let Some(mut goal) = goal_for_run(conn, run)? else {
         return Ok(());
     };
@@ -345,8 +351,12 @@ pub(crate) fn edit_from_run(conn: &Connection, run: &ModeRun) -> Result<()> {
     valid_text(&run.input, "objective")?;
     let revision = goal.revision;
     goal.objective.clone_from(&run.input);
-    goal.max_turns = run.max_turns.map(|n| (n + goal.turns_used - goal.run_base_turns).max(1));
-    goal.max_tokens = run.max_tokens.map(|n| n.saturating_add(goal.tokens_used - goal.run_base_tokens).max(0));
+    let prior_turns = goal.turns_used - goal.run_base_turns;
+    let prior_tokens = goal.tokens_used - goal.run_base_tokens;
+    goal.max_turns = run.max_turns.map(|n| n.saturating_add(prior_turns).clamp(1, MAX_TURNS));
+    goal.max_tokens = run.max_tokens.map(|n| n.saturating_add(prior_tokens).clamp(0, MAX_SAFE_INTEGER));
+    run.max_turns = goal.max_turns.map(|n| (n - prior_turns).max(0));
+    run.max_tokens = goal.max_tokens.map(|n| n.saturating_sub(prior_tokens).max(0));
     goal.revision = next_revision(revision)?;
     goal.updated_at = now_ms();
     repository::update(conn, &goal, revision)

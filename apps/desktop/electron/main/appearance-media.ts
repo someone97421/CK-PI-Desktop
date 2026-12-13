@@ -1,7 +1,7 @@
 import { promises as fs, readFileSync, existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
-import { nativeImage } from "electron";
+import { app, nativeImage } from "electron";
 import {
   APPEARANCE_MEDIA_KINDS,
   APPEARANCE_MEDIA_SCHEME,
@@ -85,6 +85,15 @@ export function appearanceMediaDirectory(dataDir: string): string {
 export function resolveAppearanceMediaProtocolPath(dataDir: string, fileName: string): string | null {
   if (!/^(?:icon-[a-f0-9-]{36}\.png|home-[a-f0-9-]{36}\.(?:png|gif|webp|mp4|webm))$/.test(fileName)) return null;
   return join(appearanceMediaDirectory(dataDir), fileName);
+}
+
+export function defaultAppIconPath(): string | null {
+  if (app.isPackaged) {
+    const icon = join(process.resourcesPath, "icon.png");
+    return existsSync(icon) ? icon : null;
+  }
+  const root = join(app.getAppPath(), "build");
+  return ["icon_1024.png", "icon.png"].map((name) => join(root, name)).find((icon) => existsSync(icon)) ?? null;
 }
 
 /** 启动窗口和托盘也以已提交清单为准。 */

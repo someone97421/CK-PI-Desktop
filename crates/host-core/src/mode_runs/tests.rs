@@ -150,11 +150,8 @@ pub(super) fn complete(
     turn: &str,
     artifacts: Option<BTreeMap<String, String>>,
 ) -> anyhow::Result<StageOutcome> {
-    let goal_acceptance_revision = if run.mode_id == "goal" {
-        crate::session_goals::read_goal(&fx.db, &run.session_id)?.map(|g| g.acceptance_revision)
-    } else {
-        None
-    };
+    let goal_acceptance_revision = crate::session_goals::goal_for_run(fx.db.conn(), run)?
+        .map(|goal| goal.acceptance_revision);
     complete_stage(
         &fx.db,
         &fx.workspace,

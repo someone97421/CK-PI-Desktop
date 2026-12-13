@@ -9,6 +9,7 @@ const http = require("node:http");
 const path = require("node:path");
 
 const httpHelpers = require("./http.cjs");
+const appIcons = require("./app-icons.cjs");
 const network = require("./network.cjs");
 const { DeviceStore, MAX_DEVICES } = require("./auth.cjs");
 const { AttachmentStore, DEFAULT_MAX_BYTES } = require("./uploads.cjs");
@@ -862,11 +863,16 @@ function createRemoteServer(options = {}) {
         httpHelpers.sendError(res, 405, "METHOD_NOT_ALLOWED", "method not allowed");
         return;
       }
+      if (rendererResource && await appIcons.serve(req, res, pathname, rendererResource)) return;
       const staticOptions = {
         rootDir: state.webRoot,
         rootRealDir: state.webRootReal,
         pathname,
         renderer: true,
+        headLinks: rendererResource ? () => appIcons.headLinks(rendererResource).catch((error) => {
+          log(`读取远控图标失败：${error?.message ?? error}`);
+          return "";
+        }) : null,
         projection: state.projectionRootReal !== null,
       };
       let served = await httpHelpers.serveStaticFile(req, res, staticOptions);

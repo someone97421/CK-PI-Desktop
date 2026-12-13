@@ -32,34 +32,45 @@ function createCompletionEvents({ store, receipts, active, readSession, send = p
     operations.add(op);
     try { return await work(op.controller.signal); } finally { operations.delete(op); }
   }
-  async function handle(method, params, owner, authorized) {
+  async function handle(method, params, owner, authorized, diagnostic = {}) {
     if (method === "events/list") return { events: authorized() ? [definition] : [] };
     const target = identity(owner, params);
+    diagnostic.subscriptionId = target.id;
     // 同一订阅的创建、换密钥、取消按请求顺序提交。
     const previous = subscriptionChanges.get(target.id) ?? Promise.resolve();
     const pending = previous.catch(() => {}).then(() => tracked(target, async signal => {
       const check = () => { if (signal.aborted || !active() || !authorized()) throw fail(-32001, "授权已失效"); };
       check();
       if (method === "events/unsubscribe") {
+        diagnostic.stage = "persist";
+        let removed = false;
         await store.editSubscriptions(owner, rows => {
           const index = rows.findIndex(row => row.id === target.id);
-          if (index >= 0) rows.splice(index, 1);
+          removed = index >= 0;
+          if (removed) rows.splice(index, 1);
         });
+        diagnostic.stage = "cleanup";
+        diagnostic.removed = removed;
         cancel(owner, target.id);
         await prune();
-        report("events/unsubscribe", { subscriptionId: target.id });
+        report("events/unsubscribe", { subscriptionId: target.id, removed });
         return {};
       }
       const secret = params.delivery.secret;
       signingKey(secret);
       const ttl = params.ttlMs ?? DAY;
       if (!Number.isSafeInteger(ttl) || ttl <= 0) throw fail(-32602, "ttlMs 须为正整数或 null");
+      diagnostic.stage = "session";
       await readSession(owner, target.sessionId);
       check();
       const cached = store.subscriptions().find(row => row.owner === owner && row.url === target.url && row.secret === secret && row.verifiedUntil > Date.now() && row.expires > Date.now());
-      if (!cached) await verify({ ...target, secret }, signal, send);
+      if (!cached) {
+        diagnostic.stage = "callback";
+        await verify({ ...target, secret }, signal, send, diagnostic);
+      }
       check();
       const expires = Date.now() + Math.min(DAY, ttl);
+      diagnostic.stage = "persist";
       await store.editSubscriptions(owner, rows => {
         check();
         const row = rows.find(item => item.id === target.id) ?? { ...target, lease: randomUUID() };

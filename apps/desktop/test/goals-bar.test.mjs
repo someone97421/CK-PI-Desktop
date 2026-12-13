@@ -189,8 +189,8 @@ test("the expanded goal states that the completion evidence is self-reported", a
   await withGoalBar(async ({ renderPanel }) => {
     const html = renderPanel(fixture(), true);
     assert.ok(html.includes(catalogs.en.goalBar.evidenceNote), html);
-    assert.match(html, /self-reported by the model/);
-    assert.match(html, /not an independent verification/);
+    assert.match(html, /The model reports its evidence/);
+    assert.match(html, /checks that entries are present, not that the work was independently verified/);
     // The expanded view carries the objective, the criteria and the budget.
     assert.ok(html.includes("Ship the persistent goal"), html);
     assert.ok(html.includes("The bar shows the goal after a Goal send"), html);
@@ -313,8 +313,8 @@ test("every goal copy is present in the supported catalogs", async () => {
         assert.ok(present.has(key), `${locale} is missing goalBar.${key}`);
       }
     }
-    assert.match(catalogs.en.goalBar.evidenceNote, /self-reported by the model/);
-    assert.match(catalogs["zh-CN"].goalBar.evidenceNote, /独立验证/);
+    assert.match(catalogs.en.goalBar.evidenceNote, /The model reports its evidence.*not that the work was independently verified/);
+    assert.match(catalogs["zh-CN"].goalBar.evidenceNote, /完成证据由模型报告.*不代表已独立验证/);
   });
 });
 

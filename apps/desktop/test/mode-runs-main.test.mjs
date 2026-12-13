@@ -285,7 +285,22 @@ test("settling a claimed turn reports tokens and starts the Host continuation", 
 test("an unclaimed turn settles nothing", async () => {
   const { coordinator, calls } = fixture({ settle: { run: null, continue: true } });
   await coordinator.settleTurn("s1", "unknown", { reason: "completed" });
-  assert.equal(calls.some(call => call.method === "modes.settleTurn"), false);
+  await coordinator.settleTurn("remote:s1", "remote-turn", { reason: "completed" });
+  await coordinator.abandonTurn("native-pi:s1", "native-turn");
+  assert.deepEqual(calls, []);
+});
+
+test("被普通轮次抢先的目标只补查原来的运行", async () => {
+  for (const sameRun of [true, false]) {
+    const resumed = run({ modeId: "goal", activeTurnId: null });
+    const open = sameRun ? resumed : { ...resumed, id: "replacement" };
+    const { coordinator, continuations } = fixture({ open, settle: { goal: {}, run: resumed, continue: true } });
+    await coordinator.setGoalStatus({ sessionId: "s1", status: "active", expectedRevision: 2 });
+    await tick();
+    await coordinator.settleTurn("s1", "plain", { reason: "completed" });
+    await tick();
+    assert.equal(continuations.length, sameRun ? 2 : 1);
+  }
 });
 
 test("stop aborts the claimed turn; approval continues with the approval origin", async () => {

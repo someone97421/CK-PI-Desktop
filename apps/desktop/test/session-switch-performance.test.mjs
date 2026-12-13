@@ -71,7 +71,10 @@ test("only the latest navigation may commit a loaded transcript", () => {
   const selection = sessionSlice.match(
     /selectSession: async[\s\S]*?\n    newSession: async/,
   )?.[0] ?? "";
-  assert.match(selection, /set\(\{ selectingSessionId: id, page: "chat" \}\)/);
+  assert.match(
+    selection,
+    /set\(\{ selectingSessionId: id, page: "chat", temporaryDrafts: retainedTemporaryDrafts\(stateAtStart\) \}\)/,
+  );
   assert.match(selection, /navigationIntentIsCurrent\(intent\)/);
   // The final commit carries the loaded detail window — unless a concurrent
   // idle edit superseded the read while it was in flight, in which case the
@@ -81,9 +84,9 @@ test("only the latest navigation may commit a loaded transcript", () => {
     selection,
     /transcriptMovedWhileReading \? undefined : historyWindow/,
   );
-  assert.ok(
-    selection.indexOf("const detailPromise = runtime.loadSessionDetail(id)") <
-      selection.indexOf("await runtime.queueWorkspaceAlignment"),
+  assert.match(
+    selection,
+    /const detailPromise = runtime\.loadSessionDetail\(id, \{[\s\S]*?await runtime\.queueWorkspaceAlignment/,
   );
   // A warm switch must be revealed before any await, otherwise a session that is
   // already fully painted still waits for workspace alignment to show up.
@@ -92,7 +95,7 @@ test("only the latest navigation may commit a loaded transcript", () => {
     /commitSelection\(retainedMessages, true\)/,
   );
   assert.ok(
-    selection.indexOf("const retainedMessages") <
+    selection.indexOf("commitSelection(retainedMessages, true)") <
       selection.indexOf("await runtime.queueWorkspaceAlignment"),
     "the retained pane must be revealed before workspace alignment is awaited",
   );

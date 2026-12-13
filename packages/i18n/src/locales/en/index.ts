@@ -1229,6 +1229,8 @@ deleteRunningSessionBlocked: "Stop the running session before deleting it.",
       remoteUnsupported: "Staged modes are not available in remote workspaces yet.",
       invalidEdit: "Check the objective and the budget: turns 1–10000, tokens at least 1000, or empty for unlimited.",
       runClosed: "This run has already ended.",
+      budgetExhausted: "The goal has used its budget. Increase the budget before resuming.",
+      goalNotRunnable: "This goal cannot continue. Check its status and remaining budget.",
     },
     settings: {
       title: "Modes",

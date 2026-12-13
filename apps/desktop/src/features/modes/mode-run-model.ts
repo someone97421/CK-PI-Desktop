@@ -149,6 +149,8 @@ const MODE_ERROR_KEYS: Record<string, string> = {
   MODE_REMOTE_UNSUPPORTED: "modes.errors.remoteUnsupported",
   MODE_INVALID_ARGUMENT: "modes.errors.invalidEdit",
   MODE_RUN_CLOSED: "modes.errors.runClosed",
+  MODE_BUDGET_EXHAUSTED: "modes.errors.budgetExhausted",
+  MODE_GOAL_NOT_RUNNABLE: "modes.errors.goalNotRunnable",
 };
 
 export const MODE_ERROR_MESSAGE_KEYS: readonly string[] = Object.values(MODE_ERROR_KEYS);

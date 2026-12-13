@@ -222,8 +222,8 @@ export function parseModeTurn(value: unknown, definition?: ModeDefinition): Mode
     input: value.input,
     artifactPaths: Object.fromEntries(Object.entries(paths).map(([id, path]) => [id, String(path)])),
     ...(typeof value.persistentGoal === "boolean" ? { persistentGoal: value.persistentGoal } : {}),
-    ...(typeof value.goalAcceptance === "string" ? { goalAcceptance: value.goalAcceptance } : {}),
-    ...(typeof value.goalAcceptanceRevision === "number" ? { goalAcceptanceRevision: value.goalAcceptanceRevision } : {}),
+    ...(definition?.id === "goal" && typeof value.goalAcceptance === "string" ? { goalAcceptance: value.goalAcceptance } : {}),
+    ...(definition?.id === "goal" && typeof value.goalAcceptanceRevision === "number" ? { goalAcceptanceRevision: value.goalAcceptanceRevision } : {}),
   };
 }
 

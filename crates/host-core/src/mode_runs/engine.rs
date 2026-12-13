@@ -502,6 +502,9 @@ pub fn update(db: &Database, params: UpdateParams) -> Result<ContinueResult> {
     let mut changed = false;
     if let Some(input) = params.input.filter(|input| *input != run.input) {
         run.input = input;
+        if run.mode_id == GOAL_MODE_ID {
+            run.invalidate_goal_review();
+        }
         changed = true;
     }
     if let Some(budget) = params.budget {
@@ -517,7 +520,7 @@ pub fn update(db: &Database, params: UpdateParams) -> Result<ContinueResult> {
         return Ok(unchanged(run));
     }
     let tx = conn.unchecked_transaction()?;
-    session_goals::edit_from_run(&tx, &run)?;
+    session_goals::edit_from_run(&tx, &mut run)?;
     repository::save(&tx, &mut run)?;
     tx.commit()?;
     Ok(ContinueResult {

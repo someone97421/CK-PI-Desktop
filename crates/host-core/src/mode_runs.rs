@@ -31,6 +31,7 @@ pub use engine::{
 pub(crate) fn sync_goal_contract(
     conn: &rusqlite::Connection,
     goal: &crate::session_goals::SessionGoal,
+    review_changed: bool,
 ) -> anyhow::Result<()> {
     let Some(mut run) = repository::open_run(conn, &goal.session_id)? else {
         return Ok(());
@@ -39,9 +40,12 @@ pub(crate) fn sync_goal_contract(
     let max_turns = goal.max_turns.map(|n| (n - goal.turns_used + goal.run_base_turns).max(0));
     let max_tokens = goal.max_tokens.map(|n| n.saturating_sub(goal.tokens_used).saturating_add(goal.run_base_tokens).max(0));
     if goal.last_run_id.as_deref() == Some(run.id.as_str())
-        && (run.input != goal.objective || run.max_turns != max_turns || run.max_tokens != max_tokens)
+        && (review_changed || run.max_turns != max_turns || run.max_tokens != max_tokens)
     {
-        run.input.clone_from(&goal.objective);
+        if review_changed {
+            run.input.clone_from(&goal.objective);
+            run.invalidate_goal_review();
+        }
         run.max_turns = max_turns;
         run.max_tokens = max_tokens;
         repository::save(conn, &mut run)?;
