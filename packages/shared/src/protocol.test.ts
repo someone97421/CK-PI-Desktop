@@ -339,6 +339,7 @@ describe("Durable session goal protocol", () => {
     sessionId: "session-1",
     objective: "Ship the goal layer",
     acceptance: null,
+    acceptanceRevision: 1,
     status: "active",
     revision: 1,
     maxTurns: 20,

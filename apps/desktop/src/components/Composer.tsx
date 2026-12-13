@@ -594,8 +594,9 @@ export function Composer({
     >
       <div className="composer-stack">
         {activeSessionId && localToolsAllowed ? <TaskDock sessionId={activeSessionId} /> : null}
-        {activeSessionId && localToolsAllowed && !nativeSession && !remoteSession ? <GoalBar sessionId={activeSessionId} /> : null}
-        {activeSessionId ? <ModeRunStatusBar sessionId={activeSessionId} /> : null}
+        {activeSessionId && (localToolsAllowed && !nativeSession && !remoteSession
+          ? <GoalBar sessionId={activeSessionId} />
+          : <ModeRunStatusBar sessionId={activeSessionId} />)}
         {planCheckpoint?.status === "pending" ? (
           <PlanApprovalBar proposal={planCheckpoint} />
         ) : null}

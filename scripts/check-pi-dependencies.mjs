@@ -25,7 +25,7 @@ function parseArgs(argv) {
 }
 
 const root = parseArgs(process.argv.slice(2));
-const targetVersion = "1.8.0";
+const targetVersion = "1.10.0";
 
 function readJson(path) {
   return JSON.parse(readFileSync(join(root, path), "utf8"));

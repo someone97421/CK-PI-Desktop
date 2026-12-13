@@ -17,7 +17,14 @@ const temp = await mkdtemp(join(process.env.PI_SCRATCH_DIR || tmpdir(), "review-
 const screenshots = process.env.PI_REVIEW_SCREENSHOTS_DIR || join(root, "docs/public/screenshots/review-history");
 await mkdir(screenshots, { recursive: true });
 try {
-  await build({ entryPoints: [join(root, "scripts/e2e/review-history.tsx")], outfile: join(temp, "renderer.js"), bundle: true,
+  // esbuild 不会像 Vite 那样自动处理 Worker URL，单独打包并指向同目录的 JS。
+  await build({ entryPoints: { renderer: join(root, "scripts/e2e/review-history.tsx"),
+    "shiki.worker": join(root, "apps/desktop/src/lib/shiki.worker.ts") }, outdir: temp, bundle: true,
+    plugins: [{ name: "review-worker-url", setup(builder) {
+      builder.onLoad({ filter: /[/\\]shiki\.ts$/ }, async ({ path }) => ({
+        contents: (await readFile(path, "utf8")).replace("./shiki.worker.ts", "./shiki.worker.js"), loader: "ts",
+      }));
+    } }],
     platform: "browser", format: "esm", jsx: "automatic", loader: { ".css": "empty" }, define: { "process.env.NODE_ENV": '"production"', "import.meta.env.DEV": "false" },
     alias: { "@pi-desktop/i18n": join(root, "packages/i18n/src/index.ts"), "@pi-desktop/shared": join(root, "packages/shared/src/index.ts"),
       react: join(root, "apps/desktop/node_modules/react"), "react-dom": join(root, "apps/desktop/node_modules/react-dom"),
@@ -69,11 +76,9 @@ await win.loadFile(path.join(__dirname,'index.html'));
 if(${syntaxOnly})win.showInactive();
 const runProbe=(name)=>win.webContents.executeJavaScript('window.'+name+'().catch(error=>{console.error(error.stack);throw error})');
 const result=await runProbe(${JSON.stringify(syntaxOnly ? "reviewSyntaxProbe" : "reviewProbe")});
-if(!${syntaxOnly}){
-  await win.loadFile(path.join(__dirname,'index.html'));
-  const restored=await runProbe('reviewReloadProbe');
-  result.checks.push(...restored.checks);
-}
+await win.loadFile(path.join(__dirname,'index.html'));
+const restored=await runProbe(${JSON.stringify(syntaxOnly ? "reviewSyntaxReloadProbe" : "reviewReloadProbe")});
+result.checks.push(...restored.checks);
 console.log('REVIEW_HISTORY '+JSON.stringify(result));clearTimeout(watchdog);await host.stop();app.exit(0);
 }catch(error){console.error(error);clearTimeout(watchdog);await host?.stop();app.exit(1)}});
 `);
@@ -84,6 +89,8 @@ console.log('REVIEW_HISTORY '+JSON.stringify(result));clearTimeout(watchdog);awa
   const timer = setTimeout(() => child.kill("SIGKILL"), 100000);
   let code; try { code = await new Promise((resolve, reject) => { child.once("error", reject); child.once("close", resolve); }); } finally { clearTimeout(timer); }
   assert.equal(code, 0, output);
-  const result = output.split(/\r?\n/).find(line => line.startsWith("REVIEW_HISTORY ")); assert(result, output); console.log(result);
+  const lines = output.split(/\r?\n/);
+  for (const line of lines) if (line.startsWith("REVIEW_CONTRAST ")) console.log(line);
+  const result = lines.find(line => line.startsWith("REVIEW_HISTORY ")); assert(result, output); console.log(result);
   console.log("Preview screenshots: " + screenshots);
 } finally { await rm(temp, { recursive: true, force: true }); }

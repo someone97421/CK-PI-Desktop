@@ -27,6 +27,7 @@ import {
   MAIN_PANE_MIN_WIDTH,
   workPanelWidthForSidebarReopen,
 } from "../../lib/work-panel-resize";
+import { applyRendererPalette } from "../../lib/renderer-palette";
 import { scheduledWorkspaceCache } from "../scheduled/scheduled-workspace-cache";
 import { composerSuggestion } from "../chat/composer/plugins/suggestion-bridge";
 import { composerDraftBridge } from "../chat/composer/plugins/draft-bridge";
@@ -55,8 +56,6 @@ const MODIFIER_ONLY_KEYS = new Set([
   "Meta",
   "Shift",
 ]);
-
-const PLUGIN_THEME_STYLE_ID = "pi-plugin-theme";
 
 export function useAppShellRuntime() {
   const projection = webProjectionEnabled(document.documentElement.dataset);
@@ -610,21 +609,6 @@ export function useAppShellRuntime() {
         ? preference
         : "system";
 
-    let style = document.getElementById(PLUGIN_THEME_STYLE_ID) as HTMLStyleElement | null;
-    if (pluginTheme) {
-      if (!style) {
-        style = document.createElement("style");
-        style.id = PLUGIN_THEME_STYLE_ID;
-        // Appended last so plugin overrides win over the base token sheet.
-        document.head.append(style);
-      }
-      style.textContent = `${pluginTheme.css}\n${pluginTheme.variablesCss ?? ""}`;
-      document.documentElement.dataset.pluginTheme = pluginTheme.id;
-    } else {
-      style?.remove();
-      delete document.documentElement.dataset.pluginTheme;
-    }
-
     const mq = window.matchMedia("(prefers-color-scheme: light)");
     let clearAppearance = () => {};
     let clearAccentInk = () => {};
@@ -633,7 +617,7 @@ export function useAppShellRuntime() {
       clearAccentInk();
       const resolvedTheme =
         base === "system" ? (mq.matches ? "light" : "dark") : base;
-      document.documentElement.dataset.theme = resolvedTheme;
+      applyRendererPalette(resolvedTheme, pluginTheme);
       const appearance = resolveAppearance({
         theme: preference,
         appearance: settings?.appearance,

@@ -147,7 +147,7 @@ pub fn start(db: &Database, workspace: &Path, params: StartParams) -> Result<Cla
         })
         .collect();
     let now = now_ms();
-    let run = ModeRun {
+    let mut run = ModeRun {
         id,
         session_id: params.session_id,
         mode_id: definition.id.clone(),
@@ -180,13 +180,23 @@ pub fn start(db: &Database, workspace: &Path, params: StartParams) -> Result<Cla
     };
     let tx = conn.unchecked_transaction()?;
     snapshot::store(&tx, &snapshot)?;
+    let existing = if run.mode_id == GOAL_MODE_ID {
+        session_goals::read_goal(db, &run.session_id)?
+    } else {
+        None
+    };
+    if let Some(goal) = existing.as_ref().filter(|goal| !goal.status.is_terminal()) {
+        run.max_turns = goal.max_turns.map(|max| (max - goal.turns_used).max(0));
+        run.max_tokens = goal.max_tokens.map(|max| (max - goal.tokens_used).max(0));
+    }
     repository::insert(&tx, &run)?;
     if run.mode_id == GOAL_MODE_ID {
-        session_goals::bind_new_run(&tx, &run)?;
+        session_goals::bind_new_run(&tx, &run, params.persistent_goal, existing)?;
         if !session_goals::goal_allows_run(&tx, &run)? {
             return Err(mode_error("MODE_GOAL_NOT_RUNNABLE"));
         }
     }
+    let goal = session_goals::goal_for_run(&tx, &run)?;
     tx.commit()?;
     if let Err(error) = artifacts::seed_templates(workspace, definition, &run.artifact_paths) {
         // The run is valid without its templates; the agent writes the file.
@@ -194,6 +204,8 @@ pub fn start(db: &Database, workspace: &Path, params: StartParams) -> Result<Cla
     }
     Ok(ClaimResult {
         claimed: true,
+        goal_acceptance_revision: goal.as_ref().map(|g| g.acceptance_revision),
+        goal_acceptance: goal.and_then(|g| g.acceptance),
         run,
         entered_stage: true,
         definition: Some(snapshot.value),
@@ -204,6 +216,8 @@ pub fn start(db: &Database, workspace: &Path, params: StartParams) -> Result<Cla
 fn not_claimed(run: ModeRun) -> ClaimResult {
     ClaimResult {
         claimed: false,
+        goal_acceptance: None,
+        goal_acceptance_revision: None,
         run,
         entered_stage: false,
         definition: None,
@@ -221,8 +235,11 @@ pub fn claim_turn(db: &Database, params: ClaimParams) -> Result<ClaimResult> {
         return Ok(not_claimed(run));
     }
     if run.claimed_by(&params.turn_id) && run.state == RunState::Running {
+        let goal = session_goals::goal_for_run(conn, &run)?;
         return Ok(ClaimResult {
             claimed: true,
+            goal_acceptance_revision: goal.as_ref().map(|g| g.acceptance_revision),
+            goal_acceptance: goal.and_then(|g| g.acceptance),
             run,
             entered_stage: false,
             definition: Some(snapshot.value),
@@ -292,9 +309,12 @@ pub fn claim_turn(db: &Database, params: ClaimParams) -> Result<ClaimResult> {
         )?;
     }
     repository::save(&tx, &mut run)?;
+    let goal = session_goals::goal_for_run(&tx, &run)?;
     tx.commit()?;
     Ok(ClaimResult {
         claimed: true,
+        goal_acceptance_revision: goal.as_ref().map(|g| g.acceptance_revision),
+        goal_acceptance: goal.and_then(|g| g.acceptance),
         run,
         entered_stage,
         definition: Some(snapshot.value),
@@ -417,14 +437,19 @@ pub(crate) fn user_control(db: &Database, params: ControlParams) -> Result<Conti
 }
 
 fn apply_control(db: &Database, params: ControlParams, user: bool) -> Result<ContinueResult> {
-    let conn = db.conn();
+    let tx = db.conn().unchecked_transaction()?;
+    let result = control_in(&tx, params, user)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+pub(crate) fn control_in(conn: &Connection, params: ControlParams, user: bool) -> Result<ContinueResult> {
     let (mut run, snapshot) = load_run(conn, &params.session_id, &params.run_id)?;
     check_revision(&run, params.expected_revision)?;
     if !run.state.is_open() {
         return Err(mode_error("MODE_RUN_CLOSED"));
     }
-    let tx = conn.unchecked_transaction()?;
-    let goal_changed = user && session_goals::user_control_for_run(&tx, &run, &params.action)?;
+    let goal_changed = user && session_goals::user_control_for_run(conn, &run, &params.action)?;
     let mut continue_run = false;
     match params.action {
         // The current turn runs to its end; only Host continuation stops.
@@ -450,9 +475,8 @@ fn apply_control(db: &Database, params: ControlParams, user: bool) -> Result<Con
         },
         ControlAction::Stop | ControlAction::Remove => finish(&mut run, RunState::Stopped),
     }
-    repository::save(&tx, &mut run)?;
-    apply_finish(&tx, &run, &snapshot.definition)?;
-    tx.commit()?;
+    repository::save(conn, &mut run)?;
+    apply_finish(conn, &run, &snapshot.definition)?;
     Ok(ContinueResult {
         run,
         continue_run,

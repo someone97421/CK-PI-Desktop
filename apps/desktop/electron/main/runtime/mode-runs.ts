@@ -13,6 +13,7 @@ import type {
   GoalClearResult,
   GoalResult,
   GoalSetStatusRequest,
+  GoalStartRequest,
   MessageUsage,
   ModeClaimResult,
   ModeControlRequest,
@@ -25,7 +26,6 @@ import type {
   ModeUpdateRequest,
 } from "@pi-desktop/shared";
 import type { ModeCatalogService } from "./mode-catalog";
-import { landGoalAfterStart } from "./goal-landing";
 import { toSidecarModeDefinition, type SidecarModeDefinition } from "./mode-sidecar-definition";
 import { GOAL_RESUME_CONTENT } from "./goal-resumptions";
 
@@ -105,6 +105,14 @@ export function createModeRunCoordinator(deps: {
     if (session.remoteWorkspace || session.source === "remote" || session.source === "pi-native") {
       throw Object.assign(new Error("远程工作区不支持阶段模式"), { errorCode: "MODE_REMOTE_UNSUPPORTED" });
     }
+  }
+
+  async function abortGoalTurn(sessionId: string, runId: string): Promise<void> {
+    const active = [...turnRuns.entries()].find(([, entry]) => entry.sessionId === sessionId && entry.runId === runId);
+    if (!active) return;
+    await deps.abortTurn(sessionId, active[0]).catch((error: unknown) => {
+      deps.logger.app("session", "warn", "目标结束时未能停止对应轮次", { sessionId, data: String(error) });
+    });
   }
 
   function scheduleContinuation(sessionId: string, origin: Exclude<ModeTurnOrigin, "user">): void {
@@ -188,6 +196,7 @@ export function createModeRunCoordinator(deps: {
           sessionId: input.sessionId,
           input: input.content,
           turnId: input.turnId,
+          ...(selected.id === "goal" ? { persistentGoal: true } : {}),
         });
       } else if (run.modeId !== input.sessionMode) {
         if (input.origin !== "user") throw Object.assign(new Error("mode run belongs to another mode"), { errorCode: "MODE_RUN_ACTIVE" });
@@ -218,23 +227,6 @@ export function createModeRunCoordinator(deps: {
         await this.abandonTurn(input.sessionId, input.turnId);
         throw Object.assign(new Error("Mode run snapshot is unavailable"), { errorCode: "MODE_NOT_FOUND" });
       }
-      const goal = claim.run.modeId !== "goal"
-        ? null
-        : run
-          ? (await hostCaller.call<GoalResult>("goals.get", { sessionId: input.sessionId }).catch((error: unknown) => {
-            deps.logger.app("session", "warn", "session goal was not read for the goal run", {
-              sessionId: input.sessionId,
-              data: String(error),
-            });
-            return null;
-          }))?.goal
-          : await landGoalAfterStart({ getHost: () => hostCaller, logger: deps.logger }, {
-            sessionId: input.sessionId,
-            objective: claim.run.input,
-            maxTurns: claim.run.maxTurns,
-            maxTokens: claim.run.maxTokens,
-          });
-      const boundGoal = goal?.status === "active" && goal.lastRunId === claim.run.id ? goal : null;
       return {
         // The run executes the snapshot it started with; editing the file
         // during a run never changes it.
@@ -244,11 +236,13 @@ export function createModeRunCoordinator(deps: {
           stageId: claim.run.stageId,
           origin: input.origin,
           enteredStage: claim.enteredStage,
-          input: boundGoal?.acceptance
-            ? `${claim.run.input}\n\nAcceptance criteria:\n${boundGoal.acceptance}`
-            : claim.run.input,
+          input: claim.run.input,
           artifactPaths: claim.run.artifactPaths,
-          ...(boundGoal ? { persistentGoal: true } : {}),
+          ...(claim.goalAcceptanceRevision !== undefined ? {
+            persistentGoal: true,
+            goalAcceptanceRevision: claim.goalAcceptanceRevision,
+            ...(claim.goalAcceptance !== undefined ? { goalAcceptance: claim.goalAcceptance } : {}),
+          } : {}),
         },
       };
     },
@@ -285,10 +279,17 @@ export function createModeRunCoordinator(deps: {
       return host().call<ModeRunResult>("modes.get", { sessionId });
     },
 
+    async startGoal(request: GoalStartRequest): Promise<GoalResult> {
+      const { goal, run } = await host().call<GoalResult & ModeRunResult>("goals.start", request);
+      if (run) await abortGoalTurn(request.sessionId, run.id);
+      return { goal };
+    },
+
     async setGoalStatus(request: GoalSetStatusRequest): Promise<GoalResult> {
       await assertLocalSession(request.sessionId);
       const result = await host().call<GoalResult & ModeSettleResult>("goals.setStatus", request);
       const { run } = result;
+      if (run?.state === "stopped") await abortGoalTurn(request.sessionId, run.id);
       if (run?.state === "paused" && run.activeTurnId) {
         await deps.notifyTurn(request.sessionId, run.activeTurnId, { runId: run.id, action: "closeout" })
           .catch((error: unknown) => deps.logger.app("session", "warn", "goal pause could not close out the turn", {
@@ -302,12 +303,7 @@ export function createModeRunCoordinator(deps: {
 
     async clearGoal(sessionId: string): Promise<GoalClearResult> {
       const { ok, run } = await host().call<GoalClearResult & ModeRunResult>("goals.clear", { sessionId });
-      const active = run && [...turnRuns.entries()].find(([, entry]) => entry.sessionId === sessionId && entry.runId === run.id);
-      if (active) {
-        await deps.abortTurn(sessionId, active[0]).catch((error: unknown) => {
-          deps.logger.app("session", "warn", "goal clear could not abort the turn", { sessionId, data: String(error) });
-        });
-      }
+      if (run) await abortGoalTurn(sessionId, run.id);
       return { ok };
     },
 

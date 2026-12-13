@@ -116,6 +116,13 @@ export const zhCN = {
     body: "界面进程在启动时反复崩溃，已停止自动重试。详细信息请查看日志。",
     openLogs: "打开日志文件夹",
   },
+  rendererStall: {
+    title: "界面无响应",
+    confirm: "要重新加载界面吗？",
+    detail: "正在执行的任务会继续运行。未发送的草稿和其他未保存的更改可能会丢失。",
+    wait: "继续等待",
+    recover: "恢复界面",
+  },
   tray: {
     running: "运行中",
     unread: "未读",
@@ -2960,6 +2967,7 @@ sklm: {
       title: "还没有打开的资源",
     },
     review: {
+      syntaxHighlighting: "语法高亮",
       scope: "审阅范围",
       taskScope: "本轮任务",
       sessionScope: "全部会话改动",

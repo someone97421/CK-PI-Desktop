@@ -6,16 +6,21 @@ import { slotSsr } from "./helpers/slot-ssr.mjs";
 const tokens = (html) => [...html.matchAll(/<span style="([^"]+)">([^<]*)<\/span>/g)].map(([, style, text]) => [style, text]);
 
 async function setup(t) {
-  const ssr = await slotSsr(t);
-  const shiki = await ssr.load("/src/lib/shiki.ts");
+  // SSR 不执行 Worker 请求；同步调用同一个引擎，验证双侧分词和实际渲染。
+  const ssr = await slotSsr(t, { plugins: [{
+    name: "review-ssr-highlight",
+    load(id) {
+      if (!id.endsWith("/hooks/use-highlighted-tokens.ts")) return;
+      return `import { resolveLang, themeForMode, tokenizeIncremental } from "../lib/shiki-engine.ts";
+        export function useHighlightedTokens(code, lang, mode) {
+          const resolved = resolveLang(lang);
+          return resolved ? tokenizeIncremental(null, code, resolved, themeForMode(mode))?.tokens ?? null : null;
+        }`;
+    },
+  }] });
+  const shiki = await ssr.load("/src/lib/shiki-engine.ts");
   const lang = "typescript";
-  if (!shiki.tokenizeIncremental(null, "", lang, "one-light")) {
-    await new Promise((resolve) => {
-      const unsubscribe = shiki.subscribeHighlighter(() => { unsubscribe(); resolve(); });
-      shiki.ensureLang(lang);
-    });
-  }
-  assert.ok(shiki.tokenizeIncremental(null, "", lang, "one-light"), "Load the real Shiki grammar");
+  await shiki.ensureLang(lang);
   const { ReviewDiffHunk } = await ssr.load("/src/components/ReviewDiffHunk.tsx");
   const { HighlightedCode } = await ssr.load("/src/components/Markdown.tsx");
   const { numberedReviewHunks } = await ssr.load("/src/lib/review-history.ts");

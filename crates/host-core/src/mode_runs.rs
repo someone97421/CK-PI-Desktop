@@ -22,7 +22,7 @@ mod return_mode;
 mod snapshot;
 
 pub use budget::validate_goal_budget_setting;
-pub(crate) use engine::user_control;
+pub(crate) use engine::{control_in, user_control};
 pub use engine::{
     claim_turn, configure_session_mode, control, open_run, prepare_session_mode, recover, resolve,
     settle_turn, start, store_session_snapshot, update, verify_gate_command, PreparedMode,
@@ -35,14 +35,15 @@ pub(crate) fn sync_goal_contract(
     let Some(mut run) = repository::open_run(conn, &goal.session_id)? else {
         return Ok(());
     };
+    // 累计预算扣除之前运行的用量，本次运行已经结算的部分仍计入本次上限。
+    let max_turns = goal.max_turns.map(|n| (n - goal.turns_used + goal.run_base_turns).max(0));
+    let max_tokens = goal.max_tokens.map(|n| n.saturating_sub(goal.tokens_used).saturating_add(goal.run_base_tokens).max(0));
     if goal.last_run_id.as_deref() == Some(run.id.as_str())
-        && (run.input != goal.objective
-            || run.max_turns != goal.max_turns
-            || run.max_tokens != goal.max_tokens)
+        && (run.input != goal.objective || run.max_turns != max_turns || run.max_tokens != max_tokens)
     {
         run.input.clone_from(&goal.objective);
-        run.max_turns = goal.max_turns;
-        run.max_tokens = goal.max_tokens;
+        run.max_turns = max_turns;
+        run.max_tokens = max_tokens;
         repository::save(conn, &mut run)?;
     }
     Ok(())

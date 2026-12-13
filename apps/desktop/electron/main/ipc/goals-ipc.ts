@@ -15,7 +15,7 @@ import type { IpcRegistrar } from "./types";
 export type GoalsIpcDependencies = {
   registrar: IpcRegistrar;
   getHost: () => HostProcess | null;
-  runs: Pick<ModeRunCoordinator, "setGoalStatus" | "clearGoal">;
+  runs: Pick<ModeRunCoordinator, "startGoal" | "setGoalStatus" | "clearGoal">;
 };
 
 const STATUSES: readonly SessionGoalStatus[] = ["active", "paused", ...SESSION_GOAL_CLOSED_STATUSES];
@@ -127,7 +127,7 @@ export function registerGoalsIpc({ registrar, getHost, runs }: GoalsIpcDependenc
   registrar.handle(IPC.invoke.goalsGet, async (sessionId: unknown) =>
     callHost("goals.get", { sessionId: sessionIdArg(sessionId) }),
   );
-  registrar.handle(IPC.invoke.goalsStart, async (value: unknown) => callHost("goals.start", goalStartArg(value)));
+  registrar.handle(IPC.invoke.goalsStart, async (value: unknown) => runs.startGoal(goalStartArg(value)));
   registrar.handle(IPC.invoke.goalsUpdate, async (value: unknown) => callHost("goals.update", goalUpdateArg(value)));
   registrar.handle(IPC.invoke.goalsSetStatus, async (value: unknown) =>
     runs.setGoalStatus(goalSetStatusArg(value)),

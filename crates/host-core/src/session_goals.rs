@@ -132,28 +132,49 @@ pub(crate) fn goal_allows_run(conn: &Connection, run: &ModeRun) -> Result<bool> 
     Ok(goal_for_run(conn, run)?.is_none_or(|g| g.status == GoalStatus::Active && !spent(&g)))
 }
 
-pub(crate) fn bind_new_run(conn: &Connection, run: &ModeRun) -> Result<()> {
-    if let Some(goal) = repository::read(conn, &run.session_id)? {
-        if !goal.status.is_terminal() {
-            repository::set_usage_baseline(conn, &run.session_id, &run.id, 0, 0, 0)?;
+pub(crate) fn bind_new_run(
+    conn: &Connection,
+    run: &ModeRun,
+    persistent: bool,
+    mut existing: Option<SessionGoal>,
+) -> Result<()> {
+    if let Some(goal) = existing.as_mut().filter(|goal| !goal.status.is_terminal()) {
+        if spent(goal) {
+            return Err(goal_error("MODE_BUDGET_EXHAUSTED"));
         }
+        if persistent && (goal.objective != run.input || goal.status == GoalStatus::Paused) {
+            valid_text(&run.input, "objective")?;
+            goal.objective.clone_from(&run.input);
+            goal.status = GoalStatus::Active;
+            let revision = goal.revision;
+            goal.revision = next_revision(revision)?;
+            goal.updated_at = now_ms();
+            repository::update(conn, goal, revision)?;
+        }
+        repository::set_usage_baseline(conn, &run.session_id, &run.id, 0, 0, 0)?;
+        repository::set_next_due(conn, &run.session_id, None)?;
+    } else if persistent {
+        valid_text(&run.input, "objective")?;
+        let goal = new_goal(&run.session_id, &run.input, None, run.max_turns, run.max_tokens, existing.as_ref(), Some(run))?;
+        repository::write(conn, &goal)?;
     }
     Ok(())
 }
 
 fn control_run(
-    db: &Database,
+    conn: &Connection,
     run: ModeRun,
     action: ControlAction,
 ) -> Result<Option<(ModeRun, bool)>> {
-    let result = mode_runs::control(
-        db,
+    let result = mode_runs::control_in(
+        conn,
         ControlParams {
             session_id: run.session_id,
             run_id: run.id,
             expected_revision: run.revision,
             action,
         },
+        false,
     )?;
     Ok(result.changed.then_some((result.run, result.continue_run)))
 }
@@ -170,6 +191,16 @@ pub fn start_goal(
     acceptance: Option<&str>,
     budget: GoalBudget,
 ) -> Result<SessionGoal> {
+    start_goal_with_run(db, session_id, objective, acceptance, budget).map(|(goal, _)| goal)
+}
+
+pub(crate) fn start_goal_with_run(
+    db: &Database,
+    session_id: &str,
+    objective: &str,
+    acceptance: Option<&str>,
+    budget: GoalBudget,
+) -> Result<(SessionGoal, Option<ModeRun>)> {
     valid_text(objective, "objective")?;
     let acceptance = optional_text(acceptance, "acceptance")?;
     let max_turns = budget.max_turns.map(budget_turns).transpose()?;
@@ -185,21 +216,33 @@ pub fn start_goal(
     {
         return Err(goal_error("GOAL_ACTIVE_EXISTS"));
     }
+    let tx = conn.unchecked_transaction()?;
     let mut open = mode_runs::open_run(db, session_id)?.filter(|run| run.mode_id == "goal");
+    let mut stopped = None;
     if open
         .as_ref()
         .is_some_and(|r| existing.as_ref().and_then(|g| g.last_run_id.as_ref()) == Some(&r.id))
     {
         if let Some(previous) = open.take() {
-            control_run(db, previous, ControlAction::Stop)?;
+            stopped = control_run(&tx, previous, ControlAction::Stop)?.map(|(run, _)| run);
         }
     }
-    let tx = conn.unchecked_transaction()?;
+    let goal = new_goal(session_id, objective, acceptance, max_turns, max_tokens, existing.as_ref(), open.as_ref())?;
+    repository::write(&tx, &goal)?;
+    tx.commit()?;
+    Ok((goal, stopped))
+}
+
+fn new_goal(
+    session_id: &str, objective: &str, acceptance: Option<String>,
+    max_turns: Option<i64>, max_tokens: Option<i64>, existing: Option<&SessionGoal>, open: Option<&ModeRun>,
+) -> Result<SessionGoal> {
     let now = now_ms();
     let goal = SessionGoal {
         session_id: session_id.to_string(),
         objective: objective.to_string(),
         acceptance,
+        acceptance_revision: existing.map_or(Ok(1), |goal| next_revision(goal.acceptance_revision))?,
         status: GoalStatus::Active,
         revision: match existing {
             Some(goal) => next_revision(goal.revision)?,
@@ -219,8 +262,6 @@ pub fn start_goal(
         created_at: now,
         updated_at: now,
     };
-    repository::write(&tx, &goal)?;
-    tx.commit()?;
     Ok(goal)
 }
 
@@ -266,6 +307,7 @@ pub fn update_goal(
     if let Some(value) = acceptance {
         if goal.acceptance != value {
             goal.acceptance = value;
+            goal.acceptance_revision = next_revision(goal.acceptance_revision)?;
             changed = true;
         }
     }
@@ -303,8 +345,8 @@ pub(crate) fn edit_from_run(conn: &Connection, run: &ModeRun) -> Result<()> {
     valid_text(&run.input, "objective")?;
     let revision = goal.revision;
     goal.objective.clone_from(&run.input);
-    goal.max_turns = run.max_turns;
-    goal.max_tokens = run.max_tokens;
+    goal.max_turns = run.max_turns.map(|n| (n + goal.turns_used - goal.run_base_turns).max(1));
+    goal.max_tokens = run.max_tokens.map(|n| n.saturating_add(goal.tokens_used - goal.run_base_tokens).max(0));
     goal.revision = next_revision(revision)?;
     goal.updated_at = now_ms();
     repository::update(conn, &goal, revision)
@@ -370,19 +412,22 @@ pub fn set_goal_status_with_run(
     goal.next_due_at = None;
     goal.revision = next_revision(goal.revision)?;
     goal.updated_at = now_ms();
-    repository::update(conn, &goal, expected_revision)?;
+    let tx = conn.unchecked_transaction()?;
+    repository::update(&tx, &goal, expected_revision)?;
     let run = mode_runs::open_run(db, session_id)?
         .filter(|r| goal.last_run_id.as_deref() == Some(r.id.as_str()));
     let changed = match run {
-        Some(r) if status == GoalStatus::Paused => control_run(db, r, ControlAction::Pause)?,
+        Some(r) if status == GoalStatus::Paused => control_run(&tx, r, ControlAction::Pause)?,
+        Some(r) if status.is_terminal() => control_run(&tx, r, ControlAction::Stop)?,
         Some(r)
             if status == GoalStatus::Active
                 && matches!(r.state, RunState::Paused | RunState::BudgetExhausted) =>
         {
-            control_run(db, r, ControlAction::Resume)?
+            control_run(&tx, r, ControlAction::Resume)?
         }
         _ => None,
     };
+    tx.commit()?;
     Ok((goal, changed))
 }
 
@@ -397,11 +442,14 @@ pub fn clear_goal_with_run(db: &Database, session_id: &str) -> Result<(bool, Opt
     };
     let run = mode_runs::open_run(db, session_id)?
         .filter(|r| goal.last_run_id.as_deref() == Some(r.id.as_str()));
+    let tx = db.conn().unchecked_transaction()?;
     let stopped = match run {
-        Some(r) => control_run(db, r, ControlAction::Stop)?.map(|(r, _)| r),
+        Some(r) => control_run(&tx, r, ControlAction::Stop)?.map(|(r, _)| r),
         None => None,
     };
-    Ok((repository::delete(db.conn(), session_id)?, stopped))
+    let removed = repository::delete(&tx, session_id)?;
+    tx.commit()?;
+    Ok((removed, stopped))
 }
 
 /// Accumulate what the goal consumed. This is a settlement side fact: it never
@@ -564,23 +612,25 @@ pub fn checkpoint_goal(db: &Database, params: CheckpointParams) -> Result<GoalCh
     let goal = goal_for_run(db.conn(), &run)?
         .filter(|goal| goal.status == GoalStatus::Active)
         .ok_or_else(|| goal_error("GOAL_NOT_FOUND"))?;
-    let paused = mode_runs::control(
-        db,
+    let tx = db.conn().unchecked_transaction()?;
+    let paused = mode_runs::control_in(
+        &tx,
         ControlParams {
             session_id: params.session_id.clone(),
             run_id: run.id.clone(),
             expected_revision: run.revision,
             action: ControlAction::Pause,
         },
+        false,
     )?
     .run;
-    let tx = db.conn().unchecked_transaction()?;
     account_run(&tx, &paused, &goal)?;
-    tx.commit()?;
     if let Some(note) = note {
-        repository::set_last_note(db.conn(), &params.session_id, Some(note))?;
+        repository::set_last_note(&tx, &params.session_id, Some(note))?;
     }
     let next_due = minutes.map(|minutes| now_ms().saturating_add(minutes.saturating_mul(60_000)));
-    let goal = set_goal_next_due(db, &params.session_id, next_due)?;
+    repository::set_next_due(&tx, &params.session_id, next_due)?;
+    let goal = require_goal(&tx, &params.session_id)?;
+    tx.commit()?;
     Ok(GoalCheckpoint { goal, run: paused })
 }

@@ -27,6 +27,7 @@ const fixture = (overrides = {}) => ({
   sessionId: "session-goal",
   objective: "Ship the persistent goal",
   acceptance: "The bar shows the goal after a Goal send",
+  acceptanceRevision: 1,
   status: "active",
   revision: 4,
   maxTurns: 5,
@@ -38,6 +39,21 @@ const fixture = (overrides = {}) => ({
   lastRunId: "run-1",
   createdAt: "2026-11-24T00:00:00Z",
   updatedAt: "2026-11-24T00:00:00Z",
+  ...overrides,
+});
+
+const goalRun = (overrides = {}) => ({
+  id: "run-1",
+  sessionId: "session-goal",
+  modeId: "goal",
+  stageId: "work",
+  state: "running",
+  revision: 9,
+  input: "Ship the persistent goal",
+  roundsCompleted: 3,
+  elapsedMs: 90_000,
+  maxTurns: 5,
+  maxTokens: 20_000,
   ...overrides,
 });
 
@@ -74,18 +90,21 @@ async function withGoalBar(run) {
   try {
     const { GoalBar, GoalBarPanel } = await server.ssrLoadModule("/src/features/goals/GoalBar.tsx");
     const { goalSupersedes, useGoalsStore } = await server.ssrLoadModule("/src/features/goals/goals-store.ts");
+    const { useModesStore } = await server.ssrLoadModule("/src/features/modes/modes-store.ts");
     const actions = await server.ssrLoadModule("/src/features/goals/goal-actions.ts");
     const model = await server.ssrLoadModule("/src/features/goals/goal-model.ts");
     const i18n = createInstance();
     await i18n.init({ lng: "en", resources: { en: { translation: catalogs.en } } });
     const translate = (node) => createElement(I18nextProvider, { i18n }, node);
-    const seed = (goal) => {
+    const seed = (goal, run = null) => {
       // `renderToStaticMarkup` reads the store's *initial* snapshot, so the test
       // seeds exactly what a first render would see (same as the dock tests).
       Object.assign(useGoalsStore.getInitialState(), { goals: { [goal.sessionId]: goal } });
+      Object.assign(useModesStore.getInitialState(), { runs: run ? { [run.sessionId]: run } : {} });
     };
     const clear = () => {
       Object.assign(useGoalsStore.getInitialState(), { goals: {} });
+      Object.assign(useModesStore.getInitialState(), { runs: {} });
     };
     const renderSession = (sessionId) => renderToStaticMarkup(translate(createElement(GoalBar, { sessionId })));
     const renderPanel = (goal, defaultExpanded = false) =>
@@ -103,16 +122,21 @@ test("a session without a goal renders nothing at all", async () => {
   });
 });
 
-test("an active goal shows its objective, its turns and Pause", async () => {
+test("an active Goal and its run share one status/control bar", async () => {
   await withGoalBar(async ({ renderSession, seed }) => {
-    seed(fixture());
+    seed(fixture(), goalRun());
     const html = renderSession("session-goal");
     assert.match(html, /role="region"/);
     assert.match(html, /aria-label="Session goal"/);
     assert.match(html, /data-status="active"/);
     assert.ok(html.includes("Ship the persistent goal"), html);
-    assert.ok(html.includes("3/5 turns"), html);
+    assert.ok(html.includes("Rounds 3/5"), html);
     assert.match(html, /aria-label="Pause goal"/);
+    assert.match(html, /aria-label="Edit goal"/);
+    assert.match(html, /aria-label="Remove"/);
+    assert.ok(html.includes(catalogs.en.modes.run.stop), html);
+    assert.match(html, /Elapsed /);
+    assert.equal((html.match(/data-testid="(?:goal-bar|mode-run-bar)"/g) ?? []).length, 1, "one region owns Goal and run state");
     assert.ok(!html.includes("Resume goal"), html);
     assert.match(html, /aria-expanded="false"/);
     // Collapsed: details and the note stay out of the way.
@@ -120,13 +144,29 @@ test("an active goal shows its objective, its turns and Pause", async () => {
   });
 });
 
-test("a paused goal offers Resume instead of Pause", async () => {
+test("a paused Goal run offers Resume instead of Pause in the same bar", async () => {
   await withGoalBar(async ({ renderSession, seed }) => {
-    seed(fixture({ status: "paused" }));
+    seed(fixture({ status: "paused" }), goalRun({ state: "paused" }));
     const html = renderSession("session-goal");
     assert.ok(html.includes("Paused"), html);
     assert.match(html, /aria-label="Resume goal"/);
     assert.ok(!html.includes("Pause goal"), html);
+  });
+});
+
+test("目标保留审批，其他运行单独显示，跨会话不串状态", async () => {
+  await withGoalBar(async ({ renderSession, seed }) => {
+    seed(fixture(), goalRun({ state: "waiting", waitReason: "approval" }));
+    const approval = renderSession("session-goal");
+    assert.ok(approval.includes(catalogs.en.modes.run.approve));
+    assert.ok(approval.includes(catalogs.en.modes.run.reject));
+    assert.equal(renderSession("other-session"), "");
+    seed(fixture(), goalRun({ modeId: "plan" }));
+    const separate = renderSession("session-goal");
+    assert.match(separate, /data-testid="mode-run-bar"/);
+    assert.match(separate, /3\/5 turns/);
+    seed(fixture({ status: "paused" }));
+    assert.match(renderSession("session-goal"), /aria-label="Resume goal"/);
   });
 });
 
@@ -177,6 +217,19 @@ test("editing a goal sends only goals.update with the revision the user acted on
         },
       ],
     ]);
+  });
+});
+
+test("目标与总预算一次写入，由宿主同步运行", async () => {
+  await withGoalBar(async ({ actions, model }) => {
+    const goal = fixture({ turnsUsed: 2, tokensUsed: 5000 });
+    const { calls, deps } = stubDeps(goal);
+    const draft = { ...model.goalDraft(goal), objective: "Ship it differently", maxTurns: "8", maxTokens: "24000" };
+    const outcome = await actions.saveGoalEdit({ goal, draft }, deps);
+    assert.equal(outcome.status, "saved");
+    assert.deepEqual(calls, [["goals.update", {
+      sessionId: "session-goal", expectedRevision: 4, objective: "Ship it differently", maxTurns: 8, maxTokens: 24000,
+    }]]);
   });
 });
 

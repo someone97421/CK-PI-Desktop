@@ -54,9 +54,9 @@ function row(id: string, role: UiMessage["role"], content: string): UiMessage {
 }
 
 /** Alternating turns, long enough that the transcript overflows one viewport. */
-function transcriptMessages(): UiMessage[] {
+function transcriptMessages(turns = TURNS): UiMessage[] {
   const messages: UiMessage[] = [];
-  for (let turn = 0; turn < TURNS; turn++) {
+  for (let turn = 0; turn < turns; turn++) {
     messages.push(
       row(`u${turn}`, "user", `Question ${turn}. ${"Synthetic question body. ".repeat(6)}`),
     );
@@ -67,7 +67,7 @@ function transcriptMessages(): UiMessage[] {
   return messages;
 }
 
-function sessionSummary(): SessionSummary {
+function sessionSummary(messageCount: number): SessionSummary {
   return {
     id: SESSION_ID,
     title: "Minimap jump",
@@ -78,8 +78,74 @@ function sessionSummary(): SessionSummary {
     modelId: "fixture",
     createdAt,
     updatedAt: createdAt,
-    messageCount: TURNS * 2,
+    messageCount,
   };
+}
+
+/** Exercise the same scroller with a fully loaded, expandable session (#2903). */
+async function checkFollowedHistory(host: HTMLElement, messages: UiMessage[]) {
+  const el = host.querySelector<HTMLElement>(".thread-scroll")!;
+  const rows = () => el.querySelectorAll("[data-message-id]").length;
+  const bottom = () => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 2;
+  const jump = () => host.querySelector<HTMLButtonElement>(".jump-latest-btn");
+  const move = (up: boolean) => {
+    el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: up ? -400 : 400 }));
+    el.scrollTo({ top: up ? 40 : el.scrollHeight, behavior: "instant" });
+    el.dispatchEvent(new Event("scroll", { bubbles: true }));
+  };
+  await until(() => bottom() && !host.querySelector('[data-transcript-settling="true"]'), "cold follow");
+  const initial = rows();
+  const tail = el.querySelector('[data-message-id="a149"]');
+  assert(initial === 61 && tail, "expected a bounded tail");
+  const expand = async () => {
+    while (rows() < messages.length) {
+      const before = rows();
+      move(true);
+      await until(() => rows() > before, "history did not grow");
+      for (let n = 0; n < 8; n++) await frame();
+    }
+    assert(jump() && !bottom(), "manual history reading should survive window growth");
+  };
+  await expand();
+  const first = el.querySelector('[data-message-id="u0"]')!;
+  const draft = document.createElement("textarea");
+  draft.value = "keep this draft";
+  const slot = document.createElement("div");
+  slot.dataset.piSlot = "entryExtra";
+  for (const child of [draft, slot, document.createElement("video")]) {
+    first.append(child);
+    move(false);
+    await until(() => bottom() && !jump(), "manual return to latest");
+    for (let n = 0; n < 8; n++) await frame();
+    assert(child.isConnected && rows() === messages.length, "discarded stateful history");
+    child.remove();
+    move(true);
+    await until(() => !!jump(), "manual reading did not resume");
+  }
+  const selection = document.getSelection()!;
+  selection.setBaseAndExtent(first, 0, tail, 0);
+  move(false);
+  await until(() => bottom() && !jump(), "return with selected text");
+  for (let n = 0; n < 8; n++) await frame();
+  assert(!selection.isCollapsed && first.isConnected, "removed selected history");
+  selection.removeAllRanges();
+  const card = document.createElement("div");
+  card.dataset.genUiUrl = "fixture";
+  el.querySelector('[data-message-id="u120"]')!.append(card);
+  move(true);
+  await until(() => !!jump(), "return control missing");
+  jump()!.click();
+  await until(() => {
+    if (!bottom()) assert(first.isConnected, "released history during native navigation");
+    return bottom() && rows() === initial;
+  }, "latest did not release the expanded window", () => ({ rows: rows() }));
+  assert(card.isConnected && tail.isConnected && !first.isConnected, "a retained card should survive without pinning history");
+  assert(useAppStore.getState().messages === messages, "trim changed canonical messages");
+  await expand();
+  assert(el.querySelector('[data-message-id="u0"]'), "earliest cached message was lost");
+  move(false);
+  await until(() => bottom() && rows() === initial && !jump(), "manual follow did not release the window");
+  return { initial, loaded: messages.length, latest: rows() };
 }
 
 /** Credential-free production React/store integration for the outline's jump. */
@@ -94,7 +160,7 @@ export async function transcriptMinimapJumpProbe() {
     composerCommands: api.composerCommands,
     summarizeSessionTitle: api.summarizeSessionTitle,
   };
-  const messages = transcriptMessages();
+  let messages = transcriptMessages();
   const errors: unknown[] = [];
   const host = document.createElement("div");
   host.style.cssText = "position:fixed;inset:0;display:flex;flex-direction:column";
@@ -113,14 +179,14 @@ export async function transcriptMinimapJumpProbe() {
       assert(id === SESSION_ID, `unexpected session read ${id}`);
       return {
         session: {
-          ...sessionSummary(),
+          ...sessionSummary(messages.length),
           messages,
           messageStart: 0,
           hasMoreBefore: false,
         },
       };
     };
-    api.listSessions = async () => ({ sessions: [sessionSummary()] });
+    api.listSessions = async () => ({ sessions: [sessionSummary(messages.length)] });
     api.pendingPlans = async () => ({ plans: [], state: "inactive" });
     api.listQueuedPrompts = async () => ({ entries: [] });
     api.composerCommands = async () => ({ commands: [] });
@@ -128,7 +194,7 @@ export async function transcriptMinimapJumpProbe() {
       throw new Error("unexpected auto-title provider request in fixture");
     };
     useAppStore.setState({
-      sessions: [sessionSummary()],
+      sessions: [sessionSummary(messages.length)],
       providers: [],
       providerModels: {},
       retainedTranscripts: {},
@@ -158,11 +224,12 @@ export async function transcriptMinimapJumpProbe() {
       activeSessionId: SESSION_ID,
       messages,
     });
-    flushSync(() =>
+    const render = () => flushSync(() =>
       root.render(
         <I18nextProvider i18n={i18n}>
           <div style={{ position: "relative", display: "flex", flex: 1, minHeight: 0 }}>
             <ChatTranscript
+              key={messages.length}
               sessionId={SESSION_ID}
               messages={messages}
               isRunning={false}
@@ -171,6 +238,7 @@ export async function transcriptMinimapJumpProbe() {
         </I18nextProvider>,
       ),
     );
+    render();
     await frame();
     await until(
       () => !host.querySelector('[data-transcript-settling="true"]'),
@@ -181,6 +249,11 @@ export async function transcriptMinimapJumpProbe() {
       "outline mounts",
     );
     const scroller = element(".thread-scroll");
+    // 固定行高，避免离屏行的估算高度变化干扰原生滚动次数断言。
+    for (const node of scroller.querySelectorAll<HTMLElement>(".message-row")) {
+      node.style.contentVisibility = "visible";
+      node.getBoundingClientRect();
+    }
     const distanceFromBottom = () =>
       scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
     // The transcript mounts pinned to the bottom: that is the state the reported
@@ -231,8 +304,49 @@ export async function transcriptMinimapJumpProbe() {
       turnTop() > -8 && turnTop() < 96,
       `the clicked turn is not on screen: ${JSON.stringify(readout())}`,
     );
+    const nativeMove = scroller.scrollTo.bind(scroller);
+    const calls: { top: number; behavior: ScrollBehavior; displacement: number }[] = [];
+    let ended = false;
+    const onEnd = (event: Event) => { if (event.target === scroller) ended = true; };
+    scroller.addEventListener("scrollend", onEnd);
+    scroller.scrollTo = (options?: ScrollToOptions | number, y?: number) => {
+      const before = scroller.scrollTop;
+      if (typeof options === "number") nativeMove(options, y ?? 0);
+      else nativeMove(options);
+      calls.push({ top: typeof options === "number" ? y ?? 0 : options?.top ?? before,
+        behavior: typeof options === "number" ? "auto" : options?.behavior ?? "auto",
+        displacement: scroller.scrollTop - before });
+    };
+    let intermediateFrames = 0;
+    const start = scroller.scrollTop;
+    try {
+      element<HTMLButtonElement>(".jump-latest-btn").click();
+      for (let index = 0; index < 400; index++) {
+        await frame();
+        if (scroller.scrollTop > start + 2 && distanceFromBottom() > 2) intermediateFrames++;
+        if (ended && Math.abs(distanceFromBottom()) <= 2) break;
+      }
+      assert(ended && Math.abs(distanceFromBottom()) <= 2, "native return did not finish at bottom");
+      assert(calls.filter(call => call.behavior === "smooth").length === 1,
+        `fixed-layout latest must use one browser animation: ${JSON.stringify(calls)}`);
+      assert(calls.every(call => call.behavior === "smooth" || Math.abs(call.displacement) <= 2),
+        `latest still writes instantaneous animation positions: ${JSON.stringify(calls)}`);
+      assert(intermediateFrames >= 3, `native latest snapped instead of travelling: ${JSON.stringify({ start, intermediateFrames, calls, ...readout() })}`);
+      for (let index = 0; index < 12; index++) {
+        await frame();
+        assert(Math.abs(distanceFromBottom()) <= 2, "native latest bounced after arrival");
+      }
+    } finally {
+      scroller.scrollTo = nativeMove;
+      scroller.removeEventListener("scrollend", onEnd);
+    }
+    const nativeResult = readout();
+    messages = transcriptMessages(150);
+    useAppStore.setState({ messages, sessions: [sessionSummary(messages.length)] });
+    render();
+    const history = await checkFollowedHistory(host, messages);
     assert(errors.length === 0, `render errors: ${errors.map(String)}`);
-    return { ok: true, dashes: dashes.length, ...readout() };
+    return { ok: true, dashes: dashes.length, nativeLatest: { calls, intermediateFrames }, ...nativeResult, history };
   } catch (error) {
     return {
       ok: false,

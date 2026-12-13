@@ -4,6 +4,7 @@ import { IPC, IPC_WHITELIST } from "@pi-desktop/shared/protocol";
 // for a sandboxed renderer, so it must not pull the whole shared surface in.
 import { decodeStartupAnimationArgument } from "@pi-desktop/shared/startup-animation";
 import { PLUGIN_REFERENCE_OFFER, PLUGIN_REFERENCE_RESULT } from "@pi-desktop/shared/plugin-reference";
+import { attachRendererHealthPort, RENDERER_HEALTH_PORT } from "../shared/renderer-health";
 
 const LOCALE_ARGUMENT_PREFIX = "--pi-desktop-locale=";
 
@@ -64,6 +65,10 @@ const api = {
     }
   },
 };
+
+ipcRenderer.on(RENDERER_HEALTH_PORT, ({ ports }) => {
+  if (ports.length === 1) attachRendererHealthPort(ports[0], window);
+});
 
 contextBridge.exposeInMainWorld("piDesktop", api);
 

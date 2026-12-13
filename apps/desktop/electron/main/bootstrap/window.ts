@@ -136,6 +136,7 @@ export type WindowLifecycleDependencies = {
   askCloseBehavior: (window: BrowserWindow) => Promise<CloseBehavior | null>;
   applyCloseBehavior: (behavior: CloseBehavior) => void;
   createTray: () => void;
+  installRendererMonitor: (window: BrowserWindow, isCurrent: () => boolean) => void;
   browserHost: BrowserHost;
   pluginViews: PluginViewHost;
   logger: Pick<Logger, "app">;
@@ -161,6 +162,7 @@ export async function createWindow({
   askCloseBehavior,
   applyCloseBehavior,
   createTray,
+  installRendererMonitor,
   browserHost,
   pluginViews,
   logger,
@@ -571,6 +573,8 @@ export async function createWindow({
   const rendererUrl = process.env.ELECTRON_RENDERER_URL;
   const rendererFile = join(getModuleDirectory(import.meta.url), "../renderer/index.html");
   const loadMainRenderer = () => rendererUrl ? window.loadURL(rendererUrl) : window.loadFile(rendererFile);
+  installRendererMonitor(window, () => isLiveWindow() && !windowCloseAccepted &&
+    !windowState.quitting && !windowState.quitConfirmed && !windowState.closePromptOpen);
   window.webContents.on("did-start-loading", () => {
     browserHost.detachPresentation();
     windowState.notificationViewingSessionId = null;

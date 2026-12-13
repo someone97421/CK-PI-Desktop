@@ -1,7 +1,9 @@
-import { useMemo } from "react";
+import { type Ref, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ThemedToken } from "shiki";
+import { subscribeRendererPalette } from "../lib/renderer-palette";
 import { type NumberedReviewLine, reviewLineNumber } from "../lib/review-history";
+import { accessibleReviewColor, readReviewBackgrounds, type ReviewBackgrounds, sameReviewBackgrounds } from "../lib/review-syntax-contrast";
 import { langForPath } from "../lib/tool-presentation";
 import { useHighlightedTokens } from "../hooks/use-highlighted-tokens";
 import { TokenLine, useThemeMode } from "./Markdown";
@@ -38,17 +40,47 @@ function HighlightedHunk({ hunk, numbered, lang }: HunkProps & { lang: string })
   const mode = useThemeMode();
   const before = useHighlightedTokens(views.before, lang, mode);
   const after = useHighlightedTokens(views.after, lang, mode);
-  const tokens = hunk.lines.map((line, index) => {
-    const position = views.indices[index];
-    return line.type === "del" ? before?.[position.before ?? -1] : after?.[position.after ?? -1];
-  });
-  return <HunkLines hunk={hunk} numbered={numbered} tokens={tokens} />;
+  const element = useRef<HTMLDivElement>(null);
+  const [backgrounds, setBackgrounds] = useState<ReviewBackgrounds>({});
+  useLayoutEffect(() => {
+    const hunkElement = element.current;
+    if (!hunkElement || (!before && !after)) return;
+    const measure = () => {
+      const measured = readReviewBackgrounds(hunkElement);
+      setBackgrounds(previous => sameReviewBackgrounds(previous, measured) ? previous : measured);
+    };
+    measure();
+    return subscribeRendererPalette(measure);
+  }, [before, after, hunk.lines]);
+  const tokens = useMemo(() => {
+    const colors = new Map<string, string>();
+    return hunk.lines.map((line, index) => {
+      const position = views.indices[index];
+      const row = line.type === "del" ? before?.[position.before ?? -1] : after?.[position.after ?? -1];
+      const background = backgrounds[line.type];
+      if (!row || !background) return row;
+      return row.map(token => {
+        if (!token.color) return token;
+        const key = `${line.type}:${token.color}`;
+        let color = colors.get(key);
+        if (color === undefined) {
+          color = accessibleReviewColor(token.color, background);
+          colors.set(key, color);
+        }
+        return color === token.color ? token : { ...token, color };
+      });
+    });
+  }, [after, backgrounds, before, hunk.lines, views.indices]);
+  return <HunkLines hunk={hunk} numbered={numbered} tokens={tokens} elementRef={element} />;
 }
 
-function HunkLines({ hunk, numbered, tokens }: HunkProps & { tokens?: (ThemedToken[] | undefined)[] }) {
+function HunkLines({ hunk, numbered, tokens, elementRef }: HunkProps & {
+  tokens?: (ThemedToken[] | undefined)[];
+  elementRef?: Ref<HTMLDivElement>;
+}) {
   const { t } = useTranslation();
   return (
-    <div className="diff-hunk">
+    <div className="diff-hunk" ref={elementRef}>
       <div className="diff-line hunk"><span className="diff-line-text">{hunk.header}</span></div>
       {hunk.lines.map((line, index) => {
         const number = reviewLineNumber(line);

@@ -115,6 +115,13 @@ export const en = {
     body: "The interface kept crashing on startup. Automatic retries have stopped. Open the log folder for details.",
     openLogs: "Open log folder",
   },
+  rendererStall: {
+    title: "Window not responding",
+    confirm: "Reload the interface?",
+    detail: "Running tasks will continue. Unsent drafts and other unsaved changes may be lost.",
+    wait: "Keep waiting",
+    recover: "Recover interface",
+  },
   tray: {
     running: "Running",
     unread: "Unread",
@@ -2990,6 +2997,7 @@ sklm: {
       title: "No resource open",
     },
     review: {
+      syntaxHighlighting: "Syntax highlighting",
       scope: "Review scope",
       taskScope: "This task",
       sessionScope: "All session changes",

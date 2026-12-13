@@ -159,6 +159,60 @@ fn checkpoints_on_the_same_run_count_the_usage_once() {
 }
 
 #[test]
+fn manually_pausing_a_goal_run_clears_its_automatic_deadline() {
+    let fx = fixture();
+    let sid = goal_session(&fx);
+    let run = start_run(&fx, &sid, "t1").run;
+    session_goals::set_goal_next_due(&fx.db, &sid, Some(now_ms() + 60_000)).unwrap();
+    let paused = user_control(
+        &fx.db,
+        ControlParams {
+            session_id: sid.clone(),
+            run_id: run.id,
+            expected_revision: run.revision,
+            action: ControlAction::Pause,
+        },
+    )
+    .unwrap();
+    assert_eq!(paused.run.state, RunState::Paused);
+    let goal = session_goals::read_goal(&fx.db, &sid).unwrap().unwrap();
+    assert_eq!(goal.status, GoalStatus::Paused);
+    assert_eq!(goal.next_due_at, None);
+}
+
+#[test]
+fn a_new_run_receives_only_the_persistent_goals_remaining_budget() {
+    let fx = fixture();
+    let sid = goal_session(&fx);
+    let first = start_run(&fx, &sid, "t1").run;
+    let settled = settle(&fx, &first, "t1", TurnOutcome::Completed);
+    let claimed = claim(&fx, &settled.run, "t2", Origin::Host);
+    settle(&fx, &claimed.run, "t2", TurnOutcome::Completed);
+    let goal = session_goals::read_goal(&fx.db, &sid).unwrap().unwrap();
+    session_goals::update_goal(
+        &fx.db,
+        &sid,
+        goal.revision,
+        None,
+        None,
+        Some(Some(5)),
+        Some(Some(500)),
+    )
+    .unwrap();
+    let stopped = control_run(
+        &fx,
+        &open_run(&fx.db, &sid).unwrap().unwrap(),
+        ControlAction::Stop,
+    )
+    .unwrap();
+    assert_eq!(stopped.run.state, RunState::Stopped);
+    configure(&fx.db, &sid, "goal", Some(&goal_snapshot())).unwrap();
+    let next = start_run(&fx, &sid, "t3").run;
+    assert_eq!(next.max_turns, Some(3));
+    assert_eq!(next.max_tokens, Some(300));
+}
+
+#[test]
 fn a_new_run_adds_its_usage_to_the_goal_cumulative_total() {
     let fx = fixture();
     let sid = goal_session(&fx);
@@ -172,8 +226,7 @@ fn a_new_run_adds_its_usage_to_the_goal_cumulative_total() {
 
     let paused = open_run(&fx.db, &sid).unwrap().unwrap();
     control_run(&fx, &paused, ControlAction::Stop).unwrap();
-    // Stopping a run clears the session's staged mode; the next user turn
-    // configures Goal again before claiming a fresh run.
+    // 内部停止只关闭运行，保留目标和累计用量。
     configure(&fx.db, &sid, "goal", Some(&goal_snapshot())).unwrap();
     let second_run = start_run(&fx, &sid, "b1").run;
     assert_ne!(second_run.id, first_run.id);
@@ -537,6 +590,67 @@ fn approval_finishes_the_goal_after_the_asking_turn_has_settled() {
         .unwrap();
     assert_eq!(goal.status, GoalStatus::Achieved);
     assert_eq!((goal.turns_used, goal.tokens_used), (1, 100));
+}
+
+#[test]
+fn completion_rejects_a_stale_acceptance_revision_after_text_is_restored() {
+    let fx = fixture();
+    let sid = goal_session(&fx);
+    let initial = session_goals::read_goal(&fx.db, &sid).unwrap().unwrap();
+    session_goals::update_goal(
+        &fx.db,
+        &sid,
+        initial.revision,
+        None,
+        Some(Some("criterion A")),
+        None,
+        None,
+    )
+    .unwrap();
+    let claim = start_run(&fx, &sid, "t1");
+    let run = claim.run;
+    let frozen_revision = claim
+        .goal_acceptance_revision
+        .expect("claim freezes acceptance revision");
+    assert_eq!(claim.goal_acceptance.as_deref(), Some("criterion A"));
+    let goal = session_goals::read_goal(&fx.db, &sid).unwrap().unwrap();
+    session_goals::update_goal(
+        &fx.db,
+        &sid,
+        goal.revision,
+        None,
+        Some(Some("criterion B")),
+        None,
+        None,
+    )
+    .unwrap();
+    let goal = session_goals::read_goal(&fx.db, &sid).unwrap().unwrap();
+    session_goals::update_goal(
+        &fx.db,
+        &sid,
+        goal.revision,
+        None,
+        Some(Some("criterion A")),
+        None,
+        None,
+    )
+    .unwrap();
+    let error = complete_stage(
+        &fx.db,
+        &fx.workspace,
+        CompleteStageParams {
+            session_id: sid,
+            run_id: run.id,
+            turn_id: "t1".into(),
+            summary: "done".into(),
+            artifacts: artifact(SUFFICIENT),
+            input: Some(run.input),
+            goal_acceptance_revision: Some(frozen_revision),
+            report: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(code(&error), "MODE_GOAL_CONTRACT_CHANGED");
 }
 
 #[test]

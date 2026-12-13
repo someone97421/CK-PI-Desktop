@@ -33,6 +33,7 @@ const TERMINAL_HOST_ERRORS = new Set([
   "MODE_RUN_NOT_FOUND",
   "MODE_NOT_STAGED",
   "MODE_INPUT_CHANGED",
+  "MODE_GOAL_CONTRACT_CHANGED",
 ]);
 
 /** The model can correct these without retrying a broken completion channel. */
@@ -242,7 +243,7 @@ export function createCompleteStageTool(deps: CompleteStageToolDeps): AgentTool 
         }
         const lines = [message];
         if (gateText) lines.push(`Gate command output:\n${gateText}`);
-        if (errorCode === "MODE_INPUT_CHANGED") {
+        if (errorCode === "MODE_INPUT_CHANGED" || errorCode === "MODE_GOAL_CONTRACT_CHANGED") {
           lines.push("The user edited the run's objective after this turn started. This turn ends now; the next turn of the run receives the new objective.");
         } else if (terminal) {
           lines.push("This turn no longer holds the run; it ends now.");
@@ -262,6 +263,7 @@ export function createCompleteStageTool(deps: CompleteStageToolDeps): AgentTool 
           // The Host refuses the report when the user edited the objective
           // after this turn was claimed (MODE_INPUT_CHANGED).
           input: modeTurn.input,
+          ...(modeTurn.goalAcceptanceRevision !== undefined ? { goalAcceptanceRevision: modeTurn.goalAcceptanceRevision } : {}),
         }));
       } catch (error) {
         if (signal?.aborted) throw abortedError();

@@ -80,7 +80,7 @@ pub(super) async fn handle(
         }
         "goals.start" => {
             let p: session_goals::StartParams = parse(params)?;
-            let goal = session_goals::start_goal(
+            let (goal, stopped) = session_goals::start_goal_with_run(
                 &st.db,
                 &p.session_id,
                 &p.objective,
@@ -92,7 +92,12 @@ pub(super) async fn handle(
                 session_id: goal.session_id.clone(),
                 goal: Some(goal.clone()),
             };
-            (json!({ "goal": goal.wire() }), announce)
+            let mut response = json!({ "goal": goal.wire() });
+            if let Some(run) = stopped {
+                response["run"] = run.wire();
+                changed_run = Some(run);
+            }
+            (response, announce)
         }
         "goals.update" => {
             let p: session_goals::UpdateParams = parse(params)?;

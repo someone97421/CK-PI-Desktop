@@ -65,7 +65,7 @@ function fixture({ open = null, claim, settle = { run: null, continue: false }, 
       if (method === "modes.start" || method === "modes.claimTurn") {
         return claim ?? { claimed: true, run: run({ activeTurnId: params.turnId }), enteredStage: method === "modes.start", definition: staged };
       }
-      if (method === "modes.settleTurn") return settle;
+      if (method === "modes.settleTurn" || method === "goals.setStatus" || method === "goals.clear") return settle;
       if (method === "modes.userControl" || method === "modes.resolve" || method === "modes.update") {
         if (method === "modes.userControl" && params.action === "remove") sessionMode = pendingReturn ?? "agent";
         return settle;
@@ -152,6 +152,64 @@ test("the first user turn of a staged mode starts a run and carries the snapshot
     artifactPaths: {},
   });
   assert.equal(coordinator.claimedTurns().get("t1").runId, "run1");
+});
+
+test("Goal 首轮原子启动，没有验收文本时仍按版本识别长期目标", async () => {
+  const claim = { claimed: true, run: run({ modeId: "goal" }), enteredStage: true, goalAcceptanceRevision: 1 };
+  const { coordinator, calls } = fixture({ claim });
+  const { modeTurn } = await coordinator.prepareTurn({ sessionId: "s1", turnId: "t1", sessionMode: "goal", content: "build it", origin: "user" });
+  assert.deepEqual(calls.map(call => call.method), ["modes.get", "modes.start"]);
+  assert.deepEqual(calls[1].params, { sessionId: "s1", input: "build it", turnId: "t1", persistentGoal: true });
+  assert.equal(modeTurn.persistentGoal, true);
+  assert.equal(modeTurn.goalAcceptanceRevision, 1);
+  assert.equal(modeTurn.goalAcceptance, undefined);
+});
+
+test("Goal 续跑只使用认领时的验收快照，不拼接到目标正文", async () => {
+  const open = run({ modeId: "goal" });
+  for (const contract of [{}, { goalAcceptance: "Tests pass", goalAcceptanceRevision: 3 }]) {
+    const claim = { claimed: true, run: open, definition: { ...staged, id: "goal" }, ...contract };
+    const { coordinator, calls } = fixture({ open, claim });
+    const { modeTurn } = await coordinator.prepareTurn({ sessionId: "s1", turnId: "t2", sessionMode: "goal", content: MODE_CONTINUATION_CONTENT, origin: "host" });
+    assert.deepEqual(calls.map(call => call.method), ["modes.get", "modes.claimTurn"]);
+    assert.equal(modeTurn.input, open.input);
+    assert.equal(modeTurn.persistentGoal, contract.goalAcceptanceRevision === undefined ? undefined : true);
+    assert.equal(modeTurn.goalAcceptanceRevision, contract.goalAcceptanceRevision);
+    assert.equal(modeTurn.goalAcceptance, contract.goalAcceptance);
+  }
+});
+
+test("暂停长期目标通知当前轮收尾，恢复时只按 Host 指示续跑", async () => {
+  const goal = { status: "paused" };
+  const settle = { goal, run: run({ state: "paused", activeTurnId: "t1" }), continue: false };
+  const { coordinator, notices, continuations } = fixture({ settle });
+  assert.deepEqual(await coordinator.setGoalStatus({ sessionId: "s1", status: "paused", expectedRevision: 2 }), { goal });
+  assert.deepEqual(notices, [{ sessionId: "s1", turnId: "t1", runId: "run1", action: "closeout" }]);
+  await tick();
+  assert.deepEqual(continuations, []);
+  for (const resume of [false, true]) {
+    const active = { status: "active" };
+    Object.assign(settle, { goal: active, run: run({ activeTurnId: resume ? null : "t1" }), continue: resume });
+    assert.deepEqual(await coordinator.setGoalStatus({ sessionId: "s1", status: "active", expectedRevision: 3 }), { goal: active });
+    await tick();
+    assert.deepEqual(continuations, resume ? [{ sessionId: "s1", origin: "host", content: MODE_CONTINUATION_CONTENT }] : []);
+  }
+});
+
+test("清除长期目标只中止同会话且匹配已停止运行的轮次", async () => {
+  const open = run({ modeId: "goal" });
+  const settle = { ok: true, run: null, continue: false };
+  const claim = { claimed: true, run: open, definition: { ...staged, id: "goal" }, goalAcceptanceRevision: 1 };
+  const { coordinator, aborts } = fixture({ open, claim, settle });
+  await coordinator.prepareTurn({ sessionId: "s1", turnId: "t1", sessionMode: "goal", content: open.input, origin: "user" });
+  await coordinator.clearGoal("s1");
+  settle.run = { id: "other", state: "stopped" };
+  await coordinator.clearGoal("s1");
+  settle.run = { id: open.id, state: "stopped" };
+  await coordinator.clearGoal("s2");
+  assert.deepEqual(aborts, []);
+  assert.deepEqual(await coordinator.clearGoal("s1"), { ok: true });
+  assert.deepEqual(aborts, [{ sessionId: "s1", turnId: "t1" }]);
 });
 
 test("an open run is claimed with its revision, and a host turn without a run fails closed", async () => {

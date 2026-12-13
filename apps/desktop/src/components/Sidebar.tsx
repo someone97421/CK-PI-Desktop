@@ -1105,7 +1105,7 @@ export function Sidebar({
     window.clearTimeout(sessionPrefetchTimerRef.current);
     sessionPrefetchTimerRef.current = window.setTimeout(() => {
       void prefetchSession(sessionId).catch(() => undefined);
-    }, 120);
+    }, 280);
   };
 
   const cancelSessionPrefetch = () => {
@@ -2199,7 +2199,12 @@ export function Sidebar({
           className="thread-item-main"
           onPointerEnter={() => scheduleSessionPrefetch(session.id)}
           onPointerLeave={cancelSessionPrefetch}
-          onFocus={() => void prefetchSession(session.id).catch(() => undefined)}
+          onFocus={(event) => {
+            // Pointer focus precedes click. Only keyboard focus needs a preview.
+            if (event.currentTarget.matches(":focus-visible")) {
+              void prefetchSession(session.id).catch(() => undefined);
+            }
+          }}
           onMouseEnter={(event) =>
             showSessionHoverCard(session, event.currentTarget, temporary)
           }

@@ -104,6 +104,7 @@ pub(super) fn start_run(fx: &Fixture, sid: &str, turn: &str) -> ClaimResult {
             session_id: sid.into(),
             input: "ship it".into(),
             turn_id: turn.into(),
+            persistent_goal: false,
         },
     )
     .unwrap()
@@ -149,6 +150,11 @@ pub(super) fn complete(
     turn: &str,
     artifacts: Option<BTreeMap<String, String>>,
 ) -> anyhow::Result<StageOutcome> {
+    let goal_acceptance_revision = if run.mode_id == "goal" {
+        crate::session_goals::read_goal(&fx.db, &run.session_id)?.map(|g| g.acceptance_revision)
+    } else {
+        None
+    };
     complete_stage(
         &fx.db,
         &fx.workspace,
@@ -159,6 +165,7 @@ pub(super) fn complete(
             summary: "done".into(),
             artifacts,
             input: None,
+            goal_acceptance_revision,
             report: None,
         },
     )
@@ -536,6 +543,7 @@ fn configure_while_a_run_is_open() {
             StartParams {
                 session_id: sid.clone(),
                 input: String::new(),
+                persistent_goal: false,
                 turn_id: "t2".into()
             }
         )
@@ -551,6 +559,7 @@ fn configure_while_a_run_is_open() {
             StartParams {
                 session_id: sid.clone(),
                 input: String::new(),
+                persistent_goal: false,
                 turn_id: "t2".into()
             }
         )

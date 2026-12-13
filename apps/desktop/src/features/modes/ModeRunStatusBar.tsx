@@ -2,7 +2,6 @@ import { Pause, Pencil, Play, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  isModeRunOpen,
   type ModeControlAction,
   type ModeResolveAction,
   type ModeRun,
@@ -12,6 +11,7 @@ import { Badge, Button, TooltipButton } from "../../components/ui";
 import { useAppStore } from "../../stores/app-store";
 import { modesApi, type ModeRunControlResult } from "./modes-api";
 import { useModesStore } from "./modes-store";
+import { useSessionModeRun } from "./use-session-mode-run";
 import { applyRunUpdate, refreshModeRun } from "./modes-sync";
 import { modeDisplayLabel } from "./mode-picker-model";
 import { ModeRunEditForm } from "./ModeRunEditForm";
@@ -27,7 +27,7 @@ import {
 } from "./mode-run-model";
 import "../../styles/modes.css";
 
-const STATE_TONES = {
+export const MODE_RUN_STATE_TONES = {
   running: "success",
   waitingApproval: "warning",
   blocked: "error",
@@ -38,16 +38,7 @@ const STATE_TONES = {
 } as const;
 
 /** Reads the session's run when the session opens; pushes keep it current. */
-export function useSessionModeRun(sessionId: string | null | undefined): ModeRun | null {
-  const run = useModesStore((state) => (sessionId ? state.runs[sessionId] ?? null : null));
-  useEffect(() => {
-    if (!sessionId) return;
-    void refreshModeRun(sessionId).catch((error: unknown) => {
-      console.warn("[modes] run load failed", error);
-    });
-  }, [sessionId]);
-  return run && isModeRunOpen(run.state) ? run : null;
-}
+export { useSessionModeRun } from "./use-session-mode-run";
 
 /** Status and controls of the session's open staged run, above the composer. */
 export function ModeRunStatusBar({ sessionId }: { sessionId: string }) {
@@ -110,7 +101,7 @@ export function ModeRunStatusPanel({ run }: { run: ModeRun }) {
           <span className="sr-only">{t("modes.run.stage")}: </span>
           {run.stageId}
         </span>
-        <Badge tone={STATE_TONES[stateKey]} className="mode-run-state">
+        <Badge tone={MODE_RUN_STATE_TONES[stateKey]} className="mode-run-state">
           {t(MODE_RUN_STATE_LABEL_KEYS[stateKey])}
         </Badge>
         <span className="mode-run-metrics">
@@ -126,30 +117,7 @@ export function ModeRunStatusPanel({ run }: { run: ModeRun }) {
         ) : null}
       </div>
       <div className="mode-run-actions">
-        {confirm ? (
-          <>
-            <span className="mode-run-confirm" role="alert">
-              {t(confirm === "stop" ? "modes.run.stopConfirm" : "modes.run.removeConfirm")}
-            </span>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(null)}>
-              {t("modes.run.cancel")}
-            </Button>
-            <Button size="sm" variant="primary" disabled={busy} onClick={() => void control(confirm)}>
-              {t(confirm === "stop" ? "modes.run.stopConfirmAction" : "modes.run.removeConfirmAction")}
-            </Button>
-          </>
-        ) : (
-          <>
-            {controls.approve ? (
-              <Button size="sm" variant="primary" disabled={busy} onClick={() => void resolve("approve")}>
-                {t("modes.run.approve")}
-              </Button>
-            ) : null}
-            {controls.reject ? (
-              <Button size="sm" disabled={busy} onClick={() => void resolve("reject")}>
-                {t("modes.run.reject")}
-              </Button>
-            ) : null}
+        <ModeRunActions controls={controls} busy={busy} confirm={confirm} setConfirm={setConfirm} control={control} resolve={resolve}>
             {controls.pause ? (
               <TooltipButton className="icon-btn icon-btn-square" tooltip={t("modes.run.pause")} disabled={busy} onClick={() => void control("pause")}>
                 <Pause size={14} aria-hidden="true" />
@@ -165,22 +133,61 @@ export function ModeRunStatusPanel({ run }: { run: ModeRun }) {
                 <Pencil size={14} aria-hidden="true" />
               </TooltipButton>
             ) : null}
-            {controls.remove ? (
-              <TooltipButton className="icon-btn icon-btn-square" tooltip={t("modes.run.remove")} disabled={busy} onClick={() => setConfirm("remove")}>
-                <Trash2 size={14} aria-hidden="true" />
-              </TooltipButton>
-            ) : null}
-            {controls.stop ? (
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm("stop")}>
-                {t("modes.run.stop")}
-              </Button>
-            ) : null}
-          </>
-        )}
+        </ModeRunActions>
       </div>
       {editing ? (
         <ModeRunEditForm run={run} busy={busy} onSave={(request) => void update(request)} onCancel={() => setEditing(false)} />
       ) : null}
     </section>
+  );
+}
+
+export function ModeRunActions({ controls, busy, confirm, setConfirm, control, resolve, children }: {
+  controls: ReturnType<typeof modeRunControls>;
+  busy: boolean;
+  confirm: "stop" | "remove" | null;
+  setConfirm: (action: "stop" | "remove" | null) => void;
+  control: (action: "stop" | "remove") => void;
+  resolve: (action: ModeResolveAction) => void;
+  children: React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  if (confirm) return (
+    <>
+      <span className="mode-run-confirm" role="alert">
+        {t(confirm === "stop" ? "modes.run.stopConfirm" : "modes.run.removeConfirm")}
+      </span>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(null)}>
+        {t("modes.run.cancel")}
+      </Button>
+      <Button size="sm" variant="primary" disabled={busy} onClick={() => control(confirm)}>
+        {t(confirm === "stop" ? "modes.run.stopConfirmAction" : "modes.run.removeConfirmAction")}
+      </Button>
+    </>
+  );
+  return (
+    <>
+      {controls.approve ? (
+        <Button size="sm" variant="primary" disabled={busy} onClick={() => resolve("approve")}>
+          {t("modes.run.approve")}
+        </Button>
+      ) : null}
+      {controls.reject ? (
+        <Button size="sm" disabled={busy} onClick={() => resolve("reject")}>
+          {t("modes.run.reject")}
+        </Button>
+      ) : null}
+      {children}
+      {controls.remove ? (
+        <TooltipButton className="icon-btn icon-btn-square" tooltip={t("modes.run.remove")} disabled={busy} onClick={() => setConfirm("remove")}>
+          <Trash2 size={14} aria-hidden="true" />
+        </TooltipButton>
+      ) : null}
+      {controls.stop ? (
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm("stop")}>
+          {t("modes.run.stop")}
+        </Button>
+      ) : null}
+    </>
   );
 }
