@@ -50,6 +50,7 @@ jobs:
           PI_SCRATCH_DIR: ${{ runner.temp }}
         run: node scripts/pack-plugins.mjs (Join-Path $env:RUNNER_TEMP 'plugin-downloads')
       - name: 更新独立插件发布页
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.PLUGIN_RELEASE_TOKEN }}
           PLUGIN_RELEASE_REPO: someone97421/CK-PI-Desktop-plugin
