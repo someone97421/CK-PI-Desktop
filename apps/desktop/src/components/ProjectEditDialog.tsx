@@ -4,6 +4,7 @@ import { portalToBody } from "../lib/portal-visibility";
 import { useTranslation } from "react-i18next";
 import type { ProjectGroupRecord, ProjectGroupRoot } from "@pi-desktop/shared";
 import { api } from "../lib/api";
+import { projectGroupForPath } from "../lib/project-archive";
 import { localizeProjectGroupError } from "../lib/project-group-errors";
 import { MAX_PROJECT_NAME_CHARS } from "../lib/sidebar-preferences";
 import { OverlayBackdrop, Button, Input, Textarea, TooltipButton } from "./ui";
@@ -72,7 +73,10 @@ export function ProjectEditDialog({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const busyRef = useRef(false);
   const folderPickerInFlightRef = useRef(false);
-  const reportLoadError = useEffectEvent((error: unknown) => onError(error));
+  const reportLoadError = useEffectEvent((error: unknown) => {
+    onClose();
+    onError(error);
+  });
   const closeFromKeyboard = useEffectEvent(() => onClose());
 
   useEffect(() => {
@@ -82,7 +86,7 @@ export function ProjectEditDialog({
       .then(async ({ groups }) => {
         if (cancelled) return;
         const resolved = groups.find((candidate) => candidate.id === project.groupId)
-          ?? groups.find((candidate) => samePath(candidate.primaryPath, project.path));
+          ?? projectGroupForPath(groups, project.path);
         if (!resolved) {
           throw new Error(t("project.notFound", { defaultValue: "Project not found" }));
         }
@@ -103,10 +107,7 @@ export function ProjectEditDialog({
         setLoading(false);
       })
       .catch((error) => {
-        if (!cancelled) {
-          setLoading(false);
-          reportLoadError(error);
-        }
+        if (!cancelled) reportLoadError(error);
       });
     return () => {
       cancelled = true;

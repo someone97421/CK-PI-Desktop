@@ -12,6 +12,7 @@ import {
   nextArchiveOpenPath,
   projectBucket,
   projectDeletionPaths,
+  projectGroupForPath,
   projectMatchesQuery,
   sessionMatchesIndexProject,
   sessionMatchesQuery,
@@ -116,6 +117,17 @@ test("the arrow keys walk the rows the user can see", () => {
   assert.equal(neighborPath(rows, null, 1), "/a");
   assert.equal(neighborPath(rows, null, -1), "/a");
   assert.equal(neighborPath([], null, 1), null);
+});
+
+test("附加目录只匹配唯一所属项目，主目录优先于共享关系", () => {
+  const a = { primaryPath: "/a", roots: [{ path: "/a" }, { path: "/shared" }] };
+  const b = { primaryPath: "/b", roots: [{ path: "/b" }, { path: "/shared" }] };
+  const owner = { primaryPath: "/shared", roots: [{ path: "/shared" }] };
+
+  assert.equal(projectGroupForPath([a], "/shared/"), a);
+  assert.equal(projectGroupForPath([a, b], "/shared"), undefined);
+  assert.equal(projectGroupForPath([a, b, owner], "/shared"), owner);
+  assert.equal(projectGroupForPath([a], "/missing"), undefined);
 });
 
 test("the index merges durable groups ahead of recents and session seeds", () => {

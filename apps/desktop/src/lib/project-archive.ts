@@ -339,6 +339,16 @@ export function neighborPath(
   return filtered[next]?.path ?? null;
 }
 
+export function projectGroupForPath<T extends DurableProjectGroup>(groups: readonly T[], path: string) {
+  const key = normalizeProjectPath(path);
+  const primary = groups.find((group) => normalizeProjectPath(group.primaryPath) === key);
+  if (primary) return primary;
+  const members = groups.filter((group) =>
+    group.roots.some((root) => normalizeProjectPath(root.path) === key),
+  );
+  return members.length === 1 ? members[0] : undefined;
+}
+
 export function buildProjectIndex(args: {
   durableProjects: readonly DurableProjectGroup[];
   recents: readonly RecentProject[];
@@ -364,20 +374,11 @@ export function buildProjectIndex(args: {
       legacy: group.legacy === true,
     });
   };
-  const groupForPath = (path: string) => {
-    const key = normalizeProjectPath(path);
-    const primary = durableProjects.find((group) => normalizeProjectPath(group.primaryPath) === key);
-    if (primary) return primary;
-    const members = durableProjects.filter((group) =>
-      group.roots.some((root) => normalizeProjectPath(root.path) === key),
-    );
-    return members.length === 1 ? members[0] : undefined;
-  };
 
   for (const group of durableProjects) addGroup(group);
 
   for (const project of recents) {
-    const group = groupForPath(project.path);
+    const group = projectGroupForPath(durableProjects, project.path);
     if (group) {
       addGroup(group, project.openedAt);
       continue;
@@ -400,7 +401,7 @@ export function buildProjectIndex(args: {
   }
 
   for (const project of sessionProjects) {
-    const group = groupForPath(project.path);
+    const group = projectGroupForPath(durableProjects, project.path);
     if (group) {
       addGroup(group, project.updatedAt);
       continue;
@@ -423,7 +424,7 @@ export function buildProjectIndex(args: {
   }
 
   if (workspace?.path) {
-    const group = groupForPath(workspace.path);
+    const group = projectGroupForPath(durableProjects, workspace.path);
     if (group) addGroup(group, Date.now());
     else {
       const key = normalizeProjectPath(workspace.path);
