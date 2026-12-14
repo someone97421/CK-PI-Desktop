@@ -28,11 +28,12 @@
 - iframe 地址附加 `canvasEmbed=1&embedChannel=<随机频道>`。握手严格匹配 iframe 窗口、实际来源与频道，通过 `MessageChannel` 传递 RPC 和上下文，导航不借用助手内置浏览器。
 - `context.get`、`selection.grab`、`node.grabAt`、`node.focus`、`project.open`、`disconnect` 的定义由画布 `docs/agent-canvas.md` 维护。
 - 页面上下文附带 `pageId`。面板截图坐标由 iframe 相对坐标转换为插件顶层 CSS 坐标；节点引用包含连接、项目及节点 ID，不按名称猜测目标。
-- 快捷三步工具：直接复用画布原生提供的 `canvas_quick_inspect` 与 `canvas_quick_create_node`（包含默认/指定账号与参数预校验等最新能力）；插件侧自动为 `canvas_quick_create_node` 复用当前会话的 `workSessionId`、保留参数预校验明细，并在 `prepareGeneration: true` 返回 `pending` 时自动等待确认和出图。这两个工具与 `canvas_view_images`、`canvas_prepare_generation`、`canvas_wait_for_work` 共 5 项标记 `activateOnReference: true`，引用画布节点时由宿主首轮自动预激活。
+- 默认继承当前项目和同项目页面。引用节点时预激活 `canvas_quick_inspect`、`canvas_quick_create_node`、`canvas_view_images`、`canvas_prepare_generation`、`canvas_wait_for_work` 和 `canvas_download_asset`。快速创建复用当前会话的 `workSessionId`，保留预校验明细。
+- `canvas_download_asset` 复用当前连接下载原件：单份传 `nodeId` 或 `assetId` 和 `filePath`，批量传 `nodeIds` 或 `assetIds` 和已有目录 `directory`，使用本机绝对路径，不覆盖已有文件。`canvas_view_video` 可传 `audioFilePath` 导出预览音轨到新 MP3 文件。
 
 ## 生成与等待
 
-画布原有人工确认保留在画布页面中。`canvas_prepare_generation` 成功准备后，插件在同一次工具调用内等待确认及真实任务结果，最长 85 秒；期间刷新持久工作状态并维持心跳。长任务返回 `waiting`、原工作会话 ID 和继续等待工具名，后续调用 `canvas_wait_for_work` 接着等待，不重复提交任务。
+画布保留人工确认。`canvas_prepare_generation` 和开启 `prepareGeneration` 的 `canvas_quick_create_node` 默认等待确认及任务结果，最长 85 秒，期间维持心跳。传 `wait: "none"` 可在准备后立即返回；需要结果时，用原工作会话 ID 调用 `canvas_wait_for_work`，不重复提交。
 
 取消工具或断开连接会取消等待，不会取消已经提交给画布的真实生成任务。失败、跳过或拒绝返回原工作状态，不自动重新生成。该实现使用有界等待，不会在助手结束一轮后擅自开启新一轮；与画布内置运行时的后台事件续行机制不同。
 
