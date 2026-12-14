@@ -1,6 +1,6 @@
 {
   "name": "@pi-desktop/voice-runtime",
-  "version": "2612.1101.1627",
+  "version": "2612.1413.4347",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
