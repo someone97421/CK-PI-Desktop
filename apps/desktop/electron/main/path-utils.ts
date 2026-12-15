@@ -1,12 +1,9 @@
-/**
- * Normalize paths before handing them to native shell APIs.
- *
- * Electron's Windows shell helpers do not accept the extended-length prefix
- * that host-core may persist for long paths. UNC paths deliberately keep the
- * prefix because they use a different Windows namespace.
- */
+/** 将 Windows 扩展路径转为系统外壳可打开的普通路径。 */
 export function stripWinLongPrefix(path: string): string {
   if (process.platform !== "win32") return path;
+  if (/^[\\/]{2}\?[\\/]UNC[\\/]/i.test(path)) {
+    return "\\\\" + path.slice(8).replaceAll("/", "\\");
+  }
   // Matches `\\?\X:\...` (verbatim drive-letter paths).
   if (
     path.startsWith("\\\\?\\") &&

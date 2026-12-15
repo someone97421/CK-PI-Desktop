@@ -2,6 +2,7 @@ import { readMainSource } from "./helpers/source-contracts.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { stripWinLongPrefix } from "../electron/main/path-utils.ts";
 
 const read = (relativePath) =>
   readFile(new URL(relativePath, import.meta.url), "utf8");
@@ -38,4 +39,12 @@ test("main opens only a registered project directory", () => {
   assert.match(handler, /statSync\(projectPath\)\.isDirectory\(\)/);
   assert.match(handler, /shell\.openPath\(stripWinLongPrefix\(projectPath\)\)/);
   assert.match(handler, /return \{ ok: true, path: projectPath \}/);
+});
+
+test("Windows 打开项目时将扩展共享路径还原为普通 UNC 路径", { skip: process.platform !== "win32" }, () => {
+  const share = String.raw`\\nas\共享区\项目 A`;
+  assert.equal(stripWinLongPrefix(String.raw`\\?\UNC\nas\共享区\项目 A`), share);
+  assert.equal(stripWinLongPrefix("//?/UNC/nas/共享区/项目 A"), share);
+  assert.equal(stripWinLongPrefix(share), share);
+  assert.equal(stripWinLongPrefix(String.raw`\\?\C:\项目`), String.raw`C:\项目`);
 });
