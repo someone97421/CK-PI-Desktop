@@ -14683,7 +14683,7 @@ describe("toolResultFromUi image restoration (issue #1073)", () => {
     const mediaRef = { ref: `attachments/${"2".repeat(64)}`, mimeType: "image/png", size: 3 };
     try {
       await runtime.prompt({ text: "真实问题", pluginTurnReports, attachments: [
-        { kind: "image", name: "b.png", ref: mediaRef.ref, mimeType: mediaRef.mimeType, mediaRef },
+        { kind: "image", name: "b.png", path: "b.png", mimeType: mediaRef.mimeType, mediaRef },
       ] }, "real-user", "report-turn");
       expect(requests).toHaveLength(2);
       const reports = requests[0].filter(message => "pluginTurnReport" in message);

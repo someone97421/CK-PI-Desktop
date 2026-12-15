@@ -571,6 +571,8 @@ async function handle(method: string, params: any): Promise<unknown> {
       const pluginTaskReport: RuntimePrompt["pluginTaskReport"] = !userMessageId &&
         params.pluginTaskReport && typeof params.pluginTaskReport === "object" && !Array.isArray(params.pluginTaskReport)
         ? params.pluginTaskReport : undefined;
+      const pluginTurnReports: RuntimePrompt["pluginTurnReports"] = userMessageId && Array.isArray(params.pluginTurnReports)
+        ? params.pluginTurnReports : undefined;
       const runtime = await idleRuntimes.during(sessionId, () => runtimeFor(params, content, modeTurn, pluginTaskReport !== undefined));
       // Host-core enforces the permission ceiling recorded on the durable turn.
       const prompt: RuntimePrompt = {
@@ -582,8 +584,7 @@ async function handle(method: string, params: any): Promise<unknown> {
         mcpToolNames: parseMcpToolNames(params.mcpToolNames),
         attachments,
         ...(pluginTaskReport ? { pluginTaskReport } : {}),
-        ...(userMessageId && Array.isArray(params.pluginTurnReports)
-          ? { pluginTurnReports: params.pluginTurnReports.filter(report => typeof report?.text === "string") } : {}),
+        ...(pluginTurnReports ? { pluginTurnReports: pluginTurnReports.filter(report => typeof report?.text === "string") } : {}),
         ...(params.sessionMessage ? { sessionMessage: params.sessionMessage as SessionMessageOrigin } : {}),
         ...(modeTurn ? { modeTurn } : {}),
       };
