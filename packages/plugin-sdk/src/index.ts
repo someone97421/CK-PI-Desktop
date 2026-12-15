@@ -263,7 +263,7 @@ export type PluginManifest = {
 
 export type PluginInlineViewContrib = {
   id: string;
-  slot: "subagent.supervision";
+  slot: "subagent.supervision" | "chat.turn";
 };
 
 /** 插件通过 onPanelInvoke 的 inline.render / inline.action 返回纯数据。 */
@@ -1031,6 +1031,10 @@ export type PluginSpeechAdapter = {
 };
 
 export type PluginToolImage = { mimeType: string; data: string };
+/** 事件任务只在重启、收到通知或用户开新回合时结算，不使用定时轮询。 */
+export type PluginTaskCheckReason = "poll" | "event" | "restore" | "user-turn";
+export type PluginTaskOptions = { mode: "event" };
+export type PluginInlineRefresh = { sessionId: string; turnId?: string };
 export type PluginTaskReport = {
   text: string;
   images?: PluginToolImage[];
@@ -1061,7 +1065,7 @@ export type PluginTool = {
 
 export type PluginToolExecContext = {
   /** 仅适用于当前工具轮次。键用于重启补查，不要包含媒体、凭据或用户正文。 */
-  trackTask?: (key: string) => Promise<boolean>;
+  trackTask?: (key: string, options?: PluginTaskOptions) => Promise<boolean>;
   sessionId?: string;
   turnId?: string;
   /** Durable session operating mode. Host-core is authoritative (ADR 0211). */
@@ -1602,6 +1606,8 @@ export type PluginAppCapabilities = {
   pluginToolAudio?: boolean;
   pluginContactSheet?: boolean;
   pluginTaskContinuation?: boolean;
+  pluginTaskEvents?: boolean;
+  chatTurnInlineViews?: boolean;
   composerInsertReferences?: boolean;
   composerInsertAttachments?: boolean;
 };
@@ -1695,6 +1701,8 @@ export type PluginHostApi = {
     showToast: (message: string, level?: "info" | "warn" | "error") => Promise<void>;
     /** Invalidate one declared card for the selected local session; this does not open UI. */
     refreshContextCard: (id: string, sessionId: string) => Promise<void>;
+    /** 只让指定会话中本插件的对话卡片重新读取，不会唤醒模型。 */
+    refreshInlineView?: (input: PluginInlineRefresh) => Promise<void>;
     notify: (input: { title: string; body?: string }) => Promise<void>;
     getNotificationPermission: () => Promise<PluginNotificationPermission>;
     requestNotificationPermission: () => Promise<PluginNotificationPermission>;
@@ -1844,6 +1852,8 @@ export type PluginHostApi = {
   agent: {
     registerTool: (tool: PluginTool) => Promise<void>;
     stopTasks?: (sessionId: string) => Promise<number>;
+    /** 外部状态变化时通知宿主合并检查已登记的事件任务。 */
+    notifyTasks?: (sessionId: string) => Promise<void>;
     contactSheet?: (images: PluginToolImage[]) => Promise<PluginToolImage>;
     unregisterTool: (name: string) => Promise<void>;
     complete: (input: PluginCompleteInput) => Promise<PluginCompleteResult>;
@@ -2015,8 +2025,10 @@ export type PluginHostApi = {
 export type PluginModule = PluginContextCardHooks & {
   onLoad?: () => Promise<void> | void;
   /** 只回报已完成的工作键。canReport=false 时仅维护心跳，不生成速览。 */
-  onTaskCheck?: (input: { sessionId: string; keys: string[]; canReport: boolean }) =>
+  onTaskCheck?: (input: { sessionId: string; keys: string[]; canReport: boolean; reason?: PluginTaskCheckReason }) =>
     Promise<{ completed: string[]; report?: PluginTaskReport }>;
+  /** 仅事件任务的报告随模型轮次正常完成后回执；轮询、中止、错误和静默结算不会触发。 */
+  onTaskReported?: (input: { sessionId: string; keys: string[] }) => Promise<void> | void;
   onUnload?: () => Promise<void> | void;
   /** Performs OAuth login or refresh for one `contributes.providers` entry. */
   onProviderOAuth?: (
@@ -2789,7 +2801,7 @@ export function validateContributions(
       if (!view || typeof view.id !== "string" || !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(view.id)) return "invalid inline view id";
       if (inlineIds.has(view.id)) return `duplicate inline view id "${view.id}"`;
       inlineIds.add(view.id);
-      if (view.slot !== "subagent.supervision") return "unsupported inline view slot";
+      if (view.slot !== "subagent.supervision" && view.slot !== "chat.turn") return "unsupported inline view slot";
     }
   }
 

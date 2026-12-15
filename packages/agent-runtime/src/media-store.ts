@@ -39,13 +39,28 @@ export class MediaStore {
     }
   }
 
-  async putBase64(data: string, mimeType: string): Promise<MediaReference> {
+  private readonly transient = new WeakMap<MediaReference, Buffer>();
+
+  private decodeBase64(data: string) {
     const normalized = data.replace(/\s/g, "");
     if (!/^[A-Za-z0-9+/]*={0,2}$/.test(normalized) || normalized.length % 4 === 1) {
       throw new Error("媒体数据不是有效的 Base64，保留原消息以便恢复");
     }
     const bytes = Buffer.from(normalized, "base64");
     const hash = createHash("sha256").update(bytes).digest("hex");
+    return { hash, bytes };
+  }
+
+  /** 仅在当前请求持有引用期间可读，不生成附件文件。 */
+  transientBase64(data: string, mimeType: string): MediaReference {
+    const { hash, bytes } = this.decodeBase64(data);
+    const ref: MediaReference = { ref: `attachments/${hash}`, mimeType, size: bytes.length };
+    this.transient.set(ref, bytes);
+    return ref;
+  }
+
+  async putBase64(data: string, mimeType: string): Promise<MediaReference> {
+    const { hash, bytes } = this.decodeBase64(data);
     await mkdir(this.root, { recursive: true });
     const target = join(this.root, hash);
     try {
@@ -76,6 +91,8 @@ export class MediaStore {
 
   async blob(ref: MediaReference, signal?: AbortSignal): Promise<Blob> {
     signal?.throwIfAborted();
+    const transient = this.transient.get(ref);
+    if (transient) return new Blob([new Uint8Array(transient)], { type: ref.mimeType });
     const path = await this.pathFor(ref);
     const hash = createHash("sha256");
     for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
@@ -85,6 +102,9 @@ export class MediaStore {
   }
 
   async read(ref: MediaReference, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
+    const transient = this.transient.get(ref);
+    if (transient) return transient.toString("base64");
     const path = await this.pathFor(ref);
     const bytes = await readFile(path, { signal });
     if (bytes.length !== ref.size || createHash("sha256").update(bytes).digest("hex") !== ref.ref.slice(12)) {

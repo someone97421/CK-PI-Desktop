@@ -20,6 +20,8 @@ import { useAppStore } from "../../../stores/app-store";
 import { TranscriptReadOnlyContext } from "./context";
 import { selectionMarkdownWithinRow } from "../../../lib/selection-quote";
 import { selectionAnnotationAnchorWithinRow } from "../../../lib/response-annotation-anchor";
+import { PluginInlineSlot } from "../../../components/PluginInlineSlot";
+import { inlineTurnTools } from "../../../lib/inline-turn-tools";
 import { IconQuote, IconChat } from "../../../components/icons";
 import { IconBranch, IconReview } from "../../../components/icons";
 import { TooltipButton } from "../../../components/ui";
@@ -305,6 +307,10 @@ export const AssistantTurn = memo(function AssistantTurn({
   const changeToolsRef = useRef(summary.changeTools);
   const changeTools = reuseReferences(changeToolsRef.current, summary.changeTools);
   changeToolsRef.current = changeTools;
+  const toolsRef = useRef(summary.tools);
+  const tools = reuseReferences(toolsRef.current, summary.tools);
+  toolsRef.current = tools;
+  const inlineTurns = useMemo(() => inlineTurnTools(tools), [tools]);
 
   return (
     <div
@@ -402,7 +408,18 @@ export const AssistantTurn = memo(function AssistantTurn({
             settled: Boolean(settledTask),
           }} />
         ) : null}
+        {localToolsAllowed && paneSessionId && !session?.remoteWorkspace && !transcriptReadOnly &&
+          inlineTurns.map(({ turnId, toolNames }) => (
+            <TurnInlineSlot key={turnId} sessionId={paneSessionId} turnId={turnId} toolNames={toolNames} />
+          ))}
       </div>
     </div>
   );
 }, assistantTurnPropsEqual);
+
+function TurnInlineSlot({ sessionId, turnId, toolNames }: {
+  sessionId: string; turnId: string; toolNames: ReadonlySet<string>;
+}) {
+  const context = useMemo(() => ({ sessionId, turnId }), [sessionId, turnId]);
+  return <PluginInlineSlot slot="chat.turn" context={context} toolNames={toolNames} />;
+}

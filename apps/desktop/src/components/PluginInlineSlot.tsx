@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { PluginInlineNode, PluginInlineViewContext, PluginInlineViewMeta } from "@pi-desktop/shared";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type {
+  PluginInlineNode, PluginInlineSupervisionContext, PluginInlineTurnContext,
+  PluginInlineViewContext, PluginInlineViewMeta, PluginInlineViewRequest,
+} from "@pi-desktop/shared";
 import { api } from "../lib/api";
-import { usePluginInlineViews } from "../lib/plugin-inline-views";
+import { subscribeInlineTurn, usePluginInlineViews } from "../lib/plugin-inline-views";
 import { useDisclosureAnchorNotifier } from "../lib/disclosure-anchor-context";
 import { IconStop } from "./icons";
 import { TooltipButton } from "./ui";
@@ -41,6 +44,11 @@ function InlineContent({ node, disabled, onAction }: {
 }
 
 function InlineView({ view, context }: { view: PluginInlineViewMeta; context: PluginInlineViewContext }) {
+  const payload = useMemo<PluginInlineViewRequest>(() => {
+    const { pluginId, viewId } = view;
+    return "turnId" in context ? { pluginId, viewId, slot: "chat.turn", context }
+      : { pluginId, viewId, slot: "subagent.supervision", context };
+  }, [view, context]);
   const [model, setModel] = useState<{ node: PluginInlineNode | null; context: PluginInlineViewContext }>();
   const [renderError, setRenderError] = useState("");
   const [error, setError] = useState("");
@@ -58,10 +66,17 @@ function InlineView({ view, context }: { view: PluginInlineViewMeta; context: Pl
   }, []);
 
   useEffect(() => {
+    if (!("turnId" in context)) return;
+    return subscribeInlineTurn(view.pluginId, context.sessionId, context.turnId, () => {
+      if (!acting.current) setRefresh((value) => value + 1);
+    });
+  }, [view.pluginId, context]);
+
+  useEffect(() => {
     if (acting.current) return;
     const request = ++generation.current;
     let cancelled = false;
-    void api.pluginInlineView({ ...view, context }).then((node) => {
+    void api.pluginInlineView(payload).then((node) => {
       if (!cancelled && request === generation.current) {
         setModel({ node, context });
         setRenderError("");
@@ -73,7 +88,7 @@ function InlineView({ view, context }: { view: PluginInlineViewMeta; context: Pl
       }
     });
     return () => { cancelled = true; };
-  }, [view, context, refresh]);
+  }, [payload, context, refresh]);
 
   const onAction = async (action: string) => {
     if (acting.current || model?.context !== context) return;
@@ -82,7 +97,7 @@ function InlineView({ view, context }: { view: PluginInlineViewMeta; context: Pl
     setBusy(true);
     setError("");
     try {
-      const node = await api.pluginInlineView({ ...view, context, action });
+      const node = await api.pluginInlineView({ ...payload, action });
       if (active.current && currentContext.current === context) setModel({ node, context });
     } catch (failure) {
       if (active.current) setError(failure instanceof Error ? failure.message : String(failure));
@@ -94,7 +109,7 @@ function InlineView({ view, context }: { view: PluginInlineViewMeta; context: Pl
 
   if (!model?.node && !error && !renderError) return null;
   return (
-    <div className={`plugin-inline-view${context.compact ? " compact" : ""}`} aria-busy={busy}>
+    <div className={`plugin-inline-view${"compact" in context && context.compact ? " compact" : ""}`} aria-busy={busy}>
       {model?.node ? <InlineContent node={model.node} disabled={busy || model.context !== context} onAction={onAction} /> : null}
       {renderError || error ? <div role="alert">{renderError || error}</div> : null}
     </div>
@@ -102,15 +117,20 @@ function InlineView({ view, context }: { view: PluginInlineViewMeta; context: Pl
 }
 
 /** 仅负责贡献生命周期和声明式节点，观测业务逻辑由插件实现。 */
-export function PluginInlineSlot({ slot, context }: {
-  slot: PluginInlineViewMeta["slot"];
-  context: PluginInlineViewContext;
-}) {
+export function PluginInlineSlot(props:
+  | { slot: "subagent.supervision"; context: PluginInlineSupervisionContext }
+  | { slot: "chat.turn"; context: PluginInlineTurnContext; toolNames: ReadonlySet<string> }
+) {
   const catalog = usePluginInlineViews();
+  const { context } = props;
+  const identity = "turnId" in context ? context.turnId : `${context.delegationId}:${context.execution ?? ""}`;
+  const views = catalog.views.filter((view) => props.slot === "chat.turn"
+    ? view.slot === "chat.turn" && view.toolNames.some((name) => props.toolNames.has(name))
+    : view.slot === props.slot);
   return <>
     {catalog.error ? <div role="alert">{catalog.error}</div> : null}
-    {catalog.views.filter((view) => view.slot === slot).map((view) => (
-      <InlineView key={`${catalog.revision}:${view.pluginId}:${view.viewId}:${context.sessionId}:${context.delegationId}:${context.execution ?? ""}`}
+    {views.map((view) => (
+      <InlineView key={JSON.stringify([catalog.revision, view.pluginId, view.viewId, context.sessionId, identity])}
         view={view} context={context} />
     ))}
   </>;

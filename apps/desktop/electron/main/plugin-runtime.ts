@@ -414,6 +414,7 @@ export type PluginHostServices = {
   onPluginThemesChanged?: (pluginId: string) => void;
   onPluginSettingsChanged?: (pluginId: string) => void;
   refreshContextCard?: (loaded: LoadedPlugin, id: unknown, sessionId: unknown) => void;
+  refreshInlineView?: (pluginId: string, input: import("@pi-desktop/plugin-sdk").PluginInlineRefresh) => void;
   showToast: (message: string, level?: "info" | "warn" | "error") => void;
   notify: (input: { title: string; body?: string }) => void;
   getNotificationPermission: () => PluginNotificationPermission | Promise<PluginNotificationPermission>;
@@ -1583,12 +1584,20 @@ function parseSpeechAdapterReply(value: unknown): {
 export class PluginRuntime {
   taskContinuations?: PluginTasks;
 
-  async checkPluginTasks(pluginId: string, sessionId: string, keys: string[], canReport: boolean): Promise<PluginTaskCheck> {
+  async confirmPluginTasks(pluginId: string, sessionId: string, keys: string[]): Promise<void> {
+    const target = this.loaded.get(pluginId);
+    if (!target?.child || target.disposing) return;
+    this.assertPermission(target, "agent.tool.register");
+    await this.sendToChild(target, { t: "call", method: "task.reported", payload: { sessionId, keys } }, PLUGIN_TOOL_TIMEOUT_MS);
+  }
+
+  async checkPluginTasks(pluginId: string, sessionId: string, keys: string[], canReport: boolean,
+    reason: import("@pi-desktop/plugin-sdk").PluginTaskCheckReason = "poll"): Promise<PluginTaskCheck> {
     const target = this.loaded.get(pluginId);
     if (!target?.child || target.disposing) return { completed: [] };
     this.assertPermission(target, "agent.tool.register");
     const value = await this.sendToChild(target, {
-      t: "call", method: "task.check", payload: { sessionId, keys, canReport },
+      t: "call", method: "task.check", payload: { sessionId, keys, canReport, reason },
     }, PLUGIN_TOOL_TIMEOUT_MS) as PluginTaskCheck;
     if (target !== this.loaded.get(pluginId) || target.disposing) return { completed: [] };
     if (!Array.isArray(value?.completed)) throw apiError("INVALID_ARGUMENT", "Invalid task check result");
@@ -2555,6 +2564,7 @@ export class PluginRuntime {
     // Shortcut commands must already have been registered by the child's onLoad.
     this.registerDeclaredShortcuts(loaded);
     loaded.ready = true;
+    this.taskContinuations?.restore(manifest.id);
     this.services.audit?.({
       pluginId: manifest.id,
       api: "plugin.load.success",
@@ -3321,11 +3331,27 @@ export class PluginRuntime {
         const { createPluginContactSheet } = await import("./plugin-contact-sheet");
         return createPluginContactSheet(args[0] as Parameters<typeof createPluginContactSheet>[0]);
       }
+      case "ui.refreshInlineView": {
+        this.assertPermission(loaded, "ui.view");
+        const input = args[0] as { sessionId?: unknown; turnId?: unknown } | undefined;
+        if (typeof input?.sessionId !== "string" || !input.sessionId ||
+            (input.turnId !== undefined && typeof input.turnId !== "string")) throw apiError("INVALID_ARGUMENT", "Invalid inline refresh");
+        this.services.refreshInlineView?.(pluginId, { sessionId: input.sessionId, turnId: input.turnId });
+        return;
+      }
+      case "agent.notifyTasks": {
+        this.assertPermission(loaded, "agent.tool.register");
+        if (typeof args[0] !== "string" || !args[0]) throw apiError("INVALID_ARGUMENT", "sessionId is required");
+        this.taskContinuations?.notify(pluginId, args[0]);
+        return;
+      }
       case "agent.trackTask": {
         this.assertPermission(loaded, "agent.tool.register");
         const invocation = this.toolInvocations.current(loaded);
         if (!invocation?.turnId || typeof args[0] !== "string") return false;
-        return this.taskContinuations?.track(pluginId, invocation.sessionId, invocation.turnId, args[0]) ?? false;
+        const mode = (args[1] as { mode?: unknown } | undefined)?.mode;
+        if (mode !== undefined && mode !== "event") throw apiError("INVALID_ARGUMENT", "Invalid task mode");
+        return this.taskContinuations?.track(pluginId, invocation.sessionId, invocation.turnId, args[0], mode) ?? false;
       }
       case "agent.stopTasks": {
         this.assertPermission(loaded, "agent.tool.register");
@@ -6021,6 +6047,8 @@ export class PluginRuntime {
           pluginToolAudio: true,
           pluginContactSheet: true,
           pluginTaskContinuation: Boolean(this.taskContinuations),
+          pluginTaskEvents: Boolean(this.taskContinuations),
+          chatTurnInlineViews: true,
           composerInsertAttachments: Boolean(this.services.insertComposerAttachments),
         }),
         getAppearance: async () =>

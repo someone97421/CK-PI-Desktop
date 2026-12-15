@@ -14665,6 +14665,50 @@ describe("toolResultFromUi image restoration (issue #1073)", () => {
     expect(JSON.stringify(restored.content)).not.toContain("QkxPQi1CWVRFUw==");
   });
 
+  it("随轮插件回报独立于真实用户和附件，仅首个请求携带内存媒体", async () => {
+    const host = { call: vi.fn(async (method: string) => method === "project.instructions.resolve"
+      ? { entries: [] } : { ok: true, content: "模拟工具结果" }) };
+    const runtime = createRuntime({ host, provider: {
+      ...provider, modelConfig: { ...provider.modelConfig!, supportsAudio: true },
+    } });
+    const requests: AgentMessage[][] = [];
+    const stream = scriptedStream([[{ type: "toolCall", id: "inspect", name: "Read", arguments: { path: "mock.txt" } }]], requests);
+    (runtime as any).models = { streamSimple: stream, stream };
+    const { mediaStore } = await import("./media-store.js");
+    const put = vi.spyOn(mediaStore, "putBase64");
+    const pluginTurnReports = [
+      { text: "插件甲", audio: { mimeType: "audio/mpeg", data: "YWJjZGVm" } },
+      { text: "插件乙", images: [{ mimeType: "image/png", data: "aW1hZ2Vz" }] },
+    ];
+    const mediaRef = { ref: `attachments/${"2".repeat(64)}`, mimeType: "image/png", size: 3 };
+    try {
+      await runtime.prompt({ text: "真实问题", pluginTurnReports, attachments: [
+        { kind: "image", name: "b.png", ref: mediaRef.ref, mimeType: mediaRef.mimeType, mediaRef },
+      ] }, "real-user", "report-turn");
+      expect(requests).toHaveLength(2);
+      const reports = requests[0].filter(message => "pluginTurnReport" in message);
+      expect(reports).toHaveLength(2);
+      for (const [i, data] of ["YWJjZGVm", "aW1hZ2Vz"].entries()) {
+        const content = (reports[i] as any).content;
+        expect(content[0].text).toBe(pluginTurnReports[i].text);
+        expect(await mediaStore.read(content[1].mediaRef)).toBe(data);
+      }
+      expect(put).not.toHaveBeenCalled();
+      const follow = JSON.stringify(requests[1]);
+      expect(follow).toMatch(/插件甲.*插件乙.*真实问题.*inspect/);
+      expect(follow).not.toContain((reports[0] as any).content[1].mediaRef.ref);
+      expect(follow).not.toContain((reports[1] as any).content[1].mediaRef.ref);
+      const entries = (runtime as any).fullEntries;
+      expect(JSON.stringify(entries.find((entry: any) => entry.id === "real-user"))).toContain(mediaRef.ref);
+      expect(JSON.stringify([entries, host.call.mock.calls, (runtime as any).agent.state.messages])).not.toMatch(/插件甲|插件乙/);
+      await runtime.prompt({ text: "继续", pluginTurnReports });
+      expect(JSON.stringify(requests[2])).not.toMatch(/插件甲|插件乙/);
+    } finally {
+      put.mockRestore();
+      await runtime.dispose();
+    }
+  });
+
   it.each(["纯文本", "图音", "无音频能力", "调用工具", "异常图片"])("后台插件回报%s的媒体只发一次，不留用户记录", async mode => {
     const onEvent = vi.fn();
     const host = { call: vi.fn() };

@@ -582,6 +582,8 @@ async function handle(method: string, params: any): Promise<unknown> {
         mcpToolNames: parseMcpToolNames(params.mcpToolNames),
         attachments,
         ...(pluginTaskReport ? { pluginTaskReport } : {}),
+        ...(userMessageId && Array.isArray(params.pluginTurnReports)
+          ? { pluginTurnReports: params.pluginTurnReports.filter(report => typeof report?.text === "string") } : {}),
         ...(params.sessionMessage ? { sessionMessage: params.sessionMessage as SessionMessageOrigin } : {}),
         ...(modeTurn ? { modeTurn } : {}),
       };

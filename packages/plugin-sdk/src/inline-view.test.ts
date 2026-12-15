@@ -7,6 +7,9 @@ describe("内嵌视图贡献协议", () => {
   it("接受原位置的贡献声明，拒绝重复 ID 和未支持的位置", () => {
     const view = { id: "supervision", slot: "subagent.supervision" };
     expect(validateManifest({ ...base, contributes: { inlineViews: [view] } }).ok).toBe(true);
+    const chat = { id: "jobs", slot: "chat.turn" };
+    expect(validateManifest({ ...base, permissions: ["ui.view", "agent.tool.register"], contributes: { inlineViews: [chat] } }).ok).toBe(true);
+    expect(validateManifest({ ...base, contributes: { inlineViews: [view, { ...chat, id: view.id }] } }).ok).toBe(false);
     expect(validateManifest({ ...base, contributes: { inlineViews: [view, view] } }).ok).toBe(false);
     expect(validateManifest({ ...base, contributes: { inlineViews: [{ ...view, slot: "window" }] } }).ok).toBe(false);
     expect(validateManifest({ ...base, contributes: { inlineViews: {} } }).ok).toBe(false);

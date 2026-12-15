@@ -412,14 +412,17 @@ export type RuntimePromptAttachment = Omit<AgentPromptAttachment, "kind"> & {
   fileReferenceError?: "blocked" | "failed";
 };
 
+type PluginReportMedia = {
+  images?: { mimeType: string; data: string }[];
+  audio?: { mimeType: string; data: string };
+};
+
 export type RuntimePrompt = Pick<AppSettings, "preSendCompactIdleMinutes" | "preSendCompactOnModelChange"> & {
   text: string;
   cacheWarmingEligible?: boolean;
   /** 主进程可信续行，仅用于首次请求，不追加用户消息。 */
-  pluginTaskReport?: {
-    images?: { mimeType: string; data: string }[];
-    audio?: { mimeType: string; data: string };
-  };
+  pluginTaskReport?: PluginReportMedia;
+  pluginTurnReports?: Array<{ text: string } & PluginReportMedia>;
   /** Explicit user selection, resolved against the host-provided tool catalog. */
   mcpServerIds?: string[];
   mcpToolNames?: string[];
@@ -2072,7 +2075,7 @@ export class DesktopAgentRuntime {
   private contextReminderClaimed = false;
   private contextFallbackReminderClaimed = false;
   private pendingContextBudgetReminder?: AgentMessage;
-  private pendingPluginReport?: UserMessage;
+  private pendingPluginReports: UserMessage[] = [];
   private pluginReportSlot?: UserMessage;
   private activeToolProgressCleanups = new Set<(flush: boolean) => void>();
   /**
@@ -2492,13 +2495,13 @@ Delegation rules:
           });
         });
         // 占位只用于恢复本轮消息顺序，实际回报不进历史。工具后续请求保留文字，不重复携带媒体。
-        const report = this.pendingPluginReport;
-        if (report && this.pluginReportSlot) {
+        const reports = this.pendingPluginReports;
+        if (reports.length && this.pluginReportSlot) {
           const slot = this.pluginReportSlot;
-          messages = messages.map(message => message === slot ? report : message);
-          if (Array.isArray(report.content)) {
-            this.pendingPluginReport = { ...report, content: report.content.filter(part => part.type === "text" && !mediaReferenceOf(part)) };
-          }
+          messages = messages.flatMap<AgentMessage>(message => message === slot ? reports : [message]);
+          this.pendingPluginReports = reports.map(report => Array.isArray(report.content)
+            ? { ...report, content: report.content.filter(part => part.type === "text" && !mediaReferenceOf(part)) }
+            : report);
         }
         // 适配器将内部提醒也表示为 user；它不是新输入，不应截断刚返回的工具音轨。
         const input = reminder ? [...messages, reminder] : messages;
@@ -10204,7 +10207,7 @@ Delegation rules:
   /** Keep a pre-flight user message in context so a reused runtime and the
    * next turn both see it, even though no provider request was made. */
   private keepPreflightUserMessage(incomingUserMessage: AgentMessage): void {
-    if (incomingUserMessage === this.pendingPluginReport) return;
+    if (incomingUserMessage === this.pendingPluginReports[0]) return;
     const userMessageId = this.pendingUserMessageId || randomUUID();
     this.pendingUserMessageId = undefined;
     this.appendLiveEntry(userMessageId, incomingUserMessage);
@@ -10362,13 +10365,14 @@ Delegation rules:
     this.invalidateCacheWarming();
     this.cacheWarmingTurnId = typeof input === "string" ||
       (input.cacheWarmingEligible !== false && !input.sessionMessage && !input.pluginTaskReport &&
+        !(userMessageId && input.pluginTurnReports?.length) &&
         (!input.modeTurn || input.modeTurn.origin === "user"))
       ? turnId : undefined;
     try {
       const result = await this.trackTurnOperation(turnId, async () => {
         try { return await this.promptTurn(input, userMessageId, turnId); }
         finally {
-          this.pendingPluginReport = undefined;
+          this.pendingPluginReports = [];
           if (this.pluginReportSlot) {
             this.transientStatusMessages = this.transientStatusMessages.filter(record => record.message !== this.pluginReportSlot);
             this.agent.state.messages = this.agent.state.messages.filter(message => message !== this.pluginReportSlot);
@@ -10469,6 +10473,7 @@ Delegation rules:
   }
 
   private async pluginReportMessage(
+    transient: boolean,
     text: string, report: NonNullable<RuntimePrompt["pluginTaskReport"]>,
   ): Promise<UserMessage & { pluginTaskReport: true }> {
     const content: Array<{ type: "text"; text: string } | MediaReferenceBlock> = [{ type: "text", text }];
@@ -10483,17 +10488,18 @@ Delegation rules:
           continue;
         }
         try {
-          content.push(mediaReferenceBlock(await mediaStore.putBase64(image.data, image.mimeType)));
+          content.push(mediaReferenceBlock(transient ? mediaStore.transientBase64(image.data, image.mimeType)
+            : await mediaStore.putBase64(image.data, image.mimeType)));
         } catch {
           content.push({ type: "text", text: "[工具图片未附带：图片无效或无法保存]" });
         }
       }
     }
     if (report.audio) {
-      const audio = await toolAudioBlock([report.audio], mediaCapabilitiesForProvider(this.provider));
+      const audio = await toolAudioBlock([report.audio], mediaCapabilitiesForProvider(this.provider), undefined, transient);
       if (audio) content.push(audio);
     }
-    return { role: "user", content, timestamp: Date.now(), pluginTaskReport: true };
+    return { role: "user", content, timestamp: Date.now(), pluginTaskReport: true, ...(transient ? { pluginTurnReport: true } : {}) };
   }
 
   private async promptTurn(
@@ -10553,16 +10559,21 @@ Delegation rules:
       if (typeof modelInput !== "string" && modelInput.attachments?.some(attachment => attachment.lineRange !== undefined)) {
         modelInput = await this.resolveFileLineReferences(modelInput);
       }
-      if (report && typeof modelInput !== "string") {
-        this.pendingPluginReport = await this.pluginReportMessage(modelInput.text, report);
-        if (this.runCancelled || this.disposed) throw turnAbortedError("Turn aborted during report preparation");
+      if (typeof modelInput !== "string") {
+        if (report) this.pendingPluginReports = [await this.pluginReportMessage(false, modelInput.text, report)];
+        else if (userMessageId && modelInput.pluginTurnReports?.length) {
+          this.pendingPluginReports = await Promise.all(modelInput.pluginTurnReports.map(item =>
+            this.pluginReportMessage(true, item.text, item)));
+        }
+        if (this.pendingPluginReports.length && (this.runCancelled || this.disposed)) throw turnAbortedError("Turn aborted during report preparation");
       }
-      const incomingUserMessage: AgentMessage = this.pendingPluginReport ?? {
+      const incomingUserMessage: AgentMessage = report ? this.pendingPluginReports[0]! : {
         role: "user",
         content: promptContent(modelInput, mediaCapabilitiesForProvider(this.provider)),
         timestamp: Date.now(),
       };
-      if (preSendReason || this.automaticCompactionNeeded([incomingUserMessage])) {
+      const incoming = report ? [incomingUserMessage] : [...this.pendingPluginReports, incomingUserMessage];
+      if (preSendReason || this.automaticCompactionNeeded(incoming)) {
         const compacted = await this.runCompaction(preSendReason ?? "threshold", false);
         if (!compacted) {
           if (this.compactionAborted) {
@@ -10572,7 +10583,7 @@ Delegation rules:
             this.keepPreflightUserMessage(incomingUserMessage);
             throw turnAbortedError("Turn aborted while compacting context");
           }
-          if (preSendReason || this.automaticCompactionWouldExceedHardLimit([incomingUserMessage])) {
+          if (preSendReason || this.automaticCompactionWouldExceedHardLimit(incoming)) {
             this.failBeforeProviderRequest(incomingUserMessage, {
               code: "CONTEXT_COMPACTION_FAILED",
               message: "Automatic context compaction failed before the model request",
@@ -10580,7 +10591,7 @@ Delegation rules:
             });
             return { turnId: this.turnId };
           }
-        } else if (this.automaticCompactionWouldExceedHardLimit([incomingUserMessage])) {
+        } else if (this.automaticCompactionWouldExceedHardLimit(incoming)) {
           this.failBeforeProviderRequest(incomingUserMessage, {
             code: "CONTEXT_TOO_LARGE",
             message:
@@ -10590,7 +10601,7 @@ Delegation rules:
           return { turnId: this.turnId };
         }
       }
-      if (!this.compactionEnabled && this.automaticCompactionWouldExceedHardLimit([incomingUserMessage])) {
+      if (!this.compactionEnabled && this.automaticCompactionWouldExceedHardLimit(incoming)) {
         this.failBeforeProviderRequest(incomingUserMessage, {
           code: "CONTEXT_TOO_LARGE",
           message: "The pending prompt exceeds the safe model context budget while automatic compaction is disabled",
@@ -10603,10 +10614,12 @@ Delegation rules:
         this.keepPreflightUserMessage(incomingUserMessage);
         throw turnAbortedError("Turn aborted during extension hooks");
       }
-      if (this.pendingPluginReport) {
-        this.pluginReportSlot = { role: "user", content: "", timestamp: this.pendingPluginReport.timestamp };
+      if (this.pendingPluginReports.length) {
+        this.pluginReportSlot = { role: "user", content: "", timestamp: this.pendingPluginReports[0]!.timestamp };
         this.rememberTransientStatusMessage(this.pluginReportSlot);
         this.agent.state.messages = [...this.agent.state.messages, this.pluginReportSlot];
+      }
+      if (report) {
         await this.agent.prompt([]);
       } else if (typeof modelInput === "string") {
         await this.agent.prompt(modelInput);

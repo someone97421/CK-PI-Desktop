@@ -80,7 +80,9 @@ export function withMediaInput(
         if (((message.role === "toolResult" && message.toolName !== "Read") ||
              (message.role === "user" && "pluginTaskReport" in message && message.pluginTaskReport === true)) &&
             part.type === "image" && part.mimeType.startsWith("audio/")) {
-          if (index < lastRequest) return { type: "text" as const, text: "[历史工具音频未附带]" };
+          if (index < lastRequest && !("pluginTurnReport" in message && message.pluginTurnReport === true)) {
+            return { type: "text" as const, text: "[历史工具音频未附带]" };
+          }
           toolAudio.add(part);
         }
         const mediaUrl = externalMediaReferenceOf(part);

@@ -1,0 +1,160 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import approvals from "../../../plugins/canvas-bridge/approvals.cjs";
+import events from "../../../plugins/canvas-bridge/card-events.cjs";
+import connectionApi from "../../../plugins/canvas-bridge/connection.cjs";
+
+const key = id => JSON.stringify(["profile", "project", "work", id]);
+const card = id => ({ id, projectId: "project", workSessionId: "work", items: [{ id: "i", nodeId: "n", status: "pending" }] });
+const connect = () => ({ channel: "current", context: { projectId: "project" }, profile: { id: "profile" }, controller: new AbortController() });
+
+test("嵌入桥只保存，不提交审批或暴露凭据", () => {
+  const source = path => readFileSync(new URL(`../../../plugins/canvas-bridge/${path}`, import.meta.url), "utf8");
+  const panel = source("panel/panel.js");
+  assert.match(panel, /current\.call\('confirmation\.flush', params\)/);
+  assert.doesNotMatch(panel, /confirmation\.decide|\/approve|\/reject|agentTokens/);
+});
+
+test("分片事件按卡刷新，历史卡不唤醒，进度不启动模型", async t => {
+  const connection = connect(), calls = [];
+  connection.origin = new URL("http://localhost");
+  connection.turnForKey = k => k === key("one") ? "turn" : "other";
+  const previous = globalThis.pi, fetch = globalThis.fetch;
+  t.after(() => { connection.controller.abort(); globalThis.pi = previous; globalThis.fetch = fetch; });
+  globalThis.pi = { ui: { refreshInlineView: input => calls.push(input) }, agent: { notifyTasks: id => calls.push(id) } };
+  globalThis.fetch = async () => ({ ok: true, headers: new Headers({ "content-type": "text/event-stream" }),
+    body: (async function* () {
+      yield Buffer.from('event: card-review\ndata: {"confirmationId":"old"}\n\nevent: card-progress\ndata: {"confir');
+      yield Buffer.from('mationId":"one"}\n\nevent: card-changed\ndata: {"confirmationId":"one"}\n\n');
+      yield Buffer.from('event: card-settled\ndata: {"confirmationId":"one"}\n\n');
+    })() });
+  events.subscribe(connection, "session", "project", "work", [key("one")]);
+  await new Promise(setImmediate);
+  const refresh = { sessionId: "session", turnId: "turn" };
+  assert.deepEqual(calls, [refresh, refresh, "session"]);
+});
+
+test("只有明确的凭据失效才重新签发，网络失败保留原身份", async () => {
+  for (const code of ["INVALID_AGENT_CREDENTIAL", "HTTP_503"]) {
+    const connection = new connectionApi.CanvasConnection({ address: "http://localhost", kind: "local" });
+    let issued = 0;
+    connection.listen = async () => {};
+    connection.request = async path => {
+      if (path === "/api/agent/browser-session") return {};
+      if (path === "/api/agent/connections") { issued++; return { data: { token: "new" } }; }
+      if (connection.token === "old") throw Object.assign(new Error(code), { code });
+      return { data: { tools: [] } };
+    };
+    if (code === "HTTP_503") {
+      await assert.rejects(connection.connect("old"), /HTTP_503/);
+      assert.equal(issued, 0);
+    } else {
+      await connection.connect("old");
+      assert.equal(issued, 1);
+      assert.equal(connection.token, "new");
+    }
+    connection.close();
+  }
+});
+
+test("只允许原连接的待确认项，重复点击和面板重放不重复批准", async t => {
+  const requests = [], connection = connect(), first = card("one");
+  const posts = [];
+  connection.request = async (...args) => posts.push(args);
+  const previous = globalThis.pi;
+  globalThis.pi = { ui: { refreshInlineView() {}, async revealView({ location }) { requests.push(JSON.parse(location)); } } };
+  t.after(() => { globalThis.pi = previous; });
+  const render = action => approvals.render(connection, "session", [{ key: key("one") }], action, async () => ({ confirmations: [first], tasks: [] }));
+  const button = (await render()).children[0].children[1].children.find(node => node.text === "批准");
+  await Promise.all([render(button.action), render(button.action)]);
+  assert.equal(requests.length, 1);
+  const { approval } = requests[0];
+  const params = approvals.claim(connection, approval);
+  assert.deepEqual(params, { projectId: "project", workSessionId: "work", confirmationId: "one", nodeId: "n" });
+  assert.equal(approvals.claim(connection, approval), null);
+  assert.equal(posts.length, 0);
+  const receipt = { approval, channel: connection.channel, flushed: { projectId: "project", workSessionId: "work", confirmationId: "one" } };
+  await approvals.finish(connection, receipt);
+  await assert.rejects(approvals.finish(connection, receipt), /已失效/);
+  assert.deepEqual(posts, [["/api/projects/project/agent/confirmations/one/nodes/n/approve", { method: "POST", body: {} }]]);
+  await render(button.action);
+  const second = requests[1].approval;
+  approvals.claim(connection, second);
+  await assert.rejects(approvals.finish(connection, { ...receipt, approval: second, flushed: { ...receipt.flushed, confirmationId: "other" } }), /保存结果/);
+  await assert.rejects(approvals.finish(connection, { ...receipt, approval: second }), /已失效/);
+  assert.equal(posts.length, 1);
+  connection.channel = "new";
+  await render(button.action);
+  first.items[0].status = "submitting";
+  assert.doesNotMatch(JSON.stringify(await render()), /批准|忽略/);
+  assert.equal(requests.length, 2);
+});
+
+test("没有嵌入页面时直接忽略，运行项只展示真实进度与定位", async t => {
+  const previous = globalThis.pi;
+  globalThis.pi = { ui: { refreshInlineView() {} } };
+  t.after(() => { globalThis.pi = previous; });
+  const connection = connect(), first = card("one"), posts = [];
+  connection.context = null;
+  connection.request = async (...args) => posts.push(args);
+  first.items.push({ id: "ii", nodeId: "nn", status: "submitted", taskId: "task", snapshot: { nodeLabel: "月亮", modelId: "old" } });
+  const task = { id: "task", nodeId: "nn", projectId: "project", status: "running", progress: 47, modelId: "actual",
+    agentContext: { workSessionId: "work", confirmationId: "one", itemId: "ii" } };
+  const render = action => approvals.render(connection, "session", [{ key: key("one") }], action, async () => ({ confirmations: [first], tasks: [task] }));
+  const rows = (await render()).children[0].children;
+  assert.match(JSON.stringify(rows[0]), /定位全部/);
+  assert.match(rows[2].children[0].text, /月亮 · actual · 运行中 47%/);
+  assert.doesNotMatch(JSON.stringify(rows[2]), /批准|忽略/);
+  assert.match(JSON.stringify(rows[3]), /忽略其他/);
+  await render(rows[1].children.find(node => node.text === "忽略").action);
+  assert.deepEqual(posts, [["/api/projects/project/agent/confirmations/one/nodes/n/decision", { method: "POST", body: { decision: "reject" } }]]);
+});
+
+test("恢复不切回合，新回合按服务端顺序截止，静默跳过、挂起运行中、只回报本卡作品", async t => {
+  const previous = globalThis.pi;
+  globalThis.pi = { ui: { refreshInlineView() {} } };
+  t.after(() => { globalThis.pi = previous; });
+  const connection = connect(), first = card("one"), second = card("two");
+  connection.streams = new Map([[JSON.stringify(["project", "work"]), { controller: new AbortController(), keys: new Set() }]]);
+  const boundaries = [], result = { runningConfirmationIds: ["one"], reviews: [] };
+  const read = async (name, args) => {
+    if (name === "canvas_work_state") return { confirmations: [first, second, card("later")] };
+    if (name === "canvas_begin_turn") {
+      boundaries.push(args.throughConfirmationId);
+      second.items[0].status = "skipped";
+    }
+    return result;
+  };
+  const check = (reason, keys) => events.check(connection, { sessionId: "session", keys, reason, canReport: true }, read,
+    async (_, { assetIds }) => ({ text: JSON.stringify(assetIds) }));
+  const keys = [key("two"), key("one")];
+  assert.deepEqual(await check("restore", keys), { completed: [] });
+  assert.deepEqual(await check("user-turn", keys), { completed: [key("two")] });
+  result.runningConfirmationIds = [];
+  result.reviews.push({ workSessionId: "work", confirmationId: "one", items: [{ taskStatus: "succeeded", outputAssetIds: ["original"] }] });
+  const done = await check("event", [key("one")]);
+  assert.deepEqual(JSON.parse(done.report.text).review, ["original"]);
+  assert.deepEqual(boundaries, ["two"]);
+});
+
+test("跨项目同时完成时保留下一次唤醒，不混用项目媒体", async t => {
+  const connection = connect(), wakes = [], previous = globalThis.pi;
+  connection.context = null;
+  globalThis.pi = { agent: { notifyTasks: id => wakes.push(id) } };
+  t.after(() => { globalThis.pi = previous; });
+  const projects = ["a", "b"];
+  const keys = projects.map(id => JSON.stringify(["profile", id, "work", id]));
+  connection.streams = new Map(projects.map(id => [JSON.stringify([id, "work"]), { controller: new AbortController(), keys: new Set() }]));
+  const read = async (name, { projectId }) => name === "canvas_work_state"
+    ? { confirmations: [{ ...card(projectId), projectId }] }
+    : { runningConfirmationIds: [], reviews: [{ workSessionId: "work", confirmationId: projectId, items: [{ taskStatus: "failed" }] }] };
+  const check = keys => events.check(connection, { sessionId: "session", keys, canReport: true, reason: "event" }, read);
+  const first = await check(keys);
+  assert.deepEqual(first.completed, [keys[0]]);
+  assert.equal(JSON.parse(first.report.text).projectId, "a");
+  const next = await check(keys.slice(1));
+  assert.deepEqual(next.completed, [keys[1]]);
+  assert.equal(JSON.parse(next.report.text).projectId, "b");
+  assert.deepEqual(wakes, ["session"]);
+});

@@ -720,7 +720,7 @@ export function createPluginServices({
     announceObservedSession("session:userMessagePersisted", { sessionId, turnId, messageId });
   };
   const announceTurnEnded = (payload: TurnEndedPayload): void => {
-    plugins.taskContinuations?.end(payload.sessionId, payload.turnId, payload.reason === "aborted");
+    plugins.taskContinuations?.end(payload.sessionId, payload.turnId, payload.reason === "aborted", payload.reason === "completed");
     modelContext.end(payload.sessionId, payload.turnId);
     broadcastSessionEvent("session:turnEnded", payload);
     // 保留局域网远控等订阅者使用的会话事件流。

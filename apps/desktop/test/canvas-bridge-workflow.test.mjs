@@ -242,6 +242,9 @@ test("canvas-bridge delegates quick workflow tools to native canvas MCP while pr
 
     const state = await plugin.onPanelInvoke("canvas.connect", { sessionId: "s-1", address, kind: "local" });
     assert.equal(state.status, "connected");
+    const saved = JSON.parse(fs.readFileSync(path.join(dataDir, "connections.json"), "utf8"));
+    assert.equal(saved.agentTokens[JSON.stringify(["s-1", state.activeProfileId])], "test-token");
+    assert.doesNotMatch(JSON.stringify(state), /test-token/);
     await plugin.onPanelInvoke("canvas.context", {
       sessionId: "s-1",
       channel: state.channel,
@@ -293,7 +296,7 @@ test("canvas-bridge delegates quick workflow tools to native canvas MCP while pr
     assert.equal(invalidOut.data.invalidFields[0].key, "outputFormat");
 
     const created = await registeredTools.get("canvas_quick_create_node").execute(
-      { nodeType: "image-gen", data: { prompt: "ok" }, prepareGeneration: true, providerConfigId: "cfg-1" },
+      { nodeType: "image-gen", data: { prompt: "ok" }, prepareGeneration: true, providerConfigId: "cfg-1", wait: "completed" },
       { sessionId: "s-1", log: () => {} },
     );
     const createCall = toolCalls.find(c => c.name === "canvas_quick_create_node" && c.args.providerConfigId === "cfg-1");

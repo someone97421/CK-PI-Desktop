@@ -34,6 +34,7 @@ export function splitToolAudio(raw: unknown) {
 
 export async function toolAudioBlock(
   tracks: unknown[], capabilities: MediaInputCapabilities, signal?: AbortSignal,
+  transient = false,
 ): Promise<MediaReferenceBlock | { type: "text"; text: string } | undefined> {
   if (!tracks.length) return undefined;
   const skip = (reason: string) => ({ type: "text" as const, text: `[工具音频未附带：${reason}]` });
@@ -52,7 +53,7 @@ export async function toolAudioBlock(
   }
   signal?.throwIfAborted();
   try {
-    const ref = await mediaStore.putBase64(data, track.mimeType);
+    const ref = transient ? mediaStore.transientBase64(data, track.mimeType) : await mediaStore.putBase64(data, track.mimeType);
     signal?.throwIfAborted();
     return mediaReferenceBlock(ref);
   } catch {

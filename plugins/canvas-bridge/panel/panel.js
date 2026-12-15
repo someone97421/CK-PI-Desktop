@@ -322,6 +322,25 @@ function openLocation(raw) {
     let target;
     try { target = JSON.parse(raw); } catch { throw new Error('无法读取画布定位信息'); }
     if (target?.disconnected === true) { await apply(await host('canvas.state')); return; }
+    if (target?.approval) {
+      const current = embed;
+      if (!current || current.channel !== target.channel) throw new Error('请重新打开原画布后确认');
+      await current.ready;
+      const request = { channel: current.channel, approval: target.approval };
+      const params = await host('canvas.claimApproval', request);
+      if (!params) return;
+      let flushed;
+      try {
+        if (current !== embed || context?.projectId !== params.projectId) throw new Error('请切回送审项目再确认');
+        flushed = await current.call('confirmation.flush', params);
+        if (current !== embed || context?.projectId !== params.projectId) throw new Error('画布页面已切换');
+      } catch (error) {
+        await host('canvas.finishApproval', { ...request, error: error.message });
+        throw error;
+      }
+      await host('canvas.finishApproval', { ...request, flushed });
+      return;
+    }
     const { connectionId, projectId, nodeIds = [] } = target || {};
     if (!connectionId || !projectId || !Array.isArray(nodeIds)) throw new Error('画布定位信息不完整');
     if (!embed || embed.closed || embed.readyState === 'lost' || state.activeProfileId !== connectionId) {

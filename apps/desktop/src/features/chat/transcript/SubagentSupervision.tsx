@@ -2,7 +2,7 @@ import { useChatSessionCapability } from "../../../hooks/use-chat-session-capabi
 import { useSlotSessionId } from "../../../plugins/renderer-slots/use-slots";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import type { PluginInlineViewContext, SubagentCollaborationSnapshot, UiMessage } from "@pi-desktop/shared";
+import type { PluginInlineSupervisionContext, SubagentCollaborationSnapshot, UiMessage } from "@pi-desktop/shared";
 import { toolResultPayload } from "../../../lib/tool-presentation";
 import { useAppStore } from "../../../stores/app-store";
 import { PluginInlineSlot } from "../../../components/PluginInlineSlot";
@@ -61,7 +61,7 @@ export function SubagentSupervision({ message, running, compact = false }: { mes
   const { sessionId, delegationId, execution, live, parentTurnId, collaboration } = useSubagentExecution(message);
   const locale = i18n.resolvedLanguage ?? i18n.language;
   // 保存回执只更新任务消息时，也要重新查询插件状态。
-  const context = useMemo<PluginInlineViewContext | null>(() => sessionId && delegationId ? {
+  const context = useMemo<PluginInlineSupervisionContext | null>(() => sessionId && delegationId ? {
     sessionId, delegationId, running, live, compact, locale,
     ...(execution !== undefined ? { execution } : {}),
     ...(parentTurnId ? { parentTurnId } : {}),

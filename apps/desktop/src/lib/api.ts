@@ -95,6 +95,7 @@ import type {
   PluginProviderCatalogMeta,
   PluginViewMeta,
   PluginInlineNode,
+  PluginInlineViewChanged,
   PluginInlineViewMeta,
   PluginInlineViewRequest,
   PluginScenicThemesDestinationMeta,
@@ -2281,6 +2282,13 @@ export const api = {
     if (!window.piDesktop?.on) return () => undefined;
     return window.piDesktop.on(IPC.event.pluginInstallProgress, (payload) =>
       listener(payload as PluginInstallProgress),
+    );
+  },
+
+  onPluginInlineViewChanged: (listener: (event: PluginInlineViewChanged) => void) => {
+    if (!window.piDesktop?.on) return () => undefined;
+    return window.piDesktop.on(IPC.event.pluginInlineViewChanged, (payload) =>
+      listener(payload as PluginInlineViewChanged),
     );
   },
 

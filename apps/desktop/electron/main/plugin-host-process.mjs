@@ -347,6 +347,7 @@ function buildApi() {
       showMainWindow: () => call("ui.showMainWindow"),
       showToast: (message, level) => call("ui.showToast", [message, level]),
       refreshContextCard: (id, sessionId) => call("ui.refreshContextCard", [id, sessionId]),
+      refreshInlineView: input => invocationContext.exit(() => call("ui.refreshInlineView", [input])),
       // The work panel is the shell's own surface: the plugin names one of its
       // declared views and the subject, and the main process refuses a session
       // that stopped being the one the user is looking at.
@@ -422,6 +423,7 @@ function buildApi() {
     },
     agent: {
       stopTasks: sessionId => call("agent.stopTasks", [sessionId]),
+      notifyTasks: sessionId => invocationContext.exit(() => call("agent.notifyTasks", [sessionId])),
       contactSheet: images => call("agent.contactSheet", [images]),
       registerTool: async (tool) => {
         if (!tool || typeof tool.name !== "string" || !tool.name) {
@@ -745,6 +747,9 @@ async function handleParentCall(method, payload, invocationId, callId) {
       if (typeof pluginModule?.onTaskCheck !== "function") return { completed: [] };
       return pluginModule.onTaskCheck(payload);
     }
+    case "task.reported":
+      await pluginModule?.onTaskReported?.(payload);
+      return null;
     case "tool.execute": {
       if (typeof invocationId !== "string" || !invocationId || invocations.has(invocationId)) {
         throw toolAbortedError("A unique host tool invocation ID is required");
@@ -766,7 +771,7 @@ async function handleParentCall(method, payload, invocationId, callId) {
           thinkingLevel: payload?.thinkingLevel,
           signal: invocation.controller.signal,
           ...(payload?.taskContinuation && typeof pluginModule?.onTaskCheck === "function"
-            ? { trackTask: key => call("agent.trackTask", [key]) } : {}),
+            ? { trackTask: (key, options) => call("agent.trackTask", options ? [key, options] : [key]) } : {}),
           log: (msg) => log("info", msg),
         }));
         return result ?? null;

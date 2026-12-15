@@ -11,6 +11,7 @@
   "activationEvents": ["onStartup", "onCommand:canvas-bridge.open", "onCommand:canvas-bridge.disconnect"],
   "contributes": {
     "modelContext": true,
+    "inlineViews": [{ "id": "approvals", "slot": "chat.turn" }],
     "views": [{ "id": "canvas", "title": { "zh-CN": "画布", "en": "Canvas" }, "entry": "panel/index.html", "placement": "workPanel", "scope": "session", "icon": "browser" }],
     "commands": [
       { "id": "canvas-bridge.open", "title": "打开画布", "category": "画布", "keywords": ["canvas", "画布", "NAS"] },

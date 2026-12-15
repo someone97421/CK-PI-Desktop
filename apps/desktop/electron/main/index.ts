@@ -699,9 +699,16 @@ plugins.taskContinuations = new PluginTasks({
       id, messageLimit: 1, contentLimit: 1,
     })).session;
   },
-  check: (id, sessionId, keys, canReport) => plugins.checkPluginTasks(id, sessionId, keys, canReport),
+  check: (id, sessionId, keys, canReport, reason) => plugins.checkPluginTasks(id, sessionId, keys, canReport, reason),
+  reported: (id, sessionId, keys) => plugins.confirmPluginTasks(id, sessionId, keys),
   deliver: async delivery => mainState.agentHostBridge?.startPluginContinuation(delivery),
   warn: message => logger.app("plugin", "warn", message),
+});
+persistenceOutbox.setOnMessagePersisted((sessionId, { turnId, message }) => {
+  if (turnId && message && typeof message === "object" && "role" in message && message.role === "user" &&
+      "steering" in message && message.steering && "createdAt" in message && typeof message.createdAt === "string") {
+    plugins.taskContinuations?.steer(sessionId, turnId, Date.parse(message.createdAt));
+  }
 });
 /** Host-verified completion turns whose first settled reply may be silent. */
 const completionNoticeTurns = new Set<string>();

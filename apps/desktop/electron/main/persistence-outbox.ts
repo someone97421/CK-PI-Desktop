@@ -38,7 +38,7 @@ export class PersistenceOutbox {
   private persistChain = Promise.resolve();
   private mutationChain = Promise.resolve();
   private readonly loaded: Promise<void>;
-  private onMessagePersisted?: (sessionId: string) => Promise<void> | void;
+  private onMessagePersisted?: (sessionId: string, entry: MessageAppend) => Promise<void> | void;
 
   constructor(dataDir: string, logger: OutboxLogger, options: OutboxOptions = {}) {
     this.path = join(dataDir, "session-message-outbox.json");
@@ -52,7 +52,7 @@ export class PersistenceOutbox {
     });
   }
 
-  setOnMessagePersisted(callback?: (sessionId: string) => Promise<void> | void): void {
+  setOnMessagePersisted(callback?: (sessionId: string, entry: MessageAppend) => Promise<void> | void): void {
     this.onMessagePersisted = callback;
   }
   enqueue(entry: MessageAppend, getHost: () => HostProcess | null): Promise<void> {
@@ -221,7 +221,7 @@ export class PersistenceOutbox {
       deferred = 0;
       this.retries.delete(current);
       try {
-        await this.onMessagePersisted?.(current.sessionId);
+        await this.onMessagePersisted?.(current.sessionId, current);
       } catch (callbackError) {
         this.logger("warn", "outbox onMessagePersisted callback failed", {
           sessionId: current.sessionId,

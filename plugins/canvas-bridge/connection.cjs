@@ -71,6 +71,7 @@ class CanvasConnection {
             const loginRequired = res.headers["x-nas-login-required"] !== undefined || String(res.headers.location || "").includes("/__gateway/login");
             const error = fail(loginRequired ? "NAS_LOGIN_REQUIRED" : `HTTP_${res.statusCode}`, value?.error || (res.statusCode === 404 ? "画布尚未提供插件接入接口，请更新画布服务" : `画布请求失败（HTTP ${res.statusCode}）`));
             error.status = res.statusCode;
+            if (value?.code === "INVALID_AGENT_CREDENTIAL") error.code = value.code;
             reject(error);
           } else if (value.success === false) reject(fail(value.code || "CANVAS_ERROR", value.error || "画布操作失败"));
           else resolve(value);
@@ -80,7 +81,7 @@ class CanvasConnection {
       req.end(payload);
     });
   }
-  async connect() {
+  async connect(savedToken) {
     let nas = this.profile.kind === "nas";
     if (this.profile.kind === "auto") {
       try { await this.request("/api/agent/instance"); }
@@ -92,15 +93,22 @@ class CanvasConnection {
       if (login.data?.role !== "user") throw fail("NAS_ACCOUNT_REQUIRED", "请使用有个人画布空间的账号登录");
     }
     await this.request("/api/agent/browser-session", { method: "POST", body: {} });
-    const connection = await this.request("/api/agent/connections", { method: "POST", body: { name: "这是一个助手 · 画布插件" } });
-    this.token = connection.data?.token;
-    if (typeof this.token !== "string" || !this.token) throw fail("INVALID_CONNECTION", "画布没有返回 Agent 连接凭据");
-    if (nas) {
-      const response = await this.request("/__gateway/api/mcp-install-ticket", { method: "POST", body: { token: this.token } });
-      this.ticket = response.data?.ticket;
-      if (typeof this.ticket !== "string") throw fail("INVALID_CONNECTION", "NAS 没有返回账号路由票据");
-    }
-    const definitions = await this.request("/api/agent/tools", { agent: true });
+    const loadTools = async token => {
+      this.token = token ?? (await this.request("/api/agent/connections", {
+        method: "POST", body: { name: "这是一个助手 · 画布插件" },
+      })).data?.token;
+      if (typeof this.token !== "string" || !this.token) throw fail("INVALID_CONNECTION", "画布没有返回 Agent 连接凭据");
+      if (nas) {
+        const response = await this.request("/__gateway/api/mcp-install-ticket", { method: "POST", body: { token: this.token } });
+        this.ticket = response.data?.ticket;
+        if (typeof this.ticket !== "string") throw fail("INVALID_CONNECTION", "NAS 没有返回账号路由票据");
+      }
+      return this.request("/api/agent/tools", { agent: true });
+    };
+    const definitions = await loadTools(savedToken).catch(error => {
+      if (!savedToken || error.code !== "INVALID_AGENT_CREDENTIAL") throw error;
+      return loadTools();
+    });
     this.tools = definitions.data?.tools ?? definitions.tools;
     if (!Array.isArray(this.tools) || this.tools.some(tool => typeof tool.name !== "string" || !tool.inputSchema)) {
       throw fail("INVALID_TOOLS", "画布工具清单格式不受支持，请更新画布服务");
@@ -207,6 +215,8 @@ class CanvasConnection {
   }
   close() {
     this.controller.abort();
+    for (const request of this.approvals?.values() ?? []) clearTimeout(request.timer);
+    this.approvals?.clear();
     for (const request of this.requests) request.destroy();
     for (const socket of this.sockets) socket.destroy();
     this.server?.close();

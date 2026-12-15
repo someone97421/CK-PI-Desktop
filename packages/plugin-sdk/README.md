@@ -1,4 +1,10 @@
-# 插件 SDK：MCP 子代理执行器
+# 插件 SDK
+
+- [对话回合卡片](../../docs/PLUGIN-EMBEDDING.md#对话回合卡片)：`chat.turn` 的声明、历史恢复、按钮回调和定向刷新。
+- [事件任务与用户回合交接](../../docs/PLUGIN-EMBEDDING.md#事件任务与用户回合交接)：`trackTask`、`notifyTasks`、`onTaskCheck`、`onTaskReported` 及完整生命周期示例。
+- [公开类型与清单校验](src/index.ts) · [兼容性台账](../../docs/COMPATIBILITY.md)
+
+## MCP 子代理执行器
 
 `contributes.subagentExecutor` 让一个插件把完整的外部代理接入桌面宿主的子代理模型池。与 `contributes.providers` 不同，外部代理自己执行工具；宿主接收结果并呈现原生 `Task` 的执行记录，不把该模型提供给主聊天，也不再执行一次远端上报的工具调用。
 

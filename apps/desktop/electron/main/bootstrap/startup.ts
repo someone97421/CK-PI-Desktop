@@ -436,7 +436,7 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
     if (!bootError && state.agentHostBridge) {
       // Restore the persisted turn queue now that host-core answers. Restored
       // entries stay held until a controller attaches (D375).
-      state.agentHostBridge.agentHost.start().catch((error) => {
+      state.agentHostBridge.agentHost.start().then(() => plugins.taskContinuations?.restore()).catch((error) => {
         logger.app("runtime", "warn", "agent host queue restore failed", {
           data: String(error),
         });

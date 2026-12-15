@@ -277,7 +277,7 @@ describe("媒体请求预算", () => {
 });
 
 describe("原生音频输入", () => {
-  it.each(["正常", "超限", "历史", "内部提醒", "后台回报"])("工具音频%s：保留图片，无托管授权不上传", async mode => {
+  it.each(["正常", "超限", "历史", "内部提醒", "后台回报", "随轮回报"])("工具音频%s：保留图片，无托管授权不上传", async mode => {
     const store = new MediaStore();
     const read = vi.spyOn(store, "read").mockResolvedValue("YWJjZGVm");
     const ref = { ref: `attachments/${"1".repeat(64)}`, mimeType: "audio/mpeg", size: 3000 };
@@ -285,6 +285,11 @@ describe("原生音频输入", () => {
       content: [{ type: "text", text: "片段" }, { type: "image", mimeType: "image/png", data: "AQID" }, mediaReferenceBlock(ref)] }];
     if (mode === "后台回报") messages[0] = { role: "user", timestamp: 0, ...{ pluginTaskReport: true },
       content: [{ type: "image", mimeType: "image/png", data: "AQID" }, mediaReferenceBlock(ref)] };
+    if (mode === "随轮回报") {
+      messages[0] = { role: "user", timestamp: 0, ...{ pluginTaskReport: true, pluginTurnReport: true },
+        content: [{ type: "image", mimeType: "image/png", data: "AQID" }, mediaReferenceBlock(ref)] };
+      messages.push({ role: "user", content: "继续", timestamp: 1 });
+    }
     if (mode === "历史") messages.push({ role: "user", content: "继续", timestamp: 1 });
     if (mode === "内部提醒") messages.push({ role: "user", content: "提醒", timestamp: 1, ...{ runtimeReminder: true } });
     const streamSimple = vi.fn<ProviderStreams["streamSimple"]>();
@@ -293,7 +298,7 @@ describe("原生音频输入", () => {
     await vi.waitFor(() => expect(streamSimple).toHaveBeenCalledOnce());
     const wire = JSON.stringify(streamSimple.mock.calls[0][1].messages);
     expect(wire).toContain("AQID");
-    const sent = mode === "正常" || mode === "后台回报" || mode === "内部提醒";
+    const sent = mode !== "超限" && mode !== "历史";
     expect(wire).toContain(sent ? "YWJjZGVm" : "音频未附带");
     expect(read).toHaveBeenCalledTimes(sent ? 1 : 0);
     expect(uploadMedia).not.toHaveBeenCalled();

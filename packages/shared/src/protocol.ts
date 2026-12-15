@@ -536,6 +536,7 @@ export const IPC = {
   },
   event: {
     pluginChanged: "pi-desktop/event/pluginChanged",
+    pluginInlineViewChanged: "pi-desktop/plugin/inlineView/event/changed",
     pluginContextCardsChanged: "pi-desktop/plugin/contextCards/event/changed",
     /** Progress of an install or update, while it is still running. */
     pluginInstallProgress: "pi-desktop/plugin/event/installProgress",

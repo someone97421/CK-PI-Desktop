@@ -44,7 +44,7 @@ function fixture() {
   tasks.begin(owner);
   const track = (key = "a", plugin = "p", id = "s") => tasks.track(plugin, id, "t", key);
   const saved = () => JSON.parse(fs.readFileSync(join("memory", "plugin-tasks-v1.json")));
-  return { api, tasks, deps, track, restart, saved, checks, deliveries, warnings };
+  return { api, tasks, deps, fs, track, restart, saved, checks, deliveries, warnings };
 }
 
 test("仅当前会话的有效轮次能登记；正常结束保留任务，中止撤回", async () => {
@@ -224,4 +224,99 @@ test("缺少正文的完成回报只警告一次，不再轮询", async () => {
   assert.equal(warnings.length, 1);
   assert.deepEqual(deliveries, []);
   assert.deepEqual(saved(), []);
+});
+
+test("事件任务忙时合并、不进轮询；新指令接收已完成回报并保留在途键", async () => {
+  const { tasks, deps, checks, deliveries, saved } = fixture();
+  const receipts = [];
+  deps.busy = () => true;
+  deps.reported = async (...args) => receipts.push(args);
+  deps.check = async (...args) => { checks.push(args); return { completed: ["a"], report }; };
+  tasks.track("p", "s", "t", "a", "event");
+  tasks.steer("s", "t", 1500);
+  tasks.track("p", "s", "t", "b", "event");
+  tasks.notify("p", "s"); tasks.notify("p", "s");
+  await tasks.poll();
+  assert.deepEqual(checks, []);
+  assert.deepEqual(saved().map(t => t.userAt), [1500, 1500]);
+  tasks.end("s", "t", false);
+  const reports = await tasks.begin({ ...owner, turnId: "next", userAt: 2000 });
+  assert.deepEqual(reports, [report]);
+  assert.deepEqual(checks, [["p", "s", ["a", "b"], true, "user-turn"]]);
+  assert.deepEqual(deliveries, []);
+  assert.deepEqual(saved().map(t => [t.key, t.mode, t.userAt]), [["b", "event", 2000]]);
+  assert.deepEqual(receipts, []);
+  tasks.end("s", "next", false);
+  assert.deepEqual(receipts, [["p", "s", ["a"]]]);
+});
+
+test("重启恢复事件订阅，空闲时一次领取；失败轮次不回执", async () => {
+  const { tasks, deps, restart, checks, deliveries, saved } = fixture();
+  deps.busy = () => true;
+  tasks.track("p", "s", "t", "a", "event");
+  const restored = restart();
+  deps.busy = () => false;
+  deps.check = async (...args) => { checks.push(args); return { completed: [] }; };
+  restored.restore("p");
+  await new Promise(setImmediate);
+  assert.deepEqual(checks, [["p", "s", ["a"], true, "restore"]]);
+  deps.busy = () => true;
+  deps.check = async (...args) => { checks.push(args); return { completed: ["a"], report }; };
+  restored.notify("p", "s"); restored.notify("p", "s");
+  deps.busy = () => false;
+  restored.end("s", "other", false);
+  await new Promise(setImmediate);
+  assert.equal(deliveries.length, 1);
+  assert.equal(checks[1][4], "event");
+  assert.equal(deliveries[0].claim(session, owner.permission), true);
+  restored.accept("review", deliveries[0].receipt);
+  deps.reported = () => assert.fail("失败时不确认");
+  restored.end("s", "review", false, false);
+  assert.deepEqual(saved(), []);
+});
+
+test("自动点评期间插话保留其他事件键，不触发交接或开放本轮登记", async () => {
+  const { tasks, deps, checks, saved, deliveries } = fixture();
+  deps.busy = () => true;
+  tasks.track("p", "s", "t", "still-running", "event");
+  tasks.end("s", "t", false);
+  tasks.accept("review", { pluginId: "p", sessionId: "s", keys: ["done"] });
+  tasks.steer("s", "stale", 900);
+  assert.equal(saved()[0].userAt, owner.userAt);
+  tasks.steer("s", "review", 1500);
+  assert.equal(saved()[0].userAt, 1500);
+  assert.equal(tasks.eligible("s", "review"), false);
+  assert.deepEqual(checks, []);
+  deps.session = async () => ({ ...session, lastUserMessageAt: new Date(1500).toISOString() });
+  deps.reported = async () => {};
+  deps.busy = () => false;
+  tasks.end("s", "review", false);
+  await new Promise(setImmediate);
+  assert.deepEqual(checks, [["p", "s", ["still-running"], true, "event"]]);
+  assert.equal(deliveries.length, 1);
+});
+
+test("压缩期间的结算通知只在释放后检查一次", async () => {
+  const { tasks, checks, deliveries } = fixture();
+  tasks.compactingSessions.add("s");
+  tasks.track("p", "s", "t", "a", "event");
+  tasks.notify("p", "s");
+  await new Promise(setImmediate);
+  assert.deepEqual(checks, []);
+  tasks.compactingSessions.delete("s");
+  tasks.drainSession("s");
+  await new Promise(setImmediate);
+  assert.equal(checks.length, 1);
+  assert.equal(deliveries.length, 1);
+});
+
+test("回合交接写入失败只暂停跟进，不阻断新命令", async () => {
+  const { tasks, deps, fs, warnings, checks } = fixture();
+  deps.busy = () => true;
+  tasks.track("p", "s", "t", "a", "event");
+  fs.renameSync = () => { throw new Error("写入失败"); };
+  assert.deepEqual(await tasks.begin({ ...owner, turnId: "next", userAt: 2000 }), []);
+  assert.equal(tasks.eligible("s", "next"), false);
+  assert.equal(warnings.length, 1);
+  assert.deepEqual(checks, []);
 });

@@ -176,13 +176,26 @@ export type PluginInlineNode = {
   icon?: "stop";
 };
 
+export type PluginInlineViewChanged = {
+  pluginId: string;
+  sessionId: string;
+  turnId?: string;
+};
+
 export type PluginInlineViewMeta = {
   pluginId: string;
   viewId: string;
-  slot: "subagent.supervision";
+} & (
+  | { slot: "subagent.supervision" }
+  | { slot: "chat.turn"; toolNames: string[] }
+);
+
+export type PluginInlineTurnContext = {
+  sessionId: string;
+  turnId: string;
 };
 
-export type PluginInlineViewContext = {
+export type PluginInlineSupervisionContext = {
   sessionId: string;
   delegationId: string;
   execution?: number;
@@ -194,10 +207,16 @@ export type PluginInlineViewContext = {
   collaboration?: SubagentCollaborationSnapshot;
 };
 
-export type PluginInlineViewRequest = PluginInlineViewMeta & {
-  context: PluginInlineViewContext;
+export type PluginInlineViewRequest = {
+  pluginId: string;
+  viewId: string;
   action?: string;
-};
+} & (
+  | { slot: "subagent.supervision"; context: PluginInlineSupervisionContext }
+  | { slot: "chat.turn"; context: PluginInlineTurnContext }
+);
+
+export type PluginInlineViewContext = PluginInlineViewRequest["context"];
 
 /** A user-invoked text action available beside the Composer controls. */
 export type PluginComposerTransformMeta = {

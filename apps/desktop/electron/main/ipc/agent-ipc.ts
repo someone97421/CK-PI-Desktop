@@ -141,7 +141,7 @@ export function registerAgentIpc({
   // operation is released before the sidecar call so Stop stays live; this
   // mark is what keeps a queued prompt from starting against a compacting
   // runtime (issue #2289).
-  const compactingSessions = new Set<string>();
+  const compactingSessions = pluginTasks?.compactingSessions ?? new Set<string>();
   let host: HostProcess | null = null;
   let sidecar: AgentSidecar | null = null;
   let agentHostBridge: AgentHostBridge | null = null;
@@ -268,7 +268,6 @@ export function registerAgentIpc({
         })),
       ],
     });
-    if (result.accepted) pluginTasks?.stop(req.sessionId);
     if (result.accepted && durability === QUEUED_STEERING_DURABILITY && transferId) {
       // Accepted is journaled with the prepared echo before the outbox write, so
       // a failure here can retry only the append and the queue deletion.
@@ -507,6 +506,7 @@ export function registerAgentIpc({
     }
     if (queueItemId) associateConnectorQueueRun(req.sessionId, durableTurnId, queueItemId);
     activeTurns.set(req.sessionId, durableTurnId);
+    if (delivery) pluginTasks?.accept(durableTurnId, delivery.receipt);
     recordTurnStart(req.sessionId, durableTurnId);
     activeTurnUsages.delete(req.sessionId);
     let sessionMessage: TurnClaim["sessionMessage"];
@@ -718,11 +718,12 @@ export function registerAgentIpc({
         });
       }
     }
+    let pluginTurnReports: import("@pi-desktop/plugin-sdk").PluginTaskReport[] | undefined;
     if (!hostStarted) {
       if (promptMode === "agent" && !permissionCeiling && !sessionMessage && !voiceOrigin &&
           !session.remoteWorkspace && !session.scheduledRun && !scheduledRunsBySession?.has(req.sessionId) &&
           !isAutomationRequest(req) && !isConnectorRequest(req) && !preparedMode?.modeTurn) {
-        pluginTasks?.begin({ sessionId: req.sessionId, turnId: durableTurnId,
+        pluginTurnReports = await pluginTasks?.begin({ sessionId: req.sessionId, turnId: durableTurnId,
           userAt: Date.parse(userMessage.createdAt), project: session.projectPath ?? session.temporaryWorkspacePath ?? "",
           permission: effectivePermissionMode });
       } else pluginTasks?.stop(req.sessionId);
@@ -792,6 +793,7 @@ export function registerAgentIpc({
           ],
           ...(hostStarted ? {} : { userMessageId: userMessage.id }),
           ...(delivery ? { pluginTaskReport: { images: delivery.report.images, audio: delivery.report.audio } } : {}),
+          ...(pluginTurnReports?.length ? { pluginTurnReports } : {}),
         },
       );
     } catch (e) {
@@ -924,6 +926,7 @@ export function registerAgentIpc({
       // rejected duplicate must never un-guard the first compaction.
       if (ownsCompaction) {
         compactingSessions.delete(req.sessionId);
+        pluginTasks?.drainSession(req.sessionId);
       }
     }
   });

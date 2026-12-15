@@ -7,6 +7,10 @@ const { ConnectionStore } = require("./store.cjs");
 const { CanvasConnection, fail } = require("./connection.cjs");
 const { quickReview } = require("./review.cjs");
 const { generationKey, checkGenerations } = require("./generation.cjs");
+const approvals = require("./approvals.cjs");
+const events = require("./card-events.cjs");
+const lifecycle = new Set(["canvas_begin_turn", "canvas_card_reviews", "canvas_ack_card_review"]);
+const eventTasks = connection => capabilities.pluginTaskEvents && connection.tools.some(tool => tool.name === "canvas_card_reviews");
 const LOCAL_TOOLS = new Set(["canvas_viewport_screenshot", "canvas_wait_for_work", "canvas_download_asset", "canvas_quick_review"]);
 const REFERENCE_ACTIVE_REMOTE_TOOLS = new Set(["canvas_quick_inspect", "canvas_quick_create_node", "canvas_view_images", "canvas_prepare_generation"]);
 const VIEW = "canvas";
@@ -51,15 +55,28 @@ async function connect(sessionId, input) {
   state.connection?.close();
   const epoch = ++state.epoch;
   const connection = new CanvasConnection(profile);
+  connection.turnForKey = key => store.value.cards?.find(card => card.sessionId === sessionId && card.key === key)?.turnId;
   Object.assign(state, { status: "connecting", error: undefined, connection, attempted: true, workSessions: new Map() });
   const task = (async () => {
     try {
-      await connection.connect();
+      const binding = JSON.stringify([sessionId, profile.id]);
+      const savedToken = store.value.agentTokens?.[binding];
+      await connection.connect(savedToken);
       if (!active || state.epoch !== epoch) { connection.close(); return snapshot(sessionId); }
+      if (savedToken && savedToken !== connection.token) {
+        await pi.agent.stopTasks?.(sessionId);
+        if (!active || state.epoch !== epoch) { connection.close(); return snapshot(sessionId); }
+        void pi.ui.showToast("原画布凭据已失效，已重新连接。旧卡不再自动跟进，请在画布查看原任务。", "warn");
+      }
       await registerCanvasTools(connection.tools);
       if (!active || state.epoch !== epoch) { connection.close(); return snapshot(sessionId); }
+      (store.value.agentTokens ??= {})[binding] = connection.token;
       store.connected(sessionId, connection.profile, connection.tools);
       state.status = "connected";
+      if (eventTasks(connection) && store.value.cards?.some(card => card.sessionId === sessionId)) {
+        void pi.ui.refreshInlineView({ sessionId });
+        void pi.agent.notifyTasks(sessionId);
+      }
     } catch (error) {
       connection.close();
       if (state.epoch === epoch) Object.assign(state, { status: "error", error: error.message, connection: null });
@@ -78,6 +95,7 @@ async function disconnect(sessionId) {
   state.connection?.close();
   Object.assign(state, { status: "disconnected", error: undefined, connection: null, attempted: true, workSessions: new Map() });
   store.disconnect(sessionId);
+  void pi.ui.refreshInlineView?.({ sessionId });
   await pi.agent.stopTasks?.(sessionId);
   await registerCanvasTools(hasResumableConnection() ? store.value.tools : []);
   return snapshot(sessionId);
@@ -166,6 +184,7 @@ function registerCanvasTools(tools) {
       if (state.status !== "connected") continue;
       for (const tool of state.connection.tools) if (!available.has(tool.name)) available.set(tool.name, tool);
     }
+    for (const name of lifecycle) available.delete(name);
     for (const tool of available.values()) {
       if (LOCAL_TOOLS.has(tool.name)) continue;
       if (!/^canvas_[a-z0-9_]+$/.test(tool.name)) throw fail("INVALID_TOOL", "画布工具名称格式无效");
@@ -176,7 +195,7 @@ function registerCanvasTools(tools) {
       }
       if (tool.name === "canvas_prepare_generation" || tool.name === "canvas_quick_create_node") {
         schema = { ...schema, properties: { ...schema.properties,
-          wait: { type: "string", enum: ["none", "completed"], description: "支持后台跟进时默认登记后返回，否则最多等待 85 秒。none 立即返回，completed 同步等待；均不代替人工确认。" },
+          wait: { type: "string", enum: ["none", "completed"], description: "送审默认立即返回，不代替人工确认。仅用户明确要求等待时使用 completed。" },
         } };
       }
       if (tool.name === "canvas_view_video") {
@@ -297,25 +316,37 @@ function review(connection, args, signal) {
 
 async function followGeneration(connection, projectId, workSessionId, confirmation, wait, context, startedAt) {
   if (confirmation?.status !== "pending" || !workSessionId) return;
+  if (!confirmation.id || connection.controller.signal.aborted) return;
+  const { sessionId, turnId } = context;
+  const key = generationKey(connection, projectId, workSessionId, confirmation.id);
+  if (turnId) {
+    const cards = store.value.cards ??= [];
+    if (!cards.some(card => card.sessionId === sessionId && card.key === key)) {
+      cards.push({ sessionId, turnId, key });
+      store.save();
+      await pi.ui.refreshInlineView?.({ sessionId, turnId });
+    }
+  }
+  const eventMode = eventTasks(connection);
   const track = async () => {
-    if (!context?.trackTask || !confirmation.id || connection.controller.signal.aborted ||
+    if (!context.trackTask || connection.controller.signal.aborted ||
         (connection.context?.projectId && connection.context.projectId !== projectId)) return;
-    const key = generationKey(connection, projectId, workSessionId, confirmation.id);
     try {
-      if (await context.trackTask(key)) return { status: "tracked", projectId, workSessionId, confirmationId: confirmation.id };
+      if (await context.trackTask(key, eventMode ? { mode: "event" } : undefined)) {
+        if (eventMode) events.subscribe(connection, sessionId, projectId, workSessionId, [key]);
+        return { status: "tracked", projectId, workSessionId, confirmationId: confirmation.id };
+      }
     } catch (error) {
       context.signal?.throwIfAborted();
       context.log?.(`画布后台跟进登记失败：${error.message}`);
     }
   };
-  if (wait !== "completed") {
-    const tracked = await track();
-    if (tracked || wait === "none") return tracked;
-  }
+  if (wait !== "completed") return track();
   context?.log?.("等待画布中的生成确认和任务结果");
   const remaining = Math.max(1, Math.min(85, Math.floor((95000 - (Date.now() - startedAt)) / 1000)));
   const follow = await waitForWork(connection, projectId, workSessionId, remaining, context?.signal, confirmation.id);
-  if (wait === "completed" && follow.status === "waiting") return await track() ?? follow;
+  if (follow.status === "waiting") return await track() ?? follow;
+  if (turnId) await pi.ui.refreshInlineView?.({ sessionId, turnId });
   return follow;
 }
 
@@ -392,7 +423,7 @@ async function executeCanvasTool(name, input, context) {
   if (name === "canvas_read_skill") {
     const value = structured(result);
     const skill = typeof value?.data?.content === "string" ? value.data.content : toolText(result);
-    return `${skill}\n\n> [画布插件直连] 工具复用当前登录、项目和同项目页面，无需核对内部端口、/agent-setup 或读取账号配置。原件用 canvas_download_asset：单份 nodeId 或 assetId + filePath，批量 nodeIds 或 assetIds + directory，逐项检查错误。视频音轨用 includeAudio，旧宿主可用 audioFilePath 导出 MP3。\n> canvas_prepare_generation 和 canvas_quick_create_node（prepareGeneration=true）：followUp.status=tracked 表示已登记后台跟进，无需轮询；waiting 可用 canvas_wait_for_work 续查。pending 不代表已提交，不代替用户确认。`;
+    return `${skill}\n\n> [画布插件直连] 工具复用当前登录、项目和同项目页面，无需核对内部端口、/agent-setup 或读取账号配置。原件用 canvas_download_asset：单份 nodeId 或 assetId + filePath，批量 nodeIds 或 assetIds + directory，逐项检查错误。视频音轨用 includeAudio，旧宿主可用 audioFilePath 导出 MP3。\n> canvas_prepare_generation 和 canvas_quick_create_node（prepareGeneration=true）：pending 表示已送审、未提交。简报后结束本轮，不轮询。tracked 由宿主按整卡跟进，收到结果后统一点评。`;
   }
   if (name === "canvas_prepare_generation") {
     const value = structured(result);
@@ -438,7 +469,15 @@ async function waitForWork(connection, projectId, workSessionId, seconds, signal
 async function updateContext(sessionId, payload) {
   const connection = current(sessionId, payload.channel);
   const project = payload.context?.projectId;
-  if (project && connection.lastProject && connection.lastProject !== project) await pi.agent.stopTasks?.(sessionId);
+  if (project && connection.lastProject && connection.lastProject !== project) {
+    for (const stream of connection.streams?.values() ?? []) stream.controller.abort();
+    connection.streams?.clear();
+    await pi.agent.stopTasks?.(sessionId);
+  }
+  if ((connection.context?.projectId !== project || connection.context?.pageId !== payload.context?.pageId) &&
+      store.value.cards?.some(card => card.sessionId === sessionId)) {
+    void pi.ui.refreshInlineView?.({ sessionId });
+  }
   if (project) connection.lastProject = project;
   if (payload.context == null) {
     connection.context = null;
@@ -514,7 +553,7 @@ exports.onLoad = async () => {
       return { text: "当前画布视口", width: image.width, height: image.height, images: [{ mimeType: image.mimeType, data: image.data }] };
     } });
   registered.add("canvas_viewport_screenshot");
-  await pi.agent.registerTool({ name: "canvas_wait_for_work", description: "等待画布工作会话的人工确认和生成结果，可继续等待尚未完成的工作。", risk: "low", activateOnReference: true,
+  await pi.agent.registerTool({ name: "canvas_wait_for_work", description: "仅用户明确要求等待时使用；正常送审后不调用。", risk: "low", activateOnReference: true,
     schema: { type: "object", properties: { projectId: { type: "string" }, workSessionId: { type: "string" }, seconds: { type: "integer", minimum: 1, maximum: 85, default: 85 } }, required: ["workSessionId"] },
     execute: async (args, context) => {
       const sessionId = sessionKey(context?.sessionId);
@@ -535,20 +574,58 @@ exports.onLoad = async () => {
     await pi.ui.revealView({ viewId: VIEW, sessionId: session.sessionId, location: JSON.stringify({ disconnected: true }) });
   } });
 };
-exports.onTaskCheck = async ({ sessionId, keys, canReport }) => {
+function reader(connection) {
+  return async (name, args) => {
+    const result = mcpResult(await connection.callTool(name, args, connection.controller.signal));
+    throwIfToolError(result);
+    return structured(result)?.data;
+  };
+}
+exports.onTaskCheck = async ({ sessionId, keys, canReport, reason }) => {
   await stateFor(sessionId);
   const state = record(sessionId);
   if (state.status !== "connected") return { completed: state.status === "disconnected" ? keys : [] };
   const connection = current(sessionId);
-  return checkGenerations(connection, keys, canReport, async (name, args) => {
-    const result = mcpResult(await connection.callTool(name, args, connection.controller.signal));
-    throwIfToolError(result);
-    return structured(result)?.data;
-  }, review);
+  const read = reader(connection);
+  if (eventTasks(connection) && reason && reason !== "poll") return events.check(connection, { sessionId, keys, canReport, reason }, read, review);
+  return checkGenerations(connection, keys, canReport, read, review);
+};
+exports.onTaskReported = async ({ sessionId, keys }) => {
+  await stateFor(sessionId);
+  const connection = current(sessionId);
+  if (!eventTasks(connection)) return;
+  const read = reader(connection);
+  const failures = [];
+  const results = new Map();
+  for (const key of keys) {
+    const [profile, projectId, workSessionId, confirmationId] = JSON.parse(key);
+    if (connection.profile.id !== profile || !connection.turnForKey(key)) continue;
+    const args = { projectId, workSessionId };
+    const scope = JSON.stringify(args);
+    try {
+      if (!results.has(scope)) results.set(scope, read("canvas_card_reviews", args));
+      const result = await results.get(scope);
+      if (result.reviews.some(item => item.confirmationId === confirmationId)) {
+        await read("canvas_ack_card_review", { ...args, confirmationId });
+      }
+    } catch (error) { failures.push(error); }
+  }
+  if (failures.length) throw new AggregateError(failures, "部分画布点评未能确认");
 };
 exports.onPanelInvoke = async (channel, payload = {}) => {
+  if (channel === "inline.render" || channel === "inline.action") {
+    const { sessionId, turnId } = payload.context;
+    if (payload.viewId !== "approvals" || !turnId) return null;
+    const cards = store.value.cards?.filter(card => card.sessionId === sessionId && card.turnId === turnId);
+    if (!cards?.length) return null;
+    await stateFor(sessionId);
+    const connection = record(sessionId).connection;
+    return approvals.render(connection, sessionId, cards, channel === "inline.action" && payload.action, reader(connection));
+  }
   const sessionId = sessionKey(payload.sessionId);
   switch (channel) {
+    case "canvas.claimApproval": return approvals.claim(current(sessionId, payload.channel), payload.approval);
+    case "canvas.finishApproval": return approvals.finish(current(sessionId, payload.channel), payload);
     case "canvas.state": return stateFor(sessionId);
     case "canvas.connect": return connect(sessionId, payload);
     case "canvas.disconnect": return disconnect(sessionId);
@@ -565,7 +642,7 @@ exports.onModelContext = async input => {
   const { projectId, projectName, pageId, selectedNodeIds, viewport } = connection.context;
   return { text: JSON.stringify({ source: "local.canvas-bridge", connectionId: connection.profile.id, address: connection.profile.address,
     projectId, projectName, pageId, selectedNodeIds: selectedNodeIds.slice(0, 40), viewport,
-    fastWorkflow: "默认复用当前项目和登录。取原件直接用 canvas_download_asset（nodeIds + directory 批量，nodeId + filePath 单份）。canvas_quick_inspect 可带 includeImages=true，批量速览用 canvas_quick_review。单节点用 canvas_quick_create_node，可设 prepareGeneration=true 和顶层 providerConfigId；多账号无指定或有效偏好先询问。多镜头批量 canvas_edit、canvas_prepare_generation；followUp.status=tracked 表示已登记后台跟进，无需轮询；waiting 可用 canvas_wait_for_work 续查。pending 不代表已提交。" }) };
+    fastWorkflow: "默认复用当前项目和登录。取原件直接用 canvas_download_asset（nodeIds + directory 批量，nodeId + filePath 单份）。canvas_quick_inspect 可带 includeImages=true，批量速览用 canvas_quick_review。单节点用 canvas_quick_create_node，可设 prepareGeneration=true 和顶层 providerConfigId；多账号无指定或有效偏好先询问。多镜头批量 canvas_edit、canvas_prepare_generation；pending 表示已送审、未提交。简报后结束本轮，不轮询。tracked 由宿主按整卡跟进，收到结果后统一点评。" }) };
 };
 exports.onUnload = async () => {
   active = false;

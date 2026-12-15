@@ -248,6 +248,8 @@ OpenRouter 生图模型使用 Pi 1.8 目录标明的接口，目录外的自定�
 
 ### COMPAT-029　可选插件字段与 MCP 恢复
 
+- 插件后台任务（保留，2026-12-15，基线 `c968845dc`）：`plugin-tasks-v1.json` 无 `mode` 的记录和 `trackTask(key)` 继续轮询；只有显式 `mode: 'event'` 使用通知、恢复和回合交接。旧插件无需迁移，存量任务及旧调用全部退出前不移除。`chat.turn` 为新贡献位置，不改变 `subagent.supervision`；旧宿主无法解析新位置时使用无此贡献的旧包。见[接入契约](PLUGIN-EMBEDDING.md)、[调度实现](../apps/desktop/electron/main/runtime/plugin-tasks.ts)和[兼容断言](../apps/desktop/test/plugin-tasks.test.mjs)。
+
 - MCP 子代理旧执行器没有 `canFallbackBeforeStart` 回执；宿主仍可派单和读取终态，但不把普通失败当作「未开工」重派。模型标识和备选配置格式未变，不需要迁移。
 
 协作会话未指定 `thinkingLevel` 时继续继承；插件模型未声明 `supportsReasoningEffort` 时保持宿主原有判断。文件管理器能接收带标识和不带标识的打开请求：新宿主同一请求只处理一次，旧宿主仍按连续路径去重，不丢失文档草稿。
