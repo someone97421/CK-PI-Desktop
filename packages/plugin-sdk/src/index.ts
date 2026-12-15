@@ -1030,6 +1030,14 @@ export type PluginSpeechAdapter = {
   handle: (input: PluginSpeechHandleInput) => Promise<PluginSpeechHandleResult> | PluginSpeechHandleResult;
 };
 
+export type PluginToolImage = { mimeType: string; data: string };
+export type PluginTaskReport = {
+  text: string;
+  images?: PluginToolImage[];
+  /** 单条 Base64 MP3，模型不支持时由宿主说明原因，不写进正文。 */
+  audio?: { mimeType: "audio/mpeg"; data: string };
+};
+
 export type PluginTool = {
   name: string;
   description: string;
@@ -1052,6 +1060,8 @@ export type PluginTool = {
 };
 
 export type PluginToolExecContext = {
+  /** 仅适用于当前工具轮次。键用于重启补查，不要包含媒体、凭据或用户正文。 */
+  trackTask?: (key: string) => Promise<boolean>;
   sessionId?: string;
   turnId?: string;
   /** Durable session operating mode. Host-core is authoritative (ADR 0211). */
@@ -1589,6 +1599,9 @@ export type PluginAppCapabilities = {
   sessionUserMessagePersisted?: boolean;
   composerSuggestionCandidates?: boolean;
   viewCapture?: boolean;
+  pluginToolAudio?: boolean;
+  pluginContactSheet?: boolean;
+  pluginTaskContinuation?: boolean;
   composerInsertReferences?: boolean;
   composerInsertAttachments?: boolean;
 };
@@ -1830,6 +1843,8 @@ export type PluginHostApi = {
   };
   agent: {
     registerTool: (tool: PluginTool) => Promise<void>;
+    stopTasks?: (sessionId: string) => Promise<number>;
+    contactSheet?: (images: PluginToolImage[]) => Promise<PluginToolImage>;
     unregisterTool: (name: string) => Promise<void>;
     complete: (input: PluginCompleteInput) => Promise<PluginCompleteResult>;
   };
@@ -1999,6 +2014,9 @@ export type PluginHostApi = {
 
 export type PluginModule = PluginContextCardHooks & {
   onLoad?: () => Promise<void> | void;
+  /** 只回报已完成的工作键。canReport=false 时仅维护心跳，不生成速览。 */
+  onTaskCheck?: (input: { sessionId: string; keys: string[]; canReport: boolean }) =>
+    Promise<{ completed: string[]; report?: PluginTaskReport }>;
   onUnload?: () => Promise<void> | void;
   /** Performs OAuth login or refresh for one `contributes.providers` entry. */
   onProviderOAuth?: (

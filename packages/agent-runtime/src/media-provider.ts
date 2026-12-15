@@ -36,9 +36,11 @@ export function withMediaInput(
 ): ProviderStreams {
   // Session-scoped memory: avoid repeating a 400 round-trip on every turn after a gateway rejects fileData.
   let preferInline = false;
+  const toolAudio = new WeakSet<ImageContent>();
 
   function uploadFor(part: ImageContent, model: Model<Api>, inline = false) {
     if (inline || preferInline) return undefined;
+    if (toolAudio.has(part) && fileHosting?.enabled !== true) return undefined;
     const upload = mediaUploadOptions(part.mimeType, capabilities);
     if (upload?.inlineFallback && (GEMINI_2_0_MODEL.test(model.id) ||
       (mediaReferenceOf(part)?.size ?? Buffer.byteLength(part.data, "base64")) > upload.maxBytes)) return undefined;
@@ -65,6 +67,8 @@ export function withMediaInput(
     const chat = model.api === "openai-completions";
     const supportsMime = (mime: string) => supportsMediaMime(mime, capabilities);
     const lastAssistant = findLastMessageIndex(context.messages, (message) => message.role === "assistant");
+    const lastRequest = findLastMessageIndex(context.messages, message => message.role === "assistant" ||
+      (message.role === "user" && !("runtimeReminder" in message)));
     let hasMedia = false;
     const externalFiles = new Map<string, ExternalMediaReference>();
     let externalError: Error | undefined;
@@ -73,6 +77,12 @@ export function withMediaInput(
       return { ...message, content: message.content.map((part) => {
         const mediaRef = mediaReferenceOf(part);
         if (mediaRef) part = { type: "image", data: "", mimeType: mediaRef.mimeType, ...{ mediaRef } };
+        if (((message.role === "toolResult" && message.toolName !== "Read") ||
+             (message.role === "user" && "pluginTaskReport" in message && message.pluginTaskReport === true)) &&
+            part.type === "image" && part.mimeType.startsWith("audio/")) {
+          if (index < lastRequest) return { type: "text" as const, text: "[历史工具音频未附带]" };
+          toolAudio.add(part);
+        }
         const mediaUrl = externalMediaReferenceOf(part);
         if (mediaUrl) {
           if (mediaUrl.expiresAt !== undefined && mediaUrl.expiresAt <= Date.now()) {
@@ -104,6 +114,7 @@ export function withMediaInput(
           if (upload && size > upload.maxBytes) externalError = new Error(`媒体文件超过当前传输方式的 ${(upload.maxBytes / 1_000_000).toFixed(0)}MB 上限。`);
           if (!upload) {
             const error = inlineMediaSizeError(size, part.mimeType, capabilities);
+            if (error && toolAudio.has(part)) return { type: "text" as const, text: `[工具音频未附带：${error}]` };
             if (error && index < lastAssistant) return { type: "text" as const, text: `[历史媒体未附带：${error}]` };
             if (error) externalError = new Error(error);
           }
@@ -209,8 +220,23 @@ export function withMediaInput(
 
     async function hydrate(prepared: ReturnType<typeof prepare>, inline: boolean) {
       const { model: preparedModel, context, budget, externalFiles } = prepared;
+      // 在媒体已移入相邻用户消息后计算总预算，优先保留图片和原工具文本。
       if (budget !== undefined && estimate(context, preparedModel, inline) > budget) {
-        throw new Error(`媒体请求预计超过 ${(budget / 1_000_000).toFixed(0)}MB 上限，请减少附件或缩小素材。`);
+        for (const message of context.messages) {
+          if (message.role !== "user" || !Array.isArray(message.content)) continue;
+          message.content = message.content.map(part => part.type === "image" && toolAudio.has(part)
+            ? { type: "text" as const, text: "[工具音频未附带：请求体积超限]" } : part);
+        }
+        if (estimate(context, preparedModel, inline) > budget) {
+          for (const message of context.messages) {
+            if (message.role !== "user" || !("pluginTaskReport" in message) || !Array.isArray(message.content)) continue;
+            message.content = message.content.map(part => part.type === "image"
+              ? { type: "text" as const, text: "[工具图片未附带：请求体积超限]" } : part);
+          }
+        }
+        if (estimate(context, preparedModel, inline) > budget) {
+          throw new Error(`媒体请求预计超过 ${(budget / 1_000_000).toFixed(0)}MB 上限，请减少附件或缩小素材。`);
+        }
       }
       const files = new Map(externalFiles);
       const messages: Message[] = [];
@@ -237,7 +263,12 @@ export function withMediaInput(
             files.set(marker, uploaded);
             content.push({ type: "image" as const, data: marker, mimeType: source.mimeType });
           } else {
-            content.push(ref ? { type: "image" as const, mimeType: ref.mimeType, data: await store.read(ref, options?.signal) } : part);
+            try {
+              content.push(ref ? { type: "image" as const, mimeType: ref.mimeType, data: await store.read(ref, options?.signal) } : part);
+            } catch (error) {
+              if (part.type !== "image" || !toolAudio.has(part) || options?.signal?.aborted) throw error;
+              content.push({ type: "text" as const, text: "[工具音频未附带：无法读取本地音轨]" });
+            }
           }
         }
         messages.push({ ...message, content });

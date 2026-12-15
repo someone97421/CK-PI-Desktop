@@ -14665,6 +14665,110 @@ describe("toolResultFromUi image restoration (issue #1073)", () => {
     expect(JSON.stringify(restored.content)).not.toContain("QkxPQi1CWVRFUw==");
   });
 
+  it.each(["纯文本", "图音", "无音频能力", "调用工具", "异常图片"])("后台插件回报%s的媒体只发一次，不留用户记录", async mode => {
+    const onEvent = vi.fn();
+    const host = { call: vi.fn() };
+    const runtime = createRuntime({ host, onEvent, provider: {
+      ...provider, modelConfig: { ...provider.modelConfig!, supportsAudio: mode === "图音" },
+    } });
+    const requests: AgentMessage[][] = [];
+    const streamSimple = (_model: unknown, context: { messages: AgentMessage[] }) => {
+      requests.push(context.messages);
+      const useTool = mode === "调用工具" && requests.length === 1;
+      const message = assistantMessage(useTool ? {
+        content: [{ type: "toolCall", id: "inspect", name: "Read", arguments: { path: "mock.txt" } }], stopReason: "toolUse",
+      } : { content: [{ type: "text", text: "完成" }], stopReason: "stop" }) as unknown as AssistantMessage;
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: "start", partial: message });
+      stream.push({ type: "done", reason: useTool ? "toolUse" : "stop", message });
+      stream.end(message);
+      return stream;
+    };
+    (runtime as any).models = { streamSimple, stream: streamSimple };
+    const { mediaStore } = await import("./media-store.js");
+    const put = vi.spyOn(mediaStore, "putBase64").mockImplementation(async (_, mimeType) => ({
+      ref: `attachments/${"1".repeat(64)}`, mimeType, size: 6,
+    }));
+    const activate = vi.spyOn(runtime as any, "preactivatedToolsForPrompt");
+    const before = vi.spyOn(runtime as any, "extensionBeforeAgentStart");
+    host.call.mockImplementation(async (method: string) => method === "project.instructions.resolve" ? { entries: [] } : { ok: true, content: "模拟工具结果" });
+    try {
+      await runtime.prompt({ text: "内部回报标记", pluginTaskReport: mode === "纯文本" ? {} : {
+        images: mode === "异常图片" ? {} as never : [{ mimeType: "image/png", data: "aW1hZ2Vz" }], audio: { mimeType: "audio/mpeg", data: "YWJjZGVm" },
+      } }, undefined, "report-turn");
+      expect(activate).not.toHaveBeenCalled();
+      expect(before).toHaveBeenCalledWith("");
+      const count = mode === "调用工具" ? 2 : 1;
+      expect(requests).toHaveLength(count);
+      if (mode === "调用工具") {
+        const follow = JSON.stringify(requests[1]);
+        expect(follow).toContain("内部回报标记");
+        expect(follow.indexOf("内部回报标记")).toBeLessThan(follow.indexOf("inspect"));
+        expect(follow).not.toContain("attachments/");
+      }
+      const wire = JSON.stringify(requests[0]);
+      expect(wire.split("内部回报标记")).toHaveLength(2);
+      if (mode === "异常图片") expect(wire).toContain("图片列表无效");
+      else if (mode !== "纯文本") expect(wire).toContain("image/png");
+      if (mode === "图音") expect(wire).toContain("audio/mpeg");
+      if (mode === "无音频能力") expect(wire).toContain("未启用音频");
+      expect(wire).not.toMatch(/aW1hZ2Vz|YWJjZGVm/);
+      expect(JSON.stringify([onEvent.mock.calls, host.call.mock.calls, (runtime as any).agent.state.messages,
+        (runtime as any).fullEntries])).not.toMatch(/内部回报标记|aW1hZ2Vz|YWJjZGVm/);
+      await runtime.prompt("正常提问", "user-id", "normal-turn");
+      expect(requests).toHaveLength(count + 1);
+      expect(JSON.stringify(requests[count])).toContain("正常提问");
+      expect(JSON.stringify(requests[count])).not.toMatch(/内部回报标记|attachments\/1{64}/);
+    } finally {
+      put.mockRestore();
+      await runtime.dispose();
+    }
+  });
+
+  it("MCP 工具音频不要求开启视觉，只保留本地引用", async () => {
+    const audio = { type: "audio", mimeType: "audio/mpeg", data: "YWJjZGVm" };
+    const raw = { content: [{ type: "text", text: "片段" }, audio], structuredContent: { audio } };
+    const host = { call: vi.fn(async (method: string) => method === "project.instructions.resolve"
+      ? { entries: [] } : { ok: true, content: raw }) };
+    const runtime = createRuntime({ host }) as any;
+    const tool = runtime.toolCatalog.get("Read");
+    const caps = { supportsVision: false, supportsAudio: true };
+    runtime.delegateInputCapabilities.set("clip", caps);
+    const { mediaStore } = await import("./media-store.js");
+    const ref = { ref: `attachments/${"1".repeat(64)}`, mimeType: audio.mimeType, size: 6 };
+    const put = vi.spyOn(mediaStore, "putBase64").mockResolvedValue(ref);
+    try {
+      const result = await tool.execute("clip", { path: "clip" });
+      expect(result.content).toMatchObject([{ type: "text", text: "片段" }, { mediaRef: ref }]);
+      expect(JSON.stringify(result)).not.toContain(audio.data);
+      runtime.delegateInputCapabilities.set("large", { ...caps, maxInlineAudioMB: 0.000005 });
+      const large = await tool.execute("large", { path: "clip" });
+      expect(large.content[1].text).toContain("单文件上限");
+      expect(put).toHaveBeenCalledOnce();
+    } finally {
+      put.mockRestore();
+    }
+  });
+
+  it("工具音频按子代理能力处理，保留图片且不在正文、详情和回放泄露音轨", async () => {
+    const audio = { mimeType: "audio/mpeg", data: "YWJjZGVm" };
+    const image = { mimeType: "image/png", data: "AQID" };
+    const raw = { text: "片段", images: [image], audio };
+    const host = { call: vi.fn(async (method: string) => method === "project.instructions.resolve"
+      ? { entries: [] } : { ok: true, content: raw }) };
+    const runtime = createRuntime({ host }) as any;
+    const tool = runtime.toolCatalog.get("Read");
+    runtime.delegateInputCapabilities.set("clip", { supportsVision: true, supportsAudio: false });
+    const result = await tool.execute("clip", { path: "clip" });
+    expect(result.content).toEqual([{ type: "text", text: "片段" }, { type: "image", ...image },
+      { type: "text", text: expect.stringContaining("未启用音频") }]);
+    expect(JSON.stringify(result)).not.toContain(audio.data);
+    const restored = toolResultFromUi({ id: "clip", role: "tool", content: "", toolResult: raw,
+      createdAt: new Date(timestamp).toISOString() }, timestamp);
+    expect(JSON.stringify(restored)).not.toContain(audio.data);
+    expect(restored.content).toContainEqual({ type: "image", ...image });
+  });
+
   it.each([
     [
       "MCP content property",

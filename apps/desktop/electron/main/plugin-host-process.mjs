@@ -421,6 +421,8 @@ function buildApi() {
       requestDirectory: () => call("fs.requestDirectory"),
     },
     agent: {
+      stopTasks: sessionId => call("agent.stopTasks", [sessionId]),
+      contactSheet: images => call("agent.contactSheet", [images]),
       registerTool: async (tool) => {
         if (!tool || typeof tool.name !== "string" || !tool.name) {
           throw new Error("tool.name is required");
@@ -739,6 +741,10 @@ async function handleParentCall(method, payload, invocationId, callId) {
       }
       return handle(payload ?? {});
     }
+    case "task.check": {
+      if (typeof pluginModule?.onTaskCheck !== "function") return { completed: [] };
+      return pluginModule.onTaskCheck(payload);
+    }
     case "tool.execute": {
       if (typeof invocationId !== "string" || !invocationId || invocations.has(invocationId)) {
         throw toolAbortedError("A unique host tool invocation ID is required");
@@ -759,6 +765,8 @@ async function handleParentCall(method, payload, invocationId, callId) {
           modelKey: payload?.modelKey,
           thinkingLevel: payload?.thinkingLevel,
           signal: invocation.controller.signal,
+          ...(payload?.taskContinuation && typeof pluginModule?.onTaskCheck === "function"
+            ? { trackTask: key => call("agent.trackTask", [key]) } : {}),
           log: (msg) => log("info", msg),
         }));
         return result ?? null;

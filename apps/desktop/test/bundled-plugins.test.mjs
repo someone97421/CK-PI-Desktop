@@ -191,17 +191,21 @@ test("bundled plugins are packaged and located at runtime", () => {
 test("内置插件保留各自 ID 和完整资源，浏览器连接默认启用", () => {
   assert.deepEqual(BUILTIN_PLUGIN_SOURCES.map((plugin) => plugin.id), [
     "net.aiuo.session-title", "local.lan-remote-control", "local.codex-pet", "ck.follow-up",
-    "local.antigravity-cli-subagent",
+    "local.antigravity-cli-subagent", "local.canvas-bridge",
   ]);
   for (const plugin of BUILTIN_PLUGIN_SOURCES) {
     const source = resolve("../../plugins", plugin.directory);
     const manifest = JSON.parse(read(`${source}/manifest.json`));
     assert.equal(manifest.id, plugin.id);
+    assert.equal(manifest.enabledByDefault, plugin.enabledByDefault);
     assert.equal(manifest.enabledByDefault, plugin.id === "local.lan-remote-control");
     for (const file of [manifest.main, ...plugin.assets, ...plugin.browserEntries]) {
       assert.ok(existsSync(resolve(source, file)), `${plugin.id} 缺少 ${file}`);
     }
   }
+  const canvas = BUILTIN_PLUGIN_SOURCES.find(({ id }) => id === "local.canvas-bridge");
+  assert.ok(canvas.assets.includes("panel"));
+  assert.ok(existsSync(resolve("../../plugins", canvas.directory, "panel/index.html")));
   const build = read("../../scripts/build.mjs");
   const preparation = build.indexOf("await prepareBuiltinPlugins(root)");
   assert.ok(preparation > 0);

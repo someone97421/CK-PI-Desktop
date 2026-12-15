@@ -85,6 +85,7 @@ import { createSessionCoordination } from "./runtime/session-coordination";
 import { createScheduledRuntime } from "./runtime/scheduled";
 import { createDesktopServices } from "./services/desktop-services";
 import { createPluginServices } from "./services/plugin-services";
+import { PluginTasks } from "./runtime/plugin-tasks";
 import { publishRemotePluginViewEvent } from "./remote-plugin-view";
 import type { ComposerSuggestionAnswer } from "./services/composer-suggestion";
 import { wirePluginThemeRuntimeServices } from "./plugin-theme-services";
@@ -686,6 +687,22 @@ const {
 
 /** sessionId → open host turn id, for turn bookkeeping across agent events. */
 const activeTurns = new Map<string, string>();
+plugins.taskContinuations = new PluginTasks({
+  dataDir,
+  enabled: (id, project) => !mainState.quitting && !!mainState.agentHostBridge && !!getHost() &&
+    !!plugins.getLoaded(id)?.child && pluginActiveInProject(id, project || null),
+  busy: id => activeTurns.has(id),
+  session: async id => {
+    const host = getHost();
+    if (!host) throw new Error("host unavailable");
+    return (await host.call<{ session?: import("@pi-desktop/shared").SessionSummary }>("session.get", {
+      id, messageLimit: 1, contentLimit: 1,
+    })).session;
+  },
+  check: (id, sessionId, keys, canReport) => plugins.checkPluginTasks(id, sessionId, keys, canReport),
+  deliver: async delivery => mainState.agentHostBridge?.startPluginContinuation(delivery),
+  warn: message => logger.app("plugin", "warn", message),
+});
 /** Host-verified completion turns whose first settled reply may be silent. */
 const completionNoticeTurns = new Set<string>();
 /** Plan submission turns end without a task-complete notification. */

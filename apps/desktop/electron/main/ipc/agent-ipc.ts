@@ -4,6 +4,7 @@ import { IPC, ErrorCodes, compactionRecordId, composeMentionPrompt, findSkillMen
 import type { SessionConfigurationQueue } from "../runtime/session-configuration";
 import type { FinishTurn } from "../runtime/plans";
 import { modeContinuationOrigin, type ModeRunCoordinator, type PreparedModeTurn } from "../runtime/mode-runs";
+import { pluginDelivery, type PluginTasks } from "../runtime/plugin-tasks";
 import { toSidecarModeDefinition } from "../runtime/mode-sidecar-definition";
 import { expandSlashInvocation, visionFromModelConfig, type ComposerTemplate } from "@pi-desktop/agent-runtime";
 import { mediaCapabilitiesForProvider } from "@pi-desktop/agent-runtime";
@@ -44,6 +45,7 @@ export type AgentIpcDependencies = {
   completionNoticeTurns: Set<string>;
   recordTurnStart: (sessionId: string, turnId: string) => void;
   observePersistedUserMessage?: (input: PluginSessionUserMessagePersisted) => void;
+  pluginTasks?: PluginTasks;
   scheduledRunsBySession?: ReadonlyMap<string, string>;
   /** Whether the named turn can still start or steer host work. */
   isTurnDispatchable: (sessionId: string, turnId: string | null | undefined) => boolean;
@@ -114,6 +116,7 @@ export function registerAgentIpc({
   completionNoticeTurns,
   recordTurnStart,
   observePersistedUserMessage,
+  pluginTasks,
   scheduledRunsBySession,
   isTurnDispatchable,
   activeTurnUsages,
@@ -265,6 +268,7 @@ export function registerAgentIpc({
         })),
       ],
     });
+    if (result.accepted) pluginTasks?.stop(req.sessionId);
     if (result.accepted && durability === QUEUED_STEERING_DURABILITY && transferId) {
       // Accepted is journaled with the prepared echo before the outbox write, so
       // a failure here can retry only the append and the queue deletion.
@@ -295,6 +299,8 @@ export function registerAgentIpc({
 
   handle(IPC.invoke.agentPrompt, async (req: AgentPromptRequest, submittedAt?: number, expectedPermissionMode?: string) => {
     const modeOrigin = modeContinuationOrigin(req);
+    const delivery = pluginDelivery(req);
+    const hostStarted = Boolean(modeOrigin || delivery);
     const sessionMessageId = sessionMessageIdForPrompt(req);
     const permissionCeiling = req.permissionMode;
     if (permissionCeiling !== undefined && !isPermissionCeiling(permissionCeiling)) {
@@ -345,7 +351,7 @@ export function registerAgentIpc({
     // context is deliberately fail-safe.
     const requestedViewingSessionId =
       typeof req.viewingSessionId === "string" ? req.viewingSessionId.trim() : "";
-    if (!isConnectorRequest(req)) {
+    if (!delivery && !isConnectorRequest(req)) {
       setNotificationViewingSessionId(
         requestedViewingSessionId && requestedViewingSessionId === req.sessionId
           ? requestedViewingSessionId
@@ -369,7 +375,7 @@ export function registerAgentIpc({
     }
     // Validate explicit MCP selection before a turn or history replacement.
     // 使用会话的实际工作目录，与临时会话的命令目录保持一致。
-    const mcpExpansion = !sessionMessageId && /^\/mcp:\S/.test(req.content)
+    const mcpExpansion = !delivery && !sessionMessageId && /^\/mcp:\S/.test(req.content)
       ? expandMcpInvocation(
           req.content,
           await composerCommandService.buildComposerCommands(
@@ -483,6 +489,9 @@ export function registerAgentIpc({
     sidecar.setProjectInstructionRoot(req.sessionId, launch.workspaceRoot ?? launch.projectPath);
 
     // beginTurn atomically claims the stable queue key and freezes its surviving receipts.
+    if (delivery && (activeTurns.has(req.sessionId) || !delivery.claim(session, effectivePermissionMode))) {
+      throw Object.assign(new Error("后台回报已失效或会话忙碌"), { errorCode: ErrorCodes.AGENT_BUSY });
+    }
     const queueItemId = connectorQueueForRequest(req);
     const turn = await host.call<TurnClaim>("session.beginTurn", {
       sessionId: req.sessionId,
@@ -543,7 +552,7 @@ export function registerAgentIpc({
     let skillMentions: UiMessage["skillMentions"];
     let agentMentions: UiMessage["agentMentions"];
     const hasSlashToken = !sessionMessage && /(^|\s)\/\S/.test(req.content);
-    if (!sessionMessage && !mcpExpansion && (hasSlashToken || req.content.includes("@"))) {
+    if (!delivery && !sessionMessage && !mcpExpansion && (hasSlashToken || req.content.includes("@"))) {
       try {
         const foundAgents = await resolvePromptAgentMentions({
           content: req.content,
@@ -610,7 +619,7 @@ export function registerAgentIpc({
     );
     let preparedAttachments: PreparedPromptAttachment[];
     try {
-      preparedAttachments = sessionMessage ? [] : await preparePromptAttachments(
+      preparedAttachments = sessionMessage || delivery ? [] : await preparePromptAttachments(
         dataDir,
         req.sessionId,
         session.remoteWorkspace ? undefined : session.projectPath?.trim() || session.temporaryWorkspacePath?.trim() || undefined,
@@ -628,7 +637,7 @@ export function registerAgentIpc({
     // A `pi-desktop://session/<id>` link in the draft becomes a bounded excerpt
     // that travels with this message from now on (issue #1324). A skipped link
     // stays plain text; nothing else about the prompt changes.
-    const sessionReferences = sessionMessage ? [] : await resolveSessionReferences({
+    const sessionReferences = sessionMessage || delivery ? [] : await resolveSessionReferences({
       host,
       logger,
       sessionId: req.sessionId,
@@ -676,9 +685,9 @@ export function registerAgentIpc({
           }
         : {}),
     };
-    // A Host-started mode turn is not user input and is never recorded as one.
+    // 宿主续行不属于用户输入，不写入用户消息。
     let insertedUserMessageId: string | null | undefined;
-    if (!modeOrigin) try {
+    if (!hostStarted) try {
       const persisted = await host.call<{ insertedUserMessageId?: string | null }>("session.appendMessage", {
         sessionId: req.sessionId,
         message: userMessage,
@@ -709,7 +718,14 @@ export function registerAgentIpc({
         });
       }
     }
-    if (!modeOrigin) {
+    if (!hostStarted) {
+      if (promptMode === "agent" && !permissionCeiling && !sessionMessage && !voiceOrigin &&
+          !session.remoteWorkspace && !session.scheduledRun && !scheduledRunsBySession?.has(req.sessionId) &&
+          !isAutomationRequest(req) && !isConnectorRequest(req) && !preparedMode?.modeTurn) {
+        pluginTasks?.begin({ sessionId: req.sessionId, turnId: durableTurnId,
+          userAt: Date.parse(userMessage.createdAt), project: session.projectPath ?? session.temporaryWorkspacePath ?? "",
+          permission: effectivePermissionMode });
+      } else pluginTasks?.stop(req.sessionId);
       emitAgentEvent({
         sessionId: req.sessionId,
         turnId: durableTurnId,
@@ -746,7 +762,7 @@ export function registerAgentIpc({
           // The host-created durable turn is the approval identity used by
           // Rust. The runtime must not replace it with a provider-local UUID.
           turnId: durableTurnId,
-          cacheWarmingEligible: !sessionMessage && !voiceOrigin && !launch.sidecarParams.remoteWorkspace &&
+          cacheWarmingEligible: !delivery && !sessionMessage && !voiceOrigin && !launch.sidecarParams.remoteWorkspace &&
             !scheduledRunsBySession?.has(req.sessionId) && !isAutomationRequest(req),
           content: modelContent,
           ...(mcpExpansion ? { mcpServerIds: mcpExpansion.mcpServerIds, mcpToolNames: mcpExpansion.mcpToolNames } : {}),
@@ -774,7 +790,8 @@ export function registerAgentIpc({
               text: attachment.text,
             })),
           ],
-          ...(modeOrigin ? {} : { userMessageId: userMessage.id }),
+          ...(hostStarted ? {} : { userMessageId: userMessage.id }),
+          ...(delivery ? { pluginTaskReport: { images: delivery.report.images, audio: delivery.report.audio } } : {}),
         },
       );
     } catch (e) {
@@ -993,6 +1010,7 @@ export function registerAgentIpc({
     try {
     const abortedTurnId = activeTurns.get(req.sessionId);
     if (req.turnId && abortedTurnId !== req.turnId) return { ok: false, aborted: false };
+    pluginTasks?.stop(req.sessionId);
     logger.app("session", "info", "prompt aborted", { sessionId: req.sessionId });
     agentHostBridge?.markAborting(req.sessionId);
     // Lock the abort reason before the first await: the cancel RPC can take a
@@ -1108,6 +1126,7 @@ export function registerAgentIpc({
     try {
       const activeTurnId = activeTurns.get(req.sessionId);
       if (req.turnId && activeTurnId !== req.turnId) return { requested: false };
+      pluginTasks?.stop(req.sessionId);
       logger.app("session", "info", "prompt graceful stop requested", {
         sessionId: req.sessionId,
         ...(req.turnId ? { turnId: req.turnId } : {}),

@@ -9,6 +9,7 @@
 
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { isRecord } from "./agent-messages.js";
+import { splitToolAudio } from "./tool-audio.js";
 
 /**
  * Model-visible text for one host tool content block. Besides plain `text`
@@ -74,8 +75,9 @@ function appendContentBlocks(
  * stays on image blocks. Anything else present becomes JSON text.
  */
 export function restoredToolResultContent(
-  raw: unknown,
+  value: unknown,
 ): ToolResultMessage["content"] {
+  const { content: raw, tracks } = splitToolAudio(value);
   const blocks: ToolResultMessage["content"] = [];
   const rawBlocks =
     isRecord(raw) && Array.isArray(raw.content) ? raw.content : undefined;
@@ -109,5 +111,6 @@ export function restoredToolResultContent(
       blocks.push({ type: "text", text: safeJson(raw) });
     }
   }
+  if (tracks.length) blocks.push({ type: "text", text: "[历史工具音频未附带]" });
   return blocks;
 }

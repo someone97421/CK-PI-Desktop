@@ -277,6 +277,45 @@ describe("媒体请求预算", () => {
 });
 
 describe("原生音频输入", () => {
+  it.each(["正常", "超限", "历史", "内部提醒", "后台回报"])("工具音频%s：保留图片，无托管授权不上传", async mode => {
+    const store = new MediaStore();
+    const read = vi.spyOn(store, "read").mockResolvedValue("YWJjZGVm");
+    const ref = { ref: `attachments/${"1".repeat(64)}`, mimeType: "audio/mpeg", size: 3000 };
+    const messages: Message[] = [{ role: "toolResult", toolCallId: "clip", toolName: "clip", timestamp: 0, isError: false,
+      content: [{ type: "text", text: "片段" }, { type: "image", mimeType: "image/png", data: "AQID" }, mediaReferenceBlock(ref)] }];
+    if (mode === "后台回报") messages[0] = { role: "user", timestamp: 0, ...{ pluginTaskReport: true },
+      content: [{ type: "image", mimeType: "image/png", data: "AQID" }, mediaReferenceBlock(ref)] };
+    if (mode === "历史") messages.push({ role: "user", content: "继续", timestamp: 1 });
+    if (mode === "内部提醒") messages.push({ role: "user", content: "提醒", timestamp: 1, ...{ runtimeReminder: true } });
+    const streamSimple = vi.fn<ProviderStreams["streamSimple"]>();
+    withMediaInput({ stream: vi.fn(), streamSimple }, geminiAudioUrl, mode === "超限" ? 2000 : undefined, store)
+      .streamSimple({ ...model, input: ["text", "image"] }, normalizeContext({ messages }));
+    await vi.waitFor(() => expect(streamSimple).toHaveBeenCalledOnce());
+    const wire = JSON.stringify(streamSimple.mock.calls[0][1].messages);
+    expect(wire).toContain("AQID");
+    const sent = mode === "正常" || mode === "后台回报" || mode === "内部提醒";
+    expect(wire).toContain(sent ? "YWJjZGVm" : "音频未附带");
+    expect(read).toHaveBeenCalledTimes(sent ? 1 : 0);
+    expect(uploadMedia).not.toHaveBeenCalled();
+  });
+
+  it("后台回报图片超出请求预算时保留正文", async () => {
+    const store = new MediaStore();
+    const read = vi.spyOn(store, "read").mockResolvedValue("AQID");
+    const streamSimple = vi.fn<ProviderStreams["streamSimple"]>();
+    const messages: Message[] = [{ role: "user", timestamp: 0, ...{ pluginTaskReport: true }, content: [
+      { type: "text", text: "验收材料" },
+      mediaReferenceBlock({ ref: `attachments/${"2".repeat(64)}`, mimeType: "image/png", size: 4000 }),
+    ] }];
+    withMediaInput({ stream: vi.fn(), streamSimple }, geminiAudioUrl, 2000, store)
+      .streamSimple({ ...model, input: ["text", "image"] }, normalizeContext({ messages }));
+    await vi.waitFor(() => expect(streamSimple).toHaveBeenCalledOnce());
+    const wire = JSON.stringify(streamSimple.mock.calls[0][1].messages);
+    expect(wire).toContain("验收材料");
+    expect(wire).toContain("工具图片未附带");
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it.each(["openai-responses", "openai-completions"] as const)("%s 将 Read 音频放进用户消息，不要求开启视觉", async api => {
     const target = { ...model, api, input: ["text" as const] };
     const streamSimple = vi.fn<ProviderStreams["streamSimple"]>();

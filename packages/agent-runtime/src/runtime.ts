@@ -183,6 +183,7 @@ import {
   usageToPi,
 } from "./agent-messages.js";
 import { hostContentBlockText } from "./tool-result-content.js";
+import { splitToolAudio, toolAudioBlock } from "./tool-audio.js";
 import { withExplicitRequired } from "./tool-schema.js";
 import { buildSessionContext } from "./session-context.js";
 import {
@@ -414,7 +415,11 @@ export type RuntimePromptAttachment = Omit<AgentPromptAttachment, "kind"> & {
 export type RuntimePrompt = Pick<AppSettings, "preSendCompactIdleMinutes" | "preSendCompactOnModelChange"> & {
   text: string;
   cacheWarmingEligible?: boolean;
-  /** Trusted Main delivery, already recorded as a tool row. */
+  /** 主进程可信续行，仅用于首次请求，不追加用户消息。 */
+  pluginTaskReport?: {
+    images?: { mimeType: string; data: string }[];
+    audio?: { mimeType: string; data: string };
+  };
   /** Explicit user selection, resolved against the host-provided tool catalog. */
   mcpServerIds?: string[];
   mcpToolNames?: string[];
@@ -1554,7 +1559,7 @@ export function toolResultFromUi(
   m: UiMessage,
   timestamp: number,
 ): ToolResultMessage {
-  const raw: unknown = m.toolResult;
+  const { content: raw, tracks } = splitToolAudio(m.toolResult);
   const blocks: ToolResultMessage["content"] = [];
   const rawBlocks =
     isRecord(raw) && Array.isArray(raw.content) ? raw.content : undefined;
@@ -1613,6 +1618,7 @@ export function toolResultFromUi(
       blocks.push({ type: "text", text: safeJson(raw) });
     }
   }
+  if (tracks.length) blocks.push({ type: "text", text: "[历史工具音频未附带]" });
   const interrupted = m.toolStatus === "running";
   const rawRecord: Record<string, unknown> | undefined = isRecord(raw)
     ? raw
@@ -2066,6 +2072,8 @@ export class DesktopAgentRuntime {
   private contextReminderClaimed = false;
   private contextFallbackReminderClaimed = false;
   private pendingContextBudgetReminder?: AgentMessage;
+  private pendingPluginReport?: UserMessage;
+  private pluginReportSlot?: UserMessage;
   private activeToolProgressCleanups = new Set<(flush: boolean) => void>();
   /**
    * Abort handlers for the tool calls currently awaiting `tools.execute`.
@@ -2483,7 +2491,24 @@ Delegation rules:
             sessionId: this.sessionId, turnId: this.turnId, message,
           });
         });
-        return this.modelRequestMessages(this.dropDuplicateToolCalls(reminder ? [...messages, reminder] : messages));
+        // 占位只用于恢复本轮消息顺序，实际回报不进历史。工具后续请求保留文字，不重复携带媒体。
+        const report = this.pendingPluginReport;
+        if (report && this.pluginReportSlot) {
+          const slot = this.pluginReportSlot;
+          messages = messages.map(message => message === slot ? report : message);
+          if (Array.isArray(report.content)) {
+            this.pendingPluginReport = { ...report, content: report.content.filter(part => part.type === "text" && !mediaReferenceOf(part)) };
+          }
+        }
+        // 适配器将内部提醒也表示为 user；它不是新输入，不应截断刚返回的工具音轨。
+        const input = reminder ? [...messages, reminder] : messages;
+        return this.modelRequestMessages(this.dropDuplicateToolCalls(input.map(message => {
+          if (message === reminder && message.role === "user") return { ...message, runtimeReminder: true };
+          if (message.role === "custom" && message.customType === "run-status") {
+            return { role: "user" as const, content: message.content, timestamp: message.timestamp, runtimeReminder: true };
+          }
+          return message;
+        })));
       },
       prepareRequest: async ({ context }) => {
         const declarations = this.prepareToolDeclarations(context);
@@ -4213,7 +4238,7 @@ Delegation rules:
             });
           }
         }
-        const rawContent = result.content;
+        const { content: rawContent, tracks } = splitToolAudio(result.content);
         const inputCapabilities = this.delegateInputCapabilities.get(toolCallId) ?? {
           supportsVision: visionFromModelConfig(this.provider.modelConfig),
           ...mediaCapabilitiesForProvider(this.provider),
@@ -4224,9 +4249,10 @@ Delegation rules:
           if (mediaResult.isError) this.failedHostToolCalls.add(toolCallId);
           return mediaResult;
         }
+        const audio = await toolAudioBlock(tracks, inputCapabilities, signal);
         const hostedMedia = externalMediaReferenceOf(rawContent) ??
           externalMediaReferenceOf(isRecord(rawContent) ? rawContent.structuredContent : undefined);
-        if (result.ok && hostedMedia) {
+        if (result.ok && hostedMedia && !audio) {
           return {
             content: [{ type: "text" as const, text: toolResultText(rawContent) }, externalMediaBlock(hostedMedia)],
             details: rawContent,
@@ -4317,6 +4343,8 @@ Delegation rules:
             ...(typeof rawContent.path === "string" ? { path: rawContent.path } : {}),
             imageCount: imageBlocks.length,
           };
+        } else if (audio && isRecord(rawContent) && typeof rawContent.text === "string") {
+          text = rawContent.text;
         } else {
           text = JSON.stringify(rawContent, null, 2);
         }
@@ -4333,7 +4361,9 @@ Delegation rules:
           if (issues.length > 0) text += `\n${genUiFragmentCheckNote(issues)}`;
         }
         return {
-          content: [{ type: "text", text }, ...imageBlocks],
+          content: [{ type: "text", text }, ...imageBlocks,
+            ...(result.ok && hostedMedia ? [externalMediaBlock(hostedMedia)] : []),
+            ...(audio ? [audio] : [])],
           details,
           ...(terminateAfterMutationFailure ? { terminate: true } : {}),
           isError: result.isError === true || result.ok === false,
@@ -8891,7 +8921,7 @@ Delegation rules:
     }
 
     this.activeCompaction = checkpoint;
-    this.transientStatusMessages = [];
+    this.transientStatusMessages = this.transientStatusMessages.filter(record => record.message === this.pluginReportSlot);
     this.coordinationConsumedVersion = coordinationVersion;
     this.coordinationSnapshotEpoch = this.turnEpoch;
     let boundaryId = checkpoint.throughMessageId;
@@ -8905,6 +8935,10 @@ Delegation rules:
     }
     const boundary = this.fullEntries.findIndex((entry) => entry.id === boundaryId);
     if (boundary > 1) {
+      for (const record of this.transientStatusMessages) {
+        const removed = this.fullEntries.slice(0, boundary - 1).filter(entry => entry.message.role !== "system").length;
+        record.entryCount = Math.max(0, record.entryCount - removed);
+      }
       this.fullEntries = this.fullEntries.slice(boundary - 1).map((entry, seq) => ({
         ...entry, seq, ...(seq === 0 ? { parentId: null } : {}),
       }));
@@ -10170,6 +10204,7 @@ Delegation rules:
   /** Keep a pre-flight user message in context so a reused runtime and the
    * next turn both see it, even though no provider request was made. */
   private keepPreflightUserMessage(incomingUserMessage: AgentMessage): void {
+    if (incomingUserMessage === this.pendingPluginReport) return;
     const userMessageId = this.pendingUserMessageId || randomUUID();
     this.pendingUserMessageId = undefined;
     this.appendLiveEntry(userMessageId, incomingUserMessage);
@@ -10326,13 +10361,19 @@ Delegation rules:
     const turnId = durableTurnId?.trim() || randomUUID();
     this.invalidateCacheWarming();
     this.cacheWarmingTurnId = typeof input === "string" ||
-      (input.cacheWarmingEligible !== false && !input.sessionMessage &&
+      (input.cacheWarmingEligible !== false && !input.sessionMessage && !input.pluginTaskReport &&
         (!input.modeTurn || input.modeTurn.origin === "user"))
       ? turnId : undefined;
     try {
       const result = await this.trackTurnOperation(turnId, async () => {
         try { return await this.promptTurn(input, userMessageId, turnId); }
         finally {
+          this.pendingPluginReport = undefined;
+          if (this.pluginReportSlot) {
+            this.transientStatusMessages = this.transientStatusMessages.filter(record => record.message !== this.pluginReportSlot);
+            this.agent.state.messages = this.agent.state.messages.filter(message => message !== this.pluginReportSlot);
+            this.pluginReportSlot = undefined;
+          }
           // The run claim belongs to this turn only.
           this.modeState.endTurn();
           await this.batchPlanner.drain();
@@ -10427,13 +10468,42 @@ Delegation rules:
     return undefined;
   }
 
+  private async pluginReportMessage(
+    text: string, report: NonNullable<RuntimePrompt["pluginTaskReport"]>,
+  ): Promise<UserMessage & { pluginTaskReport: true }> {
+    const content: Array<{ type: "text"; text: string } | MediaReferenceBlock> = [{ type: "text", text }];
+    if (report.images !== undefined && !Array.isArray(report.images)) {
+      content.push({ type: "text", text: "[工具图片未附带：图片列表无效]" });
+    } else if (report.images?.length && !this.model.input.includes("image")) {
+      content.push({ type: "text", text: "[工具图片未附带：当前模型未启用图片理解能力]" });
+    } else {
+      for (const image of report.images ?? []) {
+        if (typeof image?.data !== "string" || typeof image.mimeType !== "string" || !image.mimeType.startsWith("image/")) {
+          content.push({ type: "text", text: "[工具图片未附带：图片格式无效]" });
+          continue;
+        }
+        try {
+          content.push(mediaReferenceBlock(await mediaStore.putBase64(image.data, image.mimeType)));
+        } catch {
+          content.push({ type: "text", text: "[工具图片未附带：图片无效或无法保存]" });
+        }
+      }
+    }
+    if (report.audio) {
+      const audio = await toolAudioBlock([report.audio], mediaCapabilitiesForProvider(this.provider));
+      if (audio) content.push(audio);
+    }
+    return { role: "user", content, timestamp: Date.now(), pluginTaskReport: true };
+  }
+
   private async promptTurn(
     input: string | RuntimePrompt,
     userMessageId: string | undefined,
     durableTurnId: string,
   ): Promise<{ turnId: string }> {
     const preSendReason = this.preSendCompactionReason(input);
-    const selectedTools = this.selectedMcpTools(input);
+    const report = typeof input !== "string" && !userMessageId ? input.pluginTaskReport : undefined;
+    const selectedTools = report ? [] : this.selectedMcpTools(input);
     let modelInput = typeof input !== "string" && input.sessionMessage
       ? { ...input, text: formatSessionMessage(input.text, input.sessionMessage), sessionMessage: undefined }
       : input;
@@ -10476,17 +10546,20 @@ Delegation rules:
       if (this.runCancelled || this.disposed) throw turnAbortedError("Turn aborted while reading the mode run context");
       this.rebuildToolCatalog();
       this.resetDeferredToolsForPrompt();
-      const preactivated = this.preactivatedToolsForPrompt(input, selectedTools);
+      const preactivated = report ? [] : this.preactivatedToolsForPrompt(input, selectedTools);
       if (preactivated.length) this.activateDeferredTools(preactivated);
       this.setAgentTools(this.activeTools());
       if (modePromptChanged) this.setAgentSystemPrompt(this.composeSystemPrompt());
       if (typeof modelInput !== "string" && modelInput.attachments?.some(attachment => attachment.lineRange !== undefined)) {
         modelInput = await this.resolveFileLineReferences(modelInput);
       }
-      const content = promptContent(modelInput, mediaCapabilitiesForProvider(this.provider));
-      const incomingUserMessage: AgentMessage = {
+      if (report && typeof modelInput !== "string") {
+        this.pendingPluginReport = await this.pluginReportMessage(modelInput.text, report);
+        if (this.runCancelled || this.disposed) throw turnAbortedError("Turn aborted during report preparation");
+      }
+      const incomingUserMessage: AgentMessage = this.pendingPluginReport ?? {
         role: "user",
-        content,
+        content: promptContent(modelInput, mediaCapabilitiesForProvider(this.provider)),
         timestamp: Date.now(),
       };
       if (preSendReason || this.automaticCompactionNeeded([incomingUserMessage])) {
@@ -10525,12 +10598,17 @@ Delegation rules:
         });
         return { turnId: this.turnId };
       }
-      await this.extensionBeforeAgentStart(modelInput);
+      await this.extensionBeforeAgentStart(report ? "" : modelInput);
       if (this.runCancelled || this.disposed) {
         this.keepPreflightUserMessage(incomingUserMessage);
         throw turnAbortedError("Turn aborted during extension hooks");
       }
-      if (typeof modelInput === "string") {
+      if (this.pendingPluginReport) {
+        this.pluginReportSlot = { role: "user", content: "", timestamp: this.pendingPluginReport.timestamp };
+        this.rememberTransientStatusMessage(this.pluginReportSlot);
+        this.agent.state.messages = [...this.agent.state.messages, this.pluginReportSlot];
+        await this.agent.prompt([]);
+      } else if (typeof modelInput === "string") {
         await this.agent.prompt(modelInput);
       } else {
         await this.agent.prompt(incomingUserMessage);

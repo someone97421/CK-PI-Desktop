@@ -371,6 +371,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     onSessionDeleted: (sessionId) => {
       pluginViews.closeContext({ sessionId });
       getAgentHostBridge()?.agentHost.forgetSession(sessionId);
+      plugins.taskContinuations?.stop(sessionId);
     },
   });
   registerComputerIpc({ registrar, getHost, publishGrant: dependencies.publishComputerGrant });
@@ -548,6 +549,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     completionNoticeTurns,
     recordTurnStart,
     observePersistedUserMessage: dependencies.observePersistedUserMessage,
+    pluginTasks: plugins.taskContinuations,
     scheduledRunsBySession,
     isTurnDispatchable,
     activeTurnUsages,

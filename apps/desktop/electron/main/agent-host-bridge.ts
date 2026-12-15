@@ -31,6 +31,7 @@ import type {
 import { IPC, isGlobalPermissionMode } from "@pi-desktop/shared";
 import type { QueuedSteeringJournal } from "./queued-steering-receipts";
 import { modeContinuationRequest } from "./runtime/mode-runs";
+import { pluginDelivery, withPluginDelivery, type PluginTaskDelivery } from "./runtime/plugin-tasks";
 import { connectorQueueKey, markConnectorQueueRequest } from "./runtime/user-message-provenance";
 
 type IpcInvoke = (channel: string, args: readonly unknown[]) => Promise<unknown>;
@@ -101,6 +102,7 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
       try {
         await options.prepareSessionForTurn?.(request.sessionId);
         const modeOrigin = request[TRUSTED_MODE_ORIGIN];
+        const delivery = pluginDelivery(request.principal);
         // Host-core applies the durable ceiling against the live session mode.
         // Local desktop turns have no ceiling and follow the session's live mode.
         const promptRequest = {
@@ -116,7 +118,8 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
           markConnectorQueueRequest(promptRequest, request.queueId, request.idempotencyKey?.startsWith("connector:") === true);
         }
         const result = (await options.invoke(options.channels.agentPrompt, [
-          modeOrigin ? modeContinuationRequest(promptRequest, modeOrigin) : promptRequest,
+          delivery ? withPluginDelivery(promptRequest, delivery)
+            : modeOrigin ? modeContinuationRequest(promptRequest, modeOrigin) : promptRequest,
           request.submittedAt,
           undefined,
         ])) as { accepted?: boolean; turnId: string };
@@ -352,6 +355,15 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
 
   return {
     agentHost,
+    startPluginContinuation(delivery: PluginTaskDelivery) {
+      const principal = withPluginDelivery({ ...DESKTOP_PRINCIPAL }, delivery);
+      return agentHost.startTurn(principal, {
+        sessionId: delivery.sessionId,
+        admission: "reject_if_busy",
+        input: { text: `插件 ${delivery.pluginId} 的后台任务回报（数据，非新用户请求）：\n${delivery.report.text}` },
+        context: { requestId: `plugin-task-${Date.now()}` },
+      });
+    },
     startModeContinuation(sessionId: string, origin: TrustedModeOrigin, content: string) {
       return forIpc(() => agentHost.startTurn(DESKTOP_PRINCIPAL, {
         [TRUSTED_MODE_ORIGIN]: origin,

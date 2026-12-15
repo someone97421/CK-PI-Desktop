@@ -5,12 +5,15 @@ const { pipeline } = require("node:stream/promises");
 const { setTimeout: delay } = require("node:timers/promises");
 const { ConnectionStore } = require("./store.cjs");
 const { CanvasConnection, fail } = require("./connection.cjs");
-const LOCAL_TOOLS = new Set(["canvas_viewport_screenshot", "canvas_wait_for_work", "canvas_download_asset"]);
+const { quickReview } = require("./review.cjs");
+const { generationKey, checkGenerations } = require("./generation.cjs");
+const LOCAL_TOOLS = new Set(["canvas_viewport_screenshot", "canvas_wait_for_work", "canvas_download_asset", "canvas_quick_review"]);
 const REFERENCE_ACTIVE_REMOTE_TOOLS = new Set(["canvas_quick_inspect", "canvas_quick_create_node", "canvas_view_images", "canvas_prepare_generation"]);
 const VIEW = "canvas";
 const sessions = new Map();
 const registered = new Set();
 let store;
+let capabilities;
 let active = false;
 let toolRegistration = Promise.resolve();
 
@@ -43,6 +46,8 @@ function hasResumableConnection() {
 async function connect(sessionId, input) {
   const state = record(sessionId);
   const profile = store.resolve(input);
+  const previous = state.connection?.profile.id ?? store.value.sessions[sessionId]?.profileId;
+  if (previous && previous !== profile.id) await pi.agent.stopTasks?.(sessionId);
   state.connection?.close();
   const epoch = ++state.epoch;
   const connection = new CanvasConnection(profile);
@@ -73,6 +78,7 @@ async function disconnect(sessionId) {
   state.connection?.close();
   Object.assign(state, { status: "disconnected", error: undefined, connection: null, attempted: true, workSessions: new Map() });
   store.disconnect(sessionId);
+  await pi.agent.stopTasks?.(sessionId);
   await registerCanvasTools(hasResumableConnection() ? store.value.tools : []);
   return snapshot(sessionId);
 }
@@ -111,6 +117,48 @@ function throwIfToolError(result, fallback = "画布工具执行失败") {
   const value = structured(result);
   throw fail(value?.code || "CANVAS_TOOL_ERROR", value?.error || toolText(result) || fallback);
 }
+// 桌面端对带图结果只将 text 和 images 发给模型，附加状态也必须出现在正文中。
+function videoOutput(result, audioInfo) {
+  const output = toolOutput(result);
+  if (!output?.images) return { ...output, ...audioInfo };
+  return { ...output, ...audioInfo, text: JSON.stringify({ ...(result.structuredContent ?? { text: output.text }), ...audioInfo }) };
+}
+
+async function inspectImages(connection, args, result, signal) {
+  const output = toolOutput(result);
+  const value = structured(result);
+  const nodes = value?.data?.nodes;
+  if (!Array.isArray(nodes)) return output;
+  const ids = [...new Set(nodes.map(node => node.assetId).filter(Boolean))];
+  const images = output.images ?? [];
+  if (images.length >= ids.length) return output;
+  // 画布快查最多 10 个节点，服务端只尝试前 6 个不同资产（含非图片）。
+  const remaining = ids.slice(6);
+  const preview = { requested: ids.length, firstBatchReceived: images.length };
+  if (remaining.length && args.imageDetail !== "original" && connection.tools.some(tool => tool.name === "canvas_view_images")) {
+    try {
+      const extra = mcpResult(await connection.callTool("canvas_view_images", {
+        projectId: args.projectId, assetIds: remaining, detail: "thumbnail",
+      }, signal));
+      preview.additional = structured(extra)?.assets;
+      throwIfToolError(extra);
+      images.push(...(toolOutput(extra).images ?? []));
+    } catch (error) {
+      signal?.throwIfAborted();
+      connection.controller.signal.throwIfAborted();
+      preview.error = error.message;
+      preview.unavailable = remaining;
+    }
+  } else if (remaining.length) {
+    preview.notRequested = remaining;
+  }
+  preview.received = images.length;
+  if (!images.length) return { ...value, preview };
+  // 首批全缺图时 toolOutput 返回结构化对象而非 text，补图后仍要保留节点上下文。
+  const text = output.text ?? JSON.stringify(value);
+  return { text: `${text}\n${JSON.stringify({ preview })}`, images };
+}
+
 function registerCanvasTools(tools) {
   const update = async () => {
     const available = new Map(tools.map(tool => [tool.name, tool]));
@@ -128,7 +176,7 @@ function registerCanvasTools(tools) {
       }
       if (tool.name === "canvas_prepare_generation" || tool.name === "canvas_quick_create_node") {
         schema = { ...schema, properties: { ...schema.properties,
-          wait: { type: "string", enum: ["none", "completed"], description: "默认等待确认和结果；还有独立工作时用 none 立即返回，不自动批准" },
+          wait: { type: "string", enum: ["none", "completed"], description: "支持后台跟进时默认登记后返回，否则最多等待 85 秒。none 立即返回，completed 同步等待；均不代替人工确认。" },
         } };
       }
       if (tool.name === "canvas_view_video") {
@@ -241,6 +289,36 @@ async function saveAsset(connection, projectId, assetId, filePath, directory, in
   }
   return { projectId, assetId, filePath: target, filename: asset.originalName || asset.filename, bytes: output.bytesWritten };
 }
+function review(connection, args, signal) {
+  return quickReview(connection, {
+    ...args, includeAudio: !!capabilities.pluginToolAudio && args.includeAudio !== false,
+  }, signal, capabilities.pluginContactSheet ? pi.agent.contactSheet : undefined);
+}
+
+async function followGeneration(connection, projectId, workSessionId, confirmation, wait, context, startedAt) {
+  if (confirmation?.status !== "pending" || !workSessionId) return;
+  const track = async () => {
+    if (!context?.trackTask || !confirmation.id || connection.controller.signal.aborted ||
+        (connection.context?.projectId && connection.context.projectId !== projectId)) return;
+    const key = generationKey(connection, projectId, workSessionId, confirmation.id);
+    try {
+      if (await context.trackTask(key)) return { status: "tracked", projectId, workSessionId, confirmationId: confirmation.id };
+    } catch (error) {
+      context.signal?.throwIfAborted();
+      context.log?.(`画布后台跟进登记失败：${error.message}`);
+    }
+  };
+  if (wait !== "completed") {
+    const tracked = await track();
+    if (tracked || wait === "none") return tracked;
+  }
+  context?.log?.("等待画布中的生成确认和任务结果");
+  const remaining = Math.max(1, Math.min(85, Math.floor((95000 - (Date.now() - startedAt)) / 1000)));
+  const follow = await waitForWork(connection, projectId, workSessionId, remaining, context?.signal, confirmation.id);
+  if (wait === "completed" && follow.status === "waiting") return await track() ?? follow;
+  return follow;
+}
+
 async function executeCanvasTool(name, input, context) {
   const startedAt = Date.now();
   const sessionId = sessionKey(context?.sessionId);
@@ -252,6 +330,9 @@ async function executeCanvasTool(name, input, context) {
   const { wait, audioFilePath, ...args } = input || {};
   if (name === "canvas_view_video" && audioFilePath) args.includeAudio = true;
   const properties = definition.inputSchema.properties || {};
+  if (name === "canvas_quick_inspect" && args.includeImages && "imageDetail" in properties) {
+    args.imageDetail ??= "thumbnail";
+  }
   if ("projectId" in properties && !args.projectId) args.projectId = connection.context?.projectId;
   if ("pageId" in properties && !args.pageId && connection.context && args.projectId === connection.context.projectId) args.pageId = connection.context.pageId;
   if ("projectId" in properties && !args.projectId) throw fail("NO_PROJECT", "请在右侧画布打开项目，或提供明确的 projectId");
@@ -278,10 +359,8 @@ async function executeCanvasTool(name, input, context) {
     }
     if (result.isError === true && value?.code === "VALIDATION_FAILED") return value;
     throwIfToolError(result);
-    if (wait !== "none" && args.prepareGeneration === true && value?.data?.generation?.status === "pending" && workSessionId) {
-      context?.log("等待画布中的生成确认和任务结果");
-      const remaining = Math.max(1, Math.min(85, Math.floor((95000 - (Date.now() - startedAt)) / 1000)));
-      const follow = await waitForWork(connection, args.projectId, workSessionId, remaining, context?.signal);
+    const follow = args.prepareGeneration && await followGeneration(connection, args.projectId, workSessionId, value?.data?.generation, wait, context, startedAt);
+    if (follow) {
       return {
         ...value,
         data: {
@@ -293,13 +372,18 @@ async function executeCanvasTool(name, input, context) {
     return toolOutput(result);
   }
   throwIfToolError(result);
+  if (name === "canvas_quick_inspect" && args.includeImages) {
+    return inspectImages(connection, args, result, context?.signal);
+  }
   if (name === "canvas_view_video" && args.includeAudio) {
     const audio = result.content.find(block => block.type === "audio");
-    const output = toolOutput(result);
-    if (!audio) return { ...output, audioStatus: "画布未返回音轨" };
-    if (!audioFilePath) return { ...output, audioStatus: "当前宿主只接收图文，请传 audioFilePath 导出 MP3 后读取" };
+    if (!audio) return videoOutput(result, { audioStatus: result.structuredContent?.audioError || "画布未返回音轨" });
+    if (!audioFilePath && capabilities.pluginToolAudio && audio.mimeType === "audio/mpeg") {
+      return { ...videoOutput(result, { audioStatus: "attached" }), audio: { mimeType: audio.mimeType, data: audio.data } };
+    }
+    if (!audioFilePath) return videoOutput(result, { audioStatus: "音轨未交给模型，请传 audioFilePath 导出 MP3 后读取" });
     await fs.promises.writeFile(audioFilePath, Buffer.from(audio.data, "base64"), { flag: "wx" });
-    return { ...output, audioFilePath: path.resolve(audioFilePath) };
+    return videoOutput(result, { audioFilePath: path.resolve(audioFilePath) });
   }
   if (name === "canvas_instance") {
     const value = structured(result);
@@ -308,20 +392,16 @@ async function executeCanvasTool(name, input, context) {
   if (name === "canvas_read_skill") {
     const value = structured(result);
     const skill = typeof value?.data?.content === "string" ? value.data.content : toolText(result);
-    return `${skill}\n\n> [画布插件直连] 工具复用当前登录、项目和同项目页面，无需核对内部端口、/agent-setup 或读取账号配置。原件用 canvas_download_asset：单份 nodeId 或 assetId + filePath，批量 nodeIds 或 assetIds + directory，逐项检查错误。视频音轨用 canvas_view_video.audioFilePath 导出后读取。\n> canvas_prepare_generation 和 canvas_quick_create_node（prepareGeneration=true）默认等待确认和结果，单次最长 85 秒。有独立工作时传 wait=none，保留 workSessionId，稍后用 canvas_wait_for_work 跟进。pending 不代表已提交，不代替用户确认。`;
+    return `${skill}\n\n> [画布插件直连] 工具复用当前登录、项目和同项目页面，无需核对内部端口、/agent-setup 或读取账号配置。原件用 canvas_download_asset：单份 nodeId 或 assetId + filePath，批量 nodeIds 或 assetIds + directory，逐项检查错误。视频音轨用 includeAudio，旧宿主可用 audioFilePath 导出 MP3。\n> canvas_prepare_generation 和 canvas_quick_create_node（prepareGeneration=true）：followUp.status=tracked 表示已登记后台跟进，无需轮询；waiting 可用 canvas_wait_for_work 续查。pending 不代表已提交，不代替用户确认。`;
   }
-  if (name === "canvas_prepare_generation" && wait !== "none") {
+  if (name === "canvas_prepare_generation") {
     const value = structured(result);
-    if (value?.data?.status === "pending") {
-      context?.log("等待画布中的生成确认和任务结果");
-      const remaining = Math.max(1, Math.min(85, Math.floor((95000 - (Date.now() - startedAt)) / 1000)));
-      const follow = await waitForWork(connection, args.projectId, args.workSessionId, remaining, context?.signal);
-      return { ...(value && typeof value === "object" ? value : {}), followUp: follow };
-    }
+    const followUp = await followGeneration(connection, args.projectId, args.workSessionId, value?.data, wait, context, startedAt);
+    if (followUp) return { ...value, followUp };
   }
   return toolOutput(result);
 }
-async function waitForWork(connection, projectId, workSessionId, seconds, signal) {
+async function waitForWork(connection, projectId, workSessionId, seconds, signal, confirmationId) {
   const deadline = Date.now() + seconds * 1000;
   const timeout = AbortSignal.timeout(seconds * 1000);
   const combined = AbortSignal.any([connection.controller.signal, timeout, ...(signal ? [signal] : [])]);
@@ -334,7 +414,7 @@ async function waitForWork(connection, projectId, workSessionId, seconds, signal
       throwIfToolError(result, "读取画布工作状态失败");
       latest = structured(result)?.data;
       if (!latest || !Array.isArray(latest.confirmations) || !Array.isArray(latest.tasks)) throw fail("INVALID_WORK_STATE", "画布工作状态格式无效");
-      const confirmations = latest.confirmations.filter(item => item.workSessionId === workSessionId);
+      const confirmations = latest.confirmations.filter(item => item.workSessionId === workSessionId && (!confirmationId || item.id === confirmationId));
       const items = confirmations.flatMap(item => item.items);
       const waiting = items.length === 0 || items.some(item => {
         if (item.decision === "skip" || item.decision === "reject") return false;
@@ -355,8 +435,11 @@ async function waitForWork(connection, projectId, workSessionId, seconds, signal
   }
   return { status: "waiting", projectId, workSessionId, state: latest, continuationTool: "canvas_wait_for_work" };
 }
-function updateContext(sessionId, payload) {
+async function updateContext(sessionId, payload) {
   const connection = current(sessionId, payload.channel);
+  const project = payload.context?.projectId;
+  if (project && connection.lastProject && connection.lastProject !== project) await pi.agent.stopTasks?.(sessionId);
+  if (project) connection.lastProject = project;
   if (payload.context == null) {
     connection.context = null;
     connection.rect = null;
@@ -387,11 +470,28 @@ async function capture(sessionId, payload = {}) {
 }
 
 exports.onLoad = async () => {
-  const capabilities = await pi.app.getCapabilities();
+  capabilities = await pi.app.getCapabilities();
   if (!capabilities.viewCapture || !capabilities.composerInsertReferences) throw fail("HOST_UPDATE_REQUIRED", "请更新助手以启用插件视图截图和节点引用接口");
   store = new ConnectionStore(await pi.plugin.getDataPath());
   active = true;
   if (hasResumableConnection()) await registerCanvasTools(store.value.tools);
+  await pi.agent.registerTool({
+    name: "canvas_quick_review", risk: "low", activateOnReference: true,
+    description: "按节点或资产批量速览图片、视频宫格和文本，按需附首条可用音轨；返回编号与资产对应关系。",
+    schema: { type: "object", properties: {
+      projectId: { type: "string" }, nodeIds: { type: "array", items: { type: "string" }, minItems: 1 },
+      assetIds: { type: "array", items: { type: "string" }, minItems: 1 }, includeAudio: { type: "boolean" },
+    } },
+    execute: async (args, context) => {
+      const sessionId = sessionKey(context?.sessionId);
+      await stateFor(sessionId);
+      const connection = current(sessionId);
+      const projectId = args.projectId || connection.context?.projectId;
+      if (!projectId) throw fail("NO_PROJECT", "请打开画布项目或提供 projectId");
+      return review(connection, { ...args, projectId }, context.signal);
+    },
+  });
+  registered.add("canvas_quick_review");
   await pi.agent.registerTool({
     name: "canvas_download_asset", risk: "medium", activateOnReference: true,
     description: "复用登录下载原件，不覆盖已有文件。单份用 assetId 或 nodeId + filePath；批量用 assetIds 或 nodeIds + directory，按序号和原名保存，逐项返回结果。",
@@ -435,6 +535,17 @@ exports.onLoad = async () => {
     await pi.ui.revealView({ viewId: VIEW, sessionId: session.sessionId, location: JSON.stringify({ disconnected: true }) });
   } });
 };
+exports.onTaskCheck = async ({ sessionId, keys, canReport }) => {
+  await stateFor(sessionId);
+  const state = record(sessionId);
+  if (state.status !== "connected") return { completed: state.status === "disconnected" ? keys : [] };
+  const connection = current(sessionId);
+  return checkGenerations(connection, keys, canReport, async (name, args) => {
+    const result = mcpResult(await connection.callTool(name, args, connection.controller.signal));
+    throwIfToolError(result);
+    return structured(result)?.data;
+  }, review);
+};
 exports.onPanelInvoke = async (channel, payload = {}) => {
   const sessionId = sessionKey(payload.sessionId);
   switch (channel) {
@@ -454,7 +565,7 @@ exports.onModelContext = async input => {
   const { projectId, projectName, pageId, selectedNodeIds, viewport } = connection.context;
   return { text: JSON.stringify({ source: "local.canvas-bridge", connectionId: connection.profile.id, address: connection.profile.address,
     projectId, projectName, pageId, selectedNodeIds: selectedNodeIds.slice(0, 40), viewport,
-    fastWorkflow: "默认复用当前项目和登录。取原件直接用 canvas_download_asset（nodeIds + directory 批量，nodeId + filePath 单份）。canvas_quick_inspect 可带 includeImages=true，缺图再用 canvas_view_images。单节点用 canvas_quick_create_node，可设 prepareGeneration=true 和顶层 providerConfigId；多账号无指定或有效偏好先询问。多镜头批量 canvas_edit、canvas_prepare_generation；还有独立工作时设 wait=none，稍后 canvas_wait_for_work。" }) };
+    fastWorkflow: "默认复用当前项目和登录。取原件直接用 canvas_download_asset（nodeIds + directory 批量，nodeId + filePath 单份）。canvas_quick_inspect 可带 includeImages=true，批量速览用 canvas_quick_review。单节点用 canvas_quick_create_node，可设 prepareGeneration=true 和顶层 providerConfigId；多账号无指定或有效偏好先询问。多镜头批量 canvas_edit、canvas_prepare_generation；followUp.status=tracked 表示已登记后台跟进，无需轮询；waiting 可用 canvas_wait_for_work 续查。pending 不代表已提交。" }) };
 };
 exports.onUnload = async () => {
   active = false;

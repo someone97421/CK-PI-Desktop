@@ -1,6 +1,6 @@
-# 插件视图截图、会话引用与附件追加
+# 插件视图、会话引用、工具媒体与后台续行
 
-这三项能力统一使用已有的 `ui.view` 权限。宿主使用已加载插件的真实 ID，并检查插件在当前项目中是否启用。后台工具可调用，但传入的 `sessionId` 必须同时是工具关联的会话和桌面当前选中的本地会话。面板及停靠视图通过 `pluginBridge.invoke` 调用，远程 Web 面板不支持。后台插件可用 `pi.app.getCapabilities()` 检查 `viewCapture`、`composerInsertReferences` 和 `composerInsertAttachments`，特性标记不代表权限已经授予。
+截图、追加引用和追加附件统一使用已有的 `ui.view` 权限。宿主使用已加载插件的真实 ID，并检查插件在当前项目中是否启用。后台工具可调用，但传入的 `sessionId` 必须同时是工具关联的会话和桌面当前选中的本地会话。面板及停靠视图通过 `pluginBridge.invoke` 调用，远程 Web 面板不支持。后台插件可用 `pi.app.getCapabilities()` 检查 `viewCapture`、`composerInsertReferences` 和 `composerInsertAttachments`，特性标记不代表权限已经授予。
 
 ## 截图
 
@@ -91,3 +91,15 @@ await pi.composer.insertAttachments({
 - **小插件默认策略**：未声明任何 `activateOnReference` 且可用工具总数 ≤ 8 的插件，在被引用时自动激活其全部可用工具；工具数超过 8 且未标记核心集的插件保持按需激活。
 - **安全与门控**：仅解析符合持久化格式（`version: 1` 且含非空 `label`）的引用块，格式无效的文本块不触发激活；所有预激活仍受当前会话工作模式（Agent/Plan/Goal）及项目启用范围约束，不绕过任何权限审批。
 - **按需批量检索**：未预激活的工具仍通过 `ToolSearch` 发现；`ToolSearch` 支持空格/逗号分隔的多工具批量查询与前导 `+` 前缀，并按词优先匹配最精准工具名，防止单一宽泛前缀挤占结果配额。
+
+## 工具媒体与后台续行
+
+以下接口使用已有的 `agent.tool.register` 权限，不依赖面板。通过 `pi.app.getCapabilities()` 检查可选能力，旧宿主缺少标记时保持原有工具返回和等待方式。
+
+- `pluginToolAudio`：工具可返回 `{ text, images?, audio?: { mimeType: "audio/mpeg", data } }`，其中 `data` 为纯 Base64。MCP 内容数组也支持一条 `type: "audio"`。模型不支持、音频无效或超限时以文字说明，保留其他内容。历史回放不重复附带音轨，未明确启用文件托管时不走公网托管。
+- `pluginContactSheet`：`await pi.agent.contactSheet(images)` 接收 1–6 张 `{ mimeType, data }` 缩略图，返回带编号的 PNG，编号从 1 开始。合成失败时由调用者决定如何展示单图。
+- `pluginTaskContinuation`：导出 `onTaskCheck` 的插件在允许续行的本地 Agent 工具调用中可用 `await context.trackTask?.(key)`。只有返回 `true` 才表示已登记。同一会话、插件、工作键去重。键仅用稳定 ID，不放媒体、凭据、用户输入或回报正文。
+
+宿主按会话和插件调用 `onTaskCheck({ sessionId, keys, canReport })`，返回 `{ completed: string[], report?: { text, images?, audio? } }`。未结束的键不列入 `completed`。忙碌时 `canReport=false`，只维护心跳，待汇报的键留到下次。无 `report` 的完成键直接移除。`pi.agent.stopTasks(sessionId)` 撤销本插件在指定会话的跟进，不取消外部服务任务。
+
+宿主只持久化会话和轮次归属、最近用户消息时间、项目、权限、插件 ID 及工作键。重启后重新查询；新用户输入、停止、会话删除、插件禁用或卸载会清理任务。启动前在会话锁内复核归属和权限并领取任务，已领取的回报不会因传输错误重放。回报不是用户消息，不写入会话历史，不启动 Goal 模式。正文只在续行当轮有效，媒体只进入首次模型请求。

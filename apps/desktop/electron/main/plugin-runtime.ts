@@ -195,6 +195,8 @@ export type RegisteredCommand = {
   run: () => Promise<void>;
 };
 
+import type { PluginTasks, PluginTaskCheck } from "./runtime/plugin-tasks";
+
 export type RegisteredPluginTool = {
   fullName: string;
   pluginId: string;
@@ -1579,6 +1581,20 @@ function parseSpeechAdapterReply(value: unknown): {
 }
 
 export class PluginRuntime {
+  taskContinuations?: PluginTasks;
+
+  async checkPluginTasks(pluginId: string, sessionId: string, keys: string[], canReport: boolean): Promise<PluginTaskCheck> {
+    const target = this.loaded.get(pluginId);
+    if (!target?.child || target.disposing) return { completed: [] };
+    this.assertPermission(target, "agent.tool.register");
+    const value = await this.sendToChild(target, {
+      t: "call", method: "task.check", payload: { sessionId, keys, canReport },
+    }, PLUGIN_TOOL_TIMEOUT_MS) as PluginTaskCheck;
+    if (target !== this.loaded.get(pluginId) || target.disposing) return { completed: [] };
+    if (!Array.isArray(value?.completed)) throw apiError("INVALID_ARGUMENT", "Invalid task check result");
+    return value;
+  }
+
   private commands = new Map<string, RegisteredCommand>();
   private tools = new Map<string, RegisteredPluginTool>();
   private speechAdapters = new Map<string, {
@@ -3300,6 +3316,21 @@ export class PluginRuntime {
           throw apiError(code, (error as Error).message);
         }
       }
+      case "agent.contactSheet": {
+        this.assertPermission(loaded, "agent.tool.register");
+        const { createPluginContactSheet } = await import("./plugin-contact-sheet");
+        return createPluginContactSheet(args[0] as Parameters<typeof createPluginContactSheet>[0]);
+      }
+      case "agent.trackTask": {
+        this.assertPermission(loaded, "agent.tool.register");
+        const invocation = this.toolInvocations.current(loaded);
+        if (!invocation?.turnId || typeof args[0] !== "string") return false;
+        return this.taskContinuations?.track(pluginId, invocation.sessionId, invocation.turnId, args[0]) ?? false;
+      }
+      case "agent.stopTasks": {
+        this.assertPermission(loaded, "agent.tool.register");
+        return typeof args[0] === "string" ? this.taskContinuations?.stop(args[0], pluginId) ?? 0 : 0;
+      }
       case "agent.registerTool": {
         this.assertPermission(loaded, "agent.tool.register");
         const descriptor = (args[0] ?? {}) as {
@@ -3377,6 +3408,7 @@ export class PluginRuntime {
                       mode: ctx?.mode,
                       modelKey: ctx?.modelKey,
                       thinkingLevel: ctx?.thinkingLevel,
+                      taskContinuation: this.taskContinuations?.eligible(sessionId, ctx?.turnId),
                     },
                   },
                   PLUGIN_TOOL_TIMEOUT_MS,
@@ -5986,6 +6018,9 @@ export class PluginRuntime {
           composerSuggestionCandidates: true,
           viewCapture: Boolean(this.services.captureView),
           composerInsertReferences: Boolean(this.services.insertComposerReferences),
+          pluginToolAudio: true,
+          pluginContactSheet: true,
+          pluginTaskContinuation: Boolean(this.taskContinuations),
           composerInsertAttachments: Boolean(this.services.insertComposerAttachments),
         }),
         getAppearance: async () =>

@@ -162,7 +162,7 @@ type TaskResumeInput = {
 | 工作模式 | 使用阶段运行引擎；Goal 支持运行中调整目标与预算、暂停收尾和移除运行，桌面与远控提供相应入口 |
 | 工作区与外观 | 临时会话可选独立目录，Windows/macOS 文件管理器提供临时会话入口；固定 275px 折叠侧栏、分区系统字体字重和浅深配色 |
 | 浏览器与远控 | 内置 Browse CLI 与 MCP；Chrome 侧栏及远控网页复用主程序界面，支持页面引用、文件预览/下载、粘贴上传及打开插件原生面板 |
-| 插件生态 | 随包内置浏览器、文件管理器、终端、子代理观测、局域网远控，以及默认关闭的会话自动命名、Codex 宠物和追问（`ck.follow-up`）插件；桌面控制与 Canvas Bridge 以可选插件提供 |
+| 插件生态 | 随包内置浏览器、文件管理器、终端、子代理观测、局域网远控，以及默认关闭的会话自动命名、Codex 宠物、追问（`ck.follow-up`）和画布（Canvas Bridge）插件；桌面控制以可选插件提供 |
 | 语言与版本 | 只维护简体中文和 English；构建版本使用北京时间 `YYYYMMDD-HHMMSS`（内部 SemVer `YYMM.DDHH.MMSS`），当前数据库 schema 为 36、转录格式为 2、宿主 protocol 为 11 |
 
 ## 快速开始
@@ -210,13 +210,12 @@ pnpm build:pi-host
 
 - **基础能力**：浏览器（`pi.browser`）、文件管理器（`pi.file-manager`）、终端（`pi.terminal`）、子代理观测（`local.subagent-observer`）
 - **局域网与浏览器协作**：[局域网远程控制](plugins/lan-remote-control/README.md)（`local.lan-remote-control`，默认启用，提供本机/局域网网页与 Chrome 侧栏连接）
-- **可选内置体验**（默认关闭，可在插件页一键启用）：[Codex 宠物](plugins/codex-pet/README.md)（`local.codex-pet`）、会话自动命名（`net.aiuo.session-title`）、追问建议气泡（`ck.follow-up`，源码见 [`plugins/next-reply/`](plugins/next-reply/)）
+- **可选内置体验**（默认关闭，可在插件页一键启用）：[画布](plugins/canvas-bridge/README.md)（`local.canvas-bridge`）、[Codex 宠物](plugins/codex-pet/README.md)（`local.codex-pet`）、会话自动命名（`net.aiuo.session-title`）、追问建议气泡（`ck.follow-up`，源码见 [`plugins/next-reply/`](plugins/next-reply/)）
 
 仓库 [`plugins/`](plugins/) 下还提供以下独立可选插件源码，可打包为 `.piplug` 后通过应用插件页面导入：
 
 - [Computer Use（Win）](plugins/computer-use-win/README.md)
 - [Computer Use（Mac）](plugins/computer-use-mac/README.md)
-- [Canvas Bridge](plugins/canvas-bridge/README.md)
 
 维护者可用 `node scripts/pack-plugins.mjs <新建的输出目录>` 从当前源码打包完整批次。`main` 上插件或打包代码更新时，[插件发布工作流](.github/workflows/plugins-release.yml) 自动打包校验；手动触发该工作流才会更新独立插件仓库的 `plugins-latest` 发布页。新包全部上传并校验后才清理旧包，不影响主程序 Releases。
 

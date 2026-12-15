@@ -44,8 +44,15 @@
 | COMPAT-028 | 保留 | MCP Key／OAuth 两档权限迁为四个独立开关 | 2026-12-04 |
 | COMPAT-029 | 保留 | 协作思考级别、文件打开请求标识及 MCP 执行回执 | 2026-12-11 |
 | COMPAT-030 | 保留 | 长期 Goal、schema 36/37→38 与回退 | 2026-12-13 |
+| COMPAT-031 | 保留 | 画布桥接与旧宿主、旧服务媒体返回 | 2026-12-15 |
 
 ## 仍需跟踪
+
+### COMPAT-031：画布桥接与旧宿主、旧服务媒体返回
+
+[画布桥接](../plugins/canvas-bridge/main.cjs) 按连接发现的参数补传 `imageDetail`；旧服务缺少该字段时不发送，缺少 `canvas_view_images` 时标出未补取项。仅补取首批 6 个不同资产之后的缩略图，不改变显式原图请求。服务统一提供完整逐项预览结果后可删除补取逻辑。
+
+[宿主能力](PLUGIN-EMBEDDING.md#工具媒体与后台续行) 均为可选。旧宿主保留单图、MP3 导出及最长 85 秒同步等待；新宿主按能力提供编号拼图、单条音轨与任务续行。`plugin-tasks-v1.json` 独立存储任务归属和工作键，旧版不读取，无需迁移现有连接或转录。降级前应停止待办，避免升级回来后补查。覆盖：[画布工作流](../apps/desktop/test/canvas-bridge-workflow.test.mjs)、[队列恢复与撤销](../apps/desktop/test/plugin-tasks.test.mjs)。
 
 ### COMPAT-030：长期 Goal 与 schema 36/37→38
 

@@ -27,6 +27,10 @@ export const BUILTIN_PLUGIN_SOURCES = [
     id: "local.antigravity-cli-subagent", directory: "antigravity-cli-subagent", enabledByDefault: false,
     assets: ["agy.js", "mcp-server.js", "report-settings.js", "renderer/index.html", "renderer/panel.css", "renderer/panel.js"], browserEntries: [],
   },
+  {
+    id: "local.canvas-bridge", directory: "canvas-bridge", enabledByDefault: false,
+    assets: ["panel", "README.md"], browserEntries: [],
+  },
 ];
 
 export async function prepareBuiltinPlugins(root, resources = join(root, "apps/desktop/resources/plugins")) {

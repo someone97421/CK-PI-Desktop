@@ -219,6 +219,7 @@ async function runtimeFor(
   params: RuntimeParams,
   currentPrompt?: string,
   modeTurn?: ModeTurnContext,
+  pluginReportTurn = false,
 ): Promise<DesktopAgentRuntime> {
   const sessionId = String(params.sessionId);
   const { mode, modeDefinition } = parseModeLaunchParams(params);
@@ -333,7 +334,7 @@ async function runtimeFor(
   const { history, compaction, checkpointAnchorIndex } = await restoreSessionHistory(hostProxy, sessionId, {
     currentPrompt,
     userMessageId: params.userMessageId,
-    hostStartedTurn: modeTurn !== undefined && modeTurn.origin !== "user",
+    hostStartedTurn: pluginReportTurn || (modeTurn !== undefined && modeTurn.origin !== "user"),
     attachmentContext: {
       scratchDir: params.scratchDir,
       projectPath: params.remoteWorkspace ? undefined : params.projectPath,
@@ -563,11 +564,14 @@ async function handle(method: string, params: any): Promise<unknown> {
       // Trusted run context from Electron main; a malformed one rejects the
       // prompt before any runtime is touched (ADR mode-definitions).
       const modeTurn = parseModePromptTurn(params.modeTurn, parseModeLaunchParams(params));
-      const runtime = await idleRuntimes.during(sessionId, () => runtimeFor(params, content, modeTurn));
       const userMessageId =
         typeof params.userMessageId === "string" && params.userMessageId
           ? params.userMessageId
           : undefined;
+      const pluginTaskReport: RuntimePrompt["pluginTaskReport"] = !userMessageId &&
+        params.pluginTaskReport && typeof params.pluginTaskReport === "object" && !Array.isArray(params.pluginTaskReport)
+        ? params.pluginTaskReport : undefined;
+      const runtime = await idleRuntimes.during(sessionId, () => runtimeFor(params, content, modeTurn, pluginTaskReport !== undefined));
       // Host-core enforces the permission ceiling recorded on the durable turn.
       const prompt: RuntimePrompt = {
         text: content,
@@ -577,6 +581,7 @@ async function handle(method: string, params: any): Promise<unknown> {
         mcpServerIds: parseMcpServerIds(params.mcpServerIds),
         mcpToolNames: parseMcpToolNames(params.mcpToolNames),
         attachments,
+        ...(pluginTaskReport ? { pluginTaskReport } : {}),
         ...(params.sessionMessage ? { sessionMessage: params.sessionMessage as SessionMessageOrigin } : {}),
         ...(modeTurn ? { modeTurn } : {}),
       };

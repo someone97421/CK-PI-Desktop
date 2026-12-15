@@ -95,3 +95,19 @@ test("the fork LAN plugin's renderer queue uses the Desktop principal", async ()
   assert.equal(Object.hasOwn(pushed[0], "permissionCeiling"), false);
   assert.deepEqual(prompts, []);
 });
+
+test("插件回报只能由主进程对象标记，忙碌时不进入用户队列", async () => {
+  const { pluginDelivery } = await import("../electron/main/runtime/plugin-tasks.ts");
+  const delivery = { pluginId: "test.plugin", sessionId: "s1", report: { text: "任务完成", images: [{ data: "private" }] } };
+  const { bridge, prompts } = fixture();
+  await bridge.startPluginContinuation(delivery);
+  const { request } = prompts[0];
+  assert.equal(pluginDelivery(request), delivery);
+  assert.equal(pluginDelivery({ ...request }), undefined);
+  assert.match(request.content, /任务完成/);
+  assert.doesNotMatch(JSON.stringify(request), /private/);
+  const busy = fixture({ busy: true });
+  await assert.rejects(busy.bridge.startPluginContinuation(delivery), { code: "AGENT_BUSY" });
+  assert.deepEqual(busy.pushed, []);
+  assert.deepEqual(busy.prompts, []);
+});
