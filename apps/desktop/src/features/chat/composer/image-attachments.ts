@@ -1,3 +1,4 @@
+import { voiceDurationMs } from "@pi-desktop/shared";
 import type { ComposerFileReference } from "./model";
 
 export function isImageReference(reference: ComposerFileReference): boolean {
@@ -18,7 +19,7 @@ export function attachImageTokens(
 ): { text: string; references: ComposerFileReference[] } {
   let nextText = text;
   const nextReferences = references.map((reference) => {
-    if (!isImageReference(reference)) return reference;
+    if (!isImageReference(reference) && !voiceDurationMs(reference.name, reference.mimeType)) return reference;
     const token = reference.token ?? nextToken();
     if (!nextText.includes(token)) nextText += token;
     return reference.token ? reference : { ...reference, token };

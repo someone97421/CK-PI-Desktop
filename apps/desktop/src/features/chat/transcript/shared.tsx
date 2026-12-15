@@ -16,6 +16,7 @@ import type {
 import {
   formatCompactTokenCount,
   isCertificateVerificationError,
+  voiceDurationMs,
 } from "@pi-desktop/shared";
 import { useOpenChatFileRef, useOpenPreviewTarget } from "../../../hooks/use-preview-target";
 import { useChatFileMenu } from "../../../hooks/use-chat-file-menu";
@@ -29,6 +30,7 @@ export { useAutomaticDisclosure } from "./disclosure";
 import { messageThinking as thinkingText } from "../../../lib/assistant-turns";
 import { useReferencedImageDataUrl } from "../../../lib/use-referenced-image-data-url";
 import { useTranscriptImageEntry } from "./transcript-image-gallery";
+import { VoicePlayer, voiceDuration } from "./VoicePlayer";
 import { useVerifiedChatText } from "../../../hooks/use-verified-chat-text";
 import { isHtmlFilePath } from "../../../lib/chat-links";
 import type { SourcePositionProps } from "../../../lib/markdown-source";
@@ -479,7 +481,9 @@ export function FileRefChip({
   column?: number;
 } & SourcePositionProps) {
   const { t } = useTranslation();
-  const Icon = fileChipIcon(name, kind);
+  const duration = kind === "file" ? voiceDuration(name, mimeType) : null;
+  const [playing, setPlaying] = useState(false);
+  const Icon = duration ? IconAudio : fileChipIcon(name, kind);
   const { fileMenu, openFileMenu, closeFileMenu } = useChatFileMenu();
   const html = isHtmlFilePath(path) || isHtmlFilePath(name);
   return (
@@ -488,16 +492,17 @@ export function FileRefChip({
         type="button"
         className="composer-chip chat-file-chip"
         {...position}
-        title={`${html ? t("chat.previewUrl") : t("chat.openFile")} — ${path}`}
-        aria-label={`${name} — ${path}`}
-        onClick={() => onOpen(path, undefined, mimeType, { line, column })}
+        title={duration ? `${t("chat.previewFile")} — ${name}` : `${html ? t("chat.previewUrl") : t("chat.openFile")} — ${path}`}
+        aria-label={duration ? `${name} — ${duration}` : `${name} — ${path}`}
+        onClick={() => duration ? setPlaying(true) : onOpen(path, undefined, mimeType, { line, column })}
         onContextMenu={(event) => openFileMenu(event, { path })}
       >
         <span className="composer-chip-icon" aria-hidden>
           <Icon size={13} />
         </span>
-        <span className="composer-chip-name">{name}</span>
+        <span className="composer-chip-name">{duration ?? name}</span>
       </button>
+      {playing && duration && <VoicePlayer path={path} duration={duration} onClose={() => setPlaying(false)} />}
       <ContextMenu state={fileMenu} onClose={closeFileMenu} />
     </>
   );
@@ -643,12 +648,18 @@ export function LinkifiedText({
         const start = sourceOffset + offset;
         offset += segment.text.length;
         const position = { "data-source-start": start, "data-source-end": sourceOffset + offset };
+        const filePath = segment.kind === "target" && segment.target.kind === "file" ? segment.target.path : null;
+        const voice = filePath && attachments?.find((item) =>
+          item.kind === "file" && item.ref === filePath && voiceDurationMs(item.name, item.mimeType),
+        );
         return segment.kind === "text" ? (
           <span key={index} {...position}>{segment.text}</span>
         ) : segment.target.kind === "file" ? (
           <FileRefChip
             key={index}
-            name={segment.label}
+            name={voice ? voice.name : segment.label}
+            kind={voice ? "file" : undefined}
+            mimeType={voice ? voice.mimeType : undefined}
             path={segment.target.path}
             line={segment.target.line}
             column={segment.target.column}

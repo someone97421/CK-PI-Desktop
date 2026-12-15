@@ -59,6 +59,8 @@ import { useComposerTransforms } from "../features/chat/composer/hooks/useCompos
 import { ComposerInput } from "../features/chat/composer/ComposerInput";
 import { useComposerModelMenu } from "../features/chat/composer/hooks/useComposerModelMenu";
 import { ComposerToolbar } from "../features/chat/composer/ComposerToolbar";
+import { VoiceRecorder } from "../features/chat/composer/VoiceRecorder";
+import { useVoiceSubmission } from "../features/chat/composer/hooks/useVoiceSubmission";
 import { ComputerUseIndicator } from "../features/computer-use/ComputerUseIndicator";
 import { ComposerStatus } from "../features/chat/composer/ComposerStatus";
 import { SubagentStrip } from "../features/chat/composer/SubagentStrip";
@@ -222,7 +224,7 @@ export function Composer({
   const composerTransformInvalidateRef = useRef<() => void>(() => {});
   const composerShellRef = useRef<HTMLDivElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
-  const submittingRevisionDrafts = useRef(new Set<string>());
+  const submittingDrafts = useRef(new Set<string>());
   const publishedDockHeightRef = useRef(-1);
 
   const invalidateComposerTransforms = () => {
@@ -480,6 +482,10 @@ export function Composer({
         selectedModelInfo,
       ) &&
       (provider.hasSecret || provider.authKind === "none");
+  const voice = useVoiceSubmission(draft,
+    modelReady && !sendBlocked && !nativeSession && !remoteSession && !revisionPlan && attachmentsAllowed &&
+      selectedBinding?.supportsAudio === true && provider?.voiceInputModelIds?.includes(selectedBinding.id) === true,
+    JSON.stringify([provider?.id, modelId, provider?.apiStyle]), selectedBinding?.maxInlineAudioMB, submittingDrafts.current);
   const enterToSend = settings?.enterToSend ?? true;
   // Chips occupy sentinel characters, which `trim()` preserves. Keep the
   // explicit reference check for migrated drafts and annotations as content.
@@ -538,14 +544,14 @@ export function Composer({
   // leave history browsing before the draft is cleared.
   const submitFromComposer = async (steering?: boolean) => {
     // A second submit must not take over draft restoration while rejection is in flight.
-    if (submittingRevisionDrafts.current.has(draftKey)) return;
+    if (submittingDrafts.current.has(draftKey)) return;
     inputHistory.exitBrowsing();
     if (!revisionPlan) return submit(steering);
-    submittingRevisionDrafts.current.add(draftKey);
+    submittingDrafts.current.add(draftKey);
     try {
       await submit(false);
     } finally {
-      submittingRevisionDrafts.current.delete(draftKey);
+      submittingDrafts.current.delete(draftKey);
     }
   };
 
@@ -736,6 +742,7 @@ export function Composer({
             abort={abort}
             runStartedAt={activeRunStartedAt}
             runTiming={activeRunTiming}
+            voiceRecorder={<VoiceRecorder {...voice} remote={document.documentElement.dataset.webRemote === "true"} />}
             submit={submitFromComposer}
           />
         </div>

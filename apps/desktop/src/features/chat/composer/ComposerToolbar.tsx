@@ -113,6 +113,7 @@ export type ComposerToolbarProps = {
   runActive: boolean;
   hasDraftContent: boolean;
   abort: AppState["abort"];
+  voiceRecorder: React.ReactNode;
   submit: () => Promise<void>;
   /** 当前运行轮的开始时间（epoch 毫秒）；未知时胶囊自行以挂载时刻兜底。 */
   runStartedAt?: number;
@@ -206,6 +207,7 @@ export function ComposerToolbar({
   runActive,
   hasDraftContent,
   abort,
+  voiceRecorder,
   submit,
   runStartedAt,
   runTiming,
@@ -384,6 +386,7 @@ export function ComposerToolbar({
             });
           }} startedAt={runStartedAt} timing={runTiming} />
         )}
+        {voiceRecorder}
         {runActive && !hasDraftContent ? null : revisingPlan ? (
           <TooltipButton
             type="button"

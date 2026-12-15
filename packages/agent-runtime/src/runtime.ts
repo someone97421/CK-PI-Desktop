@@ -76,6 +76,7 @@ import { Type } from "typebox";
 import {
   APP_VERSION,
   toolResultText,
+  voiceDurationMs,
   mediaReferenceOf,
   externalMediaReferenceOf,
   externalMediaBlock,
@@ -480,7 +481,10 @@ function promptContent(input: string | RuntimePrompt, capabilities: MediaInputCa
 function promptMediaBlock(attachment: RuntimePromptAttachment, capabilities: MediaInputCapabilities): ImageContent | MediaReferenceBlock | undefined {
   const media = mediaMimeType(attachment.mimeType, attachment.name, attachment.path);
   if ((!attachment.data && !attachment.mediaRef) || (media ? !supportsMediaMime(media, capabilities) : attachment.kind !== "image")) return undefined;
-  if (attachment.mediaRef) return mediaReferenceBlock(attachment.mediaRef);
+  if (attachment.mediaRef) {
+    const block = mediaReferenceBlock(attachment.mediaRef);
+    return voiceDurationMs(attachment.name, media) ? { ...block, voice: true } : block;
+  }
   return {
     type: "image",
     data: attachment.data!,

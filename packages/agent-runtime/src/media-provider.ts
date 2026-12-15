@@ -37,9 +37,10 @@ export function withMediaInput(
   // Session-scoped memory: avoid repeating a 400 round-trip on every turn after a gateway rejects fileData.
   let preferInline = false;
   const toolAudio = new WeakSet<ImageContent>();
+  const voice = new WeakSet<ImageContent>();
 
   function uploadFor(part: ImageContent, model: Model<Api>, inline = false) {
-    if (inline || preferInline) return undefined;
+    if (inline || preferInline || voice.has(part)) return undefined;
     if (toolAudio.has(part) && fileHosting?.enabled !== true) return undefined;
     const upload = mediaUploadOptions(part.mimeType, capabilities);
     if (upload?.inlineFallback && (GEMINI_2_0_MODEL.test(model.id) ||
@@ -76,7 +77,13 @@ export function withMediaInput(
       if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") return message;
       return { ...message, content: message.content.map((part) => {
         const mediaRef = mediaReferenceOf(part);
-        if (mediaRef) part = { type: "image", data: "", mimeType: mediaRef.mimeType, ...{ mediaRef } };
+        if (mediaRef) {
+          const recording = "voice" in part && part.voice === true;
+          if (recording && index < lastRequest) return { type: "text" as const, text: "[历史语音未附带]" };
+          if (recording && !capabilities.supportsVoiceInput) externalError = new Error("当前线路未启用原声音频");
+          part = { type: "image", data: "", mimeType: mediaRef.mimeType, ...{ mediaRef } };
+          if (recording) voice.add(part);
+        }
         if (((message.role === "toolResult" && message.toolName !== "Read") ||
              (message.role === "user" && "pluginTaskReport" in message && message.pluginTaskReport === true)) &&
             part.type === "image" && part.mimeType.startsWith("audio/")) {

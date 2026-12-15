@@ -35,6 +35,7 @@ import {
   SVG_MIME_TYPE,
   MAX_INLINE_IMAGE_BYTES,
   mediaMimeType,
+  voiceDurationMs,
   supportsMediaMime,
   mediaInlineBytes,
   mediaUploadOptions,
@@ -333,6 +334,11 @@ export async function preparePromptAttachments(
 
     let size = statSync(source.absolute).size;
     const mediaEnabled = isMedia && supportsMediaMime(mimeType, mediaCapabilities);
+    const voice = voiceDurationMs(name, mimeType);
+    if (voice && !mediaCapabilities.supportsVoiceInput) {
+      throw new Error("当前模型或协议未启用原声音频，请切换到支持的模型后重试。");
+    }
+    const transport = voice ? { ...mediaCapabilities, videoTransport: "base64" as const } : mediaCapabilities;
     const read = isImage && supportsVision && size <= MAX_INLINE_IMAGE_BYTES
       ? await readImageHeader(source.absolute)
       : undefined;
@@ -340,13 +346,13 @@ export async function preparePromptAttachments(
     // small; it takes the `@path` fallback instead of poisoning history (#1913).
     const pixelAllowed = !imageExceedsInlineDimensions(probeImageDimensions(read ?? Buffer.alloc(0)));
     const inline = ((isImage && supportsVision && size <= MAX_INLINE_IMAGE_BYTES && pixelAllowed) || mediaEnabled);
-    const upload = mediaUploadOptions(mimeType, mediaCapabilities);
+    const upload = mediaUploadOptions(mimeType, transport);
     if (upload && !upload.inlineFallback && size > upload.maxBytes) {
       const mediaLabel = mimeType.startsWith("audio/") ? "音频" : "视频";
       throw new Error(`${mediaLabel}超过当前传输方式的 ${(upload.maxBytes / 1_000_000).toFixed(0)}MB 文件上限。`);
     }
     if (inline) {
-      const encodedSize = mediaInlineBytes(size, mimeType, mediaCapabilities);
+      const encodedSize = mediaInlineBytes(size, mimeType, transport);
       if (mediaEnabled && encodedSize > 0) {
         const error = inlineMediaSizeError(size, mimeType, mediaCapabilities);
         if (error) throw new Error(`${name}：${error}`);

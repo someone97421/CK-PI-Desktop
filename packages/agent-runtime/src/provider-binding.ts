@@ -44,6 +44,7 @@ import {
   type ThinkingLevel,
   type MediaInputCapabilities,
   type FileHostingSettings,
+  supportsVoiceInput,
   GEMINI_EXTERNAL_FILE_BYTES,
   GEMINI_INLINE_REQUEST_BYTES,
 } from "@pi-desktop/shared";
@@ -242,17 +243,20 @@ export function providerRequestKey(provider: RuntimeProviderConfig): string {
  * compatible model-level APIs only; foreign catalog protocol families must not
  * override the provider’s selected wire protocol (see #105, #1310).
  */
-export function apiBindingForProviderModel(provider: RuntimeProviderConfig): ApiBinding {
+export function apiBindingForProviderModel(provider: ProviderTransport): ApiBinding {
   return apiBindingForStyle(providerRequestTransport(provider).apiStyle);
 }
 
-export function mediaCapabilitiesForProvider(provider: RuntimeProviderConfig): MediaInputCapabilities {
+type ProviderTransport = Pick<RuntimeProviderConfig, "apiStyle" | "vendorKey" | "baseUrl" | "modelConfig">;
+
+export function mediaCapabilitiesForProvider(provider: ProviderTransport): MediaInputCapabilities {
   const api = apiBindingForProviderModel(provider).api;
   const gemini = api === "google-generative-ai";
   const chat = api === "openai-completions";
   const config = provider.modelConfig;
   return {
     supportsAudio: (gemini || chat || api === "openai-responses") && config?.supportsAudio === true,
+    supportsVoiceInput: supportsVoiceInput(api, config?.supportsAudio),
     supportsVideo: (gemini || chat) && config?.supportsVideo === true,
     videoTransport: config?.videoTransport === "url" ? "url" : "base64",
     maxInlineAudioMB: config?.maxInlineAudioMB,
@@ -261,7 +265,7 @@ export function mediaCapabilitiesForProvider(provider: RuntimeProviderConfig): M
   };
 }
 
-function providerRequestTransport(provider: RuntimeProviderConfig) {
+function providerRequestTransport(provider: ProviderTransport) {
   const modelStyle = resolveApiStyle(provider.modelConfig?.api);
   const resolvedProviderStyle = resolveApiStyle(provider.apiStyle);
   const providerStyle = resolvedProviderStyle ?? (provider.apiStyle ? normalizeApiStyle(provider.apiStyle) : undefined);

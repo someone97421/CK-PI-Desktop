@@ -2,12 +2,23 @@ import { describe, expect, it } from "vitest";
 import {
   base64ByteLength, GEMINI_EXTERNAL_FILE_BYTES, inlineMediaSizeError, LITTERBOX_MAX_FILE_BYTES,
   mediaInlineBytes, mediaMimeType, mediaUploadOptions,
+  supportsVoiceInput, voiceDurationMs,
 } from "./media-input.js";
 
 const audio = "audio/mpeg";
 const video = "video/mp4";
 const chat = { supportsAudio: true, supportsVideo: true, videoTransport: "url" } as const;
 const gemini = { ...chat, maxExternalMediaBytes: GEMINI_EXTERNAL_FILE_BYTES };
+
+it("录音只接受已开启原声音频的 Responses 和原生 Gemini 线路", () => {
+  for (const api of ["openai-responses", "google-generative-ai"]) {
+    expect(supportsVoiceInput(api, true)).toBe(true);
+    expect(supportsVoiceInput(api, false)).toBe(false);
+  }
+  expect(supportsVoiceInput("openai-completions", true)).toBe(false);
+  expect(voiceDurationMs("pi-voice-1234.wav", "audio/wav")).toBe(1234);
+  expect(voiceDurationMs("demo-voice-1234.wav", "audio/wav")).toBeUndefined();
+});
 
 describe("Base64 单文件上限", () => {
   it.each([[audio, 10], [video, 20]] as const)("%s 按原文件大小计算，允许恰好达到默认值", (mime, mb) => {

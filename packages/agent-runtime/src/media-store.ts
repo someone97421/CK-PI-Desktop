@@ -46,21 +46,24 @@ export class MediaStore {
     if (!/^[A-Za-z0-9+/]*={0,2}$/.test(normalized) || normalized.length % 4 === 1) {
       throw new Error("媒体数据不是有效的 Base64，保留原消息以便恢复");
     }
-    const bytes = Buffer.from(normalized, "base64");
-    const hash = createHash("sha256").update(bytes).digest("hex");
-    return { hash, bytes };
+    return Buffer.from(normalized, "base64");
   }
 
   /** 仅在当前请求持有引用期间可读，不生成附件文件。 */
   transientBase64(data: string, mimeType: string): MediaReference {
-    const { hash, bytes } = this.decodeBase64(data);
+    const bytes = this.decodeBase64(data);
+    const hash = createHash("sha256").update(bytes).digest("hex");
     const ref: MediaReference = { ref: `attachments/${hash}`, mimeType, size: bytes.length };
     this.transient.set(ref, bytes);
     return ref;
   }
 
   async putBase64(data: string, mimeType: string): Promise<MediaReference> {
-    const { hash, bytes } = this.decodeBase64(data);
+    return this.putBytes(this.decodeBase64(data), mimeType);
+  }
+
+  async putBytes(bytes: Buffer, mimeType: string): Promise<MediaReference> {
+    const hash = createHash("sha256").update(bytes).digest("hex");
     await mkdir(this.root, { recursive: true });
     const target = join(this.root, hash);
     try {

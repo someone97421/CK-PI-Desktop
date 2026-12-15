@@ -1,3 +1,4 @@
+import { MediaStore } from "@pi-desktop/agent-runtime/media-store";
 import { randomUUID } from "node:crypto";
 import {
   copyFile,
@@ -9,6 +10,7 @@ import {
 import { constants as fsConstants } from "node:fs";
 import { basename, extname, isAbsolute, join } from "node:path";
 import {
+  voiceDurationMs,
   isSvgAttachment,
   SVG_MIME_TYPE,
   MEDIA_MIME_BY_EXTENSION,
@@ -148,9 +150,13 @@ export async function saveComposerPasteFiles(
   });
 
   const root = scratchPasteRoot(dataDir, sessionId);
-  await mkdir(root, { recursive: true });
   return Promise.all(
     prepared.map(async ({ bytes, mimeType, name }) => {
+      if (voiceDurationMs(name, mimeType)) {
+        const stored = await new MediaStore(join(dataDir, "attachments")).putBytes(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), mimeType);
+        return { path: stored.ref, name, kind: "file" as const, mimeType, size: stored.size };
+      }
+      await mkdir(root, { recursive: true });
       const path = pastedOutputPath(root, name);
       await writeFile(path, bytes, { flag: "wx" });
       return {
@@ -256,9 +262,14 @@ export async function importComposerFiles(
   }
 
   const root = scratchPasteRoot(dataDir, sessionId);
-  await mkdir(root, { recursive: true });
   return Promise.all(
     prepared.map(async ({ source, mimeType, size, name }) => {
+      const recording = name.match(/^[\w-]{22}-(pi-voice-\d+\.wav)$/)?.[1];
+      if (recording && voiceDurationMs(recording, mimeType)) {
+        const stored = await new MediaStore(join(dataDir, "attachments")).putFile(source, mimeType, size);
+        return { path: stored.ref, name: recording, kind: "file" as const, mimeType, size: stored.size };
+      }
+      await mkdir(root, { recursive: true });
       const path = pastedOutputPath(root, name);
       await copyFile(source, path, fsConstants.COPYFILE_EXCL);
       return {

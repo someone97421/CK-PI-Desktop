@@ -1,0 +1,281 @@
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
+import { IconArrowUp, IconClose, IconMic, IconPlay, IconStop } from "../../../components/icons";
+import { TooltipButton } from "../../../components/ui";
+import { captureVoice, waveBars, type VoiceWave } from "./voice-capture";
+import { rightAltRecordingEnabled } from "./voice-shortcut";
+import "./voice-recorder.css";
+
+type Props = {
+  scope: string;
+  modelKey: string;
+  remote: boolean;
+  enabled: boolean;
+  editor: RefObject<HTMLElement | null>;
+  onSend: (file: File) => Promise<void>;
+};
+
+type Trigger = "click" | "alt" | number;
+type Recording = { trigger: Trigger; modelKey: string; capture: ReturnType<typeof captureVoice> };
+type Preview = VoiceWave & { file: File; modelKey: string };
+
+export function VoiceRecorder(props: Props) {
+  return <ScopedRecorder key={props.scope} {...props} />;
+}
+
+function ScopedRecorder({ remote, enabled, modelKey, editor, onSend }: Props) {
+  const { i18n } = useTranslation();
+  const zh = (i18n.resolvedLanguage ?? i18n.language).startsWith("zh");
+  const recording = useRef<Recording | null>(null);
+  const composing = useRef(false);
+  const [live, setLive] = useState<VoiceWave | null>(null);
+  const [clip, setClip] = useState<Preview | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [position, setPosition] = useState(0);
+  const file = clip?.file;
+  const [error, setError] = useState("");
+  const [sending, setSending] = useState(false);
+  const audio = useRef<HTMLAudioElement>(null);
+  const mic = useRef<HTMLButtonElement>(null);
+
+  useLayoutEffect(() => {
+    const player = audio.current;
+    if (!file || !player) return;
+    const url = URL.createObjectURL(file);
+    player.src = url;
+    return () => {
+      player.pause();
+      player.removeAttribute("src");
+      URL.revokeObjectURL(url);
+    };
+  }, [file]);
+
+  const discard = useCallback(() => {
+    recording.current?.capture.close();
+    recording.current = null;
+    setLive(null);
+    setClip(null);
+    setPlaying(false);
+    setPosition(0);
+    setError("");
+  }, []);
+
+  const finish = useCallback(() => {
+    const current = recording.current;
+    if (!current) return;
+    recording.current = null;
+    setLive(null);
+    const result = current.capture.finish();
+    if (result) setClip({ ...result, modelKey: current.modelKey });
+    else if (result === null) {
+      setError(current.modelKey !== modelKey ? (zh ? "模型已切换，录音尚未开始" : "Model changed before audio was captured.")
+        : (zh ? "未录到声音，请在授权后重新录音" : "No audio captured. Allow microphone access and try again."));
+    }
+  }, [modelKey, zh]);
+
+  const start = useCallback((trigger: Trigger) => {
+    if (!enabled || recording.current || file) return;
+    if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext || !window.AudioWorkletNode) {
+      setError(zh ? "无法录音，请使用支持麦克风的浏览器和 HTTPS" : "Recording requires microphone support and a secure connection (HTTPS).");
+      return;
+    }
+    const fail = (reason: unknown) => {
+      recording.current = null;
+      setLive(null);
+      setError(reason instanceof DOMException && reason.name === "NotAllowedError"
+        ? (zh ? "请允许访问麦克风后重试" : "Allow microphone access and try again.")
+        : (zh ? "录音失败，请检查麦克风后重试" : "Recording failed. Check your microphone and try again."));
+    };
+    setError("");
+    try {
+      const holdMs = trigger === "click" ? 0 : trigger === "alt" ? 200 : 320;
+      const capture = captureVoice(holdMs, setLive, fail);
+      recording.current = { trigger, capture, modelKey };
+    } catch (reason) {
+      fail(reason);
+    }
+  }, [enabled, file, modelKey, zh]);
+
+  useLayoutEffect(() => () => recording.current?.capture.close(), []);
+  useLayoutEffect(() => {
+    if (recording.current && (!enabled || modelKey !== recording.current.modelKey)) finish();
+  }, [enabled, modelKey, finish]);
+
+  useLayoutEffect(() => {
+    const input = editor.current;
+    const editorBlur = () => {
+      composing.current = false;
+      if (recording.current?.trigger === "alt") finish();
+    };
+    const compositionStart = () => {
+      composing.current = true;
+      if (recording.current?.trigger === "alt") discard();
+    };
+    const compositionEnd = () => { composing.current = false; };
+    const inputChanged = (event: Event) => {
+      if (event instanceof InputEvent && !event.isComposing) compositionEnd();
+    };
+    const down = (event: KeyboardEvent) => {
+      if (composing.current || event.isComposing || event.keyCode === 229) return;
+      // 右 Alt 参与组合键时不拦截，也不留下误触的语音草稿。
+      if (recording.current?.trigger === "alt" && event.code !== "AltRight") {
+        discard();
+        return;
+      }
+      if (event.key === "Escape" && recording.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        discard();
+        return;
+      }
+      if (!enabled || file || event.code !== "AltRight" || event.repeat || event.defaultPrevented ||
+        event.ctrlKey || event.shiftKey || event.metaKey || event.key === "AltGraph" || recording.current ||
+        !input || document.activeElement !== input || !rightAltRecordingEnabled()) return;
+      start("alt");
+    };
+    const up = (event: KeyboardEvent) => {
+      if (event.code === "AltRight" && recording.current?.trigger === "alt") {
+        event.preventDefault();
+        finish();
+      }
+    };
+    const visibility = () => {
+      if (document.hidden) finish();
+    };
+    window.addEventListener("keydown", down, true);
+    window.addEventListener("keyup", up, true);
+    input?.addEventListener("blur", editorBlur);
+    input?.addEventListener("compositionstart", compositionStart);
+    input?.addEventListener("compositionend", compositionEnd);
+    input?.addEventListener("input", inputChanged);
+    window.addEventListener("blur", finish);
+    window.addEventListener("pagehide", finish);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      window.removeEventListener("keydown", down, true);
+      window.removeEventListener("keyup", up, true);
+      input?.removeEventListener("blur", editorBlur);
+      input?.removeEventListener("compositionstart", compositionStart);
+      input?.removeEventListener("compositionend", compositionEnd);
+      input?.removeEventListener("input", inputChanged);
+      window.removeEventListener("blur", finish);
+      window.removeEventListener("pagehide", finish);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [discard, editor, enabled, file, finish, start]);
+
+  async function send() {
+    if (!file || !enabled || sending) return;
+    setSending(true);
+    setError("");
+    audio.current?.pause();
+    try {
+      await onSend(file);
+      discard();
+    } catch (reason) {
+      setError(reason instanceof Error && reason.message ? reason.message : (zh ? "发送失败，请重试" : "Send failed. Try again."));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  const stop = zh ? "停止录音并预览" : "Stop and preview";
+  const label = live ? stop : remote ? (zh ? "按住录音，松开预览" : "Hold to record, release to preview")
+    : (zh ? "录制语音" : "Record a voice message");
+  const wave = live ?? clip;
+  const seconds = clip ? Math.ceil(clip.seconds) : Math.floor(live?.seconds ?? 0);
+  const changed = clip && clip.modelKey !== modelKey;
+  const hint = sending ? "" : changed && !enabled
+    ? (zh ? "已切换模型，当前无法发送语音，录音已保留" : "Model changed. Voice sending is unavailable. Recording kept.")
+    : clip && !enabled ? (zh ? "当前模型或会话暂不可发送语音，录音已保留" : "Voice sending unavailable for this model or chat. Recording kept.")
+    : changed ? (zh ? "模型已切换，请确认后再发送录音" : "Model changed. Review the recording before sending.")
+    : live && !live.seconds ? (zh ? "等待麦克风…" : "Waiting for microphone…") : "";
+  const panel = (wave || error) && (
+    <div className="voice-panel">
+      {wave && <div className="voice-record-bar" data-live={!!live}>
+        {live ? (
+          <TooltipButton type="button" className="icon-btn" tooltip={stop} onClick={finish} disabled={!live.seconds}>
+            <IconStop size={16} />
+          </TooltipButton>
+        ) : (
+          <>
+            <audio ref={audio} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
+              onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)}
+              onEnded={() => setPosition(0)}
+              onError={() => setError(zh ? "无法播放录音" : "Unable to play recording.")} />
+            <TooltipButton type="button" className="icon-btn" disabled={sending}
+              tooltip={playing ? (zh ? "暂停" : "Pause") : (zh ? "试听录音" : "Play recording")}
+              onClick={() => {
+                const player = audio.current;
+                if (!player) return;
+                if (!player.paused) player.pause();
+                else void player.play().catch((reason) => {
+                  if (player === audio.current && reason.name !== "AbortError") setError(zh ? "无法播放录音" : "Unable to play recording.");
+                });
+              }}>
+              {playing ? <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3 2h4v12H3zm6 0h4v12H9z" /></svg> : <IconPlay size={16} />}
+            </TooltipButton>
+          </>
+        )}
+        <svg className="voice-wave" viewBox={`0 0 ${waveBars * 4} 32`} preserveAspectRatio="none" aria-hidden="true">
+          {wave.peaks.map((value, index) => {
+            const h = Math.min(32, 2 + 30 * Math.sqrt(value));
+            const played = clip && index * clip.seconds < position * waveBars;
+            return <rect key={index} x={(waveBars - wave.peaks.length + index) * 4} y={(32 - h) / 2}
+              width="2.5" height={h} rx="1.25" opacity={live || played ? 1 : 0.5} />;
+          })}
+        </svg>
+        <span className="voice-time">{String(Math.floor(seconds / 60)).padStart(2, "0")}:{String(seconds % 60).padStart(2, "0")}</span>
+        {file && <TooltipButton type="button" className="send-btn" disabled={!enabled || sending} onClick={() => void send()}
+          tooltip={sending ? (zh ? "正在发送" : "Sending") : (zh ? "发送语音" : "Send voice message")}>
+          {sending ? "…" : <IconArrowUp size={16} />}
+        </TooltipButton>}
+        <TooltipButton type="button" className="icon-btn" disabled={sending} onClick={discard} tooltip={zh ? "取消录音" : "Discard recording"}>
+          <IconClose size={16} />
+        </TooltipButton>
+      </div>}
+      {hint && <span role="status">{hint}</span>}
+      {error && <div className="voice-record-error" role="alert">
+        {error}
+        {!wave && <TooltipButton type="button" className="icon-btn" onClick={discard} tooltip={zh ? "关闭" : "Close"}>
+          <IconClose size={16} />
+        </TooltipButton>}
+      </div>}
+    </div>
+  );
+  const shell = panel && (editor.current ?? mic.current)?.closest(".composer-shell");
+  return (
+    <>
+      {enabled && !file && (
+        <TooltipButton type="button" ref={mic} className="icon-btn icon-btn-square voice-mic"
+          tooltip={label} aria-pressed={!!live}
+          onContextMenu={(event) => event.preventDefault()}
+          onPointerDown={(event) => {
+            if (!remote || !event.isPrimary || event.button !== 0 || recording.current) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            event.preventDefault();
+            start(event.pointerId);
+          }}
+          onPointerUp={(event) => {
+            if (event.pointerId === recording.current?.trigger) finish();
+          }}
+          onLostPointerCapture={(event) => {
+            if (event.pointerId === recording.current?.trigger) discard();
+          }}
+          onPointerCancel={(event) => {
+            if (event.pointerId === recording.current?.trigger) discard();
+          }}
+          onClick={(event) => {
+            if (remote && (event.detail !== 0 || ("pointerType" in event.nativeEvent && event.nativeEvent.pointerType))) return;
+            if (recording.current) finish();
+            else start("click");
+          }}
+        >
+          {live ? <IconStop size={15} /> : <IconMic size={15} />}
+        </TooltipButton>
+      )}
+      {shell ? createPortal(panel, shell) : panel}
+    </>
+  );
+}

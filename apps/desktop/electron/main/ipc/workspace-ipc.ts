@@ -6,7 +6,7 @@ import { BrowserWindow, dialog, shell, type OpenDialogOptions } from "electron";
 import { basename, dirname } from "node:path";
 import { homedir } from "node:os";
 import { existsSync, statSync } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import {
   ErrorCodes,
@@ -994,6 +994,18 @@ export function registerWorkspaceIpc({
       );
     },
   );
+
+  handleWithEvent(IPC.invoke.fsReadVoice, async (event, { ref }: { ref: string }) => {
+    assertMainWindowSender(event);
+    // 持久化后的录音可能只有附件哈希，按真实路径授权并检查 WAV 文件头。
+    const target = await resolveRealOpenablePath(ref, null, localFileStores);
+    if (!target || !(await stat(target)).isFile()) throw new Error("录音附件不存在");
+    const bytes = await readFile(target);
+    if (bytes.toString("latin1", 0, 4) !== "RIFF" || bytes.toString("latin1", 8, 12) !== "WAVE") {
+      throw new Error("附件不是 WAV 录音");
+    }
+    return Uint8Array.from(bytes).buffer;
+  });
 
   handle(
     IPC.invoke.fsReadImageDataUrl,

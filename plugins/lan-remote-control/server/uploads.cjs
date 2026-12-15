@@ -68,7 +68,9 @@ class AttachmentStore {
       if (!current()) return { ok: false, code: "NOT_READY", message: "upload store was closed" };
       const id = crypto.randomBytes(16).toString("base64url");
       const filename = decodeFilenameHeader(name);
-      filePath = path.join(this.dir, `${id}${path.extname(filename) || ".bin"}`);
+      const suffix = normalizeMimeType(mimeType) === "audio/wav" && /^pi-voice-[1-9]\d*\.wav$/.test(filename)
+        ? `-${filename}` : path.extname(filename) || ".bin";
+      filePath = path.join(this.dir, `${id}${suffix}`);
       if (!isInsidePath(this.dir, filePath)) throw new Error("upload path escaped its directory");
       try { await fsp.writeFile(filePath, buffer, { mode: 0o600, flag: "wx" }); }
       catch (error) {

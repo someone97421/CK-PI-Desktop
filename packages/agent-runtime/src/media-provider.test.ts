@@ -3,6 +3,7 @@ import { normalizeContext, type Message, type ProviderStreams } from "@earendil-
 import { buildProviderModel } from "./provider-binding.js";
 import { withMediaInput } from "./media-provider.js";
 import * as google from "@earendil-works/pi-ai/api/google-generative-ai";
+import * as responses from "@earendil-works/pi-ai/api/openai-responses";
 import { externalMediaBlock, GEMINI_EXTERNAL_FILE_BYTES, mediaReferenceBlock } from "@pi-desktop/shared";
 import { applyGoogleMediaUrls } from "./google-media-url.js";
 import { encodeAgentMessages, decodeAgentMessages } from "./subagent-checkpoint.js";
@@ -319,6 +320,33 @@ describe("原生音频输入", () => {
     expect(wire).toContain("验收材料");
     expect(wire).toContain("工具图片未附带");
     expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each(["openai-responses", "google-generative-ai"] as const)("%s 纯语音在 SDK 请求中内联，旧录音不重传", async api => {
+    const store = new MediaStore();
+    const read = vi.spyOn(store, "read").mockResolvedValue("AQID");
+    const voice = (id: string) => ({ ...mediaReferenceBlock({
+      ref: `attachments/${id.repeat(64)}`, mimeType: "audio/wav", size: 3,
+    }), voice: true as const });
+    const current = voice("b");
+    const context = normalizeContext({ messages: [
+      { role: "user", content: [voice("a")], timestamp: 0 },
+      { role: "user", content: [current], timestamp: 1 },
+    ] });
+    let payload: unknown;
+    const sdk = api === "openai-responses" ? responses : google;
+    await withMediaInput(sdk, { ...geminiAudioUrl, supportsVoiceInput: true }, undefined, store)
+      .streamSimple({ ...model, api, input: ["text"] }, context, {
+        apiKey: "fixture-key",
+        onPayload(value) { payload = value; throw new Error("在网络请求前停止"); },
+      }).result();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0][0]).toEqual(current.mediaRef);
+    expect(uploadMedia).not.toHaveBeenCalled();
+    expect(JSON.stringify(payload)).not.toContain("attachments/");
+    expect(payload).toMatchObject(api === "openai-responses"
+      ? { input: expect.arrayContaining([{ role: "user", content: [{ type: "input_audio", input_audio: { data: "AQID", format: "wav" } }] }]) }
+      : { contents: expect.arrayContaining([expect.objectContaining({ parts: [{ inlineData: { mimeType: "audio/wav", data: "AQID" } }] })]) });
   });
 
   it.each(["openai-responses", "openai-completions"] as const)("%s 将 Read 音频放进用户消息，不要求开启视觉", async api => {

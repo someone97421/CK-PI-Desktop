@@ -1,0 +1,129 @@
+import { encodePcm16, StreamingPcmResampler } from "@pi-desktop/voice-runtime/live";
+import workletUrl from "../../voice/live/pcm-worklet.js?url&no-inline";
+
+const rate = 16_000;
+export const waveBars = 36;
+export type VoiceWave = { seconds: number; peaks: number[] };
+
+function waveFile(chunks: Uint8Array[], bytes: number) {
+  const wav = new Uint8Array(44 + bytes);
+  const header = new DataView(wav.buffer);
+  const text = new TextEncoder();
+  wav.set(text.encode("RIFF"));
+  header.setUint32(4, 36 + bytes, true);
+  wav.set(text.encode("WAVEfmt "), 8);
+  header.setUint32(16, 16, true);
+  header.setUint16(20, 1, true);
+  header.setUint16(22, 1, true);
+  header.setUint32(24, rate, true);
+  header.setUint32(28, rate * 2, true);
+  header.setUint16(32, 2, true);
+  header.setUint16(34, 16, true);
+  wav.set(text.encode("data"), 36);
+  header.setUint32(40, bytes, true);
+  let offset = 44;
+  for (const chunk of chunks) {
+    wav.set(chunk, offset);
+    offset += chunk.length;
+  }
+  const durationMs = Math.round(bytes * 500 / rate);
+  return new File([wav], `pi-voice-${durationMs}.wav`, { type: "audio/wav" });
+}
+
+/** 每次按下独占一组资源；授权弹窗未关闭时也可以同步取消。 */
+export function captureVoice(
+  holdMs: number,
+  progress: (wave: VoiceWave) => void,
+  fail: (error: unknown) => void,
+) {
+  const context = new AudioContext();
+  const chunks: Uint8Array[] = [];
+  const peaks: number[] = [];
+  let delay: number | undefined;
+  let started = false;
+  let bytes = 0;
+  let closed = false;
+  let stream: MediaStream | undefined;
+  let source: MediaStreamAudioSourceNode | undefined;
+  let node: AudioWorkletNode | undefined;
+
+  function close() {
+    if (closed) return;
+    closed = true;
+    window.clearTimeout(delay);
+    stream?.getTracks().forEach((track) => track.stop());
+    source?.disconnect();
+    node?.disconnect();
+    node?.port.close();
+    void context.close();
+  }
+
+  function interrupt(error: unknown) {
+    if (closed) return;
+    close();
+    fail(error);
+  }
+
+  async function start() {
+    started = true;
+    progress({ seconds: 0, peaks: [] });
+    await Promise.all([
+      navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } }).then((input) => {
+        if (closed) {
+          input.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        stream = input;
+        input.getAudioTracks()[0].onended = interrupt;
+      }),
+      context.audioWorklet.addModule(workletUrl),
+    ]);
+    if (closed || !stream) return;
+    if (context.state !== "running") await context.resume();
+    if (closed) return;
+    const resampler = new StreamingPcmResampler(context.sampleRate, rate);
+    source = context.createMediaStreamSource(stream);
+    node = new AudioWorkletNode(context, "pi-live-pcm", {
+      channelCount: 1, channelCountMode: "explicit", outputChannelCount: [1],
+    });
+    node.onprocessorerror = interrupt;
+    node.port.onmessage = ({ data }) => {
+      if (closed || data.kind !== "input-frame") return;
+      const samples = resampler.push(new Float32Array(data.samples));
+      const chunk = encodePcm16(samples);
+      chunks.push(chunk);
+      bytes += chunk.length;
+      const index = Math.floor((chunks.length - 1) / 4);
+      let peak = peaks[index] ?? 0;
+      for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
+      peaks[index] = peak;
+      if (chunks.length === 1 || chunks.length % 4 === 0) {
+        progress({ seconds: bytes / (2 * rate), peaks: peaks.slice(-waveBars) });
+      }
+    };
+    node.port.postMessage({ kind: "set-gate", captureEpoch: 1, muted: false });
+    source.connect(node);
+    node.connect(context.destination);
+  }
+
+  // iOS 在原始手势中唤醒音频上下文，确认长按后才申请麦克风。
+  void context.resume().catch(interrupt);
+  if (holdMs) delay = window.setTimeout(() => void start().catch(interrupt), holdMs);
+  else void start().catch(interrupt);
+  return {
+    close,
+    finish() {
+      close();
+      if (!started) return undefined;
+      if (!bytes) return null;
+      const overview = Array<number>(waveBars).fill(0);
+      for (let i = 0; i < waveBars; i++) {
+        const end = Math.ceil((i + 1) * peaks.length / waveBars);
+        for (let j = Math.floor(i * peaks.length / waveBars); j < end; j++) {
+          overview[i] = Math.max(overview[i], peaks[j]);
+        }
+      }
+      return { file: waveFile(chunks, bytes), seconds: bytes / (2 * rate), peaks: overview };
+    },
+  };
+}

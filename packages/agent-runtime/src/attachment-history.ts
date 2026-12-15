@@ -12,6 +12,7 @@ import {
   MAX_INLINED_IMAGE_HISTORY_BYTES,
   probeImageDimensions,
   SVG_MIME_TYPE,
+  voiceDurationMs,
   mediaMimeType,
   supportsMediaMime,
   mediaInlineBytes,
@@ -133,6 +134,8 @@ export async function hydrateAttachmentHistory(
     )
       ? { ...cleanAttachment, kind: "file", mimeType: SVG_MIME_TYPE }
       : cleanAttachment;
+    // 回放由聊天界面按需读取，不在恢复上下文时重新发送历史录音。
+    if (voiceDurationMs(attachment.name, attachment.mimeType)) return { attachment };
     const ref = attachment.ref.trim();
     if (!ref) return { attachment };
     const candidate =
@@ -261,7 +264,8 @@ export async function hydrateAttachmentHistory(
       ? fallbackPaths
         ? `${message.content}\n${fallbackPaths}`
         : message.content
-      : fallbackPaths;
+      : fallbackPaths || (resolved.some(item => voiceDurationMs(item.attachment.name, item.attachment.mimeType))
+        ? "[历史语音未附带]" : "");
     return {
       ...message,
       content,

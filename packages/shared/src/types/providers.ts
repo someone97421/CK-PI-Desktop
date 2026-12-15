@@ -33,6 +33,8 @@ export type ProviderPublic = {
   supportsReasoning: boolean;
   /** Effective image-input capability for the provider's current default model. */
   supportsVision?: boolean;
+  /** 主机按实际请求协议计算，不写回模型绑定。 */
+  voiceInputModelIds?: string[];
   supportedThinkingLevels: ThinkingLevel[];
   /** Model context window override in tokens (runtime default when absent). */
   contextWindow?: number;

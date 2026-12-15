@@ -14,6 +14,8 @@ export function applyOpenAIMediaInput(payload: unknown, files: ReadonlyMap<strin
       if (key === "input") {
         const url = part.image_url;
         if (part.type !== "input_image" || typeof url !== "string" || !url.startsWith("data:audio/")) return part;
+        const wav = "data:audio/wav;base64,";
+        if (url.startsWith(wav)) return { type: "input_audio", input_audio: { data: url.slice(wav.length), format: "wav" } };
         return { type: "input_audio", audio_url: url.replace(/^data:audio\/m4a;/, "data:audio/mp4;") };
       }
       const image = part.image_url as { url?: unknown } | undefined;

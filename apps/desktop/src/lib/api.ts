@@ -1832,6 +1832,7 @@ export const api = {
     invoke<{ entries: FsEntry[] }>(IPC.invoke.fsList, { ...fileWorkspaceScope(scope), path: path ?? "" }),
   fsRead: (path: string, mimeType?: string, scope?: string | FileWorkspaceScope) =>
     invoke<FsReadResult>(IPC.invoke.fsRead, { ...fileWorkspaceScope(scope), path, ...(mimeType ? { mimeType } : {}) }),
+  fsReadVoice: (ref: string) => invoke<ArrayBuffer>(IPC.invoke.fsReadVoice, { ref }),
   fsReadImageDataUrl: (ref: string, mimeType?: string, scope?: string | FileWorkspaceScope) =>
     invoke<FsImageDataUrlResult>(IPC.invoke.fsReadImageDataUrl, { ...fileWorkspaceScope(scope), ref, ...(mimeType ? { mimeType } : {}) }),
   fsReveal: (path: string, scope?: string | FileWorkspaceScope) =>

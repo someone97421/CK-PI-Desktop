@@ -22,6 +22,7 @@ import {
   type SessionThinkingLevel,
 } from "@pi-desktop/shared";
 import {
+  mediaCapabilitiesForProvider,
   capabilitiesFromModelConfig,
   modelConfigWithBinding,
   type ModelConfig,
@@ -146,13 +147,18 @@ export function createProviderCatalogRuntime({
       catalogConfig,
       bindingForModel(provider, modelId),
     );
+    const voiceInputModelIds: string[] = [];
     const models = provider.models?.map((binding) => {
       const catalogConfig = catalogModelConfigFor(modelsDevCatalog, {
-        providerId: provider.id, vendorKey: provider.vendorKey, baseUrl: provider.baseUrl, modelId: binding.id,
+        providerId: provider.id, vendorKey: provider.vendorKey, baseUrl: provider.baseUrl, apiStyle: provider.apiStyle, modelId: binding.id,
       });
       // A user-pinned window/cap is never replaced by the published number
       // (spec §9.1, issue #1176); an inherited one keeps following the catalog.
       const limits = resolveBindingLimits(catalogConfig, binding);
+      if (binding.supportsAudio && mediaCapabilitiesForProvider({
+        apiStyle: provider.apiStyle, vendorKey: provider.vendorKey, baseUrl: provider.baseUrl,
+        modelConfig: modelConfigWithBinding(limits.catalogConfig, limits.binding),
+      }).supportsVoiceInput) voiceInputModelIds.push(binding.id);
       return {
         ...binding,
         contextWindow: limits.binding.contextWindow ?? limits.catalogConfig.contextWindow,
@@ -163,6 +169,7 @@ export function createProviderCatalogRuntime({
     return {
       ...provider,
       ...(models ? { models } : {}),
+      voiceInputModelIds,
       ...(modelConfig.source !== "generic"
         ? {
             contextWindow: modelConfig.contextWindow,

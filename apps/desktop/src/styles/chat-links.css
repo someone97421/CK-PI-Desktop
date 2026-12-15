@@ -51,6 +51,19 @@
   background: var(--ds-tile-hover);
 }
 
+.dialog.chat-voice-player {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  width: min(380px, 92vw);
+  padding: 12px;
+}
+.chat-voice-player > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
 /* Path/URL tokens inside plain user-message text. */
 .chat-text-link {
   background: none;

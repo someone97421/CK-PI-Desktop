@@ -1,3 +1,4 @@
+import { voiceDurationMs } from "./media-input.js";
 import { formatSessionLink } from "./session-link.js";
 import { fileLineLabel, type FileLineRange } from "./file-line-reference.js";
 
@@ -331,7 +332,7 @@ export function composerMentionText(reference: { kind?: string; path: string }):
  */
 export function serializeInlineComposerFileReferences(
   draft: string,
-  references: ReadonlyArray<{ path: string; kind?: string; token?: string; lineRange?: FileLineRange; plugin?: ComposerReferencePluginPart }>,
+  references: ReadonlyArray<{ path: string; name?: string; mimeType?: string; kind?: string; token?: string; lineRange?: FileLineRange; plugin?: ComposerReferencePluginPart }>,
 ): string {
   let content = draft;
   for (const reference of references) {
@@ -339,6 +340,10 @@ export function serializeInlineComposerFileReferences(
     if (!token || !content.includes(token)) continue;
     const send = reference.plugin?.send;
     const mention = composerMentionText(reference);
+    if (voiceDurationMs(reference.name, reference.mimeType)) {
+      content = content.replaceAll(token, "");
+      continue;
+    }
     const insert = reference.lineRange
       ? fileLineLabel(reference.path, reference.lineRange)
       : typeof send === "string"

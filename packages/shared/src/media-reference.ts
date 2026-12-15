@@ -9,6 +9,8 @@ export type MediaReferenceBlock = {
   type: "text";
   text: string;
   mediaRef: MediaReference;
+  /** 当轮语音只内联给所选模型，不使用外链或历史重放。 */
+  voice?: true;
 };
 
 /** 供应商直接获取的公网媒体；到期时间用于阻止重放失效链接。 */

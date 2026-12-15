@@ -26,8 +26,19 @@ export const LITTERBOX_MAX_FILE_BYTES = 1_000_000_000;
 export const DEFAULT_INLINE_AUDIO_MB = 10;
 export const DEFAULT_INLINE_VIDEO_MB = 20;
 
+/** 录音沿用 WAV 附件，文件名中的时长供两端离线展示。 */
+export function voiceDurationMs(name?: string, mimeType?: string): number | undefined {
+  const match = mimeType === "audio/wav" && name?.match(/^pi-voice-([1-9]\d*)\.wav$/);
+  return match && Number.isSafeInteger(Number(match[1])) ? Number(match[1]) : undefined;
+}
+
+export function supportsVoiceInput(api: string | undefined, supportsAudio?: boolean | null): boolean {
+  return supportsAudio === true && (api === "openai-responses" || api === "google-generative-ai");
+}
+
 export type MediaInputCapabilities = {
   supportsAudio?: boolean;
+  supportsVoiceInput?: boolean;
   supportsVideo?: boolean;
   videoTransport?: VideoTransport;
   maxInlineAudioMB?: number;

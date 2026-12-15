@@ -17,8 +17,11 @@ function fileResponse(file) {
     throw Object.assign(new Error("主程序返回的文件无效"), { code: "INTERNAL" });
   }
   const name = file.name.replace(/[\\/\x00-\x1f\x7f]/g, "_");
-  const mimeType = TYPES[name.split(".").at(-1).toLowerCase()] || "application/octet-stream";
-  return { path: typeof file.path === "string" ? file.path : null, name, mimeType, body: Buffer.from(file.body, "base64") };
+  const body = Buffer.from(file.body, "base64");
+  // 持久附件以 SHA-256 命名，没有扩展名，按 WAV 文件头恢复回放类型。
+  const storedWav = /^[a-f0-9]{64}$/i.test(name) && body.toString("latin1", 0, 4) === "RIFF" && body.toString("latin1", 8, 12) === "WAVE";
+  const mimeType = storedWav ? TYPES.wav : TYPES[name.split(".").at(-1).toLowerCase()] || "application/octet-stream";
+  return { path: typeof file.path === "string" ? file.path : null, name, mimeType, body };
 }
 
 function fileViewUrl(token, input) {

@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 import {
+  voiceDurationMs,
   serializeComposerFileReferences,
   serializeInlineComposerFileReferences,
 } from "@pi-desktop/shared";
@@ -88,7 +89,8 @@ export function useComposerSubmit({
     // so the steer shortcut would otherwise find no draft and do nothing. With
     // the composer empty it sends the first waiting row now instead, which is
     // the same promotion its own Send now button performs.
-    if (!serializedContent && !annotationsPending) {
+    const hasVoice = activeFileReferences.some(item => voiceDurationMs(item.name, item.mimeType));
+    if (!serializedContent && !annotationsPending && !hasVoice) {
       const waiting = steering && !sendBlocked ? nextSendableQueuedPrompt(queuedPrompts) : undefined;
       if (waiting) await sendQueuedNow(waiting.id);
       return;
@@ -115,7 +117,7 @@ export function useComposerSubmit({
     // command source that cannot be read is a third case: the composer cannot
     // prove `/compact` is not a builtin, so it refuses the submission and keeps
     // the text out of the model's input (issue #795).
-    if (!steering && localCommandsAllowed) {
+    if (!steering && localCommandsAllowed && !hasVoice) {
       const slashSubmission = parseSlashSubmission(serializedContent);
       const resolution = slashSubmission
         ? await resolveComposerCommand(slashSubmission.name)

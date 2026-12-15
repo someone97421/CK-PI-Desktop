@@ -1,5 +1,6 @@
 import { open } from "node:fs/promises";
 import { basename } from "node:path";
+import { isAttachmentBlobRef } from "@pi-desktop/host-runtime";
 import type { FsChatRefResolveResult } from "@pi-desktop/shared";
 
 export type RendererFileRequest = { path: string; sessionId?: string };
@@ -14,7 +15,7 @@ export function createRendererFileReader(deps: {
         (input.sessionId !== undefined && (typeof input.sessionId !== "string" || !input.sessionId))) {
       throw Object.assign(new Error("文件路径或会话无效"), { code: "INVALID_PARAMS" });
     }
-    if (await deps.isRemote(input.sessionId)) {
+    if (!isAttachmentBlobRef(input.path) && await deps.isRemote(input.sessionId)) {
       throw Object.assign(new Error("此远程工作区尚不支持完整文件预览和下载"), { code: "UNSUPPORTED" });
     }
     const { match } = await deps.resolve(input);
