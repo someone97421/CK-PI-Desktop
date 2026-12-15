@@ -27,7 +27,7 @@ export function useComposerPlaceholder({
   messages: readonly UiMessage[];
   waitingForFirstResponse: boolean;
 }) {
-  const [compactIndex, setCompactIndex] = useState(0);
+  const [hint, setHint] = useState<{ index: number; previous?: number }>({ index: 0 });
   const [sample, setSample] = useState<{ key: string; metrics?: ComposerRuntimeMetrics }>();
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -55,7 +55,10 @@ export function useComposerPlaceholder({
       if (now >= clock.nextAt) {
         const steps = 1 + Math.floor((now - clock.nextAt) / COMPACT_ROTATION_INTERVAL_MS);
         clock.nextAt += steps * COMPACT_ROTATION_INTERVAL_MS;
-        setCompactIndex((current) => current + steps);
+        setHint((current) => {
+          const index = (current.index + steps) % COMPACT_HINT_COUNT;
+          return index === current.index ? current : { index, previous: current.index };
+        });
       }
       timer = window.setTimeout(sync, Math.ceil(clock.nextAt - now));
     };
@@ -87,8 +90,8 @@ export function useComposerPlaceholder({
 
   const throughput = sample?.key === sampleKey ? sample.metrics : undefined;
   return {
-    compactIndex: compactIndex % COMPACT_HINT_COUNT,
-    previousCompactIndex: compactIndex ? (compactIndex - 1) % COMPACT_HINT_COUNT : undefined,
+    compactIndex: hint.index,
+    previousCompactIndex: hint.previous,
     metrics: streaming ? { ...throughput, ttftMs, estimated: throughput?.estimated ?? true } : undefined,
   };
 }

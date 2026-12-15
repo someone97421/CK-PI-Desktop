@@ -683,7 +683,7 @@
 }
 
 .work-panel-launcher-row {
-  width: calc(min(100cqi, var(--work-panel-min-width)) - 2 * var(--launcher-inset));
+  width: min(224px, 100cqi - 2 * var(--launcher-inset));
   max-width: 100%;
   min-width: 0;
   height: 46px;

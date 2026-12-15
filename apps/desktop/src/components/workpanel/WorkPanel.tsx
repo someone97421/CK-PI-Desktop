@@ -61,7 +61,6 @@ import type { SubagentPanelSelection } from "../../lib/subagent-panel";
 import {
   MAIN_PANE_MIN_WIDTH,
   WORK_PANEL_COMPACT_MIN_WIDTH,
-  WORK_PANEL_MIN_WIDTH,
   clampWorkPanelWidth,
   workPanelGestureMinimum,
   workPanelLayout,
@@ -916,7 +915,6 @@ function LocalWorkPanel({
     width: renderPanelWidth,
     maxWidth: layout.maxPanelWidth,
     "--work-panel-width": `${renderPanelWidth}px`,
-    "--work-panel-min-width": `${WORK_PANEL_MIN_WIDTH}px`,
   } as CSSProperties;
 
   return (

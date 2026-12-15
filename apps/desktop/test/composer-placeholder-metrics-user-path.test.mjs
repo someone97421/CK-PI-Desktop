@@ -131,11 +131,13 @@ function checkIdleGuidance() {
   };
   window.clearTimeout = (id) => timeouts.delete(id);
   const root = createRoot(document.getElementById("root"));
+  let previous;
   function Hint({ visible }) {
-    const { compactIndex } = useComposerPlaceholder({
+    const { compactIndex, previousCompactIndex } = useComposerPlaceholder({
       activeSessionId: null, running: false, messages: [], waitingForFirstResponse: false,
       allowIdleRotation: visible,
     });
+    previous = previousCompactIndex;
     return String(compactIndex);
   }
   const render = (visible) => flushSync(() => root.render(React.createElement(Hint, { visible })));
@@ -159,6 +161,7 @@ function checkIdleGuidance() {
   hidden = false;
   flushSync(() => document.dispatchEvent(new Event("visibilitychange")));
   expectHint(2, [12000]);
+  if (previous !== 0) throw new Error("跳过两轮后应从实际显示过的第 0 条提示切换");
   hidden = true;
   document.dispatchEvent(new Event("visibilitychange"));
   expectHint(2, []);
@@ -169,6 +172,7 @@ function checkIdleGuidance() {
   timeouts.delete(id);
   flushSync(() => timer.callback());
   expectHint(0, [16000]);
+  if (previous !== 2) throw new Error("轮播回到开头时应从最后一条提示切换");
   render(false);
   expectHint(0, []);
   now = 16500;

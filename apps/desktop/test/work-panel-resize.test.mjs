@@ -22,8 +22,8 @@ import {
 } from "../src/lib/work-panel-resize.ts";
 
 test("the three-column budget protects MainChat and collapses the sidebar at the threshold", () => {
-  assert.equal(MAIN_PANE_MIN_WIDTH, 450);
-  assert.equal(MAIN_PANE_REOPEN_TARGET_WIDTH, 460);
+  assert.equal(MAIN_PANE_MIN_WIDTH, 360);
+  assert.equal(MAIN_PANE_REOPEN_TARGET_WIDTH, 370);
   const layout = workPanelLayout({
     containerWidth: 1040,
     sidebarWidth: 275,
@@ -31,27 +31,27 @@ test("the three-column budget protects MainChat and collapses the sidebar at the
     requestedPanelWidth: 720,
   });
 
-  assert.equal(layout.maxPanelWidth, 315);
-  assert.equal(layout.panelWidth, 315);
+  assert.equal(layout.maxPanelWidth, 405);
+  assert.equal(layout.panelWidth, 405);
   assert.equal(layout.mainWidth, MAIN_PANE_MIN_WIDTH);
   assert.equal(layout.shouldCollapseSidebar, true);
 });
 
-test("the expanded sidebar collapses as soon as MainChat reaches 450px", () => {
+test("the expanded sidebar collapses as soon as MainChat reaches 360px", () => {
   const justAbove = workPanelLayout({
     containerWidth: 1040,
     sidebarWidth: 275,
     sidebarCollapsed: false,
-    requestedPanelWidth: 314,
+    requestedPanelWidth: 404,
   });
   const atFloor = workPanelLayout({
     containerWidth: 1040,
     sidebarWidth: 275,
     sidebarCollapsed: false,
-    requestedPanelWidth: 315,
+    requestedPanelWidth: 405,
   });
 
-  assert.equal(justAbove.mainWidth, 451);
+  assert.equal(justAbove.mainWidth, 361);
   assert.equal(justAbove.shouldCollapseSidebar, false);
   assert.equal(atFloor.mainWidth, MAIN_PANE_MIN_WIDTH);
   assert.equal(atFloor.shouldCollapseSidebar, true);
@@ -65,20 +65,20 @@ test("a collapsed sidebar exposes the full dynamic right-column budget", () => {
     requestedPanelWidth: 720,
   });
 
-  assert.equal(layout.maxPanelWidth, 590);
-  assert.equal(layout.panelWidth, 590);
+  assert.equal(layout.maxPanelWidth, 680);
+  assert.equal(layout.panelWidth, 680);
   assert.equal(layout.mainWidth, MAIN_PANE_MIN_WIDTH);
   assert.equal(layout.shouldCollapseSidebar, false);
 });
 
-test("sidebar reopen spends right-panel width before using the 460px target", () => {
+test("sidebar reopen spends right-panel width before using the 370px target", () => {
   assert.equal(
     workPanelWidthForSidebarReopen({
       containerWidth: 1040,
       sidebarWidth: 275,
       currentPanelWidth: 600,
     }),
-    305,
+    395,
   );
   assert.equal(
     workPanelWidthForSidebarReopen({
@@ -86,7 +86,7 @@ test("sidebar reopen spends right-panel width before using the 460px target", ()
       sidebarWidth: 520,
       currentPanelWidth: 360,
     }),
-    60,
+    150,
   );
   assert.equal(
     workPanelWidthForSidebarReopen({
@@ -114,8 +114,8 @@ test("the compact width stays representable for the reopen path", () => {
   assert.equal(clampWorkPanelWidth(0, WORK_PANEL_COMPACT_MIN_WIDTH), WORK_PANEL_COMPACT_MIN_WIDTH);
 });
 
-// The reported sequence: an 866px shell, a 275px sidebar and a 360px panel.
-const narrowShell = { containerWidth: 866, sidebarWidth: 275 };
+// 重开侧栏后面板暂借到 131px，仍覆盖低于常规下限的场景。
+const narrowShell = { containerWidth: 866, sidebarWidth: 365 };
 const panelLayout = (sidebarCollapsed, yieldedWidth, containerWidth = 866) =>
   workPanelLayout({
     ...narrowShell,
@@ -155,8 +155,7 @@ test("space returning to a reopened sidebar goes back to the panel first", () =>
   assert.equal(panelLayout(false, 131, 1200).panelWidth, 360);
   assert.ok(panelLayout(false, 131, 1200).mainWidth > MAIN_PANE_REOPEN_TARGET_WIDTH);
 
-  // A narrower window keeps the lent width until it no longer fits beside
-  // the 450px floor; then the sidebar yields as usual.
+  // 窗口缩小时保留借宽，直到主区触及 360px 下限才收起侧栏。
   const narrower = panelLayout(false, 131, 860);
   assert.equal(narrower.panelWidth, 131);
   assert.equal(narrower.shouldCollapseSidebar, false);
@@ -184,17 +183,15 @@ test("a resize gesture never starts below its regular minimum or jumps", () => {
 });
 
 test("a wide window lets the panel grow past the old fixed cap", () => {
-  // Regression guard: the panel maximum is the live budget, so a 1600px shell
-  // must allow 875px (1600 - 275 sidebar - 450 floor) rather than stopping at
-  // a fixed 720px cap.
+  // 动态预算允许面板占用 1600 - 275 - 360 = 965px，不受旧的 720px 上限限制。
   const wide = workPanelLayout({
     containerWidth: 1600,
     sidebarWidth: 275,
     sidebarCollapsed: false,
     requestedPanelWidth: 1200,
   });
-  assert.equal(wide.maxPanelWidth, 875);
-  assert.equal(wide.panelWidth, 875);
+  assert.equal(wide.maxPanelWidth, 965);
+  assert.equal(wide.panelWidth, 965);
   assert.equal(wide.mainWidth, MAIN_PANE_MIN_WIDTH);
   assert.equal(wide.shouldCollapseSidebar, true);
 
@@ -206,8 +203,8 @@ test("a wide window lets the panel grow past the old fixed cap", () => {
     sidebarCollapsed: true,
     requestedPanelWidth: 1500,
   });
-  assert.equal(yielded.maxPanelWidth, 1150);
-  assert.equal(yielded.panelWidth, 1150);
+  assert.equal(yielded.maxPanelWidth, 1240);
+  assert.equal(yielded.panelWidth, 1240);
   assert.equal(yielded.mainWidth, MAIN_PANE_MIN_WIDTH);
 });
 
@@ -238,7 +235,8 @@ test("preview mode gives the panel the whole client area beside the sidebar", ()
 test("clamps the work panel to its minimum without a fixed upper bound", () => {
   assert.equal(clampWorkPanelWidth(900), 900);
   assert.equal(clampWorkPanelWidth(500), 500);
-  assert.equal(clampWorkPanelWidth(200), WORK_PANEL_MIN_WIDTH);
+  assert.equal(clampWorkPanelWidth(200), 200);
+  assert.equal(clampWorkPanelWidth(179), WORK_PANEL_MIN_WIDTH);
 });
 
 test("clamps the conversation area to its bounded native resize range", () => {

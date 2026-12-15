@@ -1064,6 +1064,24 @@ describe("AgentHost queue extras", () => {
     expect(runtime.prompts).toEqual([]);
   });
 
+  it("已出队的当前轮引导不会因清理回执失败而误报失败或再次投递", async () => {
+    const { host, runtime } = build();
+    const complete = vi.fn(async () => {}).mockRejectedValueOnce(new Error("清理回执失败"));
+    (runtime as RuntimePort).completeSteeringReceipt = complete;
+    host.ingest(envelope("s1", "rt_1", { type: "agent_start" }));
+    const queued = await host.startTurn(owner, {
+      sessionId: "s1", admission: "queue", input: { text: "guide" }, context: { requestId: "q" },
+    });
+    const request = { sessionId: "s1", queuedTurnId: queued.turn.id, expectedTurnId: "rt_1" };
+    await expect(host.steerQueuedTurn(owner, request)).resolves.toEqual({ accepted: true, turnId: "rt_1" });
+    expect(host.getTurn(queued.turn.id).status).toBe("completed");
+    expect(host.queueEntries("s1")).toEqual([]);
+    expect(complete).toHaveBeenCalledTimes(1);
+    await expect(host.steerQueuedTurn(owner, request)).resolves.toEqual({ accepted: true, turnId: "rt_1" });
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(runtime.steers).toHaveLength(1);
+  });
+
   it("rejects a session or turn mismatch before the runtime is called", async () => {
     const { host, runtime } = build();
     host.ingest(envelope("s1", "rt_1", { type: "agent_start" }));

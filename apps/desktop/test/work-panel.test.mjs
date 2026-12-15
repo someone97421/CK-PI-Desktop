@@ -370,9 +370,9 @@ test("closing the final tab keeps the panel open for the New launcher", () => {
 });
 
 test("work panel width is renderer-owned inside the fixed window", () => {
-  assert.equal(MAIN_PANE_MIN_WIDTH, 450);
+  assert.equal(MAIN_PANE_MIN_WIDTH, 360);
   assert.equal(WORK_PANEL_DEFAULT_WIDTH, 360);
-  assert.equal(WORK_PANEL_MIN_WIDTH, 244);
+  assert.equal(WORK_PANEL_MIN_WIDTH, 180);
   assert.match(panelSource, /const renderPanelWidth = layout\.panelWidth/);
   assert.match(panelSource, /setWidth\(drag\.currentWidth\)/);
   assert.match(panelSource, /startWidth \+ drag\.startClientX - event\.clientX/);
@@ -381,11 +381,11 @@ test("work panel width is renderer-owned inside the fixed window", () => {
   assert.doesNotMatch(panelSource, /\.sidebar, \.sidebar-rail/);
   assert.match(
     globalStyles,
-    /\.main-pane \{[^}]*min-width:\s*var\(--ds-main-pane-min-width, 450px\);/s,
+    /\.main-pane \{[^}]*min-width:\s*var\(--ds-main-pane-min-width, 360px\);/s,
   );
   assert.match(
     globalStyles,
-    /\.chat-surface,[\s\S]*?\.route-page \{[^}]*min-width:\s*var\(--ds-main-pane-min-width, 450px\);/s,
+    /\.chat-surface,[\s\S]*?\.route-page \{[^}]*min-width:\s*var\(--ds-main-pane-min-width, 360px\);/s,
   );
   assert.match(globalStyles, /\.work-panel \{[^}]*flex: 0 0 var\(--work-panel-width\)/s);
   // The Electron seam remains available for old callers but is deliberately
@@ -619,10 +619,14 @@ test("the launcher tool list scrolls when it outgrows the panel body", () => {
   // The launcher sits in the flex tabpane; without min-height: 0 it grows past
   // the pane and the rows below the fold become unreachable (issue #2026).
   const launcher = globalStyles.match(/\.work-panel-launcher \{[^}]*\}/)?.[0] ?? "";
+  assert.match(launcher, /container-type: inline-size/);
   assert.match(launcher, /min-height: 0/);
   assert.match(launcher, /flex: 1/);
   assert.match(launcher, /overflow: hidden/);
   const list = globalStyles.match(/\.work-panel-launcher-list \{[^}]*\}/)?.[0] ?? "";
+  assert.match(list, /--launcher-inset: 10px/);
+  assert.match(list, /align-items: center/);
+  assert.match(list, /justify-content: safe center/);
   assert.match(list, /min-height: 0/);
   assert.match(list, /overflow-y: auto/);
   assert.match(list, /flex: 1/);
@@ -630,6 +634,9 @@ test("the launcher tool list scrolls when it outgrows the panel body", () => {
   assert.match(list, /overscroll-behavior-y: contain/);
   assert.match(list, /scrollbar-gutter: stable both-edges/);
   const row = globalStyles.match(/\.work-panel-launcher-row \{[^}]*\}/)?.[0] ?? "";
+  assert.match(row, /width: min\(224px, 100cqi - 2 \* var\(--launcher-inset\)\);/);
+  assert.match(row, /max-width: 100%/);
+  assert.match(row, /min-width: 0/);
   assert.match(row, /flex-shrink: 0/);
   // Overflow remains discoverable without hover; use the shared theme ink.
   const thumb = globalStyles.match(/\.work-panel-launcher-list::-webkit-scrollbar-thumb \{[^}]*\}/)?.[0] ?? "";
@@ -665,14 +672,14 @@ test("work panel empty states match the app's other empty-state proportions", ()
 test("the shell budgets the three columns inside the fixed client area", () => {
   // MainChat is the first-priority column: the panel is capped by the shared
   // budget and the expanded sidebar is the column that yields.
-  assert.equal(MAIN_PANE_MIN_WIDTH, 450);
+  assert.equal(MAIN_PANE_MIN_WIDTH, 360);
   assert.match(
     globalStyles,
-    /\.main-pane \{[^}]*min-width:\s*var\(--ds-main-pane-min-width, 450px\);/s,
+    /\.main-pane \{[^}]*min-width:\s*var\(--ds-main-pane-min-width, 360px\);/s,
   );
   assert.match(
     globalStyles,
-    /\.chat-surface,[\s\S]*?\.route-page \{[^}]*min-width:\s*var\(--ds-main-pane-min-width, 450px\);/s,
+    /\.chat-surface,[\s\S]*?\.route-page \{[^}]*min-width:\s*var\(--ds-main-pane-min-width, 360px\);/s,
   );
   assert.match(panelSource, /const renderPanelWidth = layout\.panelWidth/);
   assert.match(panelSource, /maxWidth: layout\.maxPanelWidth/);

@@ -354,7 +354,7 @@ export function mergeLiveSessionMessages(
     const live =
       liveIndex === undefined ? undefined : liveNormalized[liveIndex];
     const keepLive = live && (isInFlightMessage(live) ||
-      (hasTerminalTaskResult(live) && !sameDurableTaskResult(durableMessage, live)));
+      (hasTerminalTaskResult(live) && !durableTaskCovers(durableMessage, live)));
     push(preservePlanHistory(keepLive ? live : preserveSteeringAttribution(durableMessage, live), live));
     // Live-only rows between two durable ids belong in the overlap. Trailing
     // rows after the last shared id wait until the durable page is complete
@@ -393,13 +393,18 @@ function jsonObject(value: unknown): Record<string, unknown> | undefined {
     ? value as Record<string, unknown> : undefined;
 }
 
+function taskDetails(message: UiMessage) {
+  return jsonObject(jsonObject(message.toolResult)?.details);
+}
+
 function hasTerminalTaskResult(message: UiMessage): boolean {
   if (!isTaskMessage(message)) return false;
-  const details = jsonObject(jsonObject(message.toolResult)?.details);
+  const details = taskDetails(message);
+  // 启动前被拒的调用不会创建委派，也不会再收到委派终态。
+  if (!details?.delegationId) return message.toolStatus === "error" && typeof details?.error === "string";
   const status = details?.status;
-  return typeof details?.delegationId === "string" && details.delegationId.length > 0 &&
-    (status === "completed" || status === "failed" || status === "aborted" ||
-     status === "timed_out" || status === "stopped");
+  return status === "completed" || status === "failed" || status === "aborted" ||
+    status === "timed_out" || status === "stopped";
 }
 
 function isDisplayPreview(text: string): boolean {
@@ -422,11 +427,19 @@ function sameUnclippedJson(stored: unknown, live: unknown): boolean {
       sameUnclippedJson(storedObject[key], liveObject[key]));
 }
 
-function sameDurableTaskResult(stored: UiMessage, live: UiMessage): boolean {
-  // 委派结束时会改写同一条工具消息，不能仅凭消息 ID 判定终态已落盘。
-  return hasTerminalTaskResult(stored) && hasTerminalTaskResult(live) &&
-    stored.toolCallId === live.toolCallId && stored.toolStatus === live.toolStatus &&
-    stored.content === live.content && !isDisplayPreview(stored.content) &&
+function durableTaskCovers(stored: UiMessage, live: UiMessage): boolean {
+  if (!hasTerminalTaskResult(stored) || !hasTerminalTaskResult(live) ||
+      stored.toolCallId !== live.toolCallId || isDisplayPreview(stored.content)) return false;
+  // 同一次执行完成后还会更新快照保存状态，旧缓存不能遮住更晚的完整回执。
+  const saved = taskDetails(stored);
+  const current = taskDetails(live);
+  if (saved?.delegationId && saved.delegationId === current?.delegationId &&
+      saved.execution === current.execution && saved.executionId === current.executionId &&
+      typeof saved.statusRevision === "number" && typeof current.statusRevision === "number" &&
+      saved.statusRevision > current.statusRevision) {
+    return sameUnclippedJson(stored.toolResult, stored.toolResult);
+  }
+  return stored.toolStatus === live.toolStatus && stored.content === live.content &&
     sameUnclippedJson(stored.toolResult, live.toolResult);
 }
 
@@ -439,6 +452,6 @@ export function durableCoversLiveSessionMessages(
   const byId = new Map(durableMessages.map(message => [message.id, message]));
   return liveMessages.every(message => {
     const stored = byId.get(message.id);
-    return stored !== undefined && (!isTaskMessage(message) || sameDurableTaskResult(stored, message));
+    return stored !== undefined && (!isTaskMessage(message) || durableTaskCovers(stored, message));
   });
 }

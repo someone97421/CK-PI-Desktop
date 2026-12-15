@@ -198,6 +198,31 @@ test("a Host reply for an older snapshot cannot release a replacement while its 
   assert.equal(runtime.sessionHistoryCache.get("live"), history);
 });
 
+test("启动被拒的委派可在错误完整落盘后释放，运行中的委派不能", () => {
+  const refused = {
+    ...row("start", "无法启动"), role: "tool", toolName: "Task", toolCallId: "start",
+    toolStatus: "error", toolResult: { details: { error: "无法启动" } },
+  };
+  assert.equal(durableCoversLiveSessionMessages([{ ...refused }], [refused]), true);
+  assert.equal(durableCoversLiveSessionMessages([{ ...refused, toolResult: { _truncated: true } }], [refused]), false);
+  const running = { ...refused, toolStatus: "success", toolResult: { details: { delegationId: "d", status: "running" } } };
+  assert.equal(durableCoversLiveSessionMessages([running], [running]), false);
+});
+
+test("同一执行的较新回执优先，但不接受截断或跨执行的回执", () => {
+  const task = (statusRevision, execution = 2, extra = {}) => ({
+    ...row("resume"), role: "tool", toolName: "TaskResume", toolCallId: "resume", toolStatus: "success",
+    toolResult: { details: { delegationId: "d", execution, status: "completed", statusRevision, ...extra } },
+  });
+  const latest = task(3);
+  const old = task(2);
+  assert.equal(mergeLiveSessionMessages([latest], [old])[0], latest);
+  assert.equal(mergeLiveSessionMessages([old], [latest])[0], latest);
+  assert.equal(durableCoversLiveSessionMessages([latest], [old]), true);
+  assert.equal(durableCoversLiveSessionMessages([task(4, 1)], [latest]), false);
+  assert.equal(durableCoversLiveSessionMessages([task(4, 2, { report: { _truncated: true } })], [latest]), false);
+});
+
 test("TaskResume 不能用同一子代理的旧执行结果替代本次终态", () => {
   const resume = (execution) => ({
     ...row("resume", "已完成"), role: "tool", toolName: "TaskResume",

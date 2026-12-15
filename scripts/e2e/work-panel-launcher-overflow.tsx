@@ -5,7 +5,7 @@ import { I18nextProvider } from "react-i18next";
 import { catalogs } from "@pi-desktop/i18n";
 import { IPC } from "@pi-desktop/shared";
 import { WorkPanel } from "../../apps/desktop/src/components/workpanel/WorkPanel";
-import { MAIN_PANE_MIN_WIDTH, WORK_PANEL_MIN_WIDTH } from "../../apps/desktop/src/lib/work-panel-resize";
+import { MAIN_PANE_MIN_WIDTH } from "../../apps/desktop/src/lib/work-panel-resize";
 import { useAppStore } from "../../apps/desktop/src/stores/app-store";
 
 type Scenario = {
@@ -122,7 +122,7 @@ globalThis.launcherOverflowProbe = async (scenario) => {
   check(launcher.top >= body.top - 1 && launcher.bottom <= body.bottom + 1,
     "Launcher grows outside the panel body");
   check(list.scrollWidth === list.clientWidth, "Long labels create horizontal scrolling");
-  const cardWidth = Math.min(WORK_PANEL_MIN_WIDTH, body.width) - 20;
+  const cardWidth = Math.min(224, body.width - 20);
   for (const [index, row] of rows.entries()) {
     const box = row.getBoundingClientRect();
     check(box.width === cardWidth && box.height === 46, `Unexpected launcher card size: ${box.width}x${box.height}`);

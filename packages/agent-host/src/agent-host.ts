@@ -860,8 +860,6 @@ export class AgentHost {
           principal: { subject: record.principalSubject, roles: ["controller"] },
         });
         if (!result.accepted || (result.turnId !== undefined && result.turnId !== expectedTurnId)) {
-          await this.completeReceipt(queuedTurnId).catch(() => undefined);
-          this.steeringReceipts.delete(queuedTurnId);
           throw racpError("CONFLICT", "The active turn did not accept steering; the message remains queued.");
         }
         acceptedTurnId = result.turnId ?? expectedTurnId;
@@ -893,10 +891,6 @@ export class AgentHost {
       } finally {
         this.steeringInFlight.delete(queuedTurnId);
       }
-      this.acceptedSteers.delete(queuedTurnId);
-      await this.completeReceipt(queuedTurnId).catch(() => undefined);
-      this.steeringReceipts.delete(queuedTurnId);
-      this.completeTransferredTurn(state, queuedTurnId, acceptedTurnId);
       // queued drain still goes through admission after this transfer finishes.
       void this.drain(sessionId);
       return { accepted: true, turnId: acceptedTurnId };
@@ -951,9 +945,14 @@ export class AgentHost {
       await this.queue.remove(receipt.sessionId, receipt.queuedTurnId);
       this.completeTransferredTurn(this.state(receipt.sessionId), receipt.queuedTurnId, receipt.turnId);
     }
-    await this.completeReceipt(receipt.queuedTurnId);
-    this.steeringReceipts.delete(receipt.queuedTurnId);
     this.acceptedSteers.delete(receipt.queuedTurnId);
+    try {
+      await this.completeReceipt(receipt.queuedTurnId);
+      this.steeringReceipts.delete(receipt.queuedTurnId);
+    } catch {
+      // 消息已持久化且出队成功，保留已接收回执供恢复流程清理，不要求用户重发。
+      this.steeringReceipts.set(receipt.queuedTurnId, receipt);
+    }
   }
 
   private async completeReceipt(queuedTurnId: string): Promise<void> {

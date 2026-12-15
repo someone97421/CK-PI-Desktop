@@ -101,6 +101,25 @@ function harness(native, {
   };
 }
 
+test("混合剪贴板回退到正文时，不写入已切换的项目或临时草稿", async () => {
+  for (const temporaryDraftId of [null, "first-draft"]) {
+    const gate = Promise.withResolvers();
+    const run = harness(null, {
+      sourceSessionId: null, temporaryDraftId, paused: gate.promise,
+      text: "原草稿内容", types: ["Files", "text/plain"],
+    });
+    const pending = run.paste();
+    assert.equal(run.nativeReads.length, 1);
+    if (temporaryDraftId) run.switchDraft();
+    else run.switchProject();
+    gate.resolve();
+    await pending;
+    assert.deepEqual(run.textInsertions, []);
+    assert.deepEqual(run.drafts, []);
+    assert.deepEqual(run.errors, []);
+  }
+});
+
 const folder = { kind: "directory", path: "/synthetic/copied folder", name: "copied folder" };
 test("plain-text paste fallback keeps existing references except a chip replaced by the selection", async () => {
   const kept = { token: "\ue001", sessionId: "source" };

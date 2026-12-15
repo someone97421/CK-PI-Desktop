@@ -346,8 +346,17 @@ export function useComposerAttachments({
       try {
         const probeNative = mixedText || !isLargeTextPaste;
         const native = probeNative ? await api.readClipboardDirectories(!hasFileUri && (preferText || screenshotPaste)) : null;
+        // 首页和临时草稿都可能没有会话 ID，异步读取后还要核对草稿及项目。
+        const draftChanged = () => {
+          if (sourceSessionId) return false;
+          const current = useAppStore.getState();
+          return Boolean(current.activeSessionId) || (current.workspace?.path ?? "") !== sourceWorkspacePath ||
+            (current.draftSessionId ?? null) !== sourceDraftId;
+        };
         if (!native && mixedText && !isLargeTextPaste) {
-          if (draft.ref.current === editor && useAppStore.getState().activeSessionId === sourceSessionId) pasteClipboardText(editor, text);
+          if (!draftChanged() && draft.ref.current === editor && useAppStore.getState().activeSessionId === sourceSessionId) {
+            pasteClipboardText(editor, text);
+          }
           return;
         }
         if (!native && !files.length && !isLargeTextPaste) {
@@ -376,11 +385,7 @@ export function useComposerAttachments({
                 },
               ];
             })();
-        if (!sourceSessionId) {
-          const current = useAppStore.getState();
-          if (current.activeSessionId || (current.workspace?.path ?? "") !== sourceWorkspacePath) return;
-          if (sourceDraftId && current.draftSessionId !== sourceDraftId) return;
-        }
+        if (draftChanged()) return;
         // Folder cards stay prompt text; only copied bytes need a durable owner.
         const { sessionId: targetSessionId, draftId } = !native || native.token
           ? await resolveAttachmentOwner(sourceSessionId)
