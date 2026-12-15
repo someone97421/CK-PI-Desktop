@@ -8,7 +8,6 @@ import * as queued from "../src/lib/queued-prompts.ts";
 import * as sideChats from "../src/lib/side-chat.ts";
 import * as tabs from "../src/lib/work-panel-tabs.ts";
 import * as resize from "../src/lib/work-panel-resize.ts";
-import * as panes from "../src/lib/session-panes.ts";
 import * as projectFileManagerTab from "../src/lib/project-file-manager-tab.ts";
 
 // Execute the real domain factories with a fake host; no app, database, or model.
@@ -180,20 +179,9 @@ test("user row edit seed and queue preview hide only the generated annotation bl
 });
 
 test("side-chat and background projections share upstream delta accumulation, including while the child is active", async () => {
-  const shared = await import("@pi-desktop/shared");
-  const transcript = await import("../src/lib/session-transcript.ts");
-  const { createSessionRuntime } = load("../src/stores/runtime/session-runtime.ts", {
-    "@pi-desktop/shared": shared,
-    "../../lib/api": { api: {} },
-    "../../lib/navigation-intent": { createNavigationIntentController: () => ({}) },
-    "../../lib/session-transcript": transcript,
-    "../../lib/sidebar-preferences": {},
-    "../../lib/sidebar-session-groups": {},
-    "../../lib/tool-display": { formatToolValue: JSON.stringify },
-    "../../lib/session-panes": panes,
-  });
+  const { createSessionRuntime } = await import("../src/stores/runtime/session-runtime.ts");
   const state = {
-    activeSessionId: "child", messages: [], retainedTranscripts: {}, sessionHistory: {},
+    activeSessionId: "child", messages: [], retainedTranscripts: {}, sessionHistory: {}, runningSessions: {},
     sideChats: { child: {} }, sideChatTranscripts: { child: [] },
   };
   const runtime = createSessionRuntime({ get: () => state, set: (update) => Object.assign(state, typeof update === "function" ? update(state) : update) });

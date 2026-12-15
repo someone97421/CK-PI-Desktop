@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { UiMessage } from "@pi-desktop/shared";
 import {
   COMPOSER_TPS_REFRESH_MS,
@@ -16,12 +16,14 @@ export function useComposerPlaceholder({
   activeSessionId,
   activeTurnId,
   running,
+  allowIdleRotation,
   messages,
   waitingForFirstResponse,
 }: {
   activeSessionId: string | null | undefined;
   activeTurnId?: string;
   running: boolean;
+  allowIdleRotation: boolean;
   messages: readonly UiMessage[];
   waitingForFirstResponse: boolean;
 }) {
@@ -35,11 +37,39 @@ export function useComposerPlaceholder({
   const sampleKey = streaming ? JSON.stringify([activeSessionId, activeTurnId, streaming.id]) : null;
   const ttftMs = composerTtftMs(streaming);
 
-  useEffect(() => {
-    if (running) return;
-    const timer = window.setInterval(() => setCompactIndex((index) => index + 1), COMPACT_ROTATION_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [running]);
+  // 提示被遮挡或窗口失焦时停表，恢复时一次跳过已过的轮次，保留原节拍。
+  const idleClock = useRef<{ nextAt: number } | null>(null);
+  useLayoutEffect(() => {
+    if (running) {
+      idleClock.current = null;
+      return;
+    }
+    idleClock.current ??= { nextAt: performance.now() + COMPACT_ROTATION_INTERVAL_MS };
+    const clock = idleClock.current;
+    if (!allowIdleRotation) return;
+    let timer: number | undefined;
+    const sync = () => {
+      window.clearTimeout(timer);
+      if (document.hidden || !document.hasFocus()) return;
+      const now = performance.now();
+      if (now >= clock.nextAt) {
+        const steps = 1 + Math.floor((now - clock.nextAt) / COMPACT_ROTATION_INTERVAL_MS);
+        clock.nextAt += steps * COMPACT_ROTATION_INTERVAL_MS;
+        setCompactIndex((current) => current + steps);
+      }
+      timer = window.setTimeout(sync, Math.ceil(clock.nextAt - now));
+    };
+    window.addEventListener("focus", sync);
+    window.addEventListener("blur", sync);
+    document.addEventListener("visibilitychange", sync);
+    sync();
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", sync);
+      window.removeEventListener("blur", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [running, allowIdleRotation]);
 
   useEffect(() => {
     if (!sampleKey) return;

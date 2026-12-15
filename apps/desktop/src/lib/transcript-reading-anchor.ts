@@ -70,8 +70,11 @@ export function isTranscriptTextAnchorInViewport(
 }
 
 export function captureTranscriptTextAnchor(scroller: HTMLElement, row: HTMLElement | null): TranscriptTextAnchor | undefined {
+  // 工具或图片行可能暂时没有正文，等后续滚动时再找锚点。
+  const blocks = row?.querySelectorAll<HTMLElement>(BLOCKS);
+  if (!blocks?.length) return;
   const viewport = scroller.getBoundingClientRect();
-  for (const element of row?.querySelectorAll<HTMLElement>(BLOCKS) ?? []) {
+  for (const element of blocks) {
     if (!isTranscriptElementShown(element)) continue;
     const block = element.getBoundingClientRect();
     if (block.height <= 0 || block.bottom <= viewport.top || block.top >= viewport.bottom) continue;

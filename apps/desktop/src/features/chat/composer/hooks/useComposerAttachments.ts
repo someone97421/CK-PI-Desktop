@@ -44,6 +44,8 @@ type UseComposerAttachmentsOptions = {
   activeSessionId: string | null | undefined;
   draftKey: string;
   largePasteThreshold: number;
+  /** False when the agent cannot read local scratch files (remote workspaces). */
+  largePasteAsFile?: boolean;
   t: TFunction;
   draft: Pick<
     ComposerDraftController,
@@ -84,6 +86,7 @@ export function useComposerAttachments({
   activeSessionId,
   draftKey,
   largePasteThreshold,
+  largePasteAsFile = true,
   t,
   draft,
 }: UseComposerAttachmentsOptions): ComposerAttachmentsController {
@@ -326,7 +329,8 @@ export function useComposerAttachments({
       file.type.toLowerCase().startsWith("image/") && !api.getDroppedFilePath(file),
     );
     const textLength = Array.from(text).length;
-    const isLargeTextPaste = !files.length && textLength > largePasteThreshold;
+    // 远程工作区无法读取本机暂存文件，大段文本直接插入编辑器。
+    const isLargeTextPaste = largePasteAsFile && !files.length && textLength > largePasteThreshold;
     if (isLargeTextPaste || files.length || nativeFilePaste || mixedText) {
       event.preventDefault();
       const editor = event.currentTarget;

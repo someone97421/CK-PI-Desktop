@@ -1,5 +1,5 @@
 import { api } from "../lib/api";
-import { isRemoteSession, sessionAllows } from "../lib/remote-session-safety";
+import { isRemoteSession, sessionAllows, usesRemoteWorkspace } from "../lib/remote-session-safety";
 import { inheritedSessionModelBinding } from "../lib/session-model";
 import {
   useEffect,
@@ -124,6 +124,7 @@ export function Composer({
     localToolsAllowed && Boolean(s.activeSessionId && s.responseAnnotations[s.activeSessionId]?.length),
   );
   const hostWorkspacePath = useAppStore((s) => s.workspace?.path ?? null);
+  const workspaceRemote = useAppStore((s) => Boolean(s.workspace?.remote));
   const draftTemporaryWorkspacePath = useAppStore((s) => s.draftTemporaryWorkspacePath);
   const workspacePath = remoteSession ? "" : sessionWorkspacePath(
     activeSessionSummary,
@@ -282,6 +283,7 @@ export function Composer({
     activeSessionId,
     draftKey,
     largePasteThreshold,
+    largePasteAsFile: !usesRemoteWorkspace(activeSessionSummary, activeSessionId, workspaceRemote),
     t,
     draft: {
       ref,
@@ -324,10 +326,14 @@ export function Composer({
   };
   const waitingForFirstResponse =
     isRunning && agentStatus?.activity?.phase === "waiting-model";
+  // A plugin suggestion takes the place of ordinary guidance (ADR 0333).
+  const pluginSuggestion = useComposerSuggestion();
+  const suggestion = approvalPending ? null : pluginSuggestion;
   const composerPlaceholder = useComposerPlaceholder({
     activeSessionId,
     activeTurnId: agentStatus?.currentTurnId,
     running: isRunning,
+    allowIdleRotation: value.length === 0 && !composing && !revisionPlan && !suggestion,
     messages: liveMessages,
     waitingForFirstResponse,
   });
@@ -558,9 +564,6 @@ export function Composer({
 
   // Plugin draft and attachment actions reach this composer while it takes input.
   usePluginComposerBridge({ ...draft, inputBlocked: inputBlocked || approvalPending, enabled: localToolsAllowed });
-  // A plugin may have offered one line for this empty draft; it shows in the
-  // placeholder layer and `Tab` takes it (ADR 0333).
-  const suggestion = useComposerSuggestion();
 
   // Keep the transcript's bottom reserve in sync with the composer's real
   // height (it grows with multi-line input) so the last message sits just
@@ -656,7 +659,7 @@ export function Composer({
             enterToSend={enterToSend}
             runActive={runActive}
             composerAc={completions.ac}
-            suggestion={approvalPending ? null : suggestion}
+            suggestion={suggestion}
             onPaste={pasteClipboardFiles}
             onAcceptCompletion={completions.acceptCompletion}
             onInsertFromMenu={localToolsAllowed && !approvalPending ? (kind, selection) => {
