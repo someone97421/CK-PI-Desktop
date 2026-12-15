@@ -41,6 +41,8 @@ export function useNativeViewOcclusion(surfaceRef: RefObject<HTMLElement | null>
         portals.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "hidden", "open"] });
         for (const element of [root, ...Array.from(root.querySelectorAll<HTMLElement>("*"))]) {
           if (!(element instanceof HTMLElement)) continue;
+          // 提示只展示信息，不应为它卸下整个原生视图。
+          if (element.closest('[role="tooltip"]')) continue;
           const style = getComputedStyle(element);
           if (!["fixed", "absolute"].includes(style.position) || !(Number(style.zIndex) > panelLayer)) continue;
           nextObserved.add(element);

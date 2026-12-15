@@ -114,7 +114,7 @@ function ensureTooltipGuards() {
   );
 }
 
-type TooltipPosition = { left: number; top: number; bottom: number };
+type TooltipPosition = { left: number; top: number; bottom: number; anchorWidth: number };
 
 export function useTooltip<T extends HTMLElement>(
   label: string,
@@ -296,6 +296,7 @@ export function useTooltip<T extends HTMLElement>(
         left: rect.left + rect.width / 2,
         top: rect.top - 8,
         bottom: rect.bottom + 8,
+        anchorWidth: rect.width,
       });
     };
     updatePosition();
@@ -332,7 +333,7 @@ export function PortalTooltip({
   className?: string;
 }) {
   const tooltipRef = useRef<HTMLSpanElement>(null);
-  const [layout, setLayout] = useState({ left: position.left, below: false });
+  const [layout, setLayout] = useState({ left: position.left, top: position.top });
 
   useLayoutEffect(() => {
     const rect = tooltipRef.current?.getBoundingClientRect();
@@ -340,11 +341,28 @@ export function PortalTooltip({
     const halfWidth = rect.width / 2;
     const minLeft = halfWidth + 8;
     const maxLeft = window.innerWidth - halfWidth - 8;
-    setLayout({
-      left: Math.min(Math.max(position.left, minLeft), Math.max(minLeft, maxLeft)),
-      below: position.top - rect.height < 8,
-    });
-  }, [className, label, position.left, position.top]);
+    const clampLeft = (x: number) => Math.min(Math.max(x, minLeft), Math.max(minLeft, maxLeft));
+    const left = clampLeft(position.left);
+    const above = position.top - rect.height;
+    if (above >= 8) {
+      setLayout({ left, top: above });
+      return;
+    }
+
+    // 原生插件绘制在 DOM 上方。仅当向下翻转会被它挡住时，沿标题栏横向放置。
+    const surface = document.querySelector(".work-plugin-view-surface")?.getBoundingClientRect();
+    if (surface && surface.width > 0 && surface.height > 0
+      && left + halfWidth > surface.left && left - halfWidth < surface.right
+      && position.bottom < surface.bottom && position.bottom + rect.height > surface.top
+      && rect.height <= surface.top) {
+      const offset = position.anchorWidth / 2 + 8 + halfWidth;
+      const side = position.left - offset >= minLeft ? position.left - offset : position.left + offset;
+      const center = (position.top + position.bottom) / 2;
+      setLayout({ left: clampLeft(side), top: Math.max(0, Math.min(center - rect.height / 2, surface.top - rect.height)) });
+      return;
+    }
+    setLayout({ left, top: position.bottom });
+  }, [className, label, position]);
 
   return portalToBody(
     <span
@@ -353,8 +371,8 @@ export function PortalTooltip({
       role="tooltip"
       style={{
         left: layout.left,
-        top: layout.below ? position.bottom : position.top,
-        transform: layout.below ? "translateX(-50%)" : "translate(-50%, -100%)",
+        top: layout.top,
+        transform: "translateX(-50%)",
       }}
     >
       {label}

@@ -324,7 +324,8 @@ async function followGeneration(connection, projectId, workSessionId, confirmati
     if (!cards.some(card => card.sessionId === sessionId && card.key === key)) {
       cards.push({ sessionId, turnId, key });
       store.save();
-      await pi.ui.refreshInlineView?.({ sessionId, turnId });
+      try { await pi.ui.refreshInlineView?.({ sessionId, turnId }); }
+      catch (error) { context.log?.(`画布审批卡刷新失败：${error.message}`); }
     }
   }
   const eventMode = eventTasks(connection);
@@ -336,6 +337,7 @@ async function followGeneration(connection, projectId, workSessionId, confirmati
         if (eventMode) events.subscribe(connection, sessionId, projectId, workSessionId, [key]);
         return { status: "tracked", projectId, workSessionId, confirmationId: confirmation.id };
       }
+      context.log?.("当前回合未能登记画布后台跟进");
     } catch (error) {
       context.signal?.throwIfAborted();
       context.log?.(`画布后台跟进登记失败：${error.message}`);
@@ -388,7 +390,7 @@ async function executeCanvasTool(name, input, context) {
     if (result.isError === true && value?.code === "WORK_SESSION_NOT_FOUND" && !input?.workSessionId) {
       state.workSessions.delete(args.projectId);
     }
-    if (result.isError === true && value?.code === "VALIDATION_FAILED") return value;
+    if (result.isError === true && (value?.code === "VALIDATION_FAILED" || value?.data?.operationId)) return value;
     throwIfToolError(result);
     const follow = args.prepareGeneration && await followGeneration(connection, args.projectId, workSessionId, value?.data?.generation, wait, context, startedAt);
     if (follow) {

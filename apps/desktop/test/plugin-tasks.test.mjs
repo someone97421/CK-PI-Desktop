@@ -26,9 +26,12 @@ function fixture() {
     writeFileSync(path, data) { files.set(path, data); },
     renameSync(from, to) { files.set(to, files.get(from)); files.delete(from); },
   };
-  const api = {};
+  const api = {}, timers = [];
   new Function("exports", "require", "setTimeout", outputText)(api,
-    id => id === "node:fs" ? fs : require(id), () => ({ unref() {} }));
+    id => id === "node:fs" ? fs : require(id), (run, ms) => {
+      timers.push({ run, ms });
+      return { unref() {} };
+    });
   const checks = [], deliveries = [], warnings = [];
   const deps = {
     dataDir: "memory",
@@ -44,7 +47,7 @@ function fixture() {
   tasks.begin(owner);
   const track = (key = "a", plugin = "p", id = "s") => tasks.track(plugin, id, "t", key);
   const saved = () => JSON.parse(fs.readFileSync(join("memory", "plugin-tasks-v1.json")));
-  return { api, tasks, deps, fs, track, restart, saved, checks, deliveries, warnings };
+  return { api, tasks, deps, fs, track, restart, saved, checks, deliveries, warnings, timers };
 }
 
 test("仅当前会话的有效轮次能登记；正常结束保留任务，中止撤回", async () => {
@@ -248,6 +251,30 @@ test("事件任务忙时合并、不进轮询；新指令接收已完成回报�
   assert.deepEqual(receipts, []);
   tasks.end("s", "next", false);
   assert.deepEqual(receipts, [["p", "s", ["a"]]]);
+});
+
+test("结算事件漏送、检查异常后按低频恢复，领取后不再投递", async () => {
+  const { tasks, deps, deliveries, timers, saved, warnings } = fixture();
+  const tick = async () => {
+    const timer = timers.shift();
+    assert.equal(timer.ms, 60_000);
+    timer.run();
+    await new Promise(setImmediate);
+  };
+  const check = deps.check;
+  deps.check = async () => ({ completed: [] });
+  tasks.track("p", "s", "t", "a", "event");
+  await new Promise(setImmediate);
+  deps.check = async () => { throw new Error("连接中断"); };
+  await tick();
+  assert.equal(warnings.length, 1);
+  assert.equal(saved().length, 1);
+  deps.check = check;
+  await tick();
+  assert.equal(deliveries[0].claim(session, owner.permission), true);
+  await tick();
+  assert.equal(timers.length, 0);
+  assert.equal(deliveries.length, 1);
 });
 
 test("重启恢复事件订阅，空闲时一次领取；失败轮次不回执", async () => {

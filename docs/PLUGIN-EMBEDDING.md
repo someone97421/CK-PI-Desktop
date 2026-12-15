@@ -135,7 +135,7 @@ exports.onPanelInvoke = async (channel, { viewId, context, action }) => {
 
 ### 事件任务与用户回合交接
 
-`pluginTaskEvents` 表示支持事件模式。插件在工具执行期间通过 `ctx.trackTask(key, {mode: 'event'})` 登记，确认返回 `true` 后即可结束工具调用。宿主不按时钟轮询这些键。插件订阅自己的事件源，在完成或需要核对时调用 `pi.agent.notifyTasks(sessionId)`，它只通知检查，不能直接传入模型消息、任务内容或指定其他插件。会话运行或手动压缩期间合并通知，空闲时处理。中途插话落盘后保留在途事件任务，不按新回合交接。只更新进度用 `refreshInlineView`，已知归属时传入 `turnId`，避免刷新全部历史卡片。
+`pluginTaskEvents` 表示支持事件模式。插件在工具执行期间通过 `ctx.trackTask(key, {mode: 'event'})` 登记，确认返回 `true` 后即可结束工具调用。插件订阅自己的事件源，在完成或需要核对时调用 `pi.agent.notifyTasks(sessionId)`，它只通知检查，不能直接传入模型消息、任务内容或指定其他插件。为恢复漏送和领取前的检查失败，宿主每 60 秒对尚未领取的事件任务分组补查一次，不重放已领取的回合。会话运行或手动压缩期间合并通知，空闲时处理。中途插话落盘后保留在途事件任务，不按新回合交接。只更新进度用 `refreshInlineView`，已知归属时传入 `turnId`，避免刷新全部历史卡片。
 
 `onTaskCheck` 在原参数上增加可选 `reason`。每次只处理同一插件、会话、模式的 `keys`，未完成键不要列入 `completed`。
 

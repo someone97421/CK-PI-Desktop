@@ -48,6 +48,7 @@ export class PluginTasks {
   private readonly turns = new Map<string, Owner>();
   private tasks: Task[] = [];
   private timer?: NodeJS.Timeout;
+  private recoveryTimer?: NodeJS.Timeout;
   private readonly checking = new Set<string>();
   private readonly notifications = new Map<string, "event" | "restore">();
   private readonly receipts = new Map<string, Receipt[]>();
@@ -93,7 +94,17 @@ export class PluginTasks {
   }
 
   private schedule() {
-    if (this.disabled || this.timer || !this.tasks.some(t => !t.mode)) return;
+    if (this.disabled) return;
+    // 终态推送可能漏送，检查或领取前也可能断线。只补查仍在队列里的键，不重放已领取的回合。
+    if (!this.recoveryTimer && this.tasks.some(t => t.mode === "event")) {
+      this.recoveryTimer = setTimeout(() => {
+        this.recoveryTimer = undefined;
+        this.notifyGroups("event");
+        this.schedule();
+      }, 60_000);
+      this.recoveryTimer.unref();
+    }
+    if (this.timer || !this.tasks.some(t => !t.mode)) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       void this.poll();
@@ -168,8 +179,13 @@ export class PluginTasks {
   }
 
   restore(pluginId?: string) {
+    this.notifyGroups("restore", pluginId);
+  }
+
+  private notifyGroups(reason: "event" | "restore", pluginId?: string) {
     for (const task of this.tasks) if (task.mode === "event" && (!pluginId || task.pluginId === pluginId)) {
-      this.notifications.set(JSON.stringify([task.sessionId, task.pluginId]), "restore");
+      const id = JSON.stringify([task.sessionId, task.pluginId]);
+      if (reason === "restore" || !this.notifications.has(id)) this.notifications.set(id, reason);
     }
     for (const id of this.notifications.keys()) if (!pluginId || JSON.parse(id)[1] === pluginId) void this.drain(id);
   }

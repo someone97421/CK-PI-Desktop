@@ -9,6 +9,13 @@ const source = (relativePath) =>
   readFileSync(join(here, "../src", relativePath), "utf8");
 const uiSource = source("components/ui.tsx");
 
+test("标题栏提示避开原生插件，提示内容不参与隐藏视图的遮挡判定", () => {
+  const occlusion = source("lib/native-view-occlusion.ts");
+  assert.ok(occlusion.includes(`if (element.closest('[role="tooltip"]')) continue;`));
+  assert.match(uiSource, /\.work-plugin-view-surface[\s\S]*?position\.bottom \+ rect\.height > surface\.top/);
+  assert.match(uiSource, /top: Math\.max\(0, Math\.min\(center - rect\.height \/ 2, surface\.top - rect\.height\)\)/);
+});
+
 function assertLocalizedIconTooltip(relativePath, key) {
   const contents = source(relativePath);
   const ariaLabel = `aria-label={t("${key}"`;

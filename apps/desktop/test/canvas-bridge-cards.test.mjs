@@ -28,11 +28,50 @@ test("分片事件按卡刷新，历史卡不唤醒，进度不启动模型", as
       yield Buffer.from('event: card-review\ndata: {"confirmationId":"old"}\n\nevent: card-progress\ndata: {"confir');
       yield Buffer.from('mationId":"one"}\n\nevent: card-changed\ndata: {"confirmationId":"one"}\n\n');
       yield Buffer.from('event: card-settled\ndata: {"confirmationId":"one"}\n\n');
+      yield Buffer.from('data: {"confirmationId":"one"}\r\n\r\n');
     })() });
   events.subscribe(connection, "session", "project", "work", [key("one")]);
   await new Promise(setImmediate);
   const refresh = { sessionId: "session", turnId: "turn" };
   assert.deepEqual(calls, [refresh, refresh, "session"]);
+});
+
+test("订阅失效后清理流，未授权不重复订阅，404 不循环自唤醒", async t => {
+  const previous = globalThis.pi, fetch = globalThis.fetch;
+  t.after(() => { globalThis.pi = previous; globalThis.fetch = fetch; });
+  for (const status of [401, 403, 404]) {
+    const connection = connect();
+    connection.origin = new URL("http://localhost");
+    const calls = [];
+    globalThis.pi = { ui: { showToast: () => calls.push("toast") }, agent: { notifyTasks: () => calls.push("wake") } };
+    globalThis.fetch = async () => { calls.push("fetch"); return { ok: false, status }; };
+    const subscribe = () => events.subscribe(connection, "s", "project", "work", [key("one")]);
+    subscribe();
+    await new Promise(setImmediate);
+    assert.equal(connection.streams.size, 0);
+    subscribe();
+    await new Promise(setImmediate);
+    assert.deepEqual(calls, status === 404 ? ["fetch", "fetch"] : ["fetch", "toast"]);
+    connection.controller.abort();
+  }
+});
+
+test("整卡状态暂未同步时保留提交中和运行中的任务", async () => {
+  const connection = connect();
+  connection.streams = new Map([[JSON.stringify(["project", "work"]), { controller: new AbortController(), keys: new Set() }]]);
+  const options = { sessionId: "s", keys: [key("one")], reason: "event", canReport: true };
+  const item = { status: "submitting" };
+  const state = { confirmations: [{ ...card("one"), items: [item] }], tasks: [] };
+  const read = async name => name === "canvas_work_state" ? state : { runningConfirmationIds: [], reviews: [] };
+  assert.deepEqual(await events.check(connection, options, read), { completed: [] });
+  Object.assign(item, { status: "submitted", taskId: "task" });
+  state.tasks.push({ id: "task", status: "running" });
+  assert.deepEqual(await events.check(connection, options, read), { completed: [] });
+  state.tasks[0].status = "canceled";
+  state.confirmations.push({ ...card("cleared"), items: [{ status: "submitted", taskId: "removed" }] });
+  options.keys.push(key("cleared"));
+  assert.deepEqual(await events.check(connection, options, read), { completed: options.keys });
+  assert.equal(connection.streams.size, 0);
 });
 
 test("只有明确的凭据失效才重新签发，网络失败保留原身份", async () => {
@@ -157,4 +196,37 @@ test("跨项目同时完成时保留下一次唤醒，不混用项目媒体", as
   assert.deepEqual(next.completed, [keys[1]]);
   assert.equal(JSON.parse(next.report.text).projectId, "b");
   assert.deepEqual(wakes, ["session"]);
+});
+
+test("已结算的卡片不依赖完整操作历史，预览出错仍回报真实作品", async () => {
+  const connection = connect();
+  connection.streams = new Map([[JSON.stringify(["project", "work"]), { controller: new AbortController(), keys: new Set() }]]);
+  const item = { taskStatus: "succeeded", outputAssetIds: ["asset"] };
+  const read = async name => {
+    assert.equal(name, "canvas_card_reviews");
+    return { runningConfirmationIds: [], reviews: [{ confirmationId: "one", workSessionId: "work", items: [item] }] };
+  };
+  const result = await events.check(connection, { sessionId: "s", keys: [key("one")], reason: "restore", canReport: true },
+    read, async () => { throw new Error("图片暂不可用"); });
+  const text = JSON.parse(result.report.text);
+  assert.deepEqual(result.completed, [key("one")]);
+  assert.deepEqual(text.reviews[0].items, [item]);
+  assert.equal(text.review.incomplete, true);
+  assert.equal(result.report.images, undefined);
+});
+
+test("读取待定卡片期间刚好批准，不将运行中的任务当作已忽略", async () => {
+  const connection = connect();
+  connection.streams = new Map([[JSON.stringify(["project", "work"]), { controller: new AbortController(), keys: new Set() }]]);
+  let approved = false;
+  const read = async name => {
+    if (name === "canvas_work_state") {
+      approved = true;
+      return { confirmations: [{ ...card("one"), items: [{ status: "submitted", taskId: "task" }] }] };
+    }
+    return { runningConfirmationIds: approved ? ["one"] : [], reviews: [] };
+  };
+  const result = await events.check(connection, { sessionId: "s", keys: [key("one")], reason: "event", canReport: true }, read);
+  assert.deepEqual(result, { completed: [] });
+  assert.equal(connection.streams.size, 1);
 });
