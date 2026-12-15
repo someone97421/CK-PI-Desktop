@@ -187,3 +187,13 @@ export type PluginReviewTicker = {
   pluginId: string;
   rows: PluginReviewTickerRow[];
 };
+
+export type CompanionPackage = {
+  id: string;
+  version: string;
+  sha256: string;
+  url: string;
+  size: number;
+  platform: string | null;
+  updateFrom: string | null;
+};

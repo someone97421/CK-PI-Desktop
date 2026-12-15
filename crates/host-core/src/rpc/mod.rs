@@ -680,7 +680,8 @@ const RPC_COMPACT_BUDGET_MS: u64 = 749_000;
 /// 工具审批和宿主同步不设整体等待上限，各自执行和网络请求仍使用内部预算。
 fn request_budget_ms(method: &str, _params: &Value) -> Option<u64> {
     match method {
-        "tools.execute" | "tools.workspaceExecute" | "configSync.syncNow" | "market.install" => None,
+        "tools.execute" | "tools.workspaceExecute" | "configSync.syncNow" => None,
+        "market.install" | "market.prepareCompanion" => None,
         "agent.compact" => Some(RPC_COMPACT_BUDGET_MS),
         _ => Some(RPC_REQUEST_BUDGET_MS),
     }
@@ -2160,6 +2161,9 @@ async fn handle_request(
     match method {
         "market.install" => {
             return market_install_rpc::install(state, params, tx, RPC_REQUEST_BUDGET_MS).await;
+        }
+        "market.prepareCompanion" => {
+            return market_install_rpc::prepare_companion(state, params, tx, RPC_REQUEST_BUDGET_MS).await;
         }
         "market.cancelInstall" => return market_install_rpc::cancel(&state, params).await,
         "app.handshake" => {}
@@ -5951,6 +5955,49 @@ async fn handle_request(
         }
         "market.reviewSummaries" | "market.reviewTickers" | "market.reviews" => {
             plugin_reviews_rpc::handle(&state, method, params).await
+        }
+        "market.companions" => {
+            if params["refreshRemote"] == false {
+                let mut st = state.lock().await;
+                if !st.plugins.companions.is_empty() {
+                    return Ok(st.plugins.companion_list());
+                }
+            }
+            let packages = tokio::task::spawn_blocking(crate::plugins::companions::fetch)
+                .await
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
+                .map_err(plugin_err)?;
+            let mut st = state.lock().await;
+            st.plugins.companions = packages;
+            Ok(st.plugins.companion_list())
+        }
+        "market.discardCompanion" => {
+            let review_id = params["reviewId"].as_str()
+                .ok_or_else(|| rpc_err(1002, "reviewId required", "INVALID_PARAMS"))?;
+            state.lock().await.plugins.prepared_companions.remove(review_id);
+            Ok(json!({ "ok": true }))
+        }
+        "market.installCompanion" => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Approval {
+                id: String,
+                review_id: String,
+                #[serde(default)]
+                granted_permissions: Vec<String>,
+            }
+            let approval: Approval = serde_json::from_value(params)
+                .map_err(|e| rpc_err(1002, e.to_string(), "INVALID_PARAMS"))?;
+            let mut st = state.lock().await;
+            let result = st.plugins.install_companion(
+                &approval.id, &approval.review_id, &approval.granted_permissions,
+            ).map_err(plugin_err)?;
+            if let Err(error) = crate::plugins::reconcile_plugin(
+                &st.db, &st.secrets, &st.plugins, &approval.id, result.plugin.enabled,
+            ) {
+                tracing::warn!(plugin = %approval.id, %error, "plugin provider sync failed");
+            }
+            Ok(json!({ "result": result }))
         }
         "market.refresh" => {
             let force = params

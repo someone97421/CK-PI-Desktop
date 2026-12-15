@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/app-store";
 import { api } from "../../lib/api";
 import { useRowBusy } from "../../hooks/use-row-busy";
 import { usePluginBrowseState } from "./browse-state";
 import { useMarketBrowse } from "./useMarketBrowse";
+import { useCompanions } from "./useCompanions";
 import type {
+  CompanionPackage,
   MarketPluginDetail,
   MarketPluginSummary,
   PluginPermissionReview,
@@ -38,6 +40,12 @@ import {
 } from "./install-progress";
 import { nextSummaryMap } from "./reviews";
 
+function discardCompanion(reviewId: string) {
+  void api.marketDiscardCompanion(reviewId).catch((error) => {
+    console.warn("清理配套插件暂存包失败", error);
+  });
+}
+
 export function usePluginsPage() {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -64,6 +72,7 @@ export function usePluginsPage() {
     sort,
     setSort,
   } = usePluginBrowseState();
+  const companions = useCompanions(tab === "companions", plugins);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const {
     market,
@@ -101,7 +110,13 @@ export function usePluginsPage() {
     permissions: string[];
     newPermissions: string[];
     version?: string;
+    companionReviewId?: string;
   } | null>(null);
+  const pendingCompanion = useRef<string | null>(null);
+  useEffect(() => () => {
+    installJobRef.current = null;
+    if (pendingCompanion.current) discardCompanion(pendingCompanion.current);
+  }, []);
   /**
    * A development plugin whose folder was chosen but not yet granted. Loading a
    * folder is a request: nothing is registered until the user answers, so the
@@ -150,14 +165,12 @@ export function usePluginsPage() {
    */
   const installDialogOpen = installJob !== null;
 
-  /** Apply a change to the open install; reports whether a dialog was there. */
-  const updateInstallJob = (update: (job: PluginInstallJob) => PluginInstallJob): boolean => {
+  const updateInstallJob = (update: (job: PluginInstallJob) => PluginInstallJob) => {
     const current = installJobRef.current;
-    if (!current) return false;
+    if (!current) return;
     const next = update(current);
     installJobRef.current = next;
     setInstallJob(next);
-    return true;
   };
 
   const closeInstallDialog = () => {
@@ -273,14 +286,20 @@ export function usePluginsPage() {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [selectedId, pendingInstall, installDialogOpen, reviewsId]);
 
+  const cancelPendingInstall = useCallback(() => {
+    if (pendingCompanion.current) discardCompanion(pendingCompanion.current);
+    pendingCompanion.current = null;
+    setPendingInstall(null);
+  }, []);
+
   useEffect(() => {
     if (!pendingInstall) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setPendingInstall(null);
+      if (event.key === "Escape") cancelPendingInstall();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [pendingInstall]);
+  }, [pendingInstall, cancelPendingInstall]);
 
   // An install reports itself while it runs: the phase, the mirror it is trying
   // and the bytes that have arrived. Reports for another plugin are ignored, and
@@ -644,11 +663,7 @@ export function usePluginsPage() {
     setRowMenu(null);
   };
 
-  /**
-   * Run one install: the request the review approved, or the same request again
-   * after a failure. The dialog opens before the request is sent, so a slow
-   * first step is visible, and the request's own answer is what ends it.
-   */
+  // 配套包先下载预检，只有确认后才消费对应的暂存包。
   const runInstall = async (request: PluginInstallRequest) => {
     if (!rowBusy.begin(request.id)) return;
     installSampleRef.current = null;
@@ -656,19 +671,43 @@ export function usePluginsPage() {
     installJobRef.current = job;
     setInstallJob(job);
     try {
+      if (request.companion?.stage === "download") {
+        const review = await api.marketPrepareCompanion(request.id, request.companion.sha256);
+        if (installJobRef.current?.request !== request) {
+          discardCompanion(review.reviewId);
+          return;
+        }
+        pendingCompanion.current = review.reviewId;
+        closeInstallDialog();
+        const previous = useAppStore.getState().plugins.find((plugin) => plugin.id === request.id);
+        const permissions = orderPermissions(review.permissions);
+        setPendingInstall({
+          id: request.id,
+          name: review.name,
+          version: request.version,
+          companionReviewId: review.reviewId,
+          permissions,
+          newPermissions: previous ? permissions.filter((p) => !previous.permissions.includes(p)) : [],
+        });
+        return;
+      }
       await api.marketInstall({
         id: request.id,
         version: request.version,
         enable: true,
         autoUpdate: request.autoUpdate,
         grantedPermissions: request.grantedPermissions,
+        companionReviewId: request.companion?.reviewId,
       });
       await refreshPlugins();
-      markMarketInstalled(request.id, request.version);
-      if (selectedId === request.id) await openDetail(request.id);
+      if (!request.companion) {
+        markMarketInstalled(request.id, request.version);
+        if (selectedId === request.id) await openDetail(request.id);
+      }
       showToast(t("plugins.installed", { name: request.name }), {
         variant: "success",
       });
+      if (installJobRef.current?.request !== request) return;
       updateInstallJob((current) => ({
         ...current,
         status: "success",
@@ -678,20 +717,22 @@ export function usePluginsPage() {
       }));
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
+      if (request.companion?.stage === "install") discardCompanion(request.companion.reviewId);
+      if (installJobRef.current?.request !== request) {
+        if (!isInstallCancelled(e)) showToast(message, { variant: "error" });
+        return;
+      }
       if (isInstallCancelled(e)) {
         // The user stopped it: the dialog leaves quietly, without an error.
         closeInstallDialog();
         return;
       }
-      const shown = updateInstallJob((current) => ({
+      updateInstallJob((current) => ({
         ...current,
         status: "failed",
         speed: 0,
         error: message,
       }));
-      // The dialog was dismissed while the install ran, so the failure has to
-      // be reported where the user is looking.
-      if (!shown) showToast(message, { variant: "error" });
     } finally {
       rowBusy.end(request.id);
     }
@@ -703,10 +744,13 @@ export function usePluginsPage() {
       id: pendingInstall.id,
       name: pendingInstall.name,
       version: pendingInstall.version,
-      autoUpdate,
+      autoUpdate: !pendingInstall.companionReviewId && autoUpdate,
+      companion: pendingInstall.companionReviewId
+        ? { reviewId: pendingInstall.companionReviewId, stage: "install" }
+        : undefined,
       grantedPermissions: pendingInstall.permissions,
     };
-    // The review is answered, so it steps aside for the install it approved.
+    pendingCompanion.current = null;
     setPendingInstall(null);
     await runInstall(request);
   };
@@ -727,10 +771,26 @@ export function usePluginsPage() {
     }
   };
 
+  const prepareCompanion = ({ id, version, sha256 }: CompanionPackage, name: string) =>
+    runInstall({
+      id, name, version, autoUpdate: false, grantedPermissions: [],
+      companion: { sha256, stage: "download" },
+    });
+
   const retryInstall = async () => {
     const job = installJobRef.current;
-    if (!job || job.status === "running") return;
-    await runInstall(job.request);
+    if (!job || job.status !== "failed") return;
+    if (!job.request.companion) return runInstall(job.request);
+    // 暂存凭据只用一次。重试时重新取清单，并对实际下载的版本重新确认权限。
+    if (companions.loading) return;
+    const packages = await companions.refresh();
+    if (installJobRef.current !== job) return;
+    const item = packages?.find((entry) => entry.id === job.request.id);
+    if (!item) {
+      updateInstallJob((current) => ({ ...current, error: t("plugins.companionsFailed") }));
+      return;
+    }
+    await prepareCompanion(item, job.request.name);
   };
 
   const overflowActions = [
@@ -795,7 +855,7 @@ export function usePluginsPage() {
     isPluginBusy: rowBusy.isBusy,
     reloadingId,
     pendingInstall,
-    setPendingInstall,
+    cancelPendingInstall,
     autoUpdate,
     setAutoUpdate,
     templatePick,
@@ -838,6 +898,8 @@ export function usePluginsPage() {
     checkUpdates,
     applyAutoUpdates,
     queueInstall,
+    companions,
+    prepareCompanion,
     confirmInstall,
     installJob,
     cancelInstallDownload,

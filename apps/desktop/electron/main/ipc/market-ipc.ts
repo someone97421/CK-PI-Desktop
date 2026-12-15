@@ -33,6 +33,21 @@ export function registerMarketIpc({
       return fn(...args);
     });
   };
+  handle(IPC.invoke.marketCompanions, async (refreshRemote = true) => {
+    if (!host) throw new Error("host unavailable");
+    return host.call("market.companions", { refreshRemote });
+  });
+
+  handle(IPC.invoke.marketPrepareCompanion, async ({ id, sha256 }: { id: string; sha256: string }) => {
+    if (!host) throw new Error("host unavailable");
+    return host.call("market.prepareCompanion", { id, sha256 });
+  });
+
+  handle(IPC.invoke.marketDiscardCompanion, async (reviewId: string) => {
+    if (!host) throw new Error("host unavailable");
+    return host.call("market.discardCompanion", { reviewId });
+  });
+
   handle(IPC.invoke.marketRefresh, async (payload?: { force?: boolean }) => {
     if (!host) throw new Error("host unavailable");
     return host.call("market.refresh", { force: payload?.force ?? true });
@@ -82,17 +97,28 @@ export function registerMarketIpc({
     enable?: boolean;
     autoUpdate?: boolean;
     grantedPermissions?: string[];
+    companionReviewId?: string;
   }) => {
     if (!host) throw new Error("host unavailable");
-    const installed = await host.call<{ result: any }>("market.install", payload);
+    const installed = payload.companionReviewId !== undefined
+      ? await host.call<{ result: any }>("market.installCompanion", {
+          id: payload.id,
+          reviewId: payload.companionReviewId,
+          grantedPermissions: payload.grantedPermissions,
+        })
+      : await host.call<{ result: any }>("market.install", payload);
     const plugin = installed.result?.plugin;
-    if (plugin?.enabled && plugin?.path) {
-      await plugins.loadFromPath(plugin.path, plugin.permissions ?? []);
+    try {
+      if (plugin?.enabled && plugin?.path) {
+        await plugins.loadFromPath(plugin.path, plugin.permissions ?? []);
+      }
+      for (const toast of plugins.drainToasts()) {
+        sendToRenderer(IPC.event.toast, { message: toast });
+      }
+    } finally {
+      // 安装已经写入注册表，即使新版启动失败也要刷新界面。
+      sendToRenderer(IPC.event.pluginChanged, { reason: "market.install", pluginId: payload.id });
     }
-    for (const toast of plugins.drainToasts()) {
-      sendToRenderer(IPC.event.toast, { message: toast });
-    }
-    sendToRenderer(IPC.event.pluginChanged,{ reason: "market.install", pluginId: payload.id });
     return installed;
   });
 

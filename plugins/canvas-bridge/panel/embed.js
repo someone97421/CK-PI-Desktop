@@ -98,6 +98,8 @@ class CanvasEmbed {
   lose(message) {
     if (this.closed) return;
     this.releasePort(message);
+    // 已兑现的 ready 无法再次拒绝，断线后不能继续当作可用连接。
+    this.readyState = 'lost';
     this.onLost(message);
   }
 }

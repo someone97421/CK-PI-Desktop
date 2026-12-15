@@ -99,6 +99,7 @@ import type {
   PluginInlineViewRequest,
   PluginScenicThemesDestinationMeta,
   PluginTheme,
+  CompanionPackage,
   MarketBrowseQuery,
   MarketBrowseResult,
   MarketPluginSummary,
@@ -1696,6 +1697,11 @@ export const api = {
       providerId: string;
       sourceUrl: string;
     }>(IPC.invoke.marketSearch, { query, category }),
+  marketCompanions: (refreshRemote = true) =>
+    invoke<{ packages: CompanionPackage[] }>(IPC.invoke.marketCompanions, refreshRemote),
+  marketPrepareCompanion: (id: string, sha256: string) =>
+    invoke<{ reviewId: string; name: string; permissions: string[] }>(IPC.invoke.marketPrepareCompanion, { id, sha256 }),
+  marketDiscardCompanion: (reviewId: string) => invoke(IPC.invoke.marketDiscardCompanion, reviewId),
   /** One page of the marketplace; the host falls back to its snapshot offline. */
   marketBrowse: (query: MarketBrowseQuery) =>
     invoke<MarketBrowseResult>(IPC.invoke.marketBrowse, query),
@@ -1707,6 +1713,7 @@ export const api = {
     enable?: boolean;
     autoUpdate?: boolean;
     grantedPermissions?: string[];
+    companionReviewId?: string;
   }) =>
     invoke<{ result: PluginInstallResult }>(IPC.invoke.marketInstall, input),
   marketCheckUpdates: (refreshRemote = true) =>

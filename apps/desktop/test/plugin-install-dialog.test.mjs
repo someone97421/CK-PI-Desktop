@@ -75,6 +75,18 @@ test("the install dialog opens on resolve before the first report arrives", () =
   assert.equal(dialogSrc.includes('resolve: "plugins.installPhase.resolve"'), true);
 });
 
+test("配套插件仅在预检下载时可取消，确认后消费暂存包，重试重新预检", () => {
+  const download = newInstallJob(request({ companion: { stage: "download", sha256: "abc" } }));
+  const install = newInstallJob(request({ companion: { stage: "install", reviewId: "review" } }));
+  assert.equal(canCancelInstall(download), true);
+  assert.equal(install.phase, "install");
+  assert.equal(canCancelInstall(install), false);
+  assert.match(pageSrc, /companionReviewId: request\.companion\?\.reviewId/);
+  assert.match(pageSrc, /await companions\.refresh\(\)[\s\S]*await prepareCompanion\(item,/);
+  assert.match(pageSrc, /if \(event\.key === "Escape"\) cancelPendingInstall\(\)/);
+  assert.match(dialogsSrc, /onClick=\{cancelPendingInstall\}/);
+});
+
 test("the page subscribes to install progress and cleans the subscription up", () => {
   // The effect returns what `onPluginInstallProgress` returns, which is the
   // unsubscribe function: the listener must not outlive the page.

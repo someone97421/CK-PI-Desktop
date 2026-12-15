@@ -114,10 +114,8 @@ test("the native surface stays visible while a plugin tab uses the native menu",
   // Visibility and bounds are separate effects: blocking controls attachment,
   // while renderer layout commits and element resizes keep the complete native
   // rectangle current without changing the active tab.
-  assert.match(
-    viewTabSource,
-    /pluginViewSetVisible\(pluginId, viewId, ready === identity && !blocked && !occluded, shownFor\)/,
-  );
+  assert.match(viewTabSource, /opened\?\.identity !== identity/);
+  assert.match(viewTabSource, /pluginViewSetVisible\(pluginId, viewId, !blocked && !occluded, sessionRef\.current\)/);
   assert.match(
     viewTabSource,
     /useLayoutEffect\(\(\) => \{\s*reportBounds\(\);\s*\}\)/s,

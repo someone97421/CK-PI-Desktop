@@ -361,7 +361,6 @@ import {
   withProviderHeaders,
   withProviderHeadersFetch,
 } from "./provider-headers.js";
-import { zcodeWorkspaceProvider } from "./zcode-workspace.js";
 import {
   captureProviderResponse,
   classifyProviderError,
@@ -5416,12 +5415,6 @@ Delegation rules:
               turnId: this.turnId,
               parentToolCallId: toolCallId,
               scratchDir: this.scratchDir,
-              resolveWorkspace: () => ({
-                sessionId: this.sessionId,
-                workspacePath: (worktreeKey ? this.delegateWorkspaceRoots.get(worktreeKey) : undefined)
-                  ?? this.workspaceRoot ?? this.projectPath ?? this.scratchDir,
-                remote: Boolean(this.remoteWorkspace),
-              }),
               task,
               provider,
               providerRetryCount: this.providerRetryCount,
@@ -6699,12 +6692,6 @@ Delegation rules:
               sessionId: this.sessionId,
               parentToolCallId: toolCallId,
               scratchDir: this.scratchDir,
-              resolveWorkspace: () => ({
-                sessionId: this.sessionId,
-                workspacePath: (record.worktreeKey ? this.delegateWorkspaceRoots.get(record.worktreeKey) : undefined)
-                  ?? this.workspaceRoot ?? this.projectPath ?? this.scratchDir,
-                remote: Boolean(this.remoteWorkspace),
-              }),
               turnId: this.turnId,
               definition,
               provider,
@@ -9098,11 +9085,7 @@ Delegation rules:
     const usageTurnId = this.turnId;
     return generateCompactionSummary({
       preparation,
-      provider: zcodeWorkspaceProvider(this.compactionProvider ?? this.provider, {
-        sessionId: this.sessionId,
-        workspacePath: this.workspaceRoot ?? this.projectPath ?? this.scratchDir,
-        remote: Boolean(this.remoteWorkspace),
-      }),
+      provider: this.compactionProvider ?? this.provider,
       model: this.thinkingLevel === "omit" ? omitThinkingModel(model) : model,
       models: this.compactionModels ?? this.models,
       sessionId: this.sessionId,

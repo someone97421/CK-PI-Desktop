@@ -11,6 +11,7 @@ const aim = el('aim');
 const layer = el('pickLayer');
 let state = { status: 'disconnected', profiles: [] };
 let embed, context, ready = false, busy = false;
+let lastProjectId = null;
 let reportFrame = 0, point, pointerId;
 let hintTimer;
 let queue = Promise.resolve();
@@ -30,8 +31,8 @@ function controls() {
   el('fields').disabled = busy;
   el('connect').disabled = !available || !el('address').value.trim() || busy;
   el('credentials').hidden = form.elements.kind.value === 'local';
-  el('grab').disabled = el('capture').disabled = aim.disabled = busy || !ready;
-  el('disconnect').disabled = busy;
+  el('grab').disabled = el('capture').disabled = aim.disabled = busy || !ready || !context?.projectId;
+  el('refresh').disabled = el('reconnect').disabled = el('disconnect').disabled = busy && !embed;
   form.setAttribute('aria-busy', String(busy));
   el('workspace').setAttribute('aria-busy', String(busy || Boolean(embed && !ready && !embed.closed)));
 }
@@ -129,9 +130,12 @@ new ResizeObserver(scheduleReport).observe(frame);
 window.addEventListener('resize', scheduleReport);
 function updateContext(value) {
   if (!value || typeof value !== 'object') throw new Error('无法读取画布上下文');
+  // 深链加载时会先收到空上下文；只有已打开的项目退出时才清空恢复目标。
+  if (value.projectId || context?.projectId) lastProjectId = value.projectId || null;
   context = value;
+  controls();
   frame.title = value.projectName || '项目画布';
-  if (ready && !value.nodes?.length) hint('当前画布暂无节点');
+  if (ready && value.projectId && !value.nodes?.length) hint('当前画布暂无节点');
   else if (ready && el('canvasHint').textContent === '当前画布暂无节点') hint();
   scheduleReport();
 }
@@ -143,7 +147,7 @@ function closeEmbed() {
   context = null;
   frame.removeAttribute('src');
 }
-async function apply(next) {
+async function apply(next, restoreProject = null) {
   const previous = el('profiles').value;
   state = next;
   el('profiles').replaceChildren(new Option('新连接', ''), ...next.profiles.map(item =>
@@ -152,6 +156,8 @@ async function apply(next) {
   const selected = profile(next.activeProfileId || previous);
   if (selected && (next.status === 'connected' || !el('address').value || selected.id === previous)) selectProfile(selected);
   closeEmbed();
+  lastProjectId = restoreProject;
+  scheduleReport();
   const connected = next.status === 'connected';
   el('workspace').hidden = !connected;
   el('setup').hidden = connected;
@@ -161,19 +167,21 @@ async function apply(next) {
   }
   frame.title = '项目画布';
   hint('正在打开画布…');
-  const current = new CanvasEmbed(frame, next.frameUrl, next.channel, updateContext, message => {
+  const page = new URL(next.frameUrl);
+  if (restoreProject) page.pathname = `/canvas/${encodeURIComponent(restoreProject)}`;
+  const current = new CanvasEmbed(frame, page.href, next.channel, updateContext, message => {
     if (current !== embed) return;
     ready = false;
     context = null;
     cancelPick();
     scheduleReport();
     void host('canvas.context', { channel: current.channel, context: null, rect: null }).catch(() => {});
-    hint(message, true);
+    hint(`${message}。可刷新页面或重新连接`, true);
     controls();
   }, () => {
     if (current !== embed || current.closed) return;
     ready = true;
-    hint(context?.nodes?.length ? '' : '当前画布暂无节点');
+    hint(context?.projectId && !context.nodes?.length ? '当前画布暂无节点' : '');
     controls();
   });
   embed = current;
@@ -193,6 +201,28 @@ form.onsubmit = event => {
   }
   run(async () => { hint('正在连接画布…'); await apply(await host('canvas.connect', options)); });
 };
+function recover(reconnect) {
+  const projectId = lastProjectId;
+  const profileId = state.activeProfileId;
+  // 先中止正在等待握手或节点定位的操作，恢复按钮不必排在超时之后。
+  closeEmbed();
+  controls();
+  run(async () => {
+    hint(reconnect ? '正在重新连接…' : '正在刷新画布…');
+    if (reconnect) {
+      try {
+        await apply(await host('canvas.connect', { profileId }), projectId);
+      } catch (error) {
+        await apply({ status: 'error', profiles: state.profiles, activeProfileId: profileId, error: error.message });
+      }
+    } else {
+      await host('canvas.context', { channel: state.channel, context: null, rect: null });
+      await apply(state, projectId);
+    }
+  });
+}
+el('refresh').onclick = () => recover(false);
+el('reconnect').onclick = () => recover(true);
 el('disconnect').onclick = () => run(async () => {
   if (embed?.port) void embed.call('disconnect').catch(() => {});
   await apply(await host('canvas.disconnect'));
@@ -294,7 +324,7 @@ function openLocation(raw) {
     if (target?.disconnected === true) { await apply(await host('canvas.state')); return; }
     const { connectionId, projectId, nodeIds = [] } = target || {};
     if (!connectionId || !projectId || !Array.isArray(nodeIds)) throw new Error('画布定位信息不完整');
-    if (!embed || embed.closed || state.activeProfileId !== connectionId) {
+    if (!embed || embed.closed || embed.readyState === 'lost' || state.activeProfileId !== connectionId) {
       const saved = profile(connectionId);
       hint('正在连接引用所在的画布…');
       await apply(await host('canvas.connect', { profileId: connectionId, kind: saved?.kind || 'auto' }));

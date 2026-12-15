@@ -3,6 +3,7 @@ import type { PluginViewScope } from "@pi-desktop/shared";
 import type { WorkPanelTab } from "../../lib/work-panel-tabs";
 import { pluginViewIcon } from "../../lib/plugin-view-icons";
 import { IconPlug } from "../icons";
+import { Button } from "../ui";
 import { usePluginViewSurface } from "./use-plugin-view-surface";
 import { WorkTabEmpty } from "./WorkTabEmpty";
 import { RemotePluginViewTab } from "./RemotePluginViewTab";
@@ -44,7 +45,7 @@ function NativePluginViewTab({
   scope?: PluginViewScope;
 }) {
   const { t } = useTranslation();
-  const { surfaceRef, failed } = usePluginViewSurface({
+  const { surfaceRef, failed, retry } = usePluginViewSurface({
     pluginId,
     viewId,
     blocked,
@@ -62,7 +63,9 @@ function NativePluginViewTab({
           icon={pluginViewIcon(icon) ?? IconPlug}
           title={title}
           body={t("panel.pluginView.failed")}
-        />
+        >
+          <Button size="sm" variant="ghost" onClick={retry}>{t("updates.retry")}</Button>
+        </WorkTabEmpty>
       </div>
     );
   }

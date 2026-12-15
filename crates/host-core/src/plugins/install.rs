@@ -128,6 +128,11 @@ impl PluginManager {
                     opts.auto_update
                         || existing
                             .as_ref()
+                            .filter(|p| {
+                                // 配套包按需更新，不继承其他来源的自动更新授权。
+                                !opts.marketplace.as_ref().is_some_and(|m| m.provider_id == "ck-companions")
+                                    || p.marketplace.as_ref().is_some_and(|m| m.provider_id == "ck-companions")
+                            })
                             .and_then(|p| p.auto_update)
                             .unwrap_or(false),
                 ),

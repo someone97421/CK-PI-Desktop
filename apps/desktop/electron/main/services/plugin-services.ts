@@ -948,6 +948,8 @@ export function createPluginServices({
       composerSuggestion.clearSuggestion(pluginId, sessionId),
     browser: createBrowserPluginService(browserHost, pluginViews, resolveBuiltinPluginsDir()),
     onPluginUnload: (pluginId) => {
+      // 安装更新也会替换插件进程，旧页面不能继续使用上一版的桥接和连接。
+      pluginViews.closePlugin(pluginId);
       if (pluginId === BROWSER_PLUGIN_ID) browserHost.disposeGuest();
       // A stopped plugin loses its line in the composer with it.
       composerSuggestion.clearPlugin(pluginId);

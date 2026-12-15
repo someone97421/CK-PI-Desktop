@@ -209,7 +209,7 @@ impl CancelToken {
     }
 }
 
-type ActiveInstalls = HashMap<usize, (String, CancelToken)>;
+type ActiveInstalls = HashMap<usize, HashMap<String, CancelToken>>;
 static INSTALL_REGISTERED: Notify = Notify::const_new();
 
 fn active_installs() -> std::sync::MutexGuard<'static, ActiveInstalls> {
@@ -222,6 +222,7 @@ fn active_installs() -> std::sync::MutexGuard<'static, ActiveInstalls> {
 
 pub(crate) struct ActiveInstall {
     owner: usize,
+    id: String,
     token: CancelToken,
 }
 
@@ -229,10 +230,11 @@ impl Drop for ActiveInstall {
     fn drop(&mut self) {
         let mut installs = active_installs();
         // Aborting an unstarted worker can release AppState before this guard.
-        if installs
-            .get(&self.owner)
-            .is_some_and(|(_, token)| Arc::ptr_eq(&token.state, &self.token.state))
-        {
+        let Some(tasks) = installs.get_mut(&self.owner) else { return };
+        if tasks.get(&self.id).is_some_and(|token| Arc::ptr_eq(&token.state, &self.token.state)) {
+            tasks.remove(&self.id);
+        }
+        if tasks.is_empty() {
             installs.remove(&self.owner);
         }
     }
@@ -240,10 +242,11 @@ impl Drop for ActiveInstall {
 
 /// Call only while holding the authenticated owner's AppState lock.
 pub(crate) fn arm_active_cancel(owner: usize, id: &str, token: &CancelToken) -> ActiveInstall {
-    active_installs().insert(owner, (id.to_owned(), token.clone()));
+    active_installs().entry(owner).or_default().insert(id.to_owned(), token.clone());
     INSTALL_REGISTERED.notify_waiters();
     ActiveInstall {
         owner,
+        id: id.to_owned(),
         token: token.clone(),
     }
 }
@@ -256,7 +259,7 @@ pub(crate) fn install_registered() -> impl Future<Output = ()> {
 pub(crate) fn cancel_active_install(owner: usize, id: Option<&str>) -> Option<bool> {
     active_installs()
         .get(&owner)
-        .map(|(active_id, token)| Some(active_id.as_str()) == id && token.cancel())
+        .map(|tasks| id.and_then(|id| tasks.get(id)).is_some_and(CancelToken::cancel))
 }
 
 /// Everything one download reports against.
@@ -422,6 +425,18 @@ mod tests {
         let _active = arm_active_cancel(owner, id, &committed);
         assert_eq!(committed.close(), None);
         assert_eq!(cancel_active_install(owner, Some(id)), Some(false));
+    }
+
+    #[test]
+    fn concurrent_downloads_keep_independent_cancellation() {
+        let first = CancelToken::default();
+        let second = CancelToken::default();
+        let a = arm_active_cancel(42, "a", &first);
+        let _b = arm_active_cancel(42, "b", &second);
+        assert_eq!(cancel_active_install(42, Some("a")), Some(true));
+        assert_eq!(second.stop_reason(), None);
+        drop(a);
+        assert_eq!(cancel_active_install(42, Some("b")), Some(true));
     }
 
     #[test]

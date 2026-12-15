@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PluginViewScope } from "@pi-desktop/shared";
 import { useNativeViewOcclusion } from "../../lib/native-view-occlusion";
-import type { PluginViewOpenIntent } from "../../lib/plugin-view-open-request";
+import { shouldReopenPluginView, type PluginViewOpenIntent } from "../../lib/plugin-view-open-request";
 import { api } from "../../lib/api";
 import { normalizeProjectPath } from "../../lib/sidebar-session-groups";
 import { useAppStore } from "../../stores/app-store";
@@ -66,7 +66,7 @@ export function usePluginViewSurface({
   const [failed, setFailed] = useState(false);
   const occluded = useNativeViewOcclusion(surfaceRef, !failed);
   const identity = JSON.stringify([pluginId, viewId, page, viewLocation, tabId, scopedWorkspace, workspacePath]);
-  const [ready, setReady] = useState<string | null>(null);
+  const [opened, setOpened] = useState<{ identity: string } | null>(null);
   /** Bumped by `retry` to open the view again after a failure. */
   const [attempt, setAttempt] = useState(0);
   const boundsFrameRef = useRef(0);
@@ -97,15 +97,16 @@ export function usePluginViewSurface({
   // underneath us: a crash, a development reload, or a re-enable all destroy
   // the previous web contents while this surface stays mounted.
   useEffect(() => {
-    let current = true;
+    let generation = 0;
+    setOpened(previous => previous?.identity === identity ? previous : null);
     const open = () => {
-      setReady(null);
+      const requestGeneration = ++generation;
       const owner = sessionRef.current;
       const target = locationRef.current;
       const request = requestRef.current;
       void (async () => {
         const root = scopedWorkspace && owner && !workspacePath ? (await api.getSessionScratchPath(owner)).path : workspacePath;
-        if (!current) return;
+        if (requestGeneration !== generation) return;
         await api.pluginViewOpen(pluginId, viewId, {
           sessionId: owner, location: target, tabId,
           ...(scopedWorkspace ? { workspacePath: root ?? null } : {}),
@@ -116,33 +117,36 @@ export function usePluginViewSurface({
         }
       })().then(
         () => {
-          if (current) { setReady(identity); setFailed(false); }
+          if (requestGeneration === generation) { setOpened({ identity }); setFailed(false); }
         },
         () => {
-          if (current) setFailed(true);
+          if (requestGeneration === generation) setFailed(true);
         },
       );
     };
     open();
     const off = api.onPluginChanged((event) => {
-      if (event?.pluginId && event.pluginId !== pluginId) return;
-      open();
+      if (shouldReopenPluginView(pluginId, event)) open();
     });
     return () => {
-      current = false;
+      generation++;
       off();
     };
   }, [pluginId, viewId, identity, tabId, attempt, scopedWorkspace, workspacePath, openRequest?.id]);
 
+  // 同一页面重新打开时只同步可见性，不先从窗口移除它。插件重载后也要重新挂接新视图。
   useEffect(() => {
-    const surface = surfaceRef.current;
-    if (!surface || failed) return;
+    if (!surfaceRef.current || failed || opened?.identity !== identity) return;
+    void api.pluginViewSetVisible(pluginId, viewId, !blocked && !occluded, sessionRef.current);
+  }, [pluginId, viewId, blocked, occluded, failed, identity, opened]);
+
+  useEffect(() => {
+    if (failed) return;
     const shownFor = sessionRef.current;
-    void api.pluginViewSetVisible(pluginId, viewId, ready === identity && !blocked && !occluded, shownFor);
     return () => {
       void api.pluginViewSetVisible(pluginId, viewId, false, shownFor);
     };
-  }, [pluginId, viewId, blocked, occluded, failed, identity, ready]);
+  }, [pluginId, viewId, identity, failed]);
 
   useEffect(() => {
     const surface = surfaceRef.current;

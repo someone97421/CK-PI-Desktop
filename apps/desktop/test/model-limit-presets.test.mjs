@@ -11,11 +11,10 @@ const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
 
 test("preset ladders use exact token counts including the published catalog limits", () => {
   assert.deepEqual(CONTEXT_WINDOW_PRESETS, [
-    { label: "200k", tokens: 200_000 },
-    { label: "400k", tokens: 400_000 },
+    { label: "128k", tokens: 128_000 },
+    { label: "256k", tokens: 256_000 },
+    { label: "500k", tokens: 500_000 },
     { label: "1M", tokens: 1_000_000 },
-    { label: "1Mi", tokens: 1_048_576 },
-    { label: "1.05M", tokens: 1_050_000 },
   ]);
   assert.deepEqual(MAX_OUTPUT_PRESETS, [
     { label: "8Ki", tokens: 8_192 },
@@ -33,12 +32,13 @@ test("preset labels stay language-neutral tokens", () => {
 });
 
 test("matchPresetIndex highlights only an exact token count", () => {
-  assert.equal(matchPresetIndex(CONTEXT_WINDOW_PRESETS, 1_000_000), 2);
-  assert.equal(matchPresetIndex(CONTEXT_WINDOW_PRESETS, 1_048_576), 3);
-  assert.equal(matchPresetIndex(CONTEXT_WINDOW_PRESETS, 1_050_000), 4);
+  assert.equal(matchPresetIndex(CONTEXT_WINDOW_PRESETS, 128_000), 0);
+  assert.equal(matchPresetIndex(CONTEXT_WINDOW_PRESETS, 256_000), 1);
+  assert.equal(matchPresetIndex(CONTEXT_WINDOW_PRESETS, 500_000), 2);
+  assert.equal(matchPresetIndex(CONTEXT_WINDOW_PRESETS, 1_000_000), 3);
   assert.equal(matchPresetIndex(MAX_OUTPUT_PRESETS, 8_192), 0);
   assert.equal(matchPresetIndex(MAX_OUTPUT_PRESETS, 393_216), 4);
-  assert.equal(matchPresetIndex(CONTEXT_WINDOW_PRESETS, 128_000), -1);
+  assert.equal(matchPresetIndex(CONTEXT_WINDOW_PRESETS, 1_048_576), -1);
   assert.equal(matchPresetIndex(MAX_OUTPUT_PRESETS, 8_000), -1);
   assert.equal(matchPresetIndex(CONTEXT_WINDOW_PRESETS, 0), -1);
   assert.equal(matchPresetIndex(CONTEXT_WINDOW_PRESETS, null), -1);
@@ -62,6 +62,5 @@ test("both numeric limit fields wire their own preset ladder", async () => {
 
 test("the preset track styles reuse the segmented-track tokens", async () => {
   const css = await read("../src/styles/model-config.css");
-  assert.match(css, /\.provider-limit-presets \{/);
-  assert.match(css, /grid-template-columns: repeat\(5, minmax\(0, 1fr\)\)/);
+  assert.match(css, /\.provider-limit-presets \{[^}]*grid-auto-flow: column;[^}]*grid-auto-columns: minmax\(0, 1fr\);/);
 });

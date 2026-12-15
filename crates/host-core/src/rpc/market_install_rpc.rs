@@ -76,6 +76,45 @@ pub(super) async fn install(
     Ok(json!({ "result": result }))
 }
 
+pub(super) async fn prepare_companion(
+    state: Arc<Mutex<AppState>>,
+    params: Value,
+    tx: mpsc::UnboundedSender<String>,
+    budget_ms: u64,
+) -> Result<Value, JsonRpcError> {
+    let deadline = AsyncInstant::now() + Duration::from_millis(budget_ms);
+    let owner = Arc::as_ptr(&state) as usize;
+    let cancel = CancelToken::with_deadline(deadline.into_std());
+    let (package, active) = {
+        let st = timeout_at(deadline, state.lock())
+            .await
+            .map_err(|_| request_timeout_error(budget_ms))?;
+        check_request_authorization(&st)?;
+        let package = st.plugins.companions.iter().find(|p| {
+            params["id"] == p.id && params["sha256"] == p.sha256
+        }).cloned().ok_or_else(|| rpc_err(1002, "Refresh companion links", "INVALID_PARAMS"))?;
+        let active = progress::arm_active_cancel(owner, &package.id, &cancel);
+        (package, active)
+    };
+    let worker_cancel = cancel.clone();
+    let worker = tokio::task::spawn_blocking(move || {
+        let _active = active;
+        let mut observer = RpcInstallObserver {
+            tx,
+            cancel: worker_cancel,
+            last: None,
+            last_phase: None,
+        };
+        let result = package.prepare(&mut observer);
+        observer.finish().map_or(result, |reason| Err(reason.into()))
+    });
+    let prepared = await_install(worker, &cancel, deadline, budget_ms).await?;
+    let mut st = timeout_at(deadline, state.lock())
+        .await
+        .map_err(|_| request_timeout_error(budget_ms))?;
+    Ok(st.plugins.review_companion(prepared))
+}
+
 async fn await_install<T>(
     mut worker: JoinHandle<anyhow::Result<T>>,
     cancel: &CancelToken,

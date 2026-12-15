@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import vm from "node:vm";
 
 const require = createRequire(import.meta.url);
 
@@ -257,4 +258,66 @@ test("canvas-bridge delegates quick workflow tools to native canvas MCP while pr
     await new Promise(resolve => server.close(resolve));
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test("画布连续刷新保留项目，重连使用新通道，回首页后不再恢复旧项目", async () => {
+  const elements = new Map();
+  const element = (id) => {
+    if (!elements.has(id)) elements.set(id, {
+      hidden: true, value: "", elements: { kind: { value: "auto" } },
+      classList: { toggle() {} }, setAttribute() {}, removeAttribute() {}, replaceChildren() {},
+    });
+    return elements.get(id);
+  };
+  const connected = (channel) => ({
+    status: "connected", channel, profiles: [{ id: "saved", address: "http://localhost" }],
+    activeProfileId: "saved", frameUrl: `http://localhost/?canvasEmbed=1&embedChannel=${channel}`,
+  });
+  let page, report, reconnect;
+  const pluginBridge = {
+    on() {},
+    async invoke(method, payload) {
+      if (method === "canvas.state") return connected("old");
+      if (method === "canvas.connect") {
+        reconnect = payload;
+        return connected("new");
+      }
+      assert.equal(method, "canvas.context");
+    },
+  };
+  const sandbox = vm.createContext({
+    URL, URLSearchParams, clearTimeout, location: { search: "?piSessionId=s1" },
+    document: { getElementById: element }, window: { pluginBridge, addEventListener() {} },
+    Option: class {}, ResizeObserver: class { observe() {} }, requestAnimationFrame: () => 1,
+    CanvasEmbed: class {
+      constructor(_frame, url, channel, onContext) {
+        this.channel = channel;
+        page = new URL(url);
+        report = onContext;
+      }
+      close() { this.closed = true; }
+    },
+  });
+  const panel = new URL("../../../plugins/canvas-bridge/panel/panel.js", import.meta.url);
+  vm.runInContext(fs.readFileSync(panel, "utf8"), sandbox);
+  const settle = () => vm.runInContext("queue", sandbox);
+  await settle();
+  report({ projectId: "p1" });
+  element("refresh").onclick();
+  await settle();
+  assert.equal(page.pathname, "/canvas/p1");
+  assert.equal(page.searchParams.get("embedChannel"), "old");
+  report({ projectId: null });
+  element("reconnect").onclick();
+  await settle();
+  assert.equal(reconnect.profileId, "saved");
+  assert.equal(reconnect.sessionId, "s1");
+  assert.equal(page.pathname, "/canvas/p1");
+  assert.equal(page.searchParams.get("canvasEmbed"), "1");
+  assert.equal(page.searchParams.get("embedChannel"), "new");
+  report({ projectId: "p1" });
+  report({ projectId: null });
+  element("refresh").onclick();
+  await settle();
+  assert.equal(page.pathname, "/");
 });

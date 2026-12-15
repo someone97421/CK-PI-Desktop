@@ -4,7 +4,7 @@ import type {
   PluginSummary,
 } from "@pi-desktop/shared";
 
-export type TabId = "installed" | "market";
+export type TabId = "installed" | "market" | "companions";
 
 /**
  * Always-visible sections of the installed index. Broken plugins come first and

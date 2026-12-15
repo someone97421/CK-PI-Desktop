@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { IPC } from "@pi-desktop/shared";
 import { api } from "../../lib/api";
 import { pluginViewIcon } from "../../lib/plugin-view-icons";
+import { shouldReopenPluginView } from "../../lib/plugin-view-open-request";
 import { IconPlug } from "../icons";
 import { Button } from "../ui";
 import { WorkTabEmpty } from "./WorkTabEmpty";
@@ -69,7 +70,9 @@ export function RemotePluginViewTab({ pluginId, viewId, title, icon, sessionId, 
       else queued.push({ event: item.event, payload: item.payload });
     });
     const retry = () => reload(value => value + 1);
-    const changed = api.onPluginChanged(change => { if (!change.pluginId || change.pluginId === pluginId) retry(); });
+    const changed = api.onPluginChanged(change => {
+      if (shouldReopenPluginView(pluginId, change)) retry();
+    });
     window.addEventListener("pi-desktop:remote-reconnected", retry);
     if (bridge) {
       void bridge.open({ pluginId, viewId, sessionId }).then(handle => {

@@ -10,11 +10,10 @@
 export type LimitPreset = { label: string; tokens: number };
 
 export const CONTEXT_WINDOW_PRESETS: readonly LimitPreset[] = [
-  { label: "200k", tokens: 200_000 },
-  { label: "400k", tokens: 400_000 },
+  { label: "128k", tokens: 128_000 },
+  { label: "256k", tokens: 256_000 },
+  { label: "500k", tokens: 500_000 },
   { label: "1M", tokens: 1_000_000 },
-  { label: "1Mi", tokens: 1_048_576 },
-  { label: "1.05M", tokens: 1_050_000 },
 ];
 
 export const MAX_OUTPUT_PRESETS: readonly LimitPreset[] = [

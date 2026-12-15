@@ -26,6 +26,8 @@ pub struct PluginManager {
     /// 应用设置选定的市场渠道及自定义目录 URL。
     pub(crate) market_channel: MarketChannel,
     pub(crate) market_custom_url: Option<String>,
+    pub(crate) companions: Vec<companions::Package>,
+    pub(crate) prepared_companions: std::collections::HashMap<String, companions::Prepared>,
     /// Locale a row's display fields are resolved against.
     ///
     /// The desktop shell owns the app language — `settings.language`, or the
@@ -47,6 +49,8 @@ impl PluginManager {
             bundled_ids: BTreeSet::new(),
             market_channel,
             market_custom_url,
+            companions: Vec::new(),
+            prepared_companions: Default::default(),
             locale: "en".into(),
         };
         let _ = mgr.ensure_dirs();

@@ -330,6 +330,7 @@ describe("Plan protocol contracts", () => {
 
   it("waits for the Host to finish a marketplace install after the write begins", () => {
     expect(rpcTimeoutMs("market.install", { id: "demo.hello" })).toBeUndefined();
+    expect(rpcTimeoutMs("market.prepareCompanion", { id: "demo.hello" })).toBeUndefined();
     expect(rpcTimeoutMs("market.cancelInstall", { id: "demo.hello" })).toBe(130_000);
   });
 });

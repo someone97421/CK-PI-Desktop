@@ -230,11 +230,7 @@ export class PluginViewHost {
     const contents = this.window && !this.window.isDestroyed() ? this.window.webContents : null;
     if (!contents || contents.isDestroyed()) return;
     const onChange = () => {
-      if (this.lastCssBounds) {
-        this.bounds = scaleBoundsToDip(this.lastCssBounds, this.currentZoomFactor());
-      }
-      const visible = this.visibleKey ? this.views.get(this.visibleKey) : null;
-      visible?.view.setBounds(this.bounds);
+      if (this.lastCssBounds) this.applyBounds(this.lastCssBounds);
       // The window zoom is part of the docked page zoom, so the pages follow it
       // and the surface carries the new factor behind the browser guest rect.
       this.resyncZoom();
@@ -440,11 +436,19 @@ export class PluginViewHost {
       width: Number(bounds.width) || 0,
       height: Number(bounds.height) || 0,
     };
-    this.bounds = scaleBoundsToDip(this.lastCssBounds, this.currentZoomFactor());
-    const visible = this.visibleKey ? this.views.get(this.visibleKey) : null;
-    visible?.view.setBounds(this.bounds);
-    this.syncZoom();
-    this.emitSurface();
+    const moved = this.applyBounds(this.lastCssBounds);
+    const zoomed = this.syncZoom();
+    if (moved || zoomed) this.emitSurface();
+  }
+
+  private applyBounds(css: PluginViewBounds): boolean {
+    // 保留最新 CSS 坐标供后续缩放使用，只有实际窗口边界变化才触发原生布局。
+    const next = scaleBoundsToDip(css, this.currentZoomFactor());
+    const { x, y, width, height } = this.bounds;
+    if (next.x === x && next.y === y && next.width === width && next.height === height) return false;
+    this.bounds = next;
+    if (this.visibleKey) this.views.get(this.visibleKey)?.view.setBounds(next);
+    return true;
   }
 
   /**
@@ -488,10 +492,11 @@ export class PluginViewHost {
    * whose `zoom-changed` never arrived (menu zoom, restored window) without
    * poking every page on each resize frame.
    */
-  private syncZoom(): void {
+  private syncZoom(): boolean {
     const zoom = this.viewZoom();
-    if (zoom === this.appliedZoom) return;
+    if (zoom === this.appliedZoom) return false;
     this.applyZoomToAll(zoom);
+    return true;
   }
 
   private applyZoomToAll(zoom: number): void {
@@ -540,9 +545,9 @@ export class PluginViewHost {
     entry.usedAt = ++this.clock;
     if (!this.window || this.window.isDestroyed()) return;
     const children = this.window.contentView.children;
-    if (!children.includes(entry.view)) {
-      this.window.contentView.addChildView(entry.view);
-    }
+    const attached = children.includes(entry.view);
+    if (attached && this.visibleKey === key) return;
+    if (!attached) this.window.contentView.addChildView(entry.view);
     entry.view.setBounds(this.bounds);
     this.visibleKey = key;
     this.emitSurface();

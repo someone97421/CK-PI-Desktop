@@ -14,7 +14,6 @@ import {
 } from "./opencode-session-headers.js";
 import { withSessionAffinityOptions } from "./session-affinity.js";
 import { mergeProviderHeaders, withProviderHeaders } from "./provider-headers.js";
-import { zcodeWorkspaceProvider, type ZcodeWorkspaceContext } from "./zcode-workspace.js";
 import { clampOutputToContext, requestTranscript } from "./output-cap.js";
 import {
   agentThinkingLevel as agentThinkingLevelFor,
@@ -38,7 +37,6 @@ export function subagentModelBinding(opts: {
   provider: RuntimeProviderConfig;
   thinkingLevel: SubagentThinkingLevel;
   sessionId: string;
-  resolveWorkspace?: () => ZcodeWorkspaceContext;
   maxTokens?: number;
   requestLimitBytes?: number;
   onUsage?: UsageObserver;
@@ -105,10 +103,7 @@ export function subagentModelBinding(opts: {
             sessionId: opts.sessionId,
           },
         ),
-        mergeProviderHeaders(
-          copilotRequestHeaders(opts.provider, context),
-          zcodeWorkspaceProvider(opts.provider, opts.resolveWorkspace?.() ?? { sessionId: opts.sessionId }).headers,
-        ),
+        mergeProviderHeaders(copilotRequestHeaders(opts.provider, context), opts.provider.headers),
         m.api,
       );
       // The conversation key rides the same options object the retry stream

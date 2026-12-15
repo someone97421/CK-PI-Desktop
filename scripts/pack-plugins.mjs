@@ -34,8 +34,8 @@ try {
     ...["pi.browser", "pi.file-manager", "pi.terminal", "local.subagent-observer"].map((id) =>
       [join(root, "apps/desktop/resources/plugins", id)]),
     ...["net.aiuo.session-title", "ck.follow-up"].map((id) => [join(builtin, id)]),
-    ...["canvas-bridge", "zcode-pool"].map((dir) => [join(root, "plugins", dir)]),
-    ...["lan-remote-control", "codex-pet", "file-review", "computer-use-win"].map((dir) =>
+    [join(root, "plugins", "canvas-bridge")],
+    ...["lan-remote-control", "codex-pet", "computer-use-win"].map((dir) =>
       [join(root, "plugins", dir), true]),
   ];
   const packages = [];

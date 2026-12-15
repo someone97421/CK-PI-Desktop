@@ -31,11 +31,16 @@ const REF = "acme.tools/board";
 const view = { pluginId: "acme.tools", viewId: "board", ref: REF, title: "Board", pluginName: "Acme Tools", order: 0, placement: "sidebar", scope: "global" };
 const opens = [];
 const visibility = [];
+const changeListeners = new Set();
+const changed = event => changeListeners.forEach(listener => listener(event));
 let failNextOpen = true;
 window.piDesktop = {
   platform: "darwin",
   channels: IPC,
-  on() { return () => {}; },
+  on(channel, listener) {
+    if (channel === IPC.event.pluginChanged) changeListeners.add(listener);
+    return () => changeListeners.delete(listener);
+  },
   async invoke(channel, payload) {
     if (channel === IPC.invoke.pluginViewOpen) {
       opens.push(payload);
@@ -80,6 +85,17 @@ window.pluginPageProbe = async () => {
     result.opensAfterRetry = opens.length;
     result.surfaceAfterRetry = Boolean(host.querySelector(".work-plugin-view-surface"));
     result.attachedAfterRetry = visibility.at(-1) === true;
+
+    const beforeRefresh = visibility.length;
+    changed({ reason: "agentExtensions" });
+    changed({ reason: "service", pluginId: view.pluginId });
+    changed({ reason: "reload", pluginId: "other.plugin" });
+    await settle();
+    result.ignoredUnrelated = opens.length === 2 && visibility.length === beforeRefresh;
+    changed({ reason: "reload", pluginId: view.pluginId });
+    await settle();
+    result.reopened = opens.length === 3;
+    result.refreshVisibility = visibility.slice(beforeRefresh);
 
     useAppStore.setState({ settingsOpen: true });
     await settle();
@@ -199,6 +215,9 @@ app.whenReady().then(async () => {
       opensAfterRetry: 2,
       surfaceAfterRetry: true,
       attachedAfterRetry: true,
+      ignoredUnrelated: true,
+      reopened: true,
+      refreshVisibility: [true],
       detachedForSettings: true,
       reattachedAfterSettings: true,
       unavailable: true,

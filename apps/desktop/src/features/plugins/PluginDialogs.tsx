@@ -26,7 +26,7 @@ function PluginModalBlockingHost({ children }: { children: ReactNode }) {
 export function PluginDialogs({
   t,
   pendingInstall,
-  setPendingInstall,
+  cancelPendingInstall,
   pendingReview,
   setPendingReview,
   confirmReview,
@@ -139,16 +139,18 @@ export function PluginDialogs({
               />
             </div>
 
-            <div className="plugins-switch-row">
-              <SettingsToggle
-                checked={autoUpdate}
-                label={t("plugins.enableAutoUpdateOnInstall")}
-                onChange={() => setAutoUpdate((on) => !on)}
-              />
-            </div>
+            {!pendingInstall.companionReviewId && (
+              <div className="plugins-switch-row">
+                <SettingsToggle
+                  checked={autoUpdate}
+                  label={t("plugins.enableAutoUpdateOnInstall")}
+                  onChange={() => setAutoUpdate((on) => !on)}
+                />
+              </div>
+            )}
 
             <div className="plugins-modal-actions">
-              <Button variant="secondary" onClick={() => setPendingInstall(null)}>
+              <Button variant="secondary" onClick={cancelPendingInstall}>
                 {t("plugins.cancel")}
               </Button>
               <Button

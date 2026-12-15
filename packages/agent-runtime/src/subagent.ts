@@ -93,7 +93,6 @@ import {
   type RuntimeProviderConfig,
 } from "./provider-binding.js";
 import { resolveCompactionProvider } from "./compaction-model.js";
-import { zcodeWorkspaceProvider, type ZcodeWorkspaceContext } from "./zcode-workspace.js";
 import {
   compactionSummaryWouldExceedBudget,
   compactionThinkingLevel,
@@ -198,7 +197,6 @@ export type SubagentRunOptions = {
   parentToolCallId: string;
   /** Session scratch workspace root for persistent spillover artifacts (ADR 0062). */
   scratchDir?: string;
-  resolveWorkspace?: () => ZcodeWorkspaceContext;
   /** The delegated instruction, written by the parent model. */
   task: string;
   /** Provider resolved by Electron main (the definition's pin, or the
@@ -893,7 +891,6 @@ export class SubagentRun {
       provider,
       thinkingLevel,
       sessionId: this.opts.sessionId,
-      resolveWorkspace: this.opts.resolveWorkspace,
       maxTokens: this.opts.definition.maxTokens,
       onUsage: usage => this.recordUsage(usage),
       uniqueToolCalls: this.uniqueToolCalls,
@@ -941,7 +938,7 @@ export class SubagentRun {
         : undefined) ?? this.provider;
     const model = buildProviderModel(provider);
     return {
-      provider: zcodeWorkspaceProvider(provider, this.opts.resolveWorkspace?.() ?? { sessionId: this.opts.sessionId }),
+      provider,
       model,
       models: createProviderModels(provider, model),
       thinkingLevel: compactionThinkingLevel(provider, this.thinkingLevel),

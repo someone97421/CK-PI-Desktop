@@ -5,6 +5,7 @@ import { AnchoredMenu } from "../components/settings/AnchoredMenu";
 import { SearchField } from "../features/plugins/presentation";
 import { InstalledPluginsPanel } from "../features/plugins/InstalledPluginsPanel";
 import { MarketplacePanel } from "../features/plugins/MarketplacePanel";
+import { CompanionsPanel } from "../features/plugins/CompanionsPanel";
 import { PluginDetailSheet } from "../features/plugins/PluginDetailSheet";
 import { PluginDialogs } from "../features/plugins/PluginDialogs";
 import { usePluginsPage } from "../features/plugins/usePluginsPage";
@@ -22,7 +23,7 @@ export function PluginsPage() {
     setHeaderMenu,
     overflowActions,
     stats,
-    plugins,
+    companions,
     installedQuery,
     filteredInstalled,
     setInstalledQuery,
@@ -58,7 +59,13 @@ export function PluginsPage() {
             </div>
           </div>
           <div className="plugins-header-actions">
-            {tab === "market" ? (
+            {tab === "companions" ? (
+              <Button variant="primary" size="sm" disabled={companions.loading}
+                onClick={() => void companions.refresh()}>
+                <IconCloudDown size={14} />
+                {t("plugins.refreshCompanions")}
+              </Button>
+            ) : tab === "market" ? (
               <Button
                 variant="primary"
                 size="sm"
@@ -142,15 +149,29 @@ export function PluginsPage() {
                 <span className="plugins-segment-count">{marketTotal}</span>
               ) : null}
             </button>
+            <button
+              type="button"
+              role="tab"
+              id="plugins-tab-companions"
+              aria-selected={tab === "companions"}
+              aria-controls="plugins-panel-companions"
+              className={cx("plugins-segment-btn", tab === "companions" && "active")}
+              onClick={() => setTab("companions")}
+            >
+              {t("plugins.tabCompanions")}
+              {companions.items.length > 0 && (
+                <span className="plugins-segment-count">{companions.items.length}</span>
+              )}
+            </button>
           </div>
           {tab === "installed" ? (
-            plugins.length ? (
+            stats.total ? (
               <div className="plugins-toolbar-end">
                 {installedQuery.trim() ? (
                   <span className="plugins-result-count" aria-live="polite">
                     {t("plugins.resultCount", {
                       count: filteredInstalled.length,
-                      total: plugins.length,
+                      total: stats.total,
                     })}
                   </span>
                 ) : null}
@@ -163,14 +184,14 @@ export function PluginsPage() {
             ) : null
           ) : (
             <div className="plugins-toolbar-end">
-              {marketLoading ? (
+              {tab === "market" && marketLoading ? (
                 <span className="plugins-result-count" aria-live="polite">
                   {t("plugins.marketLoading")}
                 </span>
               ) : null}
               <SearchField
-                value={query}
-                onChange={setQuery}
+                value={tab === "companions" ? companions.query : query}
+                onChange={tab === "companions" ? companions.setQuery : setQuery}
                 placeholder={t("plugins.marketSearchPlaceholder")}
               />
             </div>
@@ -178,6 +199,8 @@ export function PluginsPage() {
         </div>
         {tab === "installed" ? (
           <InstalledPluginsPanel {...page} />
+        ) : tab === "companions" ? (
+          <CompanionsPanel page={page} />
         ) : (
           <MarketplacePanel {...page} />
         )}

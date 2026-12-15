@@ -18,6 +18,7 @@ export type PluginInstallRequest = {
   version?: string;
   autoUpdate: boolean;
   grantedPermissions: string[];
+  companion?: { stage: "download"; sha256: string } | { stage: "install"; reviewId: string };
 };
 
 /** One install the dialog follows, from the confirmed click to its outcome. */
@@ -51,7 +52,7 @@ export function newInstallJob(request: PluginInstallRequest): PluginInstallJob {
   return {
     request,
     status: "running",
-    phase: "resolve",
+    phase: request.companion?.stage === "install" ? "install" : "resolve",
     source: null,
     attempt: 0,
     attempts: 0,
