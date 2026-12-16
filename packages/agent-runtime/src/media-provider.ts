@@ -70,6 +70,9 @@ export function withMediaInput(
     const lastAssistant = findLastMessageIndex(context.messages, (message) => message.role === "assistant");
     const lastRequest = findLastMessageIndex(context.messages, message => message.role === "assistant" ||
       (message.role === "user" && !("runtimeReminder" in message)));
+    // 工具调用会追加 assistant 消息，只有下一条用户输入才结束本轮原声。
+    const lastUserInput = findLastMessageIndex(context.messages, message => message.role === "user" &&
+      !("runtimeReminder" in message) && !("pluginTaskReport" in message));
     let hasMedia = false;
     const externalFiles = new Map<string, ExternalMediaReference>();
     let externalError: Error | undefined;
@@ -79,7 +82,7 @@ export function withMediaInput(
         const mediaRef = mediaReferenceOf(part);
         if (mediaRef) {
           const recording = "voice" in part && part.voice === true;
-          if (recording && index < lastRequest) return { type: "text" as const, text: "[历史语音未附带]" };
+          if (recording && index !== lastUserInput) return { type: "text" as const, text: "[历史语音未附带]" };
           if (recording && !capabilities.supportsVoiceInput) externalError = new Error("当前线路未启用原声音频");
           part = { type: "image", data: "", mimeType: mediaRef.mimeType, ...{ mediaRef } };
           if (recording) voice.add(part);

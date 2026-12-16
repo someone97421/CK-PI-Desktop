@@ -2511,7 +2511,8 @@ Delegation rules:
         const input = reminder ? [...messages, reminder] : messages;
         return this.modelRequestMessages(this.dropDuplicateToolCalls(input.map(message => {
           if (message === reminder && message.role === "user") return { ...message, runtimeReminder: true };
-          if (message.role === "custom" && message.customType === "run-status") {
+          if (message.role === "custom" && (message.customType === "run-status" ||
+              message.customType === "subagent-coordination" || message.customType === "subagent-supervision")) {
             return { role: "user" as const, content: message.content, timestamp: message.timestamp, runtimeReminder: true };
           }
           return message;

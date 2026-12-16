@@ -322,6 +322,34 @@ describe("原生音频输入", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])("工具返回后保留本轮多段原声，直到下一条用户输入（已换轮：%s）", async nextTurn => {
+    const store = new MediaStore();
+    const read = vi.spyOn(store, "read").mockResolvedValue("AQID");
+    const clips = ["a", "b"].map(id => ({ ...mediaReferenceBlock({
+      ref: `attachments/${id.repeat(64)}`, mimeType: "audio/wav", size: 3,
+    }), voice: true as const }));
+    const messages: Message[] = [
+      { role: "user", content: clips, timestamp: 0 },
+      { role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: 1,
+        content: [{ type: "toolCall", id: "call", name: "inspect", arguments: {} }], stopReason: "toolUse",
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } },
+      { role: "toolResult", toolName: "inspect", toolCallId: "call", isError: false, timestamp: 2,
+        content: [{ type: "text", text: "完成" }] },
+      { role: "user", content: "插件回报", timestamp: 3, ...{ pluginTaskReport: true } },
+      { role: "user", content: "提醒", timestamp: 4, ...{ runtimeReminder: true } },
+    ];
+    if (nextTurn) messages.push({ role: "user", content: "下一个问题", timestamp: 5 });
+    const streamSimple = vi.fn<ProviderStreams["streamSimple"]>();
+    withMediaInput({ stream: vi.fn(), streamSimple }, { ...geminiAudioUrl, supportsVoiceInput: true }, undefined, store)
+      .streamSimple(model, normalizeContext({ messages }));
+    await vi.waitFor(() => expect(streamSimple).toHaveBeenCalledOnce());
+    expect(read).toHaveBeenCalledTimes(nextTurn ? 0 : 2);
+    const sent = JSON.stringify(streamSimple.mock.calls[0][1].messages[0].content);
+    expect(sent.split(nextTurn ? "历史语音未附带" : "AQID")).toHaveLength(3);
+    expect(uploadMedia).not.toHaveBeenCalled();
+  });
+
   it.each(["openai-responses", "google-generative-ai"] as const)("%s 纯语音在 SDK 请求中内联，旧录音不重传", async api => {
     const store = new MediaStore();
     const read = vi.spyOn(store, "read").mockResolvedValue("AQID");
