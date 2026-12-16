@@ -25,10 +25,8 @@ import {
 
 type ResolvedAttachment = {
   attachment: MessageAttachment;
-  canonicalPath?: string;
-  size?: number;
+  inline?: { path: string; size: number; requestBytes: number; historyBytes: number };
   fallbackPath?: string;
-  inlined?: boolean;
 };
 
 export type AttachmentHistoryContext = MediaInputCapabilities & {
@@ -36,11 +34,7 @@ export type AttachmentHistoryContext = MediaInputCapabilities & {
   projectPath?: string;
   attachmentsDir?: string;
   supportsVision: boolean;
-  /**
-   * Maximum aggregate raw image bytes inlined during history restoration
-   * (default: 30 MB, hard-capped by MAX_INLINED_IMAGE_HISTORY_BYTES).
-   * The newest attachments are considered first; older ones use the safe path fallback.
-   */
+  /** 图片与用户录音共享的历史原始字节预算，默认及上限均为 30 MB。 */
   maxInlinedImageBytes?: number;
 };
 
@@ -134,8 +128,6 @@ export async function hydrateAttachmentHistory(
     )
       ? { ...cleanAttachment, kind: "file", mimeType: SVG_MIME_TYPE }
       : cleanAttachment;
-    // 回放由聊天界面按需读取，不在恢复上下文时重新发送历史录音。
-    if (voiceDurationMs(attachment.name, attachment.mimeType)) return { attachment };
     const ref = attachment.ref.trim();
     if (!ref) return { attachment };
     const candidate =
@@ -153,8 +145,11 @@ export async function hydrateAttachmentHistory(
         return { attachment };
       }
       const size = (await stat(canonical)).size;
-      const media = supportsMediaMime(attachment.mimeType, params);
-      const upload = mediaUploadOptions(attachment.mimeType, params);
+      const recording = voiceDurationMs(attachment.name, attachment.mimeType);
+      const media = supportsMediaMime(attachment.mimeType, params) && (!recording || params.supportsVoiceInput);
+      // 用户录音只内联，即使线路允许将普通音视频转成外链。
+      const transport = recording ? { ...params, videoTransport: "base64" as const } : params;
+      const upload = mediaUploadOptions(attachment.mimeType, transport);
       const dimensions = supportsVision && attachment.kind === "image" && size <= MAX_INLINE_IMAGE_BYTES
         ? probeImageDimensions(await readImageHeader(canonical))
         : undefined;
@@ -164,7 +159,14 @@ export async function hydrateAttachmentHistory(
           : attachment.mimeType !== undefined && size <= inlineMediaLimitBytes(attachment.mimeType, params)
         : supportsVision && attachment.kind === "image" && size <= MAX_INLINE_IMAGE_BYTES
           && !imageExceedsInlineDimensions(dimensions);
-      if (canInline) return { attachment, canonicalPath: canonical, size };
+      if (canInline) return {
+        attachment,
+        inline: {
+          path: canonical, size,
+          requestBytes: mediaInlineBytes(size, attachment.mimeType, transport),
+          historyBytes: !media || recording ? size : 0,
+        },
+      };
       return {
         attachment,
         fallbackPath: await replayedAttachmentPath(
@@ -185,42 +187,27 @@ export async function hydrateAttachmentHistory(
     }),
   );
 
-  // Newest transcript first, then newest attachment within a message. Charge
-  // the byte budget only after the pixel probe accepts the file. A tall
-  // screenshot keeps the path fallback (#1913) and must not starve an older
-  // image that still fits. Images past the remaining budget are not read.
+  // 从新到旧选取，只有成功恢复的附件才消耗预算。
   let remainingBytes = maxInlinedImageBytes;
   let remainingMediaBytes = params.maxInlineRequestBytes ?? Infinity;
-  const inlineCandidates: ResolvedAttachment[] = [];
+  const store = new MediaStore(params.attachmentsDir);
   for (let messageIndex = resolvedHistory.length - 1; messageIndex >= 0; messageIndex--) {
     const resolved = resolvedHistory[messageIndex];
     if (!resolved) continue;
     for (let attachmentIndex = resolved.length - 1; attachmentIndex >= 0; attachmentIndex--) {
       const item = resolved[attachmentIndex];
-      if (!item?.canonicalPath || item.size === undefined) continue;
-      inlineCandidates.push(item);
-    }
-  }
-
-  const store = new MediaStore(params.attachmentsDir);
-  for (const item of inlineCandidates) {
-    if (item.size === undefined) continue;
-    const media = supportsMediaMime(item.attachment.mimeType, params);
-    const inlineBytes = mediaInlineBytes(item.size, item.attachment.mimeType, params);
-    if (inlineBytes >= remainingMediaBytes || (!media && item.size > remainingBytes)) continue;
-    try {
-      if ((await stat(item.canonicalPath!)).size !== item.size) continue;
-      const mediaRef = await store.putFile(
-        item.canonicalPath!,
-        item.attachment.mimeType ?? "image/png",
-        item.size,
-      );
-      if (!media) remainingBytes -= item.size;
-      remainingMediaBytes -= inlineBytes;
-      item.attachment = { ...item.attachment, mediaRef };
-      item.inlined = true;
-    } catch {
-      // A failed transient read should not prevent the remaining history restoring.
+      if (!item?.inline) continue;
+      const { path, size, requestBytes, historyBytes } = item.inline;
+      if (requestBytes >= remainingMediaBytes || historyBytes > remainingBytes) continue;
+      try {
+        if ((await stat(path)).size !== size) continue;
+        const mediaRef = await store.putFile(path, item.attachment.mimeType ?? "image/png", size);
+        remainingBytes -= historyBytes;
+        remainingMediaBytes -= requestBytes;
+        item.attachment = { ...item.attachment, mediaRef };
+      } catch {
+        // 单个附件读取失败时继续恢复其他历史，并在下方保留文件引用。
+      }
     }
   }
 
@@ -228,15 +215,12 @@ export async function hydrateAttachmentHistory(
   for (const resolved of resolvedHistory) {
     if (!resolved) continue;
     for (const item of resolved) {
-      if (!item.canonicalPath || item.inlined) continue;
+      if (!item.inline || item.attachment.mediaRef) continue;
+      const { path } = item.inline;
       fallbackTasks.push(
         (async () => {
           try {
-            item.fallbackPath = await replayedAttachmentPath(
-              params,
-              item.attachment,
-              item.canonicalPath!,
-            );
+            item.fallbackPath = await replayedAttachmentPath(params, item.attachment, path);
           } catch {
             // Path fallback is best-effort, matching the existing restore contract.
           }
@@ -260,16 +244,9 @@ export async function hydrateAttachmentHistory(
       .map((item) => formatFileInsert(item.fallbackPath!, "file"))
       .join("")
       .trim();
-    let text = message.content;
-    for (const { attachment } of resolved) {
-      if (attachment.inlinePath && voiceDurationMs(attachment.name, attachment.mimeType)) {
-        text = text.replace(attachment.inlinePath, "[历史语音未附带]");
-      }
-    }
-    const content = text.trim()
-      ? fallbackPaths ? `${text}\n${fallbackPaths}` : text
-      : fallbackPaths || (resolved.some(item => voiceDurationMs(item.attachment.name, item.attachment.mimeType))
-        ? "[历史语音未附带]" : "");
+    const content = message.content.trim()
+      ? fallbackPaths ? `${message.content}\n${fallbackPaths}` : message.content
+      : fallbackPaths;
     return {
       ...message,
       content,

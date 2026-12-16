@@ -322,7 +322,7 @@ describe("原生音频输入", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])("工具返回后保留本轮多段原声，直到下一条用户输入（已换轮：%s）", async nextTurn => {
+  it.each([false, true])("工具返回、内部回报和后续追问均保留用户多段原声（已换轮：%s）", async nextTurn => {
     const store = new MediaStore();
     const read = vi.spyOn(store, "read").mockResolvedValue("AQID");
     const clips = ["a", "b"].map(id => ({ ...mediaReferenceBlock({
@@ -344,15 +344,17 @@ describe("原生音频输入", () => {
     withMediaInput({ stream: vi.fn(), streamSimple }, { ...geminiAudioUrl, supportsVoiceInput: true }, undefined, store)
       .streamSimple(model, normalizeContext({ messages }));
     await vi.waitFor(() => expect(streamSimple).toHaveBeenCalledOnce());
-    expect(read).toHaveBeenCalledTimes(nextTurn ? 0 : 2);
-    const sent = JSON.stringify(streamSimple.mock.calls[0][1].messages[0].content);
-    expect(sent.split(nextTurn ? "历史语音未附带" : "AQID")).toHaveLength(3);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(streamSimple.mock.calls[0][1].messages[0].content).toEqual([
+      { type: "image", mimeType: "audio/wav", data: "AQID" },
+      { type: "image", mimeType: "audio/wav", data: "AQID" },
+    ]);
     expect(uploadMedia).not.toHaveBeenCalled();
   });
 
-  it.each(["openai-responses", "google-generative-ai"] as const)("%s 纯语音在 SDK 请求中内联，旧录音不重传", async api => {
+  it.each(["openai-responses", "google-generative-ai"] as const)("%s 按原顺序内联历史和当前录音", async api => {
     const store = new MediaStore();
-    const read = vi.spyOn(store, "read").mockResolvedValue("AQID");
+    const read = vi.spyOn(store, "read").mockResolvedValueOnce("BAUG").mockResolvedValueOnce("AQID");
     const voice = (id: string) => ({ ...mediaReferenceBlock({
       ref: `attachments/${id.repeat(64)}`, mimeType: "audio/wav", size: 3,
     }), voice: true as const });
@@ -368,8 +370,9 @@ describe("原生音频输入", () => {
         apiKey: "fixture-key",
         onPayload(value) { payload = value; throw new Error("在网络请求前停止"); },
       }).result();
-    expect(read).toHaveBeenCalledTimes(1);
-    expect(read.mock.calls[0][0]).toEqual(current.mediaRef);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read.mock.calls[1][0]).toEqual(current.mediaRef);
+    expect(JSON.stringify(payload)).toMatch(/BAUG.*AQID/);
     expect(uploadMedia).not.toHaveBeenCalled();
     expect(JSON.stringify(payload)).not.toContain("attachments/");
     expect(payload).toMatchObject(api === "openai-responses"

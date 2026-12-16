@@ -29,6 +29,51 @@ function userMessage(
 }
 
 describe("hydrateAttachmentHistory", () => {
+  it("重开会话恢复纯语音和行内录音，与图片共用预算，较新的附件优先", async () => {
+    await withTempDir(async tmp => {
+      const attachmentsDir = join(tmp, "attachments");
+      const store = new MediaStore(attachmentsDir);
+      const clip = await store.putBase64("AQID", "audio/wav");
+      const voice = { name: "pi-voice-12000.wav", ref: clip.ref, kind: "file" as const, mimeType: clip.mimeType };
+      const image = resolve(tmp, "sample.png");
+      await writeFile(image, "png");
+      const history = [
+        userMessage("旧图", [{ name: "sample.png", ref: image, kind: "image", mimeType: "image/png" }]),
+        { ...userMessage("纯语音", [voice]), content: "" },
+        { ...userMessage("混排", [{ ...voice, inlinePath: "@录音" }]), content: "按照 @录音 继续" },
+      ];
+      const restored = await hydrateAttachmentHistory(history, {
+        projectPath: tmp, attachmentsDir, supportsVision: true, supportsAudio: true, supportsVoiceInput: true,
+        maxInlinedImageBytes: 6,
+      });
+      expect(restored[0].attachments?.[0].mediaRef).toBeUndefined();
+      expect(restored[0].content).toContain(await realpath(image));
+      for (const message of restored.slice(1)) expect(message.attachments?.[0].mediaRef).toEqual(clip);
+      expect(restored[1].content).toBe("");
+      expect(restored[2].content).toBe("按照 @录音 继续");
+      expect(restored[2].attachments?.[0].inlinePath).toBe("@录音");
+    });
+  });
+
+  it("外链模式也按内联大小恢复录音，超预算或不支持原声则保留文件引用", async () => {
+    await withTempDir(async tmp => {
+      const ref = resolve(tmp, "voice.wav");
+      await writeFile(ref, "abc");
+      const history = [userMessage("录音", [{ name: "pi-voice-10.wav", ref, kind: "file", mimeType: "audio/wav" }])];
+      const options = {
+        projectPath: tmp, attachmentsDir: join(tmp, "attachments"), supportsVision: false, supportsAudio: true,
+        supportsVoiceInput: true, videoTransport: "url" as const, maxExternalMediaBytes: 100, maxInlineRequestBytes: 5,
+      };
+      const [restored] = await hydrateAttachmentHistory(history, options);
+      expect(restored.attachments?.[0].mediaRef?.size).toBe(3);
+      for (const override of [{ maxInlineRequestBytes: 4 }, { supportsVoiceInput: false }]) {
+        const [skipped] = await hydrateAttachmentHistory(history, { ...options, ...override });
+        expect(skipped.attachments?.[0].mediaRef).toBeUndefined();
+        expect(skipped.content).toContain(await realpath(ref));
+      }
+    });
+  });
+
   it("restores audio independently of vision and leaves disabled video as a file reference", async () => {
     await withTempDir(async (tmp) => {
       const audio = resolve(tmp, "audio-blob");
