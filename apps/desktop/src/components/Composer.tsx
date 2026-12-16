@@ -327,16 +327,19 @@ export function Composer({
     }
     editQueuedPrompt(id);
   };
+  const [pendingHomeSend, setPendingHomeSend] = useState<{ draftKey: string; hostWorkspacePath: string | null }>();
+  const sendingFromHome = !activeSessionId && pendingHomeSend?.draftKey === draftKey &&
+    pendingHomeSend.hostWorkspacePath === hostWorkspacePath;
   const waitingForFirstResponse =
     isRunning && agentStatus?.activity?.phase === "waiting-model";
   // A plugin suggestion takes the place of ordinary guidance (ADR 0333).
   const pluginSuggestion = useComposerSuggestion();
-  const suggestion = approvalPending ? null : pluginSuggestion;
+  const suggestion = approvalPending || sendingFromHome ? null : pluginSuggestion;
   const composerPlaceholder = useComposerPlaceholder({
     activeSessionId,
     activeTurnId: agentStatus?.currentTurnId,
     running: isRunning,
-    allowIdleRotation: value.length === 0 && !composing && !revisionPlan && !suggestion,
+    allowIdleRotation: value.length === 0 && !composing && !revisionPlan && !suggestion && !sendingFromHome,
     messages: liveMessages,
     waitingForFirstResponse,
   });
@@ -358,7 +361,7 @@ export function Composer({
     "chat.placeholderFunctionalHint",
   ] as const;
   const compactHintKey = compactHintKeys[composerPlaceholder.compactIndex % compactHintKeys.length];
-  const compactHintText = t(compactHintKey, { shortcut: shortcutLabel });
+  const compactHintText = sendingFromHome ? `${t("chat.sendNowPending")}…` : t(compactHintKey, { shortcut: shortcutLabel });
   const runtimeMetrics = composerPlaceholder.metrics;
   const placeholderText = revisionPlan
     ? t("plan.revisionPrompt")
@@ -514,6 +517,17 @@ export function Composer({
   });
   composerTransformInvalidateRef.current = composerTransformController.invalidate;
 
+  // 首页先清空草稿，再异步创建会话；已有会话会直接显示本地消息。
+  const sendFromHome: typeof sendPrompt = async (...args) => {
+    const pending = { draftKey, hostWorkspacePath };
+    setPendingHomeSend(current => current ?? pending);
+    try {
+      return await sendPrompt(...args);
+    } finally {
+      setPendingHomeSend(current => current === pending ? undefined : current);
+    }
+  };
+
   const submitController = useComposerSubmit({
     value,
     draftKey,
@@ -526,7 +540,9 @@ export function Composer({
     pasting,
     activeFileReferences,
     t,
-    sendPrompt: revisionPlan ? (content, draft) => sendPlanRevision(revisionPlan, content, draft) : sendPrompt,
+    sendPrompt: revisionPlan
+      ? (content, draft) => sendPlanRevision(revisionPlan, content, draft)
+      : activeSessionId ? sendPrompt : sendFromHome,
     steerPrompt,
     sendQueuedNow,
     queuedPrompts,

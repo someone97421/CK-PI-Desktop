@@ -189,7 +189,8 @@ function ScopedRecorder({ remote, enabled, modelKey, editor, onConfirm }: Props)
   const wave = live ?? clip;
   const seconds = clip ? Math.ceil(clip.seconds) : Math.floor(live?.seconds ?? 0);
   const changed = clip && clip.modelKey !== modelKey;
-  const hint = sending ? "" : changed && !enabled
+  const hint = pending === "send" ? (zh ? "正在发送…" : "Sending…")
+    : sending ? "" : changed && !enabled
     ? (zh ? "已切换模型，当前无法发送语音，录音已保留" : "Model changed. Voice sending is unavailable. Recording kept.")
     : clip && !enabled ? (zh ? "当前模型或会话暂不可发送语音，录音已保留" : "Voice sending unavailable for this model or chat. Recording kept.")
     : changed ? (zh ? "模型已切换，请确认后再发送录音" : "Model changed. Review the recording before sending.")

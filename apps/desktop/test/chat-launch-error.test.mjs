@@ -29,6 +29,20 @@ test("a launch error with no assistant text still counts as a transcript", () =>
   );
 });
 
+test("首条纯语音在本地回显时就退出欢迎页，空白消息仍不算会话内容", async () => {
+  const { optimisticUserMessage } = await import("../src/lib/session-transcript.ts");
+  const recording = {
+    kind: "file",
+    name: "pi-voice-3000.wav",
+    path: "/recordings/pi-voice-3000.wav",
+    mimeType: "audio/wav",
+  };
+  const voice = optimisticUserMessage("voice", "", [recording]);
+  assert.equal(messageHasTranscriptContent(voice), true);
+  assert.equal(messageHasTranscriptContent({ ...voice, content: "  ", attachments: [] }), false);
+  assert.equal(messageHasTranscriptContent(optimisticUserMessage("text", "你好")), true);
+});
+
 test("an empty vendor chat names a model the account did not return", () => {
   const session = { providerId: "chatgpt", modelId: "gpt-6-luna" };
   assert.equal(

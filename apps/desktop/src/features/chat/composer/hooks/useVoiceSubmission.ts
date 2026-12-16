@@ -75,9 +75,12 @@ export function useVoiceSubmission(draft: ComposerDraftController, enabled: bool
             draft.fileReferencesRef.current.some(item => item.sessionId === owner && item.path === attachment.path)) return;
         throw new Error(zh ? "发送未成功，录音已保留" : "Send failed. Recording kept.");
       } catch (reason) {
-        if (owner && (!sessionId || useAppStore.getState().activeSessionId !== owner)) {
+        // 首条消息回显会卸载首页输入框，此时录音只能跟随完整草稿恢复。
+        if (owner && (!sessionId || !draft.ref.current || useAppStore.getState().activeSessionId !== owner)) {
           const state = useAppStore.getState();
           const current = readComposerDraft(owner);
+          // 新输入框可能已经消费了停止回填，旧输入框的引用看不到它。
+          if (current?.fileReferences.some(item => item.path === attachment.path)) return;
           const restored = current ? {
             text: [outgoing.text, current.text].filter(Boolean).join("\n"),
             fileReferences: [...outgoing.fileReferences, ...current.fileReferences],

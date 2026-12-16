@@ -1,9 +1,10 @@
-import { OAUTH_AUTH_KIND } from "@pi-desktop/shared";
+import { OAUTH_AUTH_KIND, type UiMessage } from "@pi-desktop/shared";
 import { sameComposerModelId } from "./composer-models";
 
 type TranscriptMessage = {
   role: string;
   content?: string;
+  attachments?: UiMessage["attachments"];
   thinking?: string;
   error?: unknown;
 };
@@ -16,7 +17,9 @@ export function messageHasTranscriptContent(message: TranscriptMessage): boolean
   if (message.role === "assistant") {
     return hasContent || hasThinking || Boolean(message.error);
   }
-  return hasContent || message.role === "tool";
+  // 纯语音等附件消息在本地回显时没有正文，不能继续显示欢迎页。
+  return hasContent || message.role === "tool" ||
+    (message.role === "user" && Boolean(message.attachments?.length));
 }
 
 type VendorSessionModel = {
