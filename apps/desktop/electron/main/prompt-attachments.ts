@@ -85,7 +85,7 @@ const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
 };
 type PromptPath = {
   absolute: string;
-  root: "project" | "scratch" | "attachment";
+  root: "project" | "scratch" | "attachment" | "localAudio";
 };
 
 export type PreparedPromptAttachment = {
@@ -93,6 +93,7 @@ export type PreparedPromptAttachment = {
   fallbackPath: string;
   inlineData?: string;
   mediaRef?: MediaReference;
+  enhancementRef?: MediaReference;
 };
 
 function pathInside(root: string, candidate: string): boolean {
@@ -263,6 +264,7 @@ export async function preparePromptAttachments(
   supportsVision: boolean,
   mediaCapabilities: MediaInputCapabilities = {},
   promptContent = "",
+  enhanceAudio = false,
 ): Promise<PreparedPromptAttachment[]> {
   const prepared: PreparedPromptAttachment[] = [];
   let inlineBytes = 0;
@@ -294,8 +296,9 @@ export async function preparePromptAttachments(
       });
       continue;
     }
-    if (attachment.localReference !== undefined) {
-      const file = await resolveComposerFileReference(dataRoot, projectPath, attachment.path, attachment.localReference, sessionId);
+    const file = attachment.localReference === undefined ? undefined
+      : await resolveComposerFileReference(dataRoot, projectPath, attachment.path, attachment.localReference, sessionId);
+    if (file && !mediaMimeType(file.mimeType, file.name)?.startsWith("audio/")) {
       prepared.push({
         message: {
           kind: "file", name: file.name, ref: file.path, mimeType: file.mimeType,
@@ -306,15 +309,16 @@ export async function preparePromptAttachments(
       });
       continue;
     }
-    const source = resolvePromptPath(dataRoot, sessionId, projectPath, attachment.path);
+    const source: PromptPath | undefined = file ? { absolute: file.path, root: "localAudio" }
+      : resolvePromptPath(dataRoot, sessionId, projectPath, attachment.path);
     if (!source) {
       throw Object.assign(new Error(`Attachment path is outside the session roots: ${attachment.path}`), {
         errorCode: ErrorCodes.PATH_OUTSIDE_WORKSPACE,
       });
     }
-    const name = attachment.name.trim() || source.absolute.split(/[\\/]/).at(-1) || "attachment";
-    const mimeType = promptMimeType(source.absolute, attachment.mimeType, name);
-    const isImage = isImagePromptAttachment(attachment, source.absolute);
+    const name = file?.name || attachment.name.trim() || source.absolute.split(/[\\/]/).at(-1) || "attachment";
+    const mimeType = promptMimeType(source.absolute, file ? file.mimeType : attachment.mimeType, name);
+    const isImage = !file && isImagePromptAttachment(attachment, source.absolute);
     const isMedia = Boolean(mediaMimeType(mimeType, name));
     if (!isImage && !isMedia) {
       prepared.push({
@@ -335,6 +339,17 @@ export async function preparePromptAttachments(
     let size = statSync(source.absolute).size;
     const mediaEnabled = isMedia && supportsMediaMime(mimeType, mediaCapabilities);
     const voice = voiceDurationMs(name, mimeType);
+    const audio = mimeType.startsWith("audio/");
+    if (enhanceAudio && audio && (!mediaEnabled || (voice && !mediaCapabilities.supportsVoiceInput))) {
+      const stored = await new MediaStore(join(dataRoot, "attachments")).putFile(source.absolute, mimeType, size);
+      prepared.push({
+        message: { kind: "file", name, ...stored,
+          ...(inlineSpans[index] ? { inlinePath: formatPromptPathText(attachment.path) } : {}) },
+        enhancementRef: stored,
+        fallbackPath: displayPromptPath(source, projectPath),
+      });
+      continue;
+    }
     if (voice && !mediaCapabilities.supportsVoiceInput) {
       throw new Error("当前模型或协议未启用原声音频，请切换到支持的模型后重试。");
     }
@@ -371,7 +386,7 @@ export async function preparePromptAttachments(
       source.root === "attachment" && attachment.path.trim().startsWith("attachments/")
         ? attachment.path.trim()
         : await ensureAttachmentBlobFromFile(dataRoot, source.absolute));
-    const inlinePath = (isImage || voice) && inlineSpans[index]
+    const inlinePath = (isImage || audio) && inlineSpans[index]
       ? formatPromptPathText(attachment.path)
       : undefined;
     const fallbackPath = inline
@@ -427,7 +442,7 @@ export function appendPromptFallbackPaths(
   attachments: readonly PreparedPromptAttachment[],
 ): string {
   const paths = attachments
-    .filter((attachment) => !attachment.inlineData && !attachment.mediaRef && !attachment.message.localReference && !attachment.message.lineRange)
+    .filter((attachment) => !attachment.inlineData && !attachment.mediaRef && !attachment.enhancementRef && !attachment.message.localReference && !attachment.message.lineRange)
     // 已在正文中的原路径无需追加；历史副本的新路径仍需保留。
     .filter(
       (attachment) =>

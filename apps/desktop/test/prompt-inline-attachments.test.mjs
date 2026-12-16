@@ -130,7 +130,7 @@ test("图片媒体引用与旧内联数据均不追加文件回退", async (t) =
   assert.equal(appendPromptFallbackPaths("look at this", [legacy]), "look at this");
 });
 
-test("音频媒体引用保留正文路径但不记录图片行内位置", async (t) => {
+test("普通音频在原生模型保留正文位置，不重复附加路径", async (t) => {
   const { data, path } = await fixture(t);
   const audioPath = join(path, "..", "recording.wav");
   await writeFile(audioPath, Buffer.from("audio-fixture"));
@@ -138,10 +138,11 @@ test("音频媒体引用保留正文路径但不记录图片行内位置", async
   const [prepared] = await preparePromptAttachments(
     data, sessionId, undefined,
     [{ path: audioPath, name: "recording.wav", kind: "file", mimeType: "audio/wav" }],
-    false, { supportsAudio: true }, content,
+    false, { supportsAudio: true }, content, true,
   );
   assert.equal(prepared.message.kind, "file");
-  assert.equal(prepared.message.inlinePath, undefined);
+  assert.equal(prepared.message.inlinePath, `@${audioPath}`);
+  assert.equal(prepared.enhancementRef, undefined);
   assert.equal(prepared.mediaRef?.mimeType, "audio/wav");
   assert.equal(appendPromptFallbackPaths(content, [prepared]), content);
 });
@@ -179,4 +180,30 @@ test("line ranges stay deferred and cannot escape the session project", async (t
       /Invalid file line reference/,
     );
   }
+});
+
+test("非原生模型仅开启增强后接受录音，原音频与主模型请求分开", async t => {
+  const { data, path } = await fixture(t);
+  const name = "pi-voice-3000.wav";
+  const file = { path: join(dirname(path), name), kind: "file", name, mimeType: "audio/wav" };
+  await writeFile(file.path, "voice");
+  await assert.rejects(preparePromptAttachments(data, sessionId, undefined, [file], false), /原声音频/);
+  const [prepared] = await preparePromptAttachments(data, sessionId, undefined, [file], false, {}, "", true);
+  assert.equal(prepared.mediaRef, undefined);
+  assert.equal(prepared.enhancementRef.ref, prepared.message.ref);
+  assert.equal(await readFile(join(data, prepared.message.ref), "utf8"), "voice");
+  assert.equal(appendPromptFallbackPaths("", [prepared]), "");
+});
+
+test("剪贴板的本地音乐引用验证归属后存为音频附件", async t => {
+  const { referenceComposerFiles } = await import("../electron/main/composer-file-references.ts");
+  const { data } = await fixture(t);
+  const path = join(dirname(data), "music.mp3");
+  await writeFile(path, "music");
+  const [file] = await referenceComposerFiles(data, sessionId, undefined, [path]);
+  const [item] = await preparePromptAttachments(data, sessionId, undefined, [file], false, {}, `@${file.path}`, true);
+  assert.equal(item.message.inlinePath, `@${file.path}`);
+  assert.equal(item.enhancementRef.mimeType, "audio/mpeg");
+  assert.equal(await readFile(join(data, item.message.ref), "utf8"), "music");
+  await assert.rejects(preparePromptAttachments(data, "other", undefined, [file], false, {}, "", true));
 });

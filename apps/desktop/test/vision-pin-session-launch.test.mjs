@@ -60,6 +60,7 @@ test("session launch honors a binding's image pin even when the catalog misses t
     const host = {
       isAvailable: () => true,
       async call(method) {
+        if (method === "session.get") return { session: { temporaryWorkspacePath: temp } };
         if (method === "commandShells.list") {
           const shell = { id: "bash", label: "Bash", dialect: "posix", available: true, isDefault: true };
           return { configuredId: "bash", effective: shell, fallback: false, choices: [shell] };
@@ -105,6 +106,24 @@ test("session launch honors a binding's image pin even when the catalog misses t
       sidecarParams.provider.modelConfig.input.includes("image"),
       "the adapter-facing input modalities must carry image",
     );
+
+    const audio = { ...provider.models[0], id: "audio-model", supportsAudio: true };
+    provider.models.push(audio);
+    const launchAudio = async modelId => (await launchRuntime.resolveAgentRuntimeLaunch(
+      "session-fixture", { providerId: provider.id, modelId }, {
+        defaultMode: "agent", audioEnhancement: { enabled: true, providerId: provider.id, modelId: audio.id, prompt: "原声理解", contextTurns: 0 },
+      },
+    )).sidecarParams;
+    assert.equal((await launchAudio("Agents-A1")).audioEnhancement, undefined);
+    const originalStyle = provider.apiStyle;
+    provider.apiStyle = "google_generative_ai";
+    const enhanced = await launchAudio("Agents-A1");
+    assert.equal(enhanced.audioEnhancement?.provider.modelId, audio.id);
+    assert.equal(enhanced.audioEnhancement.contextTurns, 0);
+    assert.equal(enhanced.audioEnhancement.prompt, "原声理解");
+    assert.equal((await launchAudio(audio.id)).audioEnhancement, undefined);
+    provider.models.pop();
+    provider.apiStyle = originalStyle;
 
     modelsDevCatalog.modelConfigFor = () => ({
       ...sidecarParams.provider.modelConfig,
@@ -167,6 +186,7 @@ test("session launch keeps the catalog answer when no binding is stored", async 
     const host = {
       isAvailable: () => true,
       async call(method) {
+        if (method === "session.get") return { session: { temporaryWorkspacePath: temp } };
         if (method === "commandShells.list") {
           const shell = { id: "bash", label: "Bash", dialect: "posix", available: true, isDefault: true };
           return { configuredId: "bash", effective: shell, fallback: false, choices: [shell] };

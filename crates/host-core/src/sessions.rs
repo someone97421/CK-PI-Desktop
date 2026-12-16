@@ -200,6 +200,17 @@ pub struct FileLineRange {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AudioUnderstanding {
+    pub audio_id: String,
+    pub text: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub created_at: String,
+    pub prompt_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MessageAttachment {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_reference: Option<String>,
@@ -223,6 +234,8 @@ pub struct MessageAttachment {
     pub inline_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_range: Option<FileLineRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_understanding: Option<AudioUnderstanding>,
 }
 
 /// 与运行时的可选计时快照兼容；无需数据库迁移。
@@ -661,6 +674,9 @@ pub(crate) fn ui_to_record(message: &UiMessage) -> (MessageRecord, Option<String
                 if let Some(range) = &attachment.line_range {
                     block.insert("lineRange".into(), json!(range));
                 }
+                if let Some(understanding) = &attachment.audio_understanding {
+                    block.insert("audioUnderstanding".into(), json!(understanding));
+                }
                 blocks.push(Value::Object(block));
             }
         }
@@ -829,6 +845,9 @@ pub(crate) fn record_to_ui(record: MessageRecord) -> UiMessage {
                 line_range: block
                     .get("lineRange")
                     .and_then(|value| serde_json::from_value(value.clone()).ok()),
+                audio_understanding: block
+                    .get("audioUnderstanding")
+                    .and_then(|value| AudioUnderstanding::deserialize(value).ok()),
             })
         })
         .collect::<Vec<_>>();
@@ -7291,6 +7310,7 @@ mod tests {
         user.attachments = Some(vec![MessageAttachment {
             local_reference: Some("11111111-2222-4333-8444-555555555555".into()),
             line_range: None,
+            audio_understanding: None,
             kind: "file".into(),
             name: "large.bin".into(),
             reference: "/synthetic/large.bin".into(),
@@ -7313,6 +7333,7 @@ mod tests {
             MessageAttachment {
                 local_reference: None,
                 line_range: None,
+                audio_understanding: None,
                 kind: "image".into(),
                 name: "image.png".into(),
                 reference: "attachments/abc123".into(),
@@ -7324,6 +7345,7 @@ mod tests {
             MessageAttachment {
                 local_reference: None,
                 line_range: None,
+                audio_understanding: None,
                 kind: "session".into(),
                 name: "相关会话".into(),
                 reference: "referenced-session".into(),
@@ -7335,6 +7357,7 @@ mod tests {
             MessageAttachment {
                 local_reference: None,
                 line_range: Some(FileLineRange { start: 85, end: 86 }),
+                audio_understanding: None,
                 kind: "file".into(),
                 name: "gpt.py".into(),
                 reference: "/project/src/gpt.py".into(),
@@ -7365,6 +7388,38 @@ mod tests {
         assert_eq!(blocks[2]["kind"], "session");
         assert_eq!(blocks[2]["text"], "user: 已确认的工作方案");
         assert_eq!(blocks[3]["lineRange"], json!({ "start": 85, "end": 86 }));
+        assert!(blocks[3].get("audioUnderstanding").is_none());
+    }
+
+    #[test]
+    fn audio_attachments_roundtrip_as_canonical_blocks() {
+        let db = test_db();
+        let session = create_session(&db, None, None, None, None, None).unwrap();
+        let mut user = user_msg("audio-1", "请总结", "2026-12-01T00:00:00Z");
+        let attachment = json!({
+            "kind": "file", "name": "voice.wav", "ref": "attachments/voice.wav",
+            "mimeType": "audio/wav",
+            "audioUnderstanding": {
+                "audioId": "audio-1", "text": "会议记录\n第二行", "providerId": "provider",
+                "modelId": "model", "createdAt": "2026-12-01T00:00:01Z", "promptHash": "hash"
+            }
+        });
+        user.attachments = Some(vec![serde_json::from_value(attachment.clone()).unwrap()]);
+        append_message(&db, &session.id, &user, None).unwrap();
+
+        let record = transcripts::read_transcript(db.data_dir(), &session.id)
+            .unwrap()
+            .into_iter()
+            .find(|record| record.id == user.id)
+            .unwrap();
+        let block = &record.blocks[1];
+        assert_eq!(block["audioUnderstanding"], attachment["audioUnderstanding"]);
+        assert!(block.get("text").is_none());
+        let restored = record_to_ui(record.clone());
+        assert_eq!(restored.content, user.content);
+        assert_eq!(json!(restored.attachments)[0], attachment);
+        let displayed = record_to_ui_for_display(record, 2);
+        assert_eq!(json!(displayed.attachments)[0], attachment);
     }
 
     #[test]

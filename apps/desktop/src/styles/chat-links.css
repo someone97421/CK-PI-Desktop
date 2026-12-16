@@ -51,17 +51,43 @@
   background: var(--ds-tile-hover);
 }
 
+.chat-audio-enhanced {
+  display: inline-flex;
+  color: var(--ds-accent);
+  vertical-align: middle;
+}
 .dialog.chat-voice-player {
   display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-  width: min(380px, 92vw);
+  flex-direction: column;
+  gap: 12px;
+  width: min(440px, 92vw);
+  max-height: 85dvh;
   padding: 12px;
 }
-.chat-voice-player > :first-child {
+.chat-voice-controls,
+.chat-audio-summary header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.chat-voice-controls > :first-child,
+.chat-audio-summary small {
   flex: 1;
   min-width: 0;
+}
+.chat-audio-summary {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+  padding: 0 6px;
+}
+.chat-audio-summary small {
+  color: var(--ds-text-muted);
+}
+.chat-audio-summary > div {
+  white-space: pre-wrap;
+  line-height: 1.6;
+  margin-top: 6px;
 }
 
 /* Path/URL tokens inside plain user-message text. */

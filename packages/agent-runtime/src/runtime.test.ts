@@ -184,6 +184,7 @@ const commandShell: CommandShellOption = {
 function createRuntime(
   overrides: Partial<{
     provider: RuntimeProviderConfig;
+    audioEnhancement: import("./audio-enhancement.js").AudioEnhancement;
     mode: Mode | "chat";
     thinkingLevel: SessionThinkingLevel;
     providerRetryCount: number;
@@ -222,6 +223,7 @@ function createRuntime(
     jevApiKey: overrides.jevApiKey,
     turnId: overrides.turnId,
     provider: overrides.provider ?? provider,
+    audioEnhancement: overrides.audioEnhancement,
     readPluginModelContext: overrides.readPluginModelContext,
     commandShell: overrides.commandShell ?? commandShell,
     thinkingLevel: overrides.thinkingLevel ?? "medium",
@@ -249,6 +251,25 @@ function createRuntime(
     onEvent: overrides.onEvent ?? vi.fn(),
   });
 }
+
+it.each(["agent", "plan"] as const)("%s 模式直接提供回听，纯音频历史仅传增强描述", async mode => {
+  const ref = `attachments/${"a".repeat(64)}`;
+  const audioId = `audio_${"a".repeat(24)}`;
+  const runtime = createRuntime({ mode,
+    audioEnhancement: { provider, prompt: "理解", contextTurns: 2 },
+    history: [{ role: "user", id: "audio", content: "", createdAt: new Date().toISOString(), attachments: [{
+      kind: "file", name: "song.wav", mimeType: "audio/wav", ref, size: 3,
+      audioUnderstanding: { audioId, modelId: "audio", providerId: "vendor", text: "钢琴独奏", promptHash: "hash", createdAt: "now" },
+    }] }],
+  });
+  try {
+    expect(runtime["activeTools"]().map(tool => tool.name)).toContain("UnderstandAudio");
+    const user = runtime["agent"].state.messages.find(message => message.role === "user");
+    expect(user?.content).toEqual([{ type: "text", text: `[音频 audioId=${audioId} · 增强模型理解] 钢琴独奏` }]);
+  } finally {
+    await runtime.dispose();
+  }
+});
 
 describe("历史任务快照状态查询", () => {
   const history = (): UiMessage[] => [{ id: "finished", role: "tool", toolName: "TaskExecution",

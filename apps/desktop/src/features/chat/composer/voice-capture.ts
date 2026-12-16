@@ -5,6 +5,21 @@ const rate = 16_000;
 export const waveBars = 36;
 export type VoiceWave = { seconds: number; peaks: number[] };
 
+const deviceKey = "pi.desktop.voiceInputDevice";
+export function microphoneId() {
+  try {
+    return localStorage.getItem(deviceKey) ?? "";
+  } catch {
+    // 浏览器禁用站点存储时仍可使用默认输入设备。
+    return "";
+  }
+}
+
+export function selectMicrophone(id: string) {
+  if (id) localStorage.setItem(deviceKey, id);
+  else localStorage.removeItem(deviceKey);
+}
+
 function waveFile(chunks: Uint8Array[], bytes: number) {
   const wav = new Uint8Array(44 + bytes);
   const header = new DataView(wav.buffer);
@@ -35,6 +50,7 @@ export function captureVoice(
   holdMs: number,
   progress: (wave: VoiceWave) => void,
   fail: (error: unknown) => void,
+  mode: "record" | "meter" = "record",
 ) {
   const context = new AudioContext();
   const chunks: Uint8Array[] = [];
@@ -67,8 +83,10 @@ export function captureVoice(
   async function start() {
     started = true;
     progress({ seconds: 0, peaks: [] });
+    const id = microphoneId();
+    const audio = { channelCount: 1, ...(id && { deviceId: { exact: id } }) };
     await Promise.all([
-      navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } }).then((input) => {
+      navigator.mediaDevices.getUserMedia({ audio }).then((input) => {
         if (closed) {
           input.getTracks().forEach((track) => track.stop());
           return;
@@ -87,8 +105,18 @@ export function captureVoice(
       channelCount: 1, channelCountMode: "explicit", outputChannelCount: [1],
     });
     node.onprocessorerror = interrupt;
+    let frames = 0;
+    let level = 0;
     node.port.onmessage = ({ data }) => {
       if (closed || data.kind !== "input-frame") return;
+      if (mode === "meter") {
+        for (const sample of new Float32Array(data.samples)) level = Math.max(level, Math.abs(sample));
+        if (++frames % 4 === 0) {
+          progress({ seconds: 0, peaks: [level] });
+          level = 0;
+        }
+        return;
+      }
       const samples = resampler.push(new Float32Array(data.samples));
       const chunk = encodePcm16(samples);
       chunks.push(chunk);

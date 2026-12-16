@@ -67,12 +67,17 @@ function load(file, imports) {
   return module.exports;
 }
 
+const voiceMedia = load(new URL("../src/features/chat/voice-media.ts", import.meta.url), {
+  "@pi-desktop/shared": await import("@pi-desktop/shared"),
+  "../../lib/api": { api: { fsReadVoice: async () => new ArrayBuffer(12) } },
+});
 const shared = load(new URL("../src/features/chat/transcript/shared.tsx", import.meta.url), {
   react: React,
   "react/jsx-runtime": jsxRuntime,
   "react-i18next": { useTranslation: () => ({ t, i18n: { language: locale } }) },
   "@pi-desktop/shared": await import("@pi-desktop/shared"),
   "./disclosure": {},
+  "./VoicePlayer": { voiceDuration: voiceMedia.voiceDuration },
   "./TextShimmer": {
     TextShimmer: ({ text }) => React.createElement("span", null, text),
   },
@@ -186,6 +191,39 @@ const renderChip = () =>
   renderToStaticMarkup(React.createElement(shared.SessionLinkChip, { sessionId: "session-a" }));
 const renderRow = (message) =>
   renderToStaticMarkup(React.createElement(MessageRow, { message, isRunning: false }));
+
+test("普通音频在正文或尾部只显示一个增强 Chip，摘要不进入消息正文", () => {
+  const audioUnderstanding = { text: "Private summary", providerId: "p", modelId: "m" };
+  const file = { kind: "file", name: "song.mp3", ref: "assets/song.mp3", audioUnderstanding };
+  for (const content of ["listen", "listen assets/song.mp3"]) {
+    locale = "en";
+    const html = renderRow({ ...userMessage, content, attachments: [file] });
+    assert.equal(html.match(/chat-file-chip/g)?.length, 1);
+    assert.match(html, /chat-audio-enhanced/);
+    assert.match(html, /Audio summary/);
+    assert.doesNotMatch(html, /Private summary/);
+  }
+  locale = "zh-CN";
+  const recording = { ...file, mimeType: "audio/wav", name: "pi-voice-1201.wav", inlinePath: "recording.wav" };
+  const html = renderRow({ ...userMessage, content: "recording.wav", attachments: [recording] });
+  assert.match(html, /音频摘要/);
+  assert.match(html, />0:02</);
+  assert.equal(html.match(/chat-file-chip/g)?.length, 1);
+});
+
+test("音频读取沿用桌面与远控通道，哈希附件保留播放类型", async (context) => {
+  globalThis.window = {};
+  context.after(() => { delete globalThis.window; });
+  assert.equal((await voiceMedia.readVoiceBlob("hash")).type, "audio/wav");
+  assert.equal((await voiceMedia.readVoiceBlob("hash", "s", "audio/mpeg")).type, "audio/mpeg");
+  window.__piDesktopReadRemoteFile = async (input) => {
+    assert.deepEqual(input, { path: "hash", sessionId: "s" });
+    return { blob: new Blob(["data"]) };
+  };
+  const blob = await voiceMedia.readVoiceBlob("hash", "s", "audio/m4a");
+  assert.equal(blob.type, "audio/mp4");
+  assert.equal(await blob.text(), "data");
+});
 
 test("a referenced conversation renders as a chip naming its own target", () => {
   locale = "en";

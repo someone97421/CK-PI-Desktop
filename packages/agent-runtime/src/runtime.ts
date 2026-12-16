@@ -33,6 +33,7 @@ import { createGoogleSearchTool, GOOGLE_SEARCH_TOOL_NAME } from "./google-search
 import { scheduledToolParameters, scheduledToolDescriptions } from "./scheduled-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { remoteMutationIdentity } from "./remote-workspace.js";
+import { SessionAudio, type AudioEnhancement } from "./audio-enhancement.js";
 import { mkdirSync } from "node:fs";
 import { withPiFileOpToolNames } from "./pi-file-ops.js";
 import {
@@ -409,6 +410,7 @@ export type RuntimePromptAttachment = Omit<AgentPromptAttachment, "kind"> & {
   /** Base64 payload is transient and only crosses the sidecar for this turn. */
   data?: string;
   mediaRef?: MediaReference;
+  audioUnderstanding?: MessageAttachment["audioUnderstanding"];
   text?: string;
   /** Set by the runtime when an explicit line reference could not be read. */
   fileReferenceError?: "blocked" | "failed";
@@ -460,11 +462,15 @@ function promptText(input: RuntimePrompt): string {
   return appendLocalFileReferenceContext(text, input.attachments ?? []);
 }
 
-function promptContent(input: string | RuntimePrompt, capabilities: MediaInputCapabilities = {}): UserMessage["content"] {
+function promptContent(input: string | RuntimePrompt, capabilities: MediaInputCapabilities = {}, audio?: SessionAudio): UserMessage["content"] {
   if (typeof input === "string") return input;
   const text = promptText(input);
   const media = (input.attachments ?? []).flatMap((attachment) => {
-    const block = promptMediaBlock(attachment, capabilities);
+    const audioId = audio?.register(attachment);
+    const summary = attachment.audioUnderstanding;
+    const block = promptMediaBlock(attachment, capabilities) ?? (summary
+      ? { type: "text" as const, text: `[音频 audioId=${summary.audioId} · 增强模型理解] ${summary.text}` }
+      : audioId ? { type: "text" as const, text: `[音频 audioId=${audioId}]` } : undefined);
     return block ? [{ inlinePath: attachment.inlinePath, block }] : [];
   });
   if (!media.length) return text;
@@ -511,6 +517,7 @@ function runtimeAttachmentFromMessage(
     ...(attachment.lineRange ? { lineRange: attachment.lineRange } : {}),
     ...(data ? { data } : {}),
     ...(attachment.mediaRef ? { mediaRef: attachment.mediaRef } : {}),
+    ...(attachment.audioUnderstanding ? { audioUnderstanding: attachment.audioUnderstanding } : {}),
   };
 }
 
@@ -854,9 +861,10 @@ const PATH_SCOPED_INSTRUCTION_TOOLS = new Set([
  * concurrently against the same file (see `PathMutex`). */
 const PATH_MUTATING_TOOLS = new Set(["Write", "Edit"]);
 /** Declared up front at the contract level (Plan and read-only modes). */
-const CONTRACT_CORE_TOOL_NAMES = new Set(["Read", "Glob", "Grep", "Bash", "BrowserPreview", ASK_TOOL_NAME]);
+const CONTRACT_CORE_TOOL_NAMES = new Set(["Read", "Glob", "Grep", "Bash", "BrowserPreview", "UnderstandAudio", ASK_TOOL_NAME]);
 const AGENT_CORE_TOOL_NAMES = new Set([
   "Read",
+  "UnderstandAudio",
   "Glob",
   "Grep",
   "Write",
@@ -1153,6 +1161,7 @@ export type AgentRuntimeOptions = {
    * `compaction-model.ts`, means the summary follows the session model.
    */
   compactionProvider?: RuntimeProviderConfig;
+  audioEnhancement?: AudioEnhancement;
   /** Plugin agent tools to expose to the model this session. */
   pluginTools?: PluginToolDef[];
   /** Plugin skills advertised in the system prompt and loaded via `Skill`. */
@@ -1216,6 +1225,7 @@ export type RuntimeMatchConfig = {
   externalSubagentModels?: ExternalSubagentModels;
   /** Launched summary-model candidate; changing it retires the runtime. */
   compactionProvider?: RuntimeProviderConfig;
+  audioEnhancement?: AudioEnhancement;
 };
 
 /** Tool calls ride in the assistant content array as `type: "toolCall"`. A
@@ -2040,6 +2050,8 @@ export class DesktopAgentRuntime {
    * that did not prove compatible.
    */
   private compactionProvider?: RuntimeProviderConfig;
+  readonly audioEnhancement?: AudioEnhancement;
+  private readonly sessionAudio?: SessionAudio;
   private compactionModel?: Model<Api>;
   /**
    * Independent registry for the summary request: it is built from the
@@ -2118,6 +2130,8 @@ export class DesktopAgentRuntime {
     this.modeState = new RuntimeModeState(opts.mode, opts.modeDefinition, { compacted: Boolean(opts.compaction) });
     this.planningState = proposalKindForMode(this.mode) ? "planning" : "inactive";
     this.provider = opts.provider;
+    this.audioEnhancement = opts.audioEnhancement;
+    if (this.audioEnhancement) this.sessionAudio = new SessionAudio();
     this.thinkingLevel = clampThinkingLevel(opts.provider, opts.thinkingLevel);
     this.providerRetryCount = readProviderRetryCount(opts);
     this.runStatusReminderIntervalMs = runStatusReminderIntervalMs(opts.runStatusReminderMinutes);
@@ -3151,6 +3165,9 @@ Delegation rules:
       ["externalSubagentModels", safeJson(this.externalSubagentModels) === safeJson(config.externalSubagentModels ?? {})],
       ["trustedExtensions", trustedExtensionIds(this.trustedExtensionSpecs) === trustedExtensionIds(config.trustedExtensions ?? [])],
       ["compactionProvider", compactionProvidersEqual(this.compactionProvider, nextCompactionProvider)],
+      ["audioEnhancement", compactionProvidersEqual(this.audioEnhancement?.provider, config.audioEnhancement?.provider)
+        && this.audioEnhancement?.prompt === config.audioEnhancement?.prompt
+        && this.audioEnhancement?.contextTurns === config.audioEnhancement?.contextTurns],
     ];
     for (const [field, ok] of checks) {
       if (!ok) return field;
@@ -3515,10 +3532,10 @@ Delegation rules:
         const content = promptContent({
           text: m.sessionMessage ? formatSessionMessage(m.content, m.sessionMessage) : m.content,
           attachments,
-        }, mediaCapabilitiesForProvider(this.provider));
+        }, mediaCapabilitiesForProvider(this.provider), this.sessionAudio);
         if (
           !(m.content || "").trim() &&
-          !attachments.some((attachment) => attachment.data || attachment.mediaRef)
+          typeof content === "string" && !content.trim()
         ) {
           continue;
         }
@@ -4602,6 +4619,7 @@ Delegation rules:
     return [
       ...builtins,
       ...jevTools,
+      ...(this.sessionAudio && this.audioEnhancement ? [this.sessionAudio.tool(this.audioEnhancement.provider)] : []),
       ...(googleSearchTool ? [googleSearchTool] : []),
       askTool,
       ...pluginTools,
@@ -10577,7 +10595,7 @@ Delegation rules:
       }
       const incomingUserMessage: AgentMessage = report ? this.pendingPluginReports[0]! : {
         role: "user",
-        content: promptContent(modelInput, mediaCapabilitiesForProvider(this.provider)),
+        content: promptContent(modelInput, mediaCapabilitiesForProvider(this.provider), this.sessionAudio),
         timestamp: Date.now(),
       };
       const incoming = report ? [incomingUserMessage] : [...this.pendingPluginReports, incomingUserMessage];
@@ -10742,7 +10760,7 @@ Delegation rules:
   }
 
   /** Resolve attachments against the configuration of the running turn. */
-  steeringContext(expectedTurnId: string): { projectPath?: string; remoteWorkspace?: { hostKey: string; path: string }; supportsVision: boolean } & MediaInputCapabilities {
+  steeringContext(expectedTurnId: string): { projectPath?: string; remoteWorkspace?: { hostKey: string; path: string }; supportsVision: boolean; enhanceAudio?: boolean } & MediaInputCapabilities {
     if (
       this.disposed || !this.acceptingSteering || this.runCancelled ||
       this.turnHadError || !this.getStatus().isRunning ||
@@ -10753,7 +10771,9 @@ Delegation rules:
         errorCode: "TURN_NOT_FOUND",
       });
     }
-    return { projectPath: this.projectPath, ...(this.remoteWorkspace ? { remoteWorkspace: this.remoteWorkspace } : {}), supportsVision: this.model.input.includes("image"), ...mediaCapabilitiesForProvider(this.provider) };
+    return { projectPath: this.projectPath, ...(this.remoteWorkspace ? { remoteWorkspace: this.remoteWorkspace } : {}),
+      ...(this.audioEnhancement ? { enhanceAudio: true } : {}),
+      supportsVision: this.model.input.includes("image"), ...mediaCapabilitiesForProvider(this.provider) };
   }
 
   private steeringFingerprint(input: RuntimePrompt, message: UiMessage): string {
@@ -10809,7 +10829,7 @@ Delegation rules:
   private acceptSteering(input: RuntimePrompt, expectedTurnId: string, message: UiMessage, fingerprint: string): { accepted: boolean; turnId: string } {
     this.steeringContext(expectedTurnId);
     const toolNames = this.preactivatedToolsForPrompt(input);
-    const queued: AgentMessage = { role: "user", content: promptContent(input, mediaCapabilitiesForProvider(this.provider)), timestamp: Date.now() };
+    const queued: AgentMessage = { role: "user", content: promptContent(input, mediaCapabilitiesForProvider(this.provider), this.sessionAudio), timestamp: Date.now() };
     this.pendingSteering.set(queued, { id: message.id, toolNames });
     this.agent.steer(queued);
     this.acceptedSteering.set(message.id, { turnId: expectedTurnId, fingerprint });

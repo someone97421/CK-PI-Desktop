@@ -99,15 +99,17 @@ test("settings routes, global search, and composer use build visibility", () => 
   assert.doesNotMatch(composer, /useVoiceInput/);
   assert.doesNotMatch(composer, /VoiceOverlay|voiceEnabled/);
   assert.doesNotMatch(composerToolbar, /LiveVoiceControls/);
-  assert.doesNotMatch(settingsPage, /VoiceSettingsSection/);
+  assert.match(settingsPage, /<VoiceSettingsSection/);
+  assert.doesNotMatch(settingsPage, /LiveVoiceSettings/);
   assert.doesNotMatch(composerToolbar, /VoiceMicButton|voicePhase|onVoiceToggle|onVoiceCancel/);
 });
 
-test("实时语音在所有构建模式下均不提供导航、搜索和页面入口", () => {
+test("所有构建均可进入普通录音设置，但不提供实时语音入口", () => {
   for (const developerMode of [false, true]) {
     for (const includeDevelopmentOnly of [false, true]) {
-      assert.equal(visibleSettingsNav(developerMode, includeDevelopmentOnly).some((entry) => entry.id === "voice"), false);
-      assert.equal(isSettingsDestinationHidden("voice", developerMode, includeDevelopmentOnly), true);
+      assert.equal(visibleSettingsNav(developerMode, includeDevelopmentOnly).some((entry) => entry.id === "voice"), true);
+      assert.equal(isSettingsDestinationHidden("voice", developerMode, includeDevelopmentOnly), false);
+      assert.ok(searchSettings("recording.device", identity, { developerMode, includeDevelopmentOnly }).some(hit => hit.tab === "voice"));
       assert.deepEqual(searchSettings("liveVoice.enable", identity, { developerMode, includeDevelopmentOnly }), []);
     }
   }

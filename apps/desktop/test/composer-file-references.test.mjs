@@ -172,7 +172,7 @@ test("native selection IPC binds its sender and preserves file references and im
   const handler = vm.runInNewContext(code, {
     host, dataDir: data,
     assertMainWindowSender: event => assert.equal(event.sender.id, 1, "main sender required"),
-    consumeComposerPickerSelection, pasteComposerClipboardFiles,
+    consumeComposerPickerSelection, pasteComposerClipboardFiles, clipboardTemporaryRoots: [],
     importComposerFiles: () => assert.fail("native clipboard files must not use the picker importer directly"),
     ErrorCodes: { NOT_FOUND: "NOT_FOUND", INVALID_ARGUMENT: "INVALID_ARGUMENT" },
   });

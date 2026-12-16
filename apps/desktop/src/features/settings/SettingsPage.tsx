@@ -48,6 +48,7 @@ import {
 import { Badge, Button, cx, SegmentedControl, SettingsToggle } from "../../components/ui";
 import { ModelConfigPage } from "../../components/settings/ModelConfigPage";
 import { KeyboardShortcutsSection } from "../../components/settings/KeyboardShortcutsSection";
+import { VoiceSettingsSection } from "./voice/VoiceSettingsSection";
 import { ConfigTransferSection } from "../../components/settings/ConfigTransferSection";
 import { AppearancePanels } from "../../components/settings/AppearancePanels";
 import { AppearanceMediaSection } from "../../components/settings/AppearanceMediaSection";
@@ -341,7 +342,7 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
 
   const activeNavItem = navItems.find((item) => item.id === tab);
   const activeTitleKey = activeNavItem?.titleKey ?? "settings.title";
-  const tabNeedsSettings = ["general", "appearance", "ai", "shortcuts", "agent"].includes(tab);
+  const tabNeedsSettings = ["general", "appearance", "ai", "voice", "shortcuts", "agent"].includes(tab);
 
   return (
     <div
@@ -704,6 +705,10 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
               <ComputerUseSettings t={t} settings={settings} providers={providers} saveSettings={saveSettings} />
             </div>
           )}
+          {tab === "voice" && !tabHidden && settings && (
+            compactDetail && <VoiceSettingsSection settings={settings} providers={providers} saveSettings={saveSettings} />
+          )}
+
           {tab === "shortcuts" && settings && (
             <div className="settings-stack">
               <KeyboardShortcutsSection

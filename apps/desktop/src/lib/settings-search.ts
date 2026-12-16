@@ -188,6 +188,21 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
     ],
   },
   {
+    id: "voice",
+    labelKey: "settings.voice",
+    titleKey: "settings.voice",
+    group: "preferences",
+    keywordKeys: [
+      "settings.recording.device",
+      "settings.recording.test",
+      "settings.recording.shortcut",
+      "settings.recording.enhancement",
+      "settings.recording.model",
+      "settings.recording.turns",
+      "settings.recording.prompt",
+    ],
+  },
+  {
     id: "shortcuts",
     labelKey: "settings.nav.shortcuts",
     titleKey: "settings.shortcuts",

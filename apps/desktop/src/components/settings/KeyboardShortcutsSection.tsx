@@ -16,8 +16,7 @@ import {
   type ShortcutPlatform,
 } from "@pi-desktop/shared";
 import { IconPower, IconSnapshot } from "../icons";
-import { SettingsToggle, TooltipButton } from "../ui";
-import { rightAltRecordingEnabled, setRightAltRecording } from "../../features/chat/composer/voice-shortcut";
+import { TooltipButton } from "../ui";
 
 type Props = {
   settings: AppSettings;
@@ -61,37 +60,6 @@ function Keybinding({
         </span>
       ))}
     </span>
-  );
-}
-
-function VoiceShortcutRow() {
-  const { t, i18n } = useTranslation();
-  const zh = (i18n.resolvedLanguage ?? i18n.language).startsWith("zh");
-  const label = zh ? "在输入框按住右 Alt 录音，松开预览" : "Hold right Alt in the message box to record, release to preview";
-  const [enabled, setEnabled] = useState(rightAltRecordingEnabled);
-  const [failed, setFailed] = useState(false);
-  return (
-    <div className="shortcut-row">
-      <div className="shortcut-row-copy">
-        <div className="settings-row-title">{label}</div>
-        {failed && <div className="shortcut-error" role="alert">{t("settings.shortcutSaveFailed")}</div>}
-      </div>
-      <div className="shortcut-row-controls">
-        <SettingsToggle
-          label={label}
-          checked={enabled}
-          onChange={() => {
-            try {
-              setRightAltRecording(!enabled);
-              setEnabled(!enabled);
-              setFailed(false);
-            } catch {
-              setFailed(true);
-            }
-          }}
-        />
-      </div>
-    </div>
   );
 }
 
@@ -297,7 +265,6 @@ export function KeyboardShortcutsSection({ settings, platform, saveSettings }: P
                 </div>
               );
             })}
-            {group === "agent" && <VoiceShortcutRow />}
           </div>
         ))}
       </div>

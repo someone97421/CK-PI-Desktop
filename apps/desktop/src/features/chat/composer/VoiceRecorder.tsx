@@ -86,7 +86,9 @@ function ScopedRecorder({ remote, enabled, modelKey, editor, onConfirm }: Props)
       setLive(null);
       setError(reason instanceof DOMException && reason.name === "NotAllowedError"
         ? (zh ? "请允许访问麦克风后重试" : "Allow microphone access and try again.")
-        : (zh ? "录音失败，请检查麦克风后重试" : "Recording failed. Check your microphone and try again."));
+        : reason instanceof DOMException && ["OverconstrainedError", "NotFoundError"].includes(reason.name)
+          ? (zh ? "麦克风不可用，请在设置 → 语音中重新选择" : "Microphone unavailable. Choose another in Settings → Voice.")
+          : (zh ? "录音失败，请检查麦克风后重试" : "Recording failed. Check your microphone and try again."));
     };
     setError("");
     try {

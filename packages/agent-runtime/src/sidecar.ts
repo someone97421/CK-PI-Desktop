@@ -11,7 +11,8 @@ import { randomUUID } from "node:crypto";
 import { cleanupSessionResources, type ModelAuth } from "@earendil-works/pi-ai";
 import { ParentHostProxy } from "./parent-host-proxy.js";
 import { visionFromModelConfig } from "./model-capabilities.js";
-import { readSessionSubagentResults, restoreSessionHistory } from "./session-history-restore.js";
+import { readContextMessages, readSessionSubagentResults, restoreSessionHistory } from "./session-history-restore.js";
+import { prepareAudio, type AudioEnhancement } from "./audio-enhancement.js";
 import { IDLE_RUNTIME_SWEEP_MS, IdleRuntimes } from "./idle-runtimes.js";
 import { classifyAgentError } from "./agent-errors.js";
 import { readLocalRequestErrorDetails } from "./local-request-errors.js";
@@ -79,6 +80,7 @@ const idleRuntimes = new IdleRuntimes(runtimes, {
 });
 setInterval(() => void idleRuntimes.release(), IDLE_RUNTIME_SWEEP_MS).unref();
 const hostProxy = new ParentHostProxy();
+const pendingAudio = new Map<string, AbortController>();
 configureFileHostingSecrets(async (secretRef) => {
   const result = await hostProxy.call<{ value: string | null }>("fileHosting.readSecret", { secretRef }, 10_000);
   return result.value;
@@ -148,6 +150,7 @@ type RuntimeParams = {
    * capability gate falls back to it as well.
    */
   compactionProvider?: RuntimeProviderConfig;
+  audioEnhancement?: AudioEnhancement;
   commandShell: CommandShellOption;
   pluginTools?: PluginToolDef[];
   pluginSkills?: PluginSkillDef[];
@@ -254,6 +257,9 @@ async function runtimeFor(
           ),
         })
       : undefined;
+  const audioEnhancement = params.audioEnhancement && {
+    ...params.audioEnhancement, provider: withVendorAuth(sessionId, params.audioEnhancement.provider),
+  };
   const thinkingLevel = normalizeThinkingLevel(params.thinkingLevel);
   const pluginTools = params.pluginTools ?? [];
   const pluginSkills = params.pluginSkills ?? [];
@@ -307,6 +313,7 @@ async function runtimeFor(
     configurationGuidePath: params.configurationGuidePath,
     commandShell: params.commandShell,
     compactionProvider,
+    audioEnhancement,
   };
   const providerRetryCount = readProviderRetryCount(params);
   const mismatch = existing?.firstMismatch(config) ?? null;
@@ -370,6 +377,7 @@ async function runtimeFor(
     checkpointAnchorIndex,
     compactionSettings: params.compactionSettings,
     compactionProvider,
+    audioEnhancement,
     pluginTools,
     pluginSkills,
     trustedExtensions,
@@ -544,6 +552,26 @@ async function handle(method: string, params: any): Promise<unknown> {
         for (const runtime of runtimes.values()) runtime.invalidateCacheWarming(params.providerId);
       }
       return { ok: true };
+    }
+    case "agent.cancelAudio":
+      pendingAudio.get(params.requestId)?.abort();
+      return { ok: true };
+    case "agent.prepareAudio": {
+      const { sessionId, requestId, clips, text, scratchDir, expectedTurnId } = params;
+      const runtime = runtimes.get(sessionId);
+      if (expectedTurnId) runtime?.steeringContext(expectedTurnId);
+      const config: AudioEnhancement | undefined = expectedTurnId ? runtime?.audioEnhancement : params.audioEnhancement;
+      if (!config) throw new Error("音频增强模型不可用，请检查语音设置");
+      const controller = new AbortController();
+      pendingAudio.set(requestId, controller);
+      try {
+        const messages = config.contextTurns ? (await readContextMessages(hostProxy, sessionId, undefined,
+          { turns: config.contextTurns, signal: controller.signal })).messages : [];
+        return await prepareAudio({ ...config, provider: withVendorAuth(sessionId, config.provider) },
+          clips, text, messages, scratchDir, controller.signal);
+      } finally {
+        pendingAudio.delete(requestId);
+      }
     }
     case "agent.prompt": {
       const sessionId = String(params.sessionId);

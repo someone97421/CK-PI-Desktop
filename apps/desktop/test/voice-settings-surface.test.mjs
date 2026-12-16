@@ -4,12 +4,34 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 
-test("Voice settings render Live Voice only and preserve legacy settings", async (t) => {
+import { enhancementModels, recordingTarget } from "../src/features/chat/composer/voice-model.ts";
+
+const model = { id: "audio", supportsAudio: true, maxInlineAudioMB: 8 };
+const provider = { id: "a", name: "Demo", enabled: true, hasSecret: true, models: [model], voiceInputModelIds: [model.id] };
+const enhancement = { enabled: true, providerId: provider.id, modelId: model.id, contextTurns: 0, prompt: "Demo" };
+
+test("原声优先，增强仅允许已启用、凭据就绪且协议和模型均支持音频的配置", () => {
+  const other = { ...provider, id: "main", models: [{ ...model, maxInlineAudioMB: 2 }] };
+  const providers = [provider, other];
+  assert.equal(recordingTarget(other, other.models[0], providers, enhancement).model.maxInlineAudioMB, 2);
+  assert.equal(recordingTarget(other, undefined, providers, enhancement).model.maxInlineAudioMB, 8);
+  assert.equal(recordingTarget(other, undefined, providers, { ...enhancement, enabled: false }), undefined);
+  for (const patch of [{ enabled: false }, { hasSecret: false }, { voiceInputModelIds: [] },
+    { models: [{ ...model, supportsAudio: false }] }, { models: [] }]) {
+    const invalid = [{ ...provider, ...patch }];
+    assert.deepEqual(enhancementModels(invalid), []);
+    assert.equal(recordingTarget(other, undefined, invalid, enhancement), undefined);
+  }
+  assert.equal(enhancementModels([{ ...provider, hasSecret: false, authKind: "none" }]).length, 1);
+});
+
+test("语音设置渲染、录音设备约束与释放", async (t) => {
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   Object.defineProperty(globalThis, "window", {
     configurable: true,
     value: {
       location: { origin: "http://localhost" },
+      clearTimeout,
       addEventListener() {},
       removeEventListener() {},
       piDesktop: {
@@ -26,6 +48,7 @@ test("Voice settings render Live Voice only and preserve legacy settings", async
   const server = await createServer({
     root: fileURLToPath(new URL("..", import.meta.url)),
     configFile: false,
+    resolve: { alias: [{ find: /^@pi-desktop\/shared$/, replacement: fileURLToPath(new URL("../../../packages/shared/src/index.ts", import.meta.url)) }] },
     server: { middlewareMode: true, hmr: false, ws: false },
     appType: "custom",
     optimizeDeps: { noDiscovery: true, include: [] },
@@ -34,13 +57,16 @@ test("Voice settings render Live Voice only and preserve legacy settings", async
 
   const React = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
+  const { initReactI18next } = await import("react-i18next");
+  const { createInstance } = await import("i18next");
+  await createInstance().use(initReactI18next).init({ lng: "cimode", resources: {} });
   const { VoiceSettingsSection } = await server.ssrLoadModule(
     "/src/features/settings/voice/VoiceSettingsSection.tsx",
   );
   let savedPatch;
   const html = renderToStaticMarkup(
     React.createElement(VoiceSettingsSection, {
-      t: (key) => key,
+      providers: [],
       settings: {
         voice: {
           enabled: true,
@@ -57,8 +83,17 @@ test("Voice settings render Live Voice only and preserve legacy settings", async
     }),
   );
 
-  assert.match(html, /liveVoice\.title/);
-  assert.match(html, /liveVoice\.enable/);
+  assert.match(html, /settings\.recording\.device/);
+  assert.match(html, /settings\.recording\.shortcut/);
+  assert.match(html, /settings\.recording\.enable" disabled/);
+  assert.match(html, /settings\.recording\.turns"[^>]*value="2"/);
+  assert.doesNotMatch(html, /liveVoice/);
+  const enabled = renderToStaticMarkup(React.createElement(VoiceSettingsSection, {
+    providers: [provider], settings: { audioEnhancement: enhancement }, saveSettings: assert.fail,
+  }));
+  assert.match(enabled, /Demo · audio/);
+  assert.match(enabled, /aria-checked="true" aria-label="settings\.recording\.enable"/);
+  assert.match(enabled, /settings\.recording\.turns"[^>]*value="0"/);
   for (const legacyLabel of [
     "settings.voiceEnable",
     "settings.voiceMicrophone",
@@ -71,9 +106,56 @@ test("Voice settings render Live Voice only and preserve legacy settings", async
     assert.equal(html.includes(legacyLabel), false, `legacy UI leaked: ${legacyLabel}`);
   }
   assert.equal(savedPatch, undefined);
+
+  const { captureVoice, selectMicrophone } = await server.ssrLoadModule("/src/features/chat/composer/voice-capture.ts");
+  const storage = new Map();
+  const mock = (target, key, value) => {
+    const previous = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { configurable: true, value });
+    t.after(() => previous ? Object.defineProperty(target, key, previous) : delete target[key]);
+  };
+  mock(globalThis, "localStorage", { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) });
+  let closed = 0, stopped = 0, request, resolveInput, port;
+  mock(globalThis, "AudioContext", class {
+    sampleRate = 16000;
+    state = "running";
+    audioWorklet = { addModule: async () => {} };
+    async resume() {}
+    close() { closed++; }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+  });
+  mock(globalThis, "AudioWorkletNode", class {
+    port = port = { postMessage() {}, close() {} };
+    connect() {}
+    disconnect() {}
+  });
+  mock(navigator, "mediaDevices", { getUserMedia: constraints => {
+    request = constraints.audio;
+    return new Promise(resolve => { resolveInput = resolve; });
+  } });
+  const stream = { getTracks: () => [{ stop() { stopped++; } }], getAudioTracks: () => [{}] };
+  selectMicrophone("usb");
+  let peak;
+  const meter = captureVoice(0, wave => { peak = wave.peaks[0]; }, assert.fail, "meter");
+  assert.deepEqual(request.deviceId, { exact: "usb" });
+  resolveInput(stream);
+  await new Promise(setImmediate);
+  for (let i = 0; i < 4; i++) port.onmessage({ data: { kind: "input-frame", samples: [-0.5] } });
+  assert.equal(peak, 0.5);
+  meter.close();
+  meter.close();
+  assert.equal(stopped, 1);
+  selectMicrophone("");
+  const pending = captureVoice(0, () => {}, assert.fail);
+  assert.equal(request.deviceId, undefined);
+  pending.close();
+  resolveInput(stream);
+  await new Promise(setImmediate);
+  assert.equal(stopped, 2);
+  assert.equal(closed, 2);
 });
 
-test("Composer keeps Live Voice and no longer mounts local Dictation controls", async () => {
+test("输入框挂载普通录音入口，不恢复实时语音", async () => {
   const composer = await readFile(
     new URL("../src/components/Composer.tsx", import.meta.url),
     "utf8",
@@ -83,8 +165,10 @@ test("Composer keeps Live Voice and no longer mounts local Dictation controls", 
     "utf8",
   );
 
-  assert.match(composer, /useVoiceInput/);
+  assert.match(composer, /<VoiceRecorder/);
+  assert.match(composer, /target\?\.model.maxInlineAudioMB/);
   assert.doesNotMatch(composer, /VoiceOverlay|voiceEnabled/);
-  assert.match(toolbar, /<LiveVoiceControls t=\{t\} workSessionId=\{workSessionId\} workSessionLabel=\{workSessionLabel\} \/>/);
+  assert.match(toolbar, /\{voiceRecorder\}/);
+  assert.doesNotMatch(toolbar, /LiveVoiceControls/);
   assert.doesNotMatch(toolbar, /VoiceMicButton|voicePhase|onVoiceToggle|onVoiceCancel/);
 });

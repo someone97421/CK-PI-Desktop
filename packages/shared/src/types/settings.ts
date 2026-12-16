@@ -81,7 +81,16 @@ export type StartupAnimationSettings = {
   skipWhenReady?: boolean;
 };
 
+export type AudioEnhancementSettings = {
+  enabled: boolean;
+  providerId: string;
+  modelId: string;
+  contextTurns: number;
+  prompt: string;
+};
+
 export type AppSettings = {
+  audioEnhancement?: AudioEnhancementSettings;
   fileHosting?: FileHostingSettings;
   imageGeneration?: import("../image-generation.js").ImageGenerationBinding | null;
   /** All models marked for image generation; absent falls back to imageGeneration. */

@@ -1,1 +1,89 @@
-export { LiveVoiceSettings as VoiceSettingsSection } from "./LiveVoiceSettings";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { DEFAULT_AUDIO_ENHANCEMENT_PROMPT, type AppSettings, type ProviderPublic } from "@pi-desktop/shared";
+import { SettingsMenuSelect } from "../../../components/settings/SettingsMenuSelect";
+import { Button, Input, SettingsToggle, Textarea } from "../../../components/ui";
+import { enhancementModels } from "../../chat/composer/voice-model";
+import { SettingsCard, SettingsRow } from "../primitives";
+import { RecordingSettings } from "./RecordingSettings";
+
+type Enhancement = NonNullable<AppSettings["audioEnhancement"]>;
+type Props = {
+  settings: AppSettings;
+  providers: ProviderPublic[];
+  saveSettings: (patch: Partial<AppSettings>) => Promise<void>;
+};
+
+export function VoiceSettingsSection({ settings, providers, saveSettings }: Props) {
+  const { t } = useTranslation();
+  const [failed, setFailed] = useState(false);
+  const [invalid, setInvalid] = useState(false);
+  const config = settings.audioEnhancement ?? {
+    enabled: false, providerId: "", modelId: "", contextTurns: 2, prompt: DEFAULT_AUDIO_ENHANCEMENT_PROMPT,
+  };
+  const choices = enhancementModels(providers).map(({ provider, model }) => ({
+    id: JSON.stringify([provider.id, model.id]), label: `${provider.name} · ${model.alias || model.id}`,
+    providerId: provider.id, modelId: model.id,
+  }));
+  const selected = choices.find(c => c.providerId === config.providerId && c.modelId === config.modelId);
+  const unavailable = !choices.length ? t("settings.recording.empty")
+    : !selected && config.modelId ? t("settings.recording.unavailable") : undefined;
+
+  function update(patch: Partial<Enhancement>) {
+    setFailed(false);
+    void saveSettings({ audioEnhancement: { ...config, ...patch } }).catch(() => setFailed(true));
+  }
+
+  return (
+    <div className="settings-stack">
+      <RecordingSettings />
+      <SettingsCard title={t("settings.recording.enhancement")} description={t("settings.recording.priority")}>
+        <SettingsRow title={t("settings.recording.model")} detail={unavailable}>
+          <SettingsMenuSelect label={t("settings.recording.model")} disabled={!choices.length}
+            value={selected?.id ?? ""} options={selected ? choices : [
+              { id: "", label: t("settings.recording.select"), disabled: true }, ...choices,
+            ]} onChange={id => {
+              const next = choices.find(c => c.id === id);
+              if (next) update({ providerId: next.providerId, modelId: next.modelId });
+            }} />
+        </SettingsRow>
+        <SettingsRow title={t("settings.recording.enable")} description={t("settings.recording.privacy")}>
+          <SettingsToggle label={t("settings.recording.enable")} checked={config.enabled}
+            disabled={!selected && !config.enabled} onChange={() => update({ enabled: !config.enabled })} />
+        </SettingsRow>
+        <SettingsRow title={t("settings.recording.turns")} description={t("settings.recording.privacy")}
+          detail={invalid && <span role="alert" className="shortcut-error">{t("settings.recording.invalid")}</span>}>
+          <div className="settings-number-control">
+            <Input type="number" min={0} step={1} required inputMode="numeric" disabled={!config.modelId}
+              key={config.contextTurns} defaultValue={config.contextTurns} aria-label={t("settings.recording.turns")}
+              aria-invalid={invalid} onChange={() => setInvalid(false)}
+              onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
+              onBlur={({ currentTarget: field }) => {
+                const next = field.valueAsNumber;
+                if (!field.validity.valid || !Number.isSafeInteger(next)) {
+                  setInvalid(true);
+                  field.value = String(config.contextTurns);
+                } else if (next !== config.contextTurns) update({ contextTurns: next });
+              }} />
+          </div>
+        </SettingsRow>
+        {failed && <div role="alert" className="shortcut-error">{t("settings.recording.saveFailed")}</div>}
+      </SettingsCard>
+      <SettingsCard title={t("settings.recording.prompt")} action={
+        <Button size="sm" variant="ghost" disabled={!config.modelId}
+          onClick={() => {
+            if (config.prompt !== DEFAULT_AUDIO_ENHANCEMENT_PROMPT) update({ prompt: DEFAULT_AUDIO_ENHANCEMENT_PROMPT });
+          }}>
+          {t("settings.recording.reset")}
+        </Button>
+      }>
+        <Textarea rows={6} disabled={!config.modelId} aria-label={t("settings.recording.prompt")}
+          key={config.prompt} defaultValue={config.prompt} onBlur={({ currentTarget: field }) => {
+            const prompt = field.value.trim() ? field.value : DEFAULT_AUDIO_ENHANCEMENT_PROMPT;
+            field.value = prompt;
+            if (prompt !== config.prompt) update({ prompt });
+          }} />
+      </SettingsCard>
+    </div>
+  );
+}

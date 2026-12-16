@@ -16,7 +16,7 @@ import type {
 import {
   formatCompactTokenCount,
   isCertificateVerificationError,
-  voiceDurationMs,
+  mediaMimeType,
 } from "@pi-desktop/shared";
 import { useOpenChatFileRef, useOpenPreviewTarget } from "../../../hooks/use-preview-target";
 import { useChatFileMenu } from "../../../hooks/use-chat-file-menu";
@@ -462,6 +462,7 @@ export function FileRefChip({
   path,
   kind,
   mimeType,
+  audioUnderstanding,
   onOpen,
   line,
   column,
@@ -471,6 +472,7 @@ export function FileRefChip({
   path: string;
   kind?: "image" | "file";
   mimeType?: string;
+  audioUnderstanding?: MessageAttachment["audioUnderstanding"];
   onOpen: (
     path: string,
     baseDir?: string,
@@ -480,10 +482,15 @@ export function FileRefChip({
   line?: number;
   column?: number;
 } & SourcePositionProps) {
-  const { t } = useTranslation();
-  const duration = kind === "file" ? voiceDuration(name, mimeType) : null;
+  const { t, i18n } = useTranslation();
+  const media = kind === "file" ? mediaMimeType(mimeType, name, path) : undefined;
+  const audio = media?.startsWith("audio/") ? media : undefined;
+  const duration = audio ? voiceDuration(name, audio) : null;
+  const summary = audio && audioUnderstanding;
+  const summaryLabel = i18n.language.startsWith("zh") ? "音频摘要" : "Audio summary";
+  const openFile = () => onOpen(path, undefined, mimeType, { line, column });
   const [playing, setPlaying] = useState(false);
-  const Icon = duration ? IconAudio : fileChipIcon(name, kind);
+  const Icon = audio ? IconAudio : fileChipIcon(name, kind);
   const { fileMenu, openFileMenu, closeFileMenu } = useChatFileMenu();
   const html = isHtmlFilePath(path) || isHtmlFilePath(name);
   return (
@@ -492,17 +499,30 @@ export function FileRefChip({
         type="button"
         className="composer-chip chat-file-chip"
         {...position}
-        title={duration ? `${t("chat.previewFile")} — ${name}` : `${html ? t("chat.previewUrl") : t("chat.openFile")} — ${path}`}
-        aria-label={duration ? `${name} — ${duration}` : `${name} — ${path}`}
-        onClick={() => duration ? setPlaying(true) : onOpen(path, undefined, mimeType, { line, column })}
+        title={audio ? `${summary ? summaryLabel : t("chat.previewFile")} — ${name}` : `${html ? t("chat.previewUrl") : t("chat.openFile")} — ${path}`}
+        aria-label={`${name} — ${duration ?? path}${summary ? ` — ${summaryLabel}` : ""}`}
+        onClick={audio ? () => setPlaying(true) : openFile}
         onContextMenu={(event) => openFileMenu(event, { path })}
       >
         <span className="composer-chip-icon" aria-hidden>
           <Icon size={13} />
         </span>
         <span className="composer-chip-name">{duration ?? name}</span>
+        {summary && <span className="chat-audio-enhanced" aria-hidden><IconSparkles size={13} /></span>}
       </button>
-      {playing && duration && <VoicePlayer path={path} duration={duration} onClose={() => setPlaying(false)} />}
+      {playing && audio && (
+        <VoicePlayer path={path} label={duration ?? name} mimeType={audio}
+          onOpen={duration ? undefined : openFile} onClose={() => setPlaying(false)}>
+          {summary && <section className="chat-audio-summary">
+            <header>
+              <strong>{summaryLabel}</strong>
+              <small>{summary.providerId} / {summary.modelId}</small>
+              <CopyButton text={summary.text} label={t("chat.copy")} />
+            </header>
+            <div dir="auto">{summary.text}</div>
+          </section>}
+        </VoicePlayer>
+      )}
       <ContextMenu state={fileMenu} onClose={closeFileMenu} />
     </>
   );
@@ -649,17 +669,17 @@ export function LinkifiedText({
         offset += segment.text.length;
         const position = { "data-source-start": start, "data-source-end": sourceOffset + offset };
         const filePath = segment.kind === "target" && segment.target.kind === "file" ? segment.target.path : null;
-        const voice = filePath && attachments?.find((item) =>
-          item.kind === "file" && item.ref === filePath && voiceDurationMs(item.name, item.mimeType),
-        );
+        const file = filePath ? attachments?.find((item) => item.kind === "file" && item.ref === filePath
+          && mediaMimeType(item.mimeType, item.name, filePath)?.startsWith("audio/")) : undefined;
         return segment.kind === "text" ? (
           <span key={index} {...position}>{segment.text}</span>
         ) : segment.target.kind === "file" ? (
           <FileRefChip
             key={index}
-            name={voice ? voice.name : segment.label}
-            kind={voice ? "file" : undefined}
-            mimeType={voice ? voice.mimeType : undefined}
+            name={file?.name ?? segment.label}
+            kind={file ? "file" : undefined}
+            mimeType={file?.mimeType}
+            audioUnderstanding={file?.audioUnderstanding}
             path={segment.target.path}
             line={segment.target.line}
             column={segment.target.column}

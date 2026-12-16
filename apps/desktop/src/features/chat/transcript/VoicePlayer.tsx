@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { readVoiceBlob } from "../voice-media";
-import { IconClose } from "../../../components/icons";
+import { IconClose, IconExternal } from "../../../components/icons";
 import { OverlayBackdrop, TooltipButton, portalOverlay } from "../../../components/ui";
 import { useModalDialog } from "../../../lib/use-modal-dialog";
 import { useSlotSessionId } from "../../../plugins/renderer-slots/use-slots";
@@ -9,8 +9,13 @@ import { useAppStore } from "../../../stores/app-store";
 
 export { voiceDuration } from "../voice-media";
 
-export function VoicePlayer({ path, duration, onClose }: {
-  path: string; duration: string; onClose: () => void;
+export function VoicePlayer({ path, label, mimeType, onOpen, onClose, children }: {
+  path: string;
+  label: string;
+  mimeType: string;
+  onOpen?: () => void;
+  onClose: () => void;
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const dialog = useRef<HTMLDivElement>(null);
@@ -24,7 +29,7 @@ export function VoicePlayer({ path, duration, onClose }: {
     let url: string | undefined;
     setSrc(undefined);
     async function load() {
-      const blob = await readVoiceBlob(path, sessionId);
+      const blob = await readVoiceBlob(path, sessionId, mimeType);
       if (disposed) return;
       url = URL.createObjectURL(blob);
       setSrc(url);
@@ -34,14 +39,20 @@ export function VoicePlayer({ path, duration, onClose }: {
       disposed = true;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [path, sessionId]);
+  }, [path, sessionId, mimeType]);
   return portalOverlay(<OverlayBackdrop className="overlay" onClick={onClose}>
-    <div ref={dialog} className="dialog chat-voice-player" role="dialog" aria-modal="true" aria-label={duration}>
-      {src ? <audio controls autoPlay src={src} onError={() => setSrc(null)} />
-        : <span role="status">{t(src === null ? "chat.fileRefLookupFailed" : "common.loading")}</span>}
-      <TooltipButton ref={close} type="button" tooltip={t("common.close")} onClick={onClose}>
-        <IconClose size={16} />
-      </TooltipButton>
+    <div ref={dialog} className="dialog chat-voice-player" role="dialog" aria-modal="true" aria-label={label}>
+      <div className="chat-voice-controls">
+        {src ? <audio controls autoPlay src={src} onError={() => setSrc(null)} />
+          : <span role="status">{t(src === null ? "chat.fileRefLookupFailed" : "common.loading")}</span>}
+        {onOpen && <TooltipButton type="button" tooltip={t("chat.openFile")} onClick={() => { onClose(); onOpen(); }}>
+          <IconExternal size={16} />
+        </TooltipButton>}
+        <TooltipButton ref={close} type="button" tooltip={t("common.close")} onClick={onClose}>
+          <IconClose size={16} />
+        </TooltipButton>
+      </div>
+      {children}
     </div>
   </OverlayBackdrop>);
 }

@@ -2,6 +2,7 @@ import { sessionSubagentsEnabled } from "./session-subagents";
 import { join } from "node:path";
 import {
   GEN_UI_DIRECTORY_NAME,
+  DEFAULT_AUDIO_ENHANCEMENT_PROMPT,
   ErrorCodes as SharedErrorCodes,
   isActiveInProject,
   isCommandShellCatalog,
@@ -30,6 +31,7 @@ import {
 } from "@pi-desktop/shared";
 import {
   capabilitiesFromModelConfig,
+  mediaCapabilitiesForProvider,
   clampThinkingLevel,
   loadCustomSystemPrompt,
   loadInstructionChain,
@@ -292,16 +294,17 @@ export function createSessionLaunchRuntime({
     return catalog;
   }
 
-  async function resolveCompactionProvider(
+  async function resolveAuxiliaryProvider(
     providers: RuntimeProvider[],
-    settings: Pick<AppSettings, "compactionProviderId" | "compactionModelId" | "imageGeneration" | "imageGenerationModels">,
+    settings: Pick<AppSettings, "imageGeneration" | "imageGenerationModels">,
+    providerId?: string,
+    modelId?: string,
   ): Promise<RuntimeProviderConfig | undefined> {
-    const { compactionProviderId, compactionModelId } = settings;
-    if (!compactionProviderId || !compactionModelId) return undefined;
+    if (!providerId || !modelId) return undefined;
     const row = providers.find(
-      (candidate) => candidate.id === compactionProviderId && candidate.enabled !== false,
+      (candidate) => candidate.id === providerId && candidate.enabled !== false,
     );
-    const binding = row && bindingForModel(row, compactionModelId);
+    const binding = row && bindingForModel(row, modelId);
     // A stale selection must not resurrect a removed model or block the main turn.
     if (!row || !binding) return undefined;
     try {
@@ -347,7 +350,7 @@ export function createSessionLaunchRuntime({
         modelConfig,
       };
     } catch {
-      // Optional model resolution is best effort; use the main model on failure.
+      // 辅助模型不可用时不阻断普通文本请求。
       return undefined;
     }
   }
@@ -571,13 +574,19 @@ export function createSessionLaunchRuntime({
       provider: runtimeProvider,
     } = await resolveAgentModel(session, settings, overrides);
     const sessionCompactionModel = getSessionCompactionModel(dataDir, sessionId);
-    const compactionProvider = sessionCompactionModel
-      ? await resolveCompactionProvider(providers.providers, {
-          ...settings,
-          compactionProviderId: sessionCompactionModel.providerId,
-          compactionModelId: sessionCompactionModel.modelId,
-        }) ?? await resolveCompactionProvider(providers.providers, settings)
-      : await resolveCompactionProvider(providers.providers, settings);
+    const resolveAux = (providerId?: string, modelId?: string) =>
+      resolveAuxiliaryProvider(providers.providers, settings, providerId, modelId);
+    const compactionProvider = (sessionCompactionModel && await resolveAux(sessionCompactionModel.providerId, sessionCompactionModel.modelId))
+      ?? await resolveAux(settings.compactionProviderId, settings.compactionModelId);
+    const audio: AppSettings["audioEnhancement"] = settings.audioEnhancement;
+    const audioProvider = audio?.enabled && !mediaCapabilitiesForProvider(runtimeProvider).supportsVoiceInput
+      ? await resolveAux(audio.providerId, audio.modelId) : undefined;
+    const audioEnhancement = audio && audioProvider && mediaCapabilitiesForProvider(audioProvider).supportsVoiceInput
+      ? {
+          provider: audioProvider,
+          prompt: audio.prompt?.trim() || DEFAULT_AUDIO_ENHANCEMENT_PROMPT,
+          contextTurns: Number.isSafeInteger(audio.contextTurns) && audio.contextTurns >= 0 ? audio.contextTurns : 2,
+        } : undefined;
     const projectPath =
       session.projectPath?.trim() || session.temporaryWorkspacePath?.trim() || undefined;
     const localInstructionRoot = remoteWorkspace ? undefined : projectPath;
@@ -859,6 +868,7 @@ export function createSessionLaunchRuntime({
       [
         provider.id,
         ...(compactionProvider ? [compactionProvider.id] : []),
+        ...(audioEnhancement ? [audioEnhancement.provider.id] : []),
         ...Object.values(subagentBindings.providers).map((binding) => binding.id),
       ]
         .map((id) => providers.providers.find((row) => row.id === id))
@@ -946,6 +956,7 @@ export function createSessionLaunchRuntime({
         projectInstructions,
         projectMemory,
         compactionProvider,
+        audioEnhancement,
         provider: runtimeProvider,
         pluginTools: [
           ...plugins

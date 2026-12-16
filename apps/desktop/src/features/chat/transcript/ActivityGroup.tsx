@@ -124,7 +124,7 @@ export function runActivityLabel(
 ): string {
   switch (activity.phase) {
     case "starting":
-      return t("chat.startingTurn");
+      return t(activity.understandingAudio ? "chat.understandingAudio" : "chat.startingTurn");
     case "waiting-model":
       return t("chat.waitingForModel");
     case "preparing":

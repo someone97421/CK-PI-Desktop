@@ -69,7 +69,17 @@ export type SessionUsageCost = {
 
 export { addUsage, contextOccupancyTokens, summarizeUsageByModel, withUsageIdentity } from "../message-usage.js";
 
+export type AudioUnderstanding = {
+  audioId: string;
+  text: string;
+  providerId: string;
+  modelId: string;
+  createdAt: string;
+  promptHash: string;
+};
+
 export type MessageAttachment = {
+  audioUnderstanding?: AudioUnderstanding;
   localReference?: string;
   lineRange?: import("../file-line-reference.js").FileLineRange;
   kind: "image" | "file" | "session";

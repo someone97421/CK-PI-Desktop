@@ -147,6 +147,7 @@ export async function hydrateAttachmentHistory(
       const size = (await stat(canonical)).size;
       const recording = voiceDurationMs(attachment.name, attachment.mimeType);
       const media = supportsMediaMime(attachment.mimeType, params) && (!recording || params.supportsVoiceInput);
+      if (!media && attachment.audioUnderstanding) return { attachment };
       // 用户录音只内联，即使线路允许将普通音视频转成外链。
       const transport = recording ? { ...params, videoTransport: "base64" as const } : params;
       const upload = mediaUploadOptions(attachment.mimeType, transport);

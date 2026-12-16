@@ -8,9 +8,11 @@ export function voiceDuration(name: string, mimeType?: string) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-export async function readVoiceBlob(path: string, sessionId?: string): Promise<Blob> {
+export async function readVoiceBlob(path: string, sessionId?: string, mimeType = "audio/wav"): Promise<Blob> {
+  const type = mimeType === "audio/m4a" ? "audio/mp4" : mimeType;
   if (window.__piDesktopReadRemoteFile) {
-    return (await window.__piDesktopReadRemoteFile({ path, sessionId })).blob;
+    const { blob } = await window.__piDesktopReadRemoteFile({ path, sessionId });
+    return blob.type === type ? blob : blob.slice(0, blob.size, type);
   }
-  return new Blob([await api.fsReadVoice(path)], { type: "audio/wav" });
+  return new Blob([await api.fsReadVoice(path)], { type });
 }

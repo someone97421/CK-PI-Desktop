@@ -164,10 +164,13 @@ test("基础、外观和 AI 设置各自显示对应控件", () => {
   // Voice owns a separate destination; the AI tab does not duplicate it.
   assert.doesNotMatch(aiSource, /VoiceSettingsCard|VoiceSettingsSection|voice-settings/);
   assert.match(settingsPageSource, /tab === "voice" && !tabHidden && settings && [\s\S]*?<VoiceSettingsSection/);
-  assert.match(voiceSettingsSource, /LiveVoiceSettings as VoiceSettingsSection/);
+  assert.match(voiceSettingsSource, /<RecordingSettings/);
+  assert.match(voiceSettingsSource, /audioEnhancement/);
+  assert.doesNotMatch(voiceSettingsSource, /LiveVoiceSettings/);
   assert.doesNotMatch(voiceSettingsSource, /voiceIpc|voiceEnable|voiceMicrophone|voiceModel/);
   assert.doesNotMatch(settingsSearchSource, /settings\.voiceEnable|settings\.voiceMicrophone|settings\.voiceModel/);
-  assert.match(settingsSearchSource, /liveVoice\.enable/);
+  assert.match(settingsSearchSource, /settings\.recording\.enhancement/);
+  assert.doesNotMatch(settingsSearchSource, /liveVoice\.enable/);
   assert.doesNotMatch(settingsSearchSource, /settings\.speech/);
   assert.doesNotMatch(stylesSource, /\.settings-speech/);
   assert.doesNotMatch(enLocaleSource, /speechTitle:|speechVoicePlaceholder:/);

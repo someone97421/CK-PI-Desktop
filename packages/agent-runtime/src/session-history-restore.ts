@@ -24,7 +24,27 @@ export async function restoreSessionHistory(host: HistoryHost, sessionId: string
   compaction?: ContextCompactionRecord;
   checkpointAnchorIndex?: number;
 }> {
-  const excludedPromptId = options.currentPrompt !== undefined ? options.userMessageId : undefined;
+  const { messages, compaction, anchorIndex: anchor } = await readContextMessages(host, sessionId,
+    options.currentPrompt !== undefined ? options.userMessageId : undefined);
+  let anchorIndex = anchor;
+  const history = await hydrateAttachmentHistory(messages, options.attachmentContext);
+  if (options.currentPrompt !== undefined && !options.userMessageId && !options.hostStartedTurn) {
+    const last = history.at(-1);
+    if (last?.role === "user" && last.content === options.currentPrompt) {
+      if (last.id === compaction?.throughMessageId) anchorIndex = history.length - 1;
+      history.pop();
+    }
+  }
+  return {
+    history,
+    ...(compaction ? { compaction } : {}),
+    ...(anchorIndex !== undefined ? { checkpointAnchorIndex: anchorIndex } : {}),
+  };
+}
+
+/** 仅取对话正文时不加载历史附件，也不重放工具媒体。 */
+export async function readContextMessages(host: HistoryHost, sessionId: string, excludedPromptId?: string,
+  audio?: { turns: number; signal: AbortSignal }) {
   const excludeMessageIds = excludedPromptId ? [excludedPromptId] : [];
   const messages: UiMessage[] = [];
   let compaction: ContextCompactionRecord | undefined;
@@ -32,6 +52,7 @@ export async function restoreSessionHistory(host: HistoryHost, sessionId: string
   let cursor: Cursor | undefined;
   let messageLimit = 32;
   do {
+    audio?.signal.throwIfAborted();
     let page: ContextPage | null | undefined;
     try {
       const detail = await host.call<{ session?: ContextPage | null }>("session.restoreContext", {
@@ -65,25 +86,28 @@ export async function restoreSessionHistory(host: HistoryHost, sessionId: string
       if (message.id === excludedPromptId) {
         if (anchor == null && message.id === throughId) anchorIndex = messages.length;
       } else {
-        messages.push(await mediaStore.externalize(message).catch(() => message));
+        if (!audio) {
+          messages.push(await mediaStore.externalize(message).catch(() => message));
+        } else if ((message.role === "user" || message.role === "assistant") && !message.parentToolCallId && !message.nestedParentToolCallId) {
+          messages.push({ ...message, thinking: undefined, toolResult: undefined,
+            attachments: message.attachments?.map(({ kind, name, ref, inlinePath, audioUnderstanding }) =>
+              ({ kind, name, ref, inlinePath, audioUnderstanding })) });
+        }
+      }
+    }
+    if (audio) {
+      let remaining = audio.turns;
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role === "user" && !messages[i].sessionMessage && --remaining === 0) {
+          messages.splice(0, i);
+          break;
+        }
       }
     }
     if (!next) break;
     cursor = next;
   } while (true);
-  const history = await hydrateAttachmentHistory(messages, options.attachmentContext);
-  if (options.currentPrompt !== undefined && !options.userMessageId && !options.hostStartedTurn) {
-    const last = history.at(-1);
-    if (last?.role === "user" && last.content === options.currentPrompt) {
-      if (last.id === compaction?.throughMessageId) anchorIndex = history.length - 1;
-      history.pop();
-    }
-  }
-  return {
-    history,
-    ...(compaction ? { compaction } : {}),
-    ...(anchorIndex !== undefined ? { checkpointAnchorIndex: anchorIndex } : {}),
-  };
+  return { messages, compaction, anchorIndex };
 }
 
 /** Load only persisted Task receipts for fork snapshot recovery. */

@@ -1,5 +1,6 @@
 import { clipboard } from "electron";
 import { registerSidebarPreferencesIpc } from "./sidebar-preferences-ipc";
+import { hasAudioHeader } from "./voice-file";
 import { clipboardTemporaryRoots, readDesktopClipboardSelection } from "../composer-clipboard-selection";
 import { pasteComposerClipboardFiles } from "../composer-file-references";
 import { BrowserWindow, dialog, shell, type OpenDialogOptions } from "electron";
@@ -997,13 +998,11 @@ export function registerWorkspaceIpc({
 
   handleWithEvent(IPC.invoke.fsReadVoice, async (event, { ref }: { ref: string }) => {
     assertMainWindowSender(event);
-    // 持久化后的录音可能只有附件哈希，按真实路径授权并检查 WAV 文件头。
+    // 持久化后的附件可能只有哈希，按真实路径授权，不信任渲染端传入的文件名或 MIME。
     const target = await resolveRealOpenablePath(ref, null, localFileStores);
-    if (!target || !(await stat(target)).isFile()) throw new Error("录音附件不存在");
+    if (!target || !(await stat(target)).isFile()) throw new Error("音频附件不存在");
     const bytes = await readFile(target);
-    if (bytes.toString("latin1", 0, 4) !== "RIFF" || bytes.toString("latin1", 8, 12) !== "WAVE") {
-      throw new Error("附件不是 WAV 录音");
-    }
+    if (!hasAudioHeader(bytes)) throw new Error("无法识别音频附件");
     return Uint8Array.from(bytes).buffer;
   });
 
