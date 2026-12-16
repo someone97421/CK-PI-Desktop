@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { serializeInlineComposerFileReferences } from "./composer-trigger.js";
 import {
   formatPromptPathText,
   locateInlinePromptPaths,
@@ -13,6 +14,19 @@ const image = (path: string, extra: { inlinePath?: string } = {}) => ({
 });
 
 describe("inline prompt attachment placement", () => {
+  it("按编辑器位置混排文字和多段语音，不依赖录制顺序", () => {
+    const clips = ["b", "a"].map((id, index) => ({
+      path: `attachments/${id.repeat(64)}`, token: String.fromCharCode(0xe000 + index),
+      name: "pi-voice-3000.wav", mimeType: "audio/wav",
+    }));
+    const text = serializeInlineComposerFileReferences(`甲${clips[1].token}乙${clips[0].token}丙`, clips);
+    const attachments = clips.map(clip => ({ ...clip, inlinePath: formatPromptPathText(clip.path) }));
+    const { parts, trailing } = splitInlineContent(text, attachments);
+    expect(trailing).toEqual([]);
+    expect(parts.map(part => part.kind === "text" ? part.text : part.attachment.path))
+      .toEqual(["甲", clips[1].path, "乙", clips[0].path, "丙"]);
+  });
+
   it("formats the path text a prompt names an attachment with", () => {
     expect(formatPromptPathText("/scratch/a.png")).toBe("@/scratch/a.png");
     expect(formatPromptPathText("/scratch/a b.png")).toBe('@"/scratch/a b.png"');

@@ -371,7 +371,7 @@ export async function preparePromptAttachments(
       source.root === "attachment" && attachment.path.trim().startsWith("attachments/")
         ? attachment.path.trim()
         : await ensureAttachmentBlobFromFile(dataRoot, source.absolute));
-    const inlinePath = isImage && inlineSpans[index]
+    const inlinePath = (isImage || voice) && inlineSpans[index]
       ? formatPromptPathText(attachment.path)
       : undefined;
     const fallbackPath = inline

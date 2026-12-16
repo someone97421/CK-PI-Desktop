@@ -1,7 +1,7 @@
 import { preservePlanHistory } from "./plan-history";
 import { isDelegationStartTool } from "./tool-display";
 import type { AgentEvent, MessageAttachment, UiMessage } from "@pi-desktop/shared";
-import { applyMessageUpdate, formatPromptPathText, locateInlinePromptPaths } from "@pi-desktop/shared";
+import { applyMessageUpdate, formatPromptPathText, locateInlinePromptPaths, voiceDurationMs } from "@pi-desktop/shared";
 import {
   getSessionMessageSnapshot,
   registerSessionMessageAppend,
@@ -35,7 +35,8 @@ export function optimisticUserMessage(
     const kind =
       reference.kind ??
       (IMAGE_PATH_PATTERN.test(reference.path) ? ("image" as const) : ("file" as const));
-    return reference.token && kind !== "image" && !reference.localReference ? [] : [{ reference, kind }];
+    return reference.token && kind !== "image" && !reference.localReference && !voiceDurationMs(reference.name, reference.mimeType)
+      ? [] : [{ reference, kind }];
   });
   const spans = locateInlinePromptPaths(
     content,

@@ -345,7 +345,7 @@ describe("原生音频输入", () => {
     expect(uploadMedia).not.toHaveBeenCalled();
     expect(JSON.stringify(payload)).not.toContain("attachments/");
     expect(payload).toMatchObject(api === "openai-responses"
-      ? { input: expect.arrayContaining([{ role: "user", content: [{ type: "input_audio", input_audio: { data: "AQID", format: "wav" } }] }]) }
+      ? { input: expect.arrayContaining([{ role: "user", content: [{ type: "input_audio", audio_url: "data:audio/wav;base64,AQID" }] }]) }
       : { contents: expect.arrayContaining([expect.objectContaining({ parts: [{ inlineData: { mimeType: "audio/wav", data: "AQID" } }] })]) });
   });
 

@@ -4,6 +4,7 @@ import { inlineMediaSizeError, serializeInlineComposerFileReferences, type Compo
 import { api } from "../../../../lib/api";
 import { materializeDraftSession, useAppStore } from "../../../../stores/app-store";
 import { readComposerDraft, writeComposerDraft } from "../../../../lib/composer-draft-cache";
+import { createFileReference, nextChipToken } from "../editor";
 import type { ComposerDraftController } from "./useComposerDraft";
 
 // 只缓存已确认并导入成功的引用。预览取消后 File 和缓存一起释放。
@@ -20,7 +21,7 @@ export function useVoiceSubmission(draft: ComposerDraftController, enabled: bool
   const generation = useRef(0);
   useLayoutEffect(() => () => { generation.current++; }, [scope, modelKey, enabled]);
 
-  async function onSend(file: File) {
+  async function onConfirm(file: File, action: "insert" | "send") {
     const epoch = generation.current;
     const revision = draft.draftRevision(key);
     const assertCurrent = () => {
@@ -34,8 +35,6 @@ export function useVoiceSubmission(draft: ComposerDraftController, enabled: bool
     const error = inlineMediaSizeError(file.size, file.type, { maxInlineAudioMB });
     if (error) throw new Error(error);
     const raw = draft.readLiveDraft();
-    const snapshot = draft.draftSnapshot(raw);
-    const content = serializeInlineComposerFileReferences(raw, draft.activeFileReferences);
     submitting.add(key);
     try {
       let attachment = uploaded.get(file);
@@ -51,6 +50,16 @@ export function useVoiceSubmission(draft: ComposerDraftController, enabled: bool
         uploaded.set(file, attachment);
       }
       assertCurrent();
+      if (action === "insert") {
+        const token = nextChipToken();
+        const chip = createFileReference(attachment.path, attachment.name, draft.referenceSessionId, { ...attachment, token });
+        const caret = Math.min(draft.cursor, raw.length);
+        const text = raw.slice(0, caret) + token + raw.slice(caret);
+        draft.applyEditorDraft(text, [...draft.activeFileReferences, chip], caret + token.length);
+        return;
+      }
+      const snapshot = draft.draftSnapshot(raw);
+      const content = serializeInlineComposerFileReferences(raw, draft.activeFileReferences);
       const outgoing = { ...snapshot, fileReferences: [...snapshot.fileReferences, attachment] };
       // 首页内容会被迁移到新会话，先清掉已确认的快照，避免成功后又出现。
       draft.clearDraftForKey(key, revision, snapshot);
@@ -83,5 +92,5 @@ export function useVoiceSubmission(draft: ComposerDraftController, enabled: bool
       submitting.delete(key);
     }
   }
-  return { scope, enabled, modelKey, editor: draft.ref, onSend };
+  return { scope, enabled, modelKey, editor: draft.ref, onConfirm };
 }

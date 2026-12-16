@@ -543,6 +543,38 @@
   outline-offset: 1px;
 }
 
+.composer-voice-chip {
+  padding: 0 4px 0 0;
+  gap: 0;
+}
+
+.composer-voice-play {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  padding: 0 6px;
+  border-radius: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: var(--ds-text-primary);
+  cursor: pointer;
+}
+
+.composer-voice-play .composer-chip-icon { color: var(--ds-accent); }
+.composer-voice-play[data-action="retry"] .composer-chip-icon { color: var(--ds-error); }
+.composer-voice-play:hover, .composer-voice-play:active { background: var(--ds-bg-hover); }
+.composer-voice-chip button:focus-visible {
+  outline: 2px solid var(--ds-accent);
+  outline-offset: 1px;
+}
+
+@media (pointer: coarse) {
+  .composer-voice-chip { height: 36px; padding: 0; }
+  .composer-voice-play { padding: 0 12px; }
+  .composer-voice-chip .composer-chip-remove { width: 36px; height: 36px; }
+}
+
 /* A plugin mark: text the plugin sends in its place, not a file. */
 .composer-chip[data-plugin-mark] {
   background: color-mix(in oklab, var(--ds-accent) 14%, var(--ds-tile-deep));

@@ -224,6 +224,11 @@
   overflow-anchor: none;
 }
 
+/* 轨道止于底部操作区上沿，不改变消息滚动容器的尺寸。 */
+.thread-scroll::-webkit-scrollbar-track:vertical {
+  margin-bottom: var(--composer-dock-height, 168px);
+}
+
 /* Full-viewport scroll masks force an offscreen render pass on every scroll
  * and streaming frame in Chromium/Metal. Default solid themes fade transcript
  * rows via `.composer-dock-docked::before` instead; plugin themes that may

@@ -341,7 +341,7 @@ export function serializeInlineComposerFileReferences(
     const send = reference.plugin?.send;
     const mention = composerMentionText(reference);
     if (voiceDurationMs(reference.name, reference.mimeType)) {
-      content = content.replaceAll(token, "");
+      content = content.replaceAll(token, () => formatFileInsert(reference.path, "file").trim());
       continue;
     }
     const insert = reference.lineRange

@@ -8,6 +8,8 @@ import {
 import type { ComposerPluginPart } from "../../../lib/composer-smart-stop";
 import type { ComposerFileReference } from "./model";
 import { browserReferenceForChip, browserReferenceTooltip } from "./browser-references";
+import { voiceDuration } from "../voice-media";
+import { voiceChipButton } from "./voice-chip";
 
 export { type ComposerFileReference } from "./model";
 
@@ -316,6 +318,10 @@ const CHIP_ICON_SVG: Record<string, string> = {
     '<path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/>',
   audio:
     '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  play: '<path d="M6 4l13 8-13 8Z" fill="currentColor"/>',
+  pause: '<path d="M8 5v14M16 5v14" stroke-width="4"/>',
+  loading: '<path d="M4 12h.1M12 12h.1M20 12h.1" stroke-width="3"/>',
+  retry: '<path d="M3 11a9 9 0 1 1 3 8M3 4v7h7"/>',
   video:
     '<path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>',
   file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
@@ -391,7 +397,8 @@ function buildChipElement(
   if (directory) chip.classList.add("composer-directory-card");
   // An image keeps the compact chip and opens its preview, a session chip opens
   // that conversation, and only plain text expands into editable draft text.
-  const image = !reference.localReference && chipIconKey(reference) === "image";
+  const iconKey = chipIconKey(reference);
+  const image = !reference.localReference && iconKey === "image";
   if (image) chip.dataset.image = "";
   const session = reference.kind === "session";
   if (session) chip.dataset.sessionId = reference.path;
@@ -427,7 +434,7 @@ function buildChipElement(
 
   const icon = document.createElement("span");
   icon.className = "composer-chip-icon";
-  icon.innerHTML = chipSvg(chipIconKey(reference), directory ? 26 : 13);
+  icon.innerHTML = chipSvg(iconKey, directory ? 26 : 13);
   if (image) {
     const thumbnail = document.createElement("img");
     thumbnail.dataset.imageReference = reference.id;
@@ -466,6 +473,14 @@ function buildChipElement(
     onRemove(token);
   });
 
+  const duration = !reference.localReference && reference.kind === "file" && iconKey === "audio"
+    ? voiceDuration(reference.name, reference.mimeType) : null;
+  if (duration) {
+    chip.classList.add("composer-voice-chip");
+    chip.setAttribute("aria-label", duration);
+    chip.append(voiceChipButton(reference, duration, chipSvg), remove);
+    return chip;
+  }
   if (directory) {
     const details = document.createElement("span");
     details.className = "composer-directory-details";

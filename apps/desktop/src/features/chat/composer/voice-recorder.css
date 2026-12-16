@@ -43,6 +43,23 @@
   fill: var(--ds-error);
 }
 
+.voice-insert {
+  min-height: 32px;
+  padding-inline: 8px;
+  border: 0;
+  border-radius: var(--radius-2xl);
+  background: color-mix(in srgb, var(--ds-accent) 12%, transparent);
+  color: var(--ds-text-primary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.voice-insert:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .voice-time {
   margin-inline: 4px;
   font-variant-numeric: tabular-nums;

@@ -260,10 +260,14 @@ export async function hydrateAttachmentHistory(
       .map((item) => formatFileInsert(item.fallbackPath!, "file"))
       .join("")
       .trim();
-    const content = message.content.trim()
-      ? fallbackPaths
-        ? `${message.content}\n${fallbackPaths}`
-        : message.content
+    let text = message.content;
+    for (const { attachment } of resolved) {
+      if (attachment.inlinePath && voiceDurationMs(attachment.name, attachment.mimeType)) {
+        text = text.replace(attachment.inlinePath, "[历史语音未附带]");
+      }
+    }
+    const content = text.trim()
+      ? fallbackPaths ? `${text}\n${fallbackPaths}` : text
       : fallbackPaths || (resolved.some(item => voiceDurationMs(item.attachment.name, item.attachment.mimeType))
         ? "[历史语音未附带]" : "");
     return {

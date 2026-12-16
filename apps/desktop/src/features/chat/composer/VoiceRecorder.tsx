@@ -13,7 +13,7 @@ type Props = {
   remote: boolean;
   enabled: boolean;
   editor: RefObject<HTMLElement | null>;
-  onSend: (file: File) => Promise<void>;
+  onConfirm: (file: File, action: "insert" | "send") => Promise<void>;
 };
 
 type Trigger = "click" | "alt" | number;
@@ -24,7 +24,7 @@ export function VoiceRecorder(props: Props) {
   return <ScopedRecorder key={props.scope} {...props} />;
 }
 
-function ScopedRecorder({ remote, enabled, modelKey, editor, onSend }: Props) {
+function ScopedRecorder({ remote, enabled, modelKey, editor, onConfirm }: Props) {
   const { i18n } = useTranslation();
   const zh = (i18n.resolvedLanguage ?? i18n.language).startsWith("zh");
   const recording = useRef<Recording | null>(null);
@@ -35,7 +35,8 @@ function ScopedRecorder({ remote, enabled, modelKey, editor, onSend }: Props) {
   const [position, setPosition] = useState(0);
   const file = clip?.file;
   const [error, setError] = useState("");
-  const [sending, setSending] = useState(false);
+  const [pending, setPending] = useState<"insert" | "send" | null>(null);
+  const sending = pending !== null;
   const audio = useRef<HTMLAudioElement>(null);
   const mic = useRef<HTMLButtonElement>(null);
 
@@ -165,18 +166,18 @@ function ScopedRecorder({ remote, enabled, modelKey, editor, onSend }: Props) {
     };
   }, [discard, editor, enabled, file, finish, start]);
 
-  async function send() {
+  async function confirm(action: "insert" | "send") {
     if (!file || !enabled || sending) return;
-    setSending(true);
+    setPending(action);
     setError("");
     audio.current?.pause();
     try {
-      await onSend(file);
+      await onConfirm(file, action);
       discard();
     } catch (reason) {
-      setError(reason instanceof Error && reason.message ? reason.message : (zh ? "发送失败，请重试" : "Send failed. Try again."));
+      setError(reason instanceof Error && reason.message ? reason.message : (zh ? "操作失败，请重试" : "Please try again."));
     } finally {
-      setSending(false);
+      setPending(null);
     }
   }
 
@@ -227,9 +228,13 @@ function ScopedRecorder({ remote, enabled, modelKey, editor, onSend }: Props) {
           })}
         </svg>
         <span className="voice-time">{String(Math.floor(seconds / 60)).padStart(2, "0")}:{String(seconds % 60).padStart(2, "0")}</span>
-        {file && <TooltipButton type="button" className="send-btn" disabled={!enabled || sending} onClick={() => void send()}
-          tooltip={sending ? (zh ? "正在发送" : "Sending") : (zh ? "发送语音" : "Send voice message")}>
-          {sending ? "…" : <IconArrowUp size={16} />}
+        {file && <TooltipButton type="button" className="voice-insert" disabled={!enabled || sending}
+          tooltip={zh ? "插入到输入框" : "Insert into message"} onClick={() => void confirm("insert")}>
+          {pending === "insert" ? "…" : zh ? "插入" : "Insert"}
+        </TooltipButton>}
+        {file && <TooltipButton type="button" className="send-btn" disabled={!enabled || sending} onClick={() => void confirm("send")}
+          tooltip={pending === "send" ? (zh ? "正在发送" : "Sending") : (zh ? "发送语音" : "Send voice message")}>
+          {pending === "send" ? "…" : <IconArrowUp size={16} />}
         </TooltipButton>}
         <TooltipButton type="button" className="icon-btn" disabled={sending} onClick={discard} tooltip={zh ? "取消录音" : "Discard recording"}>
           <IconClose size={16} />

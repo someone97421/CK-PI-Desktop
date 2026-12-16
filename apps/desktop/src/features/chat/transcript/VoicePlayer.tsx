@@ -1,19 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { voiceDurationMs } from "@pi-desktop/shared";
-import { api } from "../../../lib/api";
+import { readVoiceBlob } from "../voice-media";
 import { IconClose } from "../../../components/icons";
 import { OverlayBackdrop, TooltipButton, portalOverlay } from "../../../components/ui";
 import { useModalDialog } from "../../../lib/use-modal-dialog";
 import { useSlotSessionId } from "../../../plugins/renderer-slots/use-slots";
 import { useAppStore } from "../../../stores/app-store";
 
-export function voiceDuration(name: string, mimeType?: string) {
-  const ms = voiceDurationMs(name, mimeType);
-  if (ms === undefined) return null;
-  const seconds = Math.ceil(ms / 1000);
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
+export { voiceDuration } from "../voice-media";
 
 export function VoicePlayer({ path, duration, onClose }: {
   path: string; duration: string; onClose: () => void;
@@ -30,9 +24,7 @@ export function VoicePlayer({ path, duration, onClose }: {
     let url: string | undefined;
     setSrc(undefined);
     async function load() {
-      const blob = window.__piDesktopReadRemoteFile
-        ? (await window.__piDesktopReadRemoteFile({ path, sessionId })).blob
-        : new Blob([await api.fsReadVoice(path)], { type: "audio/wav" });
+      const blob = await readVoiceBlob(path, sessionId);
       if (disposed) return;
       url = URL.createObjectURL(blob);
       setSrc(url);
