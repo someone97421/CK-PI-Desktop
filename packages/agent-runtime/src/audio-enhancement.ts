@@ -3,11 +3,16 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { isMediaReference, type AudioUnderstanding, type MediaReference, type UiMessage } from "@pi-desktop/shared";
+import { isMediaReference, type AudioUnderstanding, type MediaReference, type SessionThinkingLevel, type UiMessage } from "@pi-desktop/shared";
 import { inferAudio } from "./audio-inference.js";
 import type { RuntimeProviderConfig } from "./provider-binding.js";
 
-export type AudioEnhancement = { provider: RuntimeProviderConfig; prompt: string; contextTurns: number };
+export type AudioEnhancement = {
+  provider: RuntimeProviderConfig;
+  thinkingLevel: SessionThinkingLevel;
+  prompt: string;
+  contextTurns: number;
+};
 type Clip = { mediaRef: MediaReference; name: string };
 type TextMessage = { role: "user" | "assistant"; text: string };
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -45,12 +50,12 @@ export function audioHistory(messages: UiMessage[], turns: number): TextMessage[
 /** 正式结果随用户附件持久化；发送失败时按相同请求复用已完成的各段。 */
 export async function prepareAudio(config: AudioEnhancement, clips: Clip[], text: string, messages: UiMessage[],
   scratchDir: string, signal: AbortSignal): Promise<AudioUnderstanding[]> {
-  const { provider, prompt, contextTurns } = config;
+  const { provider, thinkingLevel, prompt, contextTurns } = config;
   const history = audioHistory(messages, contextTurns);
   const promptHash = digest(prompt);
   const dir = join(scratchDir, "audio-understanding");
   await mkdir(dir, { recursive: true });
-  const request = digest(JSON.stringify([provider.id, provider.modelId, promptHash, text, history]));
+  const request = digest(JSON.stringify([provider.id, provider.modelId, thinkingLevel, promptHash, text, history]));
   const pending = new Map<string, Promise<AudioUnderstanding>>();
   async function understand(clip: Clip) {
     signal.throwIfAborted();
@@ -63,7 +68,7 @@ export async function prepareAudio(config: AudioEnhancement, clips: Clip[], text
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
     }
-    const answer = await inferAudio({ provider, ...clip, systemPrompt: prompt, history, text, signal });
+    const answer = await inferAudio({ provider, thinkingLevel, ...clip, systemPrompt: prompt, history, text, signal });
     const result = { audioId, text: answer, providerId: provider.id, modelId: provider.modelId, createdAt: new Date().toISOString(), promptHash };
     const tmp = `${file}.${randomUUID()}.tmp`;
     await writeFile(tmp, JSON.stringify(result));
@@ -99,7 +104,7 @@ export class SessionAudio {
     prompt: Type.String({ description: "本次独立使用的系统提示词，不自动附带对话历史。" }),
   });
 
-  tool(provider: RuntimeProviderConfig): AgentTool<typeof SessionAudio.parameters> {
+  tool({ provider, thinkingLevel }: AudioEnhancement): AgentTool<typeof SessionAudio.parameters> {
     return {
       name: "UnderstandAudio", label: "UnderstandAudio",
       description: "仅当已有音频描述不足以完成任务时，按 audioId 重新聆听当前会话的原始音频。用 prompt 明确本次需要核实或深入分析的问题和输出要求。已有信息足够时直接使用，不重复回听。",
@@ -108,7 +113,7 @@ export class SessionAudio {
         const clip = this.clips.get(audioId);
         if (!clip) throw new Error("当前会话中找不到该音频");
         if (!prompt.trim()) throw new Error("请提供本次音频理解任务");
-        const text = await inferAudio({ ...clip, provider, systemPrompt: prompt, text: "", history: [], signal });
+        const text = await inferAudio({ ...clip, provider, thinkingLevel, systemPrompt: prompt, text: "", history: [], signal });
         return { content: [{ type: "text", text }], details: { audioId } };
       },
     };

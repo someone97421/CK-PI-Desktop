@@ -10,7 +10,7 @@ import { expandSlashInvocation, visionFromModelConfig, type ComposerTemplate } f
 import { mediaCapabilitiesForProvider } from "@pi-desktop/agent-runtime";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { AgentStatus, AudioUnderstanding, MediaInputCapabilities } from "@pi-desktop/shared";
+import type { AgentStatus, AudioUnderstanding, MediaInputCapabilities, SessionThinkingLevel } from "@pi-desktop/shared";
 import type { RuntimeProviderConfig } from "@pi-desktop/agent-runtime";
 import { appendPromptFallbackPaths, durableUserMessageId, preparePromptAttachments, type PreparedPromptAttachment } from "../prompt-attachments";
 import { resolveSessionReferences } from "../session-references";
@@ -150,7 +150,7 @@ export function registerAgentIpc({
   const pendingAudio = new Map<string, { sessionId: string; turnId: string; status?: AgentStatus; cancelled: boolean }>();
   async function enhanceAttachments(runtime: AgentSidecar, prepared: PreparedPromptAttachment[],
     sessionId: string, turnId: string, content: string,
-    audioEnhancement?: { provider: RuntimeProviderConfig; prompt: string; contextTurns: number }) {
+    audioEnhancement?: { provider: RuntimeProviderConfig; thinkingLevel: SessionThinkingLevel; prompt: string; contextTurns: number }) {
     const targets = prepared.filter(item => item.enhancementRef);
     if (!targets.length) return;
     const requestId = randomUUID();

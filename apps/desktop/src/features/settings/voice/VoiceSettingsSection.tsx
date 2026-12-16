@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { DEFAULT_AUDIO_ENHANCEMENT_PROMPT, type AppSettings, type ProviderPublic } from "@pi-desktop/shared";
+import { DEFAULT_AUDIO_ENHANCEMENT_PROMPT, type AppSettings, type ProviderPublic, type SessionThinkingLevel } from "@pi-desktop/shared";
 import { SettingsMenuSelect } from "../../../components/settings/SettingsMenuSelect";
 import { Button, Input, SettingsToggle, Textarea } from "../../../components/ui";
 import { enhancementModels } from "../../chat/composer/voice-model";
@@ -18,14 +18,16 @@ export function VoiceSettingsSection({ settings, providers, saveSettings }: Prop
   const { t } = useTranslation();
   const [failed, setFailed] = useState(false);
   const [invalid, setInvalid] = useState(false);
-  const config = settings.audioEnhancement ?? {
+  const config: Enhancement = settings.audioEnhancement ?? {
     enabled: false, providerId: "", modelId: "", contextTurns: 2, prompt: DEFAULT_AUDIO_ENHANCEMENT_PROMPT,
   };
   const choices = enhancementModels(providers).map(({ provider, model }) => ({
     id: JSON.stringify([provider.id, model.id]), label: `${provider.name} · ${model.alias || model.id}`,
-    providerId: provider.id, modelId: model.id,
+    providerId: provider.id, modelId: model.id, thinkingLevels: model.thinkingLevels,
   }));
   const selected = choices.find(c => c.providerId === config.providerId && c.modelId === config.modelId);
+  const levels: SessionThinkingLevel[] = ["omit", ...(selected?.thinkingLevels ?? [])];
+  const thinkingLevel = levels.find(level => level === config.thinkingLevel) ?? "omit";
   const unavailable = !choices.length ? t("settings.recording.empty")
     : !selected && config.modelId ? t("settings.recording.unavailable") : undefined;
 
@@ -44,8 +46,15 @@ export function VoiceSettingsSection({ settings, providers, saveSettings }: Prop
               { id: "", label: t("settings.recording.select"), disabled: true }, ...choices,
             ]} onChange={id => {
               const next = choices.find(c => c.id === id);
-              if (next) update({ providerId: next.providerId, modelId: next.modelId });
+              if (next) update({ providerId: next.providerId, modelId: next.modelId,
+                thinkingLevel: next.thinkingLevels.find(level => level === thinkingLevel) ?? "omit" });
             }} />
+        </SettingsRow>
+        <SettingsRow title={t("extensions.subagents.thinking")}>
+          <SettingsMenuSelect label={t("extensions.subagents.thinking")} disabled={levels.length === 1}
+            value={thinkingLevel} options={levels.map(id => ({
+              id, label: id === "omit" ? `omit · ${t("extensions.subagents.thinkingOmit")}` : id,
+            }))} onChange={id => update({ thinkingLevel: levels.find(level => level === id) })} />
         </SettingsRow>
         <SettingsRow title={t("settings.recording.enable")} description={t("settings.recording.privacy")}>
           <SettingsToggle label={t("settings.recording.enable")} checked={config.enabled}

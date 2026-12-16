@@ -11,7 +11,7 @@ import { readContextMessages } from "./session-history-restore.js";
 
 vi.mock("./audio-inference.js", () => ({ inferAudio: vi.fn() }));
 const provider = { id: "vendor", name: "vendor", modelId: "audio", apiKey: "", baseUrl: "", supportsReasoning: false, supportedThinkingLevels: [] };
-const config = { provider, prompt: "原文和听觉细节", contextTurns: 2 };
+const config = { provider, thinkingLevel: "omit" as const, prompt: "原文和听觉细节", contextTurns: 2 };
 const clip = { name: "music.wav", mediaRef: { ref: `attachments/${"a".repeat(64)}`, size: 3, mimeType: "audio/wav" } };
 const audioId = audioIdFor(clip.mediaRef.ref);
 const summary = { audioId, text: "钢琴独奏", providerId: "vendor", modelId: "audio", createdAt: "now", promptHash: "hash" };
@@ -46,6 +46,9 @@ it("多段按原顺序返回，部分失败重试复用成功结果，改变语�
   expect(inferAudio).toHaveBeenCalledTimes(3);
   await run("分析乐器");
   expect(inferAudio).toHaveBeenCalledTimes(5);
+  await prepareAudio({ ...config, thinkingLevel: "high" }, [clip], "分析乐器", [], dir, new AbortController().signal);
+  expect(inferAudio).toHaveBeenCalledTimes(6);
+  expect(inferAudio).toHaveBeenLastCalledWith(expect.objectContaining({ thinkingLevel: "high" }));
 });
 
 it("取消后不调用模型", async () => {
@@ -58,11 +61,13 @@ it("回听只用本次指令及本会话原音频，不附带历史或默认提�
   const audio = new SessionAudio();
   expect(audio.register({ ...clip.mediaRef, name: clip.name, path: clip.mediaRef.ref })).toBe(audioId);
   const params = { audioId, prompt: "分析节奏" };
-  await expect(new SessionAudio().tool(provider).execute("other", params)).rejects.toThrow("找不到");
+  await expect(new SessionAudio().tool(config).execute("other", params)).rejects.toThrow("找不到");
   vi.mocked(inferAudio).mockResolvedValue("四拍");
-  const result = await audio.tool(provider).execute("listen", params);
+  const result = await audio.tool({ ...config, thinkingLevel: "medium" }).execute("listen", params);
   expect(result.content).toEqual([{ type: "text", text: "四拍" }]);
-  expect(inferAudio).toHaveBeenCalledWith(expect.objectContaining({ systemPrompt: params.prompt, history: [], text: "", mediaRef: clip.mediaRef }));
+  expect(inferAudio).toHaveBeenCalledWith(expect.objectContaining({
+    thinkingLevel: "medium", systemPrompt: params.prompt, history: [], text: "", mediaRef: clip.mediaRef,
+  }));
 });
 
 it("冷恢复纯音频时不追加文件路径，切回原生优先恢复原音频", async () => {

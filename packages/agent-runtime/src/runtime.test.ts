@@ -256,7 +256,7 @@ it.each(["agent", "plan"] as const)("%s 模式直接提供回听，纯音频历�
   const ref = `attachments/${"a".repeat(64)}`;
   const audioId = `audio_${"a".repeat(24)}`;
   const runtime = createRuntime({ mode,
-    audioEnhancement: { provider, prompt: "理解", contextTurns: 2 },
+    audioEnhancement: { provider, thinkingLevel: "omit", prompt: "理解", contextTurns: 2 },
     history: [{ role: "user", id: "audio", content: "", createdAt: new Date().toISOString(), attachments: [{
       kind: "file", name: "song.wav", mimeType: "audio/wav", ref, size: 3,
       audioUnderstanding: { audioId, modelId: "audio", providerId: "vendor", text: "钢琴独奏", promptHash: "hash", createdAt: "now" },

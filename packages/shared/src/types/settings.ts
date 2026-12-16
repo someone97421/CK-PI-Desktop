@@ -8,7 +8,7 @@ import type { Mode } from "./common.js";
 import type { GlobalPermissionMode } from "./permissions.js";
 import type { PluginMarketSource } from "./plugins.js";
 import type { SpeechSettings } from "./speech.js";
-import type { ThinkingLevel } from "./models.js";
+import type { SessionThinkingLevel, ThinkingLevel } from "./models.js";
 import type { UpdatePreference } from "./platform.js";
 import type { LiveVoiceSettings } from "./live-voice.js";
 
@@ -85,6 +85,7 @@ export type AudioEnhancementSettings = {
   enabled: boolean;
   providerId: string;
   modelId: string;
+  thinkingLevel?: SessionThinkingLevel;
   contextTurns: number;
   prompt: string;
 };

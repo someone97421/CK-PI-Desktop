@@ -13,7 +13,7 @@ function fixture(text = " 结果 ", finishReason = "STOP") {
     modelConfig: { ...genericModelConfig(modelId), supportsAudio: true, webSearch: true, maxInlineAudioMB: 1 },
   };
   const input = {
-    provider, systemPrompt: "系统", text: "", history: [], name: "录音.wav",
+    provider, thinkingLevel: "omit" as const, systemPrompt: "系统", text: "", history: [], name: "录音.wav",
     mediaRef: mediaStore.transientBase64("AQID", "audio/wav"),
   };
   const request = vi.fn(async (_url: unknown, _init?: RequestInit) => {
@@ -41,6 +41,25 @@ it.each(["", "当前正文"])("经真实适配器内联音频且不追加指令�
     { role: "model", parts: [{ text: "答" }] },
     { role: "user", parts: [...(text ? [{ text }] : []), { inlineData: { mimeType: "audio/wav", data: "AQID" } }] },
   ]);
+});
+
+it.each(["omit", "low", "high"] as const)("Responses 音频请求使用所选推理档位 %s，并脱敏参数错误", async thinkingLevel => {
+  const { input, request } = fixture();
+  const modelId = "audio-model";
+  const provider = {
+    ...input.provider, apiStyle: "responses", modelId, apiKey: "fixture-key", supportsReasoning: true,
+    modelConfig: { ...genericModelConfig(modelId), supportsAudio: true, reasoning: true },
+  };
+  request.mockResolvedValue(new Response(JSON.stringify({ error: {
+    message: "unsupported reasoning effort: fixture-key data:audio/wav;base64,AQID", type: "invalid_request_error",
+  } }), { status: 400, headers: { "content-type": "application/json" } }));
+  const result = inferAudio({ ...input, provider, thinkingLevel });
+  await expect(result).rejects.toThrow(/HTTP 400.*unsupported reasoning effort/);
+  await expect(result).rejects.not.toThrow(/fixture-key|AQID/);
+  const body = JSON.parse(String(request.mock.calls[0][1]?.body));
+  if (thinkingLevel === "omit") expect(body).not.toHaveProperty("reasoning");
+  else expect(body.reasoning.effort).toBe(thinkingLevel);
+  expect(body.input.at(-1).content).toEqual([{ type: "input_audio", audio_url: "data:audio/wav;base64,AQID" }]);
 });
 
 it("取消、体积超限和模型不支持时不请求认证", async () => {

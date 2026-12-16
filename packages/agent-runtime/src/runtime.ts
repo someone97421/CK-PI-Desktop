@@ -3166,6 +3166,7 @@ Delegation rules:
       ["trustedExtensions", trustedExtensionIds(this.trustedExtensionSpecs) === trustedExtensionIds(config.trustedExtensions ?? [])],
       ["compactionProvider", compactionProvidersEqual(this.compactionProvider, nextCompactionProvider)],
       ["audioEnhancement", compactionProvidersEqual(this.audioEnhancement?.provider, config.audioEnhancement?.provider)
+        && this.audioEnhancement?.thinkingLevel === config.audioEnhancement?.thinkingLevel
         && this.audioEnhancement?.prompt === config.audioEnhancement?.prompt
         && this.audioEnhancement?.contextTurns === config.audioEnhancement?.contextTurns],
     ];
@@ -4619,7 +4620,7 @@ Delegation rules:
     return [
       ...builtins,
       ...jevTools,
-      ...(this.sessionAudio && this.audioEnhancement ? [this.sessionAudio.tool(this.audioEnhancement.provider)] : []),
+      ...(this.sessionAudio && this.audioEnhancement ? [this.sessionAudio.tool(this.audioEnhancement)] : []),
       ...(googleSearchTool ? [googleSearchTool] : []),
       askTool,
       ...pluginTools,

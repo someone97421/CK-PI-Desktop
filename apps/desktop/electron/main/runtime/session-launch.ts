@@ -584,6 +584,7 @@ export function createSessionLaunchRuntime({
     const audioEnhancement = audio && audioProvider && mediaCapabilitiesForProvider(audioProvider).supportsVoiceInput
       ? {
           provider: audioProvider,
+          thinkingLevel: audioProvider.supportedThinkingLevels.find(level => level === audio.thinkingLevel) ?? "omit" as const,
           prompt: audio.prompt?.trim() || DEFAULT_AUDIO_ENHANCEMENT_PROMPT,
           contextTurns: Number.isSafeInteger(audio.contextTurns) && audio.contextTurns >= 0 ? audio.contextTurns : 2,
         } : undefined;
