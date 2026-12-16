@@ -67,6 +67,11 @@
 .plugin-inline-view pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
 .plugin-inline-view summary { cursor: pointer; }
 
+/* 消息列靠左排列，查询容器不提供内容宽度，送审视图须按列宽拉伸。 */
+.plugin-inline-view:has(> [data-inline-key="canvas-approvals"]) {
+  align-self: stretch;
+}
+
 /* 画布送审：只在这棵内嵌视图内解释节点标识。 */
 [data-inline-key="canvas-approvals"] {
   --approval-tint: color-mix(in oklab, var(--ds-accent) 7%, transparent);
