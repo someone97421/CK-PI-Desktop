@@ -3,12 +3,13 @@ import { randomUUID } from "node:crypto";
 import {
   GEMINI_EXTERNAL_FILE_BYTES, GEMINI_INLINE_REQUEST_BYTES, base64ByteLength, inlineMediaSizeError,
   mediaUploadOptions, mediaReferenceOf, externalMediaReferenceOf, mediaMimeType, supportsMediaMime,
-  type ExternalMediaReference, type FileHostingSettings, type MediaInputCapabilities,
+  type ExternalMediaReference, type FileHostingSettings, type MediaInputCapabilities, type MediaReference,
 } from "@pi-desktop/shared";
 import { mediaStore, type MediaStore } from "./media-store.js";
 import { applyGoogleMediaUrls } from "./google-media-url.js";
 import { applyOpenAIMediaInput } from "./openai-media-input.js";
 import { uploadMedia } from "./video-upload.js";
+import { recordRejectedMedia } from "./attachment-recovery.js";
 
 function findLastMessageIndex(messages: readonly Message[], predicate: (message: Message) => boolean): number {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -251,6 +252,7 @@ export function withMediaInput(
       }
       const files = new Map(externalFiles);
       const messages: Message[] = [];
+      const sent = new Set<MediaReference>();
       for (const message of context.messages) {
         options?.signal?.throwIfAborted();
         if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") {
@@ -279,12 +281,14 @@ export function withMediaInput(
             } catch (error) {
               if (part.type !== "image" || !toolAudio.has(part) || options?.signal?.aborted) throw error;
               content.push({ type: "text" as const, text: "[工具音频未附带：无法读取本地音轨]" });
+              continue;
             }
           }
+          if (ref) sent.add(ref);
         }
         messages.push({ ...message, content });
       }
-      return { messages, files };
+      return { messages, files, sent };
     }
 
     const output = createAssistantMessageEventStream();
@@ -308,6 +312,9 @@ export function withMediaInput(
               retry = true;
               gatewayRejectedUrl = true;
               break;
+            }
+            if (!published && event.type === "error" && event.reason === "error") {
+              recordRejectedMedia(event.error, attempt.sent);
             }
             output.push(event);
             published = true;

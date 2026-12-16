@@ -15,6 +15,7 @@ import {
   type ClassifiedAgentError,
 } from "./agent-errors.js";
 import { readLocalRequestErrorDetails } from "./local-request-errors.js";
+import type { AttachmentRecovery } from "./attachment-recovery.js";
 import {
   describeProviderFetchFailure,
   type ProviderFetchFailure,
@@ -236,6 +237,7 @@ export type ProviderResponseSnapshot = {
 };
 
 export type ProviderRetryController = {
+  attachmentRecovery?: AttachmentRecovery;
   /** Claim one retry across setup/stream failures of the current response. */
   claim: (
     error: ClassifiedAgentError,
@@ -268,6 +270,13 @@ export function classifyProviderError(
   providerStatus?: number,
 ): ClassifiedAgentError {
   const classified = classifyAgentError(error);
+  // 中转可能只返回 JSON 正文，不能把 “Upstream request failed” 误判成可重试的断流。
+  if ((providerStatus === 400 || providerStatus === 413 || providerStatus === 422) &&
+      classified.details?.providerStatus === undefined && !classified.details?.origin &&
+      (classified.code === "PROVIDER_ERROR" || classified.code === "STREAM_FAILED")) {
+    return { ...classified, code: providerStatus === 413 ? "CONTEXT_TOO_LARGE" : "PROVIDER_ERROR",
+      retriable: false, details: { ...classified.details, providerStatus } };
+  }
   if (
     providerStatus === 429 &&
     classified.code !== "PROVIDER_RATE_LIMITED" &&
@@ -518,6 +527,7 @@ function setupErrorMessage(
 
 type StreamFactory = (
   options: SimpleStreamOptions,
+  messages: Context["messages"],
 ) => AssistantMessageEventStream | Promise<AssistantMessageEventStream>;
 
 /**
@@ -533,11 +543,11 @@ export function createProviderRetryStream(
   createStream: StreamFactory,
   controller: ProviderRetryController,
 ): AssistantMessageEventStream {
-  // Keep the context in the signature: it prevents callers from accidentally
-  // building a retry stream around a different request than the provider call.
-  void context;
+  const recovery = controller.attachmentRecovery;
+  let messages = recovery?.apply(context.messages) ?? context.messages;
   const outer = createAssistantMessageEventStream();
   const sleep = controller.sleep ?? delayWithAbort;
+  let repair: Awaited<ReturnType<AttachmentRecovery["prepare"]>>;
 
   void (async () => {
     // One repair per logical turn. An opaque 400/422 drops the derived output
@@ -556,13 +566,14 @@ export function createProviderRetryStream(
       const opened = createStream({
         ...requestOptions,
         maxRetries: 0,
-      });
+      }, messages);
       const inner = opened instanceof Promise ? await opened : opened;
       let sawStart = false;
       let retry:
         | { error: ClassifiedAgentError; attempt: number }
         | undefined;
       let opaqueLimitRejection: ClassifiedAgentError | undefined;
+      let retryWithFiles = false;
 
       for await (const event of inner) {
         if (event.type === "start") sawStart = true;
@@ -579,15 +590,23 @@ export function createProviderRetryStream(
             classifyProviderError(event.error, controller.status?.()),
             controller.failure?.(),
           );
-          if (!limitRepairTried && isOpaqueBadRequest(error)) {
+          if (!repair && !limitRepairTried && isOpaqueBadRequest(error)) {
             opaqueLimitRejection = error;
             break;
           }
-          const ceiling = !limitRepairTried ? outputTokenCeiling(error.message) : undefined;
+          const ceiling = !repair && !limitRepairTried ? outputTokenCeiling(error.message) : undefined;
           if (ceiling !== undefined && isOutputLimitRejection(error)) {
             outputCeiling = ceiling;
             opaqueLimitRejection = error;
             break;
+          }
+          if (recovery && !repair && !options.signal?.aborted) {
+            repair = await recovery.prepare(messages, event.error, error, controller.status?.(), options.signal);
+            if (repair) {
+              messages = repair.messages;
+              retryWithFiles = true;
+              break;
+            }
           }
           const attempt = error.details?.origin === "local"
             ? undefined : controller.claim(error, "request");
@@ -595,6 +614,11 @@ export function createProviderRetryStream(
             retry = { error, attempt };
             break;
           }
+        }
+        if (repair && (event.type === "done" || event.type === "error")) {
+          if (event.type === "done" && !options.signal?.aborted) repair.commit();
+          else await repair.discard();
+          repair = undefined;
         }
         const forwardedEvent =
           event.type === "error" &&
@@ -605,12 +629,12 @@ export function createProviderRetryStream(
         outer.push(forwardedEvent);
       }
 
-      if (opaqueLimitRejection) {
+      if (opaqueLimitRejection || retryWithFiles) {
         // Drain the ended stream so providers with deferred cleanup do not
         // overlap the repair request, mirroring the retry path below.
         await inner.result();
         if (options.signal?.aborted) throw requestAbortedError();
-        limitRepairTried = true;
+        if (opaqueLimitRejection) limitRepairTried = true;
         continue;
       }
 
@@ -646,7 +670,8 @@ export function createProviderRetryStream(
       });
       await sleep(delayMs, options.signal);
     }
-  })().catch((error) => {
+  })().catch(async (error) => {
+    await repair?.discard();
     const aborted =
       options.signal?.aborted ||
       (error instanceof Error && error.name === "AbortError");

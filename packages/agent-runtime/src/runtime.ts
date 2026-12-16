@@ -376,6 +376,7 @@ import {
   streamIdleTimeoutMs,
   withStreamIdleTimeout,
 } from "./provider-retry.js";
+import { AttachmentRecovery } from "./attachment-recovery.js";
 
 import {
   ContextEstimateCalibration,
@@ -1928,6 +1929,7 @@ export class DesktopAgentRuntime {
   /** Targets of the in-flight parent wait; live snapshots refresh this set. */
   private delegationWaitTargets?: DelegationRecord[];
   private providerResponseStatus?: number;
+  private readonly attachmentRecovery?: AttachmentRecovery;
   private providerRetryHeaders?: Record<string, string>;
   /**
    * Size and message count of the provider attempt in flight. A failed request
@@ -2155,6 +2157,7 @@ export class DesktopAgentRuntime {
     this.commandShell = opts.commandShell;
     this.remoteWorkspace = opts.remoteWorkspace;
     this.scratchDir = opts.remoteWorkspace ? undefined : opts.scratchDir;
+    if (this.scratchDir) this.attachmentRecovery = new AttachmentRecovery(this.scratchDir);
     this.visualizationsDir = opts.remoteWorkspace ? undefined : opts.visualizationsDir;
     this.configurationGuidePath = opts.remoteWorkspace ? undefined : opts.configurationGuidePath;
     this.projectPath = opts.remoteWorkspace?.path ?? (opts.projectPath?.trim() || undefined);
@@ -2360,8 +2363,9 @@ Delegation rules:
         };
         const usageTurnId = this.turnId;
         const readPluginContext = opts.readPluginModelContext;
-        const openAttempt = (retryOptions: SimpleStreamOptions, input = requestContext,
+        const openAttempt = (retryOptions: SimpleStreamOptions, messages = requestContext.messages,
           pluginContextCanChange = readPluginContext !== undefined) => {
+          const input = messages === requestContext.messages ? requestContext : { ...requestContext, messages };
           const startedAt = Date.now();
           const attempt = ++this.cacheWarmingAttempt;
           this.idleCacheWarming.clear();
@@ -2450,21 +2454,20 @@ Delegation rules:
           requestContext,
           attemptOptions,
           readPluginContext && usageTurnId && this.activeTurnSettlements.has(usageTurnId)
-            ? async (retryOptions) => {
+            ? async (retryOptions, messages) => {
                 const signal = retryOptions.signal;
                 const pluginContext = await readPluginContext({
                   sessionId: this.sessionId, turnId: usageTurnId,
                   modelKey: `${this.provider.id}/${m.id}`,
                 }, signal).catch(() => undefined);
                 signal?.throwIfAborted();
-                const messages = this.turnId === usageTurnId && !this.runCancelled
-                  ? withPluginModelContext(requestContext.messages, pluginContext?.contributions)
-                  : requestContext.messages;
-                return openAttempt(retryOptions, messages === requestContext.messages
-                  ? requestContext : { ...requestContext, messages }, pluginContext?.hasProviders !== false);
+                const augmented = this.turnId === usageTurnId && !this.runCancelled
+                  ? withPluginModelContext(messages, pluginContext?.contributions) : messages;
+                return openAttempt(retryOptions, augmented, pluginContext?.hasProviders !== false);
               }
             : openAttempt,
           {
+            attachmentRecovery: this.provider.extensionAgentKey ? undefined : this.attachmentRecovery,
             claim: (error, phase) => this.claimProviderRetry(error, phase),
             headers: () => this.providerRetryHeaders,
             status: () => this.providerResponseStatus,

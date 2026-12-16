@@ -1,7 +1,16 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mediaReferenceBlock } from "@pi-desktop/shared";
+import { AttachmentRecovery } from "./attachment-recovery.js";
+import { MediaStore } from "./media-store.js";
+import { withMediaInput } from "./media-provider.js";
 import {
   createAssistantMessageEventStream,
+  normalizeContext,
   type AssistantMessage,
+  type Message,
 } from "@earendil-works/pi-ai";
 import {
   captureProviderResponse,
@@ -90,6 +99,173 @@ function successfulStream(): ReturnType<typeof createAssistantMessageEventStream
   });
   return stream;
 }
+
+describe("附件请求恢复", () => {
+  const upstream = 'custom API error (400): {"message":"Upstream request failed","type":"upstream_error","param":"","code":null}';
+  const store = new MediaStore();
+  const audio = mediaReferenceBlock(store.transientBase64("AQID", "audio/m4a"));
+  const image = mediaReferenceBlock(store.transientBase64("BAUG", "image/png"));
+  const text = { type: "text" as const, text: "查看附件" };
+  const controller = { claim: () => undefined, headers: () => undefined };
+  function send(messages: Message[], response: ReturnType<typeof failedStream>, source = store) {
+    const adapter = withMediaInput({ stream: vi.fn(), streamSimple: () => response },
+      { supportsAudio: true, supportsVoiceInput: true }, undefined, source);
+    return adapter.streamSimple({ ...model, input: ["text", "image"] }, normalizeContext({ messages }));
+  }
+
+  async function scratch() {
+    const root = await mkdtemp(join(tmpdir(), "recover-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    return root;
+  }
+
+  it("中转拒收后保留文件、文字和原件，后续追问及 Read 不再带入相同内容", async () => {
+    const root = await scratch();
+    const disk = new MediaStore(join(root, "attachments"));
+    const clip = mediaReferenceBlock(await disk.putBase64("AQID", "audio/m4a"));
+    const messages: Message[] = [{ role: "user", timestamp: 0, content: [text, clip] }];
+    const recovery = new AttachmentRecovery(join(root, "scratch"), disk);
+    const input = { ...controller, attachmentRecovery: recovery, status: () => 400 };
+    const attempts: Message[][] = [];
+    const stream = createProviderRetryStream(model, { messages }, {}, (_, sent) => {
+      attempts.push(sent);
+      return send(sent, attempts.length === 1 ? failedStream({ errorMessage: upstream }) : successfulStream(), disk);
+    }, input);
+    const events = [];
+    for await (const event of stream) events.push(event.type);
+    expect(events).toEqual(["start", "done"]);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0]).toBe(messages);
+    expect(messages[0].content).toEqual([text, clip]);
+    expect(attempts[1][0].content).toEqual([text, { type: "text", text: expect.stringContaining("HTTP 400") }]);
+    const notice = (attempts[1][0].content as { text: string }[])[1].text;
+    const file = notice.split("本地副本：")[1].slice(0, -1);
+    expect(file).toMatch(/\.m4a$/);
+    expect((await readFile(file)).toString("base64")).toBe("AQID");
+    expect(await disk.read(clip.mediaRef)).toBe("AQID");
+    const followup: Message[] = [...messages, { role: "user", content: "继续", timestamp: 1 },
+      { role: "toolResult", toolName: "Read", toolCallId: "read", timestamp: 2, isError: false, content: [text, audio] },
+      { role: "user", content: [image], timestamp: 3 }];
+    const next = createProviderRetryStream(model, { messages: followup }, {}, (_, sent) => {
+      attempts.push(sent);
+      return successfulStream();
+    }, input);
+    await next.result();
+    expect(attempts[2].map(m => m.content)).toEqual([attempts[1][0].content, "继续", attempts[1][0].content, [image]]);
+    expect(new AttachmentRecovery(root, disk).apply(messages)).toBe(messages);
+  });
+
+  it.each([400, 422, 413])("HTTP %i 只重试一次，第二次失败不记忆", async status => {
+    const root = await scratch();
+    const recovery = new AttachmentRecovery(root, store);
+    const messages: Message[] = [{ role: "user", timestamp: 0, content: [image, audio] }];
+    const attempts: Message[][] = [];
+    const stream = createProviderRetryStream(model, { messages }, {}, (_, sent) => {
+      attempts.push(sent);
+      return send(sent, failedStream({ errorMessage: attempts.length === 1 ? "invalid audio format" : "second rejection" }));
+    }, { ...controller, status: () => status, attachmentRecovery: recovery });
+    expect((await stream.result()).errorMessage).toBe("second rejection");
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1][0].content).toEqual([image, { type: "text", text: expect.stringContaining("audio/m4a") }]);
+    expect(recovery.apply(messages)).toBe(messages);
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it.each([401, 403, 429, 500, 503])("HTTP %i 不走附件恢复", async status => {
+    const recovery = new AttachmentRecovery(tmpdir(), store);
+    const messages: Message[] = [{ role: "user", content: [audio], timestamp: 0 }];
+    const open = vi.fn(() => send(messages, failedStream({ errorMessage: upstream })));
+    await createProviderRetryStream(model, { messages }, {}, open, {
+      ...controller, status: () => status, attachmentRecovery: recovery,
+    }).result();
+    expect(open).toHaveBeenCalledOnce();
+  });
+
+  async function recover(messages: Message[], errorMessage: string, status?: number) {
+    const recovery = new AttachmentRecovery(await scratch(), store);
+    const attempts: Message[][] = [];
+    await createProviderRetryStream(model, { messages }, {}, (_, sent) => {
+      attempts.push(sent);
+      return send(sent, attempts.length === 1 ? failedStream({ errorMessage }) : successfulStream());
+    }, { ...controller, status: () => status, attachmentRecovery: recovery }).result();
+    return attempts;
+  }
+
+  it.each([200, 400])("混合历史只替换实际发出的音频，保留图片并忽略已过滤的视频（HTTP %i）", async status => {
+    const clip = mediaReferenceBlock(store.transientBase64("BwgJ", "audio/wav"));
+    const video = mediaReferenceBlock(store.transientBase64("CgsM", "video/mp4"));
+    const messages: Message[] = [audio, clip, image, video].map((part, timestamp) => ({ role: "user", timestamp, content: [part] }));
+    const attempts = await recover(messages, status === 200 ? upstream : "Upstream request failed", status);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1].slice(0, 2).map(m => m.content)).toEqual([
+      [{ type: "text", text: expect.stringContaining("audio/m4a") }],
+      [{ type: "text", text: expect.stringContaining("audio/wav") }],
+    ]);
+    expect(attempts[1].slice(2)).toEqual(messages.slice(2));
+    expect(classifyProviderError("Upstream request failed", 400)).toMatchObject({ code: "PROVIDER_ERROR", retriable: false });
+  });
+
+  it("音频总量超限时保留新语音和图片", async () => {
+    const voice = { ...mediaReferenceBlock(store.transientBase64("BwgJ", "audio/wav")), voice: true as const };
+    const messages: Message[] = [
+      { role: "user", timestamp: 0, content: [audio, image] },
+      assistantMessage({ stopReason: "stop", errorMessage: undefined }),
+      { role: "user", timestamp: 2, content: [voice] },
+    ];
+    const attempts = await recover(messages, "400 audio_too_large");
+    expect(attempts[1][0].content).toEqual([{ type: "text", text: expect.stringContaining("audio/m4a") }, image]);
+    expect(attempts[1][2].content).toEqual([voice]);
+  });
+
+  it.each(["400 invalid tool_choice", "400 context_length_exceeded", "422 invalid parameter", "400 invalid image format"])(
+    "无关错误不动录音：%s", async errorMessage => {
+      expect(await recover([{ role: "user", content: [audio], timestamp: 0 }], errorMessage)).toHaveLength(1);
+    });
+
+  it("副本读取失败保留接口原错，不发送空引用", async () => {
+    const root = await scratch();
+    const recovery = new AttachmentRecovery(root, store);
+    const messages: Message[] = [{ role: "user", content: [audio], timestamp: 0 }];
+    const blob = vi.spyOn(store, "blob").mockRejectedValueOnce(new Error("无法读取附件"));
+    onTestFinished(() => { blob.mockRestore(); });
+    const open = vi.fn(() => send(messages, failedStream({ errorMessage: upstream })));
+    const result = await createProviderRetryStream(model, { messages }, {}, open,
+      { ...controller, attachmentRecovery: recovery }).result();
+    expect(result.errorMessage).toBe(upstream);
+    expect(blob).toHaveBeenCalledOnce();
+    expect(open).toHaveBeenCalledOnce();
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it("用户在准备文件时取消，不重试也不留副本", async () => {
+    const root = await scratch();
+    const abort = new AbortController();
+    const recovery = new AttachmentRecovery(root, store);
+    const messages: Message[] = [{ role: "user", content: [audio], timestamp: 0 }];
+    const blob = vi.spyOn(store, "blob").mockImplementationOnce(async () => { abort.abort(); throw abort.signal.reason; });
+    onTestFinished(() => { blob.mockRestore(); });
+    const open = vi.fn(() => send(messages, failedStream({ errorMessage: upstream })));
+    const result = await createProviderRetryStream(model, { messages }, { signal: abort.signal }, open,
+      { ...controller, attachmentRecovery: recovery }).result();
+    expect(result.stopReason).toBe("aborted");
+    expect(open).toHaveBeenCalledOnce();
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it("开始输出后即使报媒体错误也不重放", async () => {
+    const recovery = new AttachmentRecovery(tmpdir(), store);
+    const messages: Message[] = [{ role: "user", content: [audio], timestamp: 0 }];
+    const open = vi.fn(() => {
+      const stream = createAssistantMessageEventStream();
+      const error = assistantMessage({ errorMessage: upstream });
+      stream.push({ type: "start", partial: error });
+      stream.push({ type: "error", reason: "error", error });
+      return stream;
+    });
+    await createProviderRetryStream(model, { messages }, {}, open, { ...controller, attachmentRecovery: recovery }).result();
+    expect(open).toHaveBeenCalledOnce();
+  });
+});
 
 describe("local request failures", () => {
   const errorDetails = {
