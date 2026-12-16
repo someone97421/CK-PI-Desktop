@@ -130,6 +130,18 @@ test("只允许原连接的待确认项，重复点击和面板重放不重复�
   assert.equal(requests.length, 2);
 });
 
+test("同模型送审只在卡头显示一次模型，长节点名保留完整提示", async () => {
+  const first = card("one"), nodeLabel = "S03 | 卷内商市·GPT 2.5", modelId = "openai/gpt-image-2-5-sunburst";
+  first.items[0].snapshot = { nodeLabel, modelId };
+  first.items.push({ id: "ii", nodeId: "nn", status: "pending", snapshot: { nodeLabel: "S04B", modelId } });
+  const view = await approvals.render(connect(), "session", [{ key: key("one") }], undefined,
+    async () => ({ confirmations: [first], tasks: [] }));
+  const [header, ...rows] = view.children[0].children;
+  assert.deepEqual(header.children.map(node => node.text), ["画布送审", "2 项", "定位全部", modelId]);
+  assert.equal(rows[0].children[0].title, nodeLabel);
+  assert.ok(rows.every(row => !row.children.some(node => node.text === modelId)));
+});
+
 test("没有嵌入页面时直接忽略，运行项只展示真实进度与定位", async t => {
   const previous = globalThis.pi;
   globalThis.pi = { ui: { refreshInlineView() {} } };
@@ -143,7 +155,7 @@ test("没有嵌入页面时直接忽略，运行项只展示真实进度与定�
   const render = action => approvals.render(connection, "session", [{ key: key("one") }], action, async () => ({ confirmations: [first], tasks: [task] }));
   const rows = (await render()).children[0].children;
   assert.match(JSON.stringify(rows[0]), /定位全部/);
-  assert.match(rows[2].children[0].text, /月亮 · actual · 运行中 47%/);
+  assert.deepEqual(rows[2].children.map(node => node.text), ["月亮", "actual", "运行中 47%", "定位"]);
   assert.doesNotMatch(JSON.stringify(rows[2]), /批准|忽略/);
   assert.match(JSON.stringify(rows[3]), /忽略其他/);
   await render(rows[1].children.find(node => node.text === "忽略").action);

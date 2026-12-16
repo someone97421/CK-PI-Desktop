@@ -58,10 +58,12 @@ button:disabled { cursor: default; opacity: .48; }
 #dock svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
 #dock #dockGrip { height: 20px; color: var(--muted); cursor: grab; touch-action: none; user-select: none; }
 #dock #dockGrip:active { cursor: grabbing; }
-#dock.hint-left #canvasHint { left: auto; right: calc(100% + 6px); }
+#dock.hint-left #canvasNotice { left: auto; right: calc(100% + 6px); }
 #aim { touch-action: none; }
 #aim[aria-pressed=true] { background: var(--ink); color: var(--paper); }
-#canvasHint { position: absolute; left: calc(100% + 6px); top: 50%; transform: translateY(-50%); width: max-content; max-width: min(240px, 45vw); padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); pointer-events: none; }
+#canvasNotice { position: absolute; left: calc(100% + 6px); top: 50%; transform: translateY(-50%); display: flex; align-items: flex-start; gap: 4px; width: max-content; max-width: min(240px, 45vw); padding: 4px 4px 4px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); pointer-events: none; }
+#canvasHint { padding-block: 2px; }
+#dock #dismissHint { pointer-events: auto; flex: none; width: 22px; height: 22px; padding: 0; color: var(--muted); font-size: 16px; line-height: 1; }
 #stage { position: absolute; inset: 0; }
 iframe, #pickLayer { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 #pickLayer { cursor: crosshair; outline-offset: -2px; }

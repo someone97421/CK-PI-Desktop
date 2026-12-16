@@ -20,9 +20,9 @@ function InlineContent({ node, disabled, onAction }: {
     <InlineContent key={child.key ?? index} node={child} disabled={disabled} onAction={onAction} />
   ));
   switch (node.kind) {
-    case "row": return <div className="plugin-inline-row" title={node.title}>{children}</div>;
-    case "column": return <div className="plugin-inline-column" title={node.title}>{children}</div>;
-    case "text": return <span title={node.title}>{node.text}</span>;
+    case "row": return <div className="plugin-inline-row" data-inline-key={node.key} title={node.title}>{children}</div>;
+    case "column": return <div className="plugin-inline-column" data-inline-key={node.key} title={node.title}>{children}</div>;
+    case "text": return <span data-inline-key={node.key} title={node.title}>{node.text}</span>;
     case "pre": return <pre className="selectable" title={node.title}>{node.text}</pre>;
     case "list": return <ol>{children}</ol>;
     case "item": return <li>{children}</li>;
@@ -34,6 +34,7 @@ function InlineContent({ node, disabled, onAction }: {
     );
     case "action": return (
       <TooltipButton type="button" className={`plugin-inline-action${node.icon === "stop" ? " is-destructive is-icon" : ""}`} tooltip={node.title ?? node.text ?? ""}
+        data-inline-key={node.key}
         data-refreshing={disabled && !node.disabled ? "true" : undefined}
         aria-label={node.text} disabled={disabled || node.disabled}
         onClick={(event) => { event.stopPropagation(); if (node.action) onAction(node.action); }}>

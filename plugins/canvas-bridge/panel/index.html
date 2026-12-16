@@ -44,7 +44,10 @@
       <button id="reconnect" title="使用当前账号重新连接" aria-label="重新连接画布"><svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2m3 6a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"/></svg></button>
       <button id="disconnect" title="断开连接" aria-label="断开连接"><svg viewBox="0 0 24 24"><path d="M12 2v10M7 5a8 8 0 1 0 10 0"/></svg></button>
       </div>
-      <p id="canvasHint" class="hint" role="status"></p>
+      <div id="canvasNotice" hidden>
+        <p id="canvasHint" class="hint" role="status"></p>
+        <button id="dismissHint" type="button" title="关闭提示" aria-label="关闭提示">×</button>
+      </div>
     </div>
     </div>
   </main>

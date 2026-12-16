@@ -1,7 +1,7 @@
 "use strict";
 const { createHash, randomUUID } = require("node:crypto");
 
-const text = text => ({ kind: "text", text });
+const text = (text, key, title) => ({ kind: "text", text, key, title });
 const shortId = (...parts) => createHash("sha256").update(JSON.stringify(parts)).digest("base64url").slice(0, 24);
 const labels = { pending: "待确认", invalidated: "配置已变更", submitting: "提交中", submitted: "已提交",
   rejected: "已忽略", skipped: "已忽略", queued: "排队中", running: "运行中", succeeded: "成功", failed: "失败", canceled: "已取消" };
@@ -119,21 +119,30 @@ exports.render = async function render(connection, sessionId, cards, action, rea
         const actionId = id(decision, item);
         if (action === actionId) selected = { params: item ? { ...params, nodeId: item.nodeId } : params, decision };
         const label = decision === "approve" ? "批准" : "忽略";
-        target.push({ kind: "action", action: actionId, disabled: busy,
+        target.push({ kind: "action", key: decision, action: actionId, disabled: busy,
           text: item ? label : partial && decision === "ignore" ? "忽略其他" : `全部${label}` });
       }
     };
-    const heading = [text(`画布送审 · ${card.items[0]?.snapshot?.nodeLabel || state.sessions?.[0]?.goal || "生成请求"} · ${card.items.length} 项`)];
-    if (card.items.length > 1) heading.push(locate());
-    const rows = [{ kind: "row", children: heading }];
-    for (const item of card.items) {
+    const items = card.items.map(item => {
       const task = state.tasks.find(t => t.id === item.taskId && t.projectId === projectId && t.nodeId === item.nodeId &&
         t.agentContext?.workSessionId === workSessionId && t.agentContext.confirmationId === confirmationId && t.agentContext.itemId === item.id);
+      return { item, task, model: task?.modelId || item.snapshot?.modelId };
+    });
+    const sharedModel = items.every(({ model }) => model === items[0].model) && items[0]?.model;
+    const heading = [text("画布送审"), text(`${items.length} 项`, "count")];
+    if (items.length > 1) heading.push(locate());
+    if (sharedModel) heading.push(text(sharedModel, "model", sharedModel));
+    const rows = [{ kind: "row", key: "header", children: heading }];
+    for (const { item, task, model } of items) {
       const status = task?.status ?? item.status;
       const progress = ["running", "queued"].includes(status) && Number.isFinite(task?.progress) ? ` ${task.progress}%` : "";
-      const line = [text([item.snapshot?.nodeLabel || item.nodeId, task?.modelId || item.snapshot?.modelId,
-        `${labels[status] ?? status}${progress}`, task?.result?.error ?? item.error].filter(Boolean).join(" · ")), locate(item)];
+      const name = item.snapshot?.nodeLabel || item.nodeId;
+      const line = [text(name, "name", name)];
+      if (model && !sharedModel) line.push(text(model, "model", model));
+      line.push(text(`${labels[status] ?? status}${progress}`, `status-${status}`), locate(item));
       if (active && pending(item)) buttons(line, item);
+      const error = task?.result?.error ?? item.error;
+      if (error) line.push(text(error, "error"));
       rows.push({ kind: "row", children: line });
     }
     if (card.items.some(pending)) {
@@ -141,7 +150,7 @@ exports.render = async function render(connection, sessionId, cards, action, rea
       else if (card.items.length > 1) {
         const line = [];
         buttons(line);
-        rows.push({ kind: "row", children: line });
+        rows.push({ kind: "row", key: "footer", children: line });
       }
       const error = connection.approvalErrors?.get(key);
       if (error) rows.push(text(error));
@@ -150,5 +159,5 @@ exports.render = async function render(connection, sessionId, cards, action, rea
     if (selected && !busy) await dispatch(connection, sessionId, key, selected, readWork);
     children.push({ kind: "column", key: shortId(key), children: rows });
   }
-  return { kind: "column", children };
+  return { kind: "column", key: "canvas-approvals", children };
 };

@@ -66,3 +66,87 @@
 .plugin-inline-action:disabled:not([data-refreshing="true"]) { opacity: 0.6; }
 .plugin-inline-view pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
 .plugin-inline-view summary { cursor: pointer; }
+
+/* 画布送审：只在这棵内嵌视图内解释节点标识。 */
+[data-inline-key="canvas-approvals"] {
+  --approval-tint: color-mix(in oklab, var(--ds-accent) 7%, transparent);
+  --approval-ink: color-mix(in oklab, var(--ds-accent) 55%, var(--ds-text-primary));
+  color: var(--ds-text-secondary);
+
+  & > .plugin-inline-column,
+  & > span {
+    container-type: inline-size;
+    gap: 0;
+    border: 1px solid color-mix(in oklab, var(--ds-accent) 12%, var(--ds-border-default));
+    border-radius: var(--radius-md);
+    background: var(--ds-tile);
+  }
+  & .plugin-inline-row,
+  & .plugin-inline-column > span,
+  & > span {
+    padding: 8px 12px;
+    gap: 4px 6px;
+  }
+  & .plugin-inline-column > * + * { border-top: 1px solid var(--ds-border-default); }
+  & [data-inline-key="header"] {
+    border-radius: var(--radius-md) var(--radius-md) 0 0;
+    background: var(--approval-tint);
+  }
+  & [data-inline-key="header"] > span:first-child,
+  & [data-inline-key="name"] {
+    color: var(--ds-text-primary);
+    font-weight: 600;
+    font-size: 13px;
+  }
+  & [data-inline-key="count"],
+  & [data-inline-key^="status-"] {
+    margin-inline-end: auto;
+    padding: 1px 7px;
+    border-radius: var(--radius-full);
+    background: var(--approval-tint);
+    color: var(--approval-ink);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  & [data-inline-key="name"],
+  & [data-inline-key="model"] {
+    flex: 0 0 100%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  & [data-inline-key="model"] { font-size: 11px; }
+  & [data-inline-key="error"] { flex-basis: 100%; }
+  & [data-inline-key="error"],
+  & [data-inline-key="status-failed"] { color: var(--ds-error); }
+  & [data-inline-key="status-succeeded"] { color: color-mix(in oklab, var(--ds-success) 65%, var(--ds-text-primary)); }
+  & .plugin-inline-action {
+    border-color: transparent;
+    color: var(--ds-text-secondary);
+    padding-inline: 7px;
+  }
+  & [data-inline-key="approve"] {
+    background: color-mix(in oklab, var(--ds-accent) 12%, transparent);
+    color: var(--approval-ink);
+    font-weight: 600;
+  }
+  & [data-inline-key="footer"] {
+    justify-content: flex-end;
+    background: var(--ds-tile);
+    border-radius: 0 0 var(--radius-md) var(--radius-md);
+  }
+  & [data-inline-key="footer"] .plugin-inline-action { padding-inline: 12px; min-height: 28px; }
+  & [data-inline-key="footer"] [data-inline-key="approve"],
+  & [data-inline-key="approve"]:hover:not(:disabled) {
+    color: var(--ds-on-accent);
+    background: var(--ds-accent);
+  }
+  & [data-inline-key="footer"] [data-inline-key="approve"]:hover:not(:disabled) { background: var(--ds-accent-hover); }
+
+  @container (width < 240px) {
+    & .plugin-inline-row { padding-inline: 8px; column-gap: 3px; }
+    & [data-inline-key^="status-"] { flex-basis: 100%; padding: 0; background: transparent; }
+    & [data-inline-key="footer"] .plugin-inline-action { padding-inline: 7px; }
+  }
+}

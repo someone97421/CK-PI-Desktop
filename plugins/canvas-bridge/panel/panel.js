@@ -18,15 +18,18 @@ let queue = Promise.resolve();
 const host = (channel, payload) => bridge.invoke(channel, { ...payload, sessionId });
 const profile = id => state.profiles.find(item => item.id === id);
 
-function hint(text = '', error = false) {
+const panelTimeout = error => error.code === 'TIMEOUT' || error.message?.includes('plugin local.canvas-bridge did not answer call');
+
+function hint(text = '', error = false, transient = ready && !error) {
   const target = el(el('workspace').hidden ? 'formHint' : 'canvasHint');
   target.textContent = text;
   target.classList.toggle('error', error);
   clearTimeout(hintTimer);
-  if (target.id === 'canvasHint' && text && ready && !error) {
-    hintTimer = setTimeout(() => { target.textContent = ''; }, 3000);
-  }
+  if (target.id !== 'canvasHint') return;
+  el('canvasNotice').hidden = !text;
+  if (text && transient) hintTimer = setTimeout(() => hint(), 3000);
 }
+el('dismissHint').onclick = () => hint();
 function controls() {
   el('fields').disabled = busy;
   el('connect').disabled = !available || !el('address').value.trim() || busy;
@@ -41,7 +44,10 @@ function run(action) {
     busy = true;
     controls();
     try { await action(); }
-    catch (error) { hint(error.message || String(error), true); }
+    catch (error) {
+      if (panelTimeout(error)) hint('画布响应超时，请查看操作结果', true, true);
+      else hint(error.message || String(error), true);
+    }
     finally { busy = false; controls(); }
   });
 }
@@ -122,7 +128,9 @@ function scheduleReport() {
     layoutDock(rect);
     if (!current || current.closed || !context) return;
     host('canvas.context', { channel: current.channel, context, rect }).catch(error => {
-      if (current === embed && !current.closed) hint(error.message, true);
+      if (current !== embed || current.closed) return;
+      if (panelTimeout(error)) console.warn('画布状态同步超时', error);
+      else hint(error.message, true);
     });
   });
 }
