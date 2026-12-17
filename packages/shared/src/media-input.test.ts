@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   base64ByteLength, GEMINI_EXTERNAL_FILE_BYTES, inlineMediaSizeError, LITTERBOX_MAX_FILE_BYTES,
-  mediaInlineBytes, mediaMimeType, mediaUploadOptions,
-  supportsVoiceInput, voiceDurationMs,
+  mediaInlineBytes, mediaMimeType, mediaUploadOptions, voiceDurationMs,
 } from "./media-input.js";
 
 const audio = "audio/mpeg";
@@ -10,12 +9,8 @@ const video = "video/mp4";
 const chat = { supportsAudio: true, supportsVideo: true, videoTransport: "url" } as const;
 const gemini = { ...chat, maxExternalMediaBytes: GEMINI_EXTERNAL_FILE_BYTES };
 
-it("录音只接受已开启原声音频的 Responses 和原生 Gemini 线路", () => {
-  for (const api of ["openai-responses", "google-generative-ai"]) {
-    expect(supportsVoiceInput(api, true)).toBe(true);
-    expect(supportsVoiceInput(api, false)).toBe(false);
-  }
-  expect(supportsVoiceInput("openai-completions", true)).toBe(false);
+it("仅从录音 WAV 文件名读取播放时长", () => {
+  expect(voiceDurationMs("pi-voice-1234.wav", "audio/mpeg")).toBeUndefined();
   expect(voiceDurationMs("pi-voice-1234.wav", "audio/wav")).toBe(1234);
   expect(voiceDurationMs("demo-voice-1234.wav", "audio/wav")).toBeUndefined();
 });

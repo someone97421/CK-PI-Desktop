@@ -277,7 +277,7 @@ describe("媒体请求预算", () => {
   });
 });
 
-describe("原生音频输入", () => {
+describe("原生媒体输入", () => {
   it.each(["正常", "超限", "历史", "内部提醒", "后台回报", "随轮回报"])("工具音频%s：保留图片，无托管授权不上传", async mode => {
     const store = new MediaStore();
     const read = vi.spyOn(store, "read").mockResolvedValue("YWJjZGVm");
@@ -325,9 +325,9 @@ describe("原生音频输入", () => {
   it.each([false, true])("工具返回、内部回报和后续追问均保留用户多段原声（已换轮：%s）", async nextTurn => {
     const store = new MediaStore();
     const read = vi.spyOn(store, "read").mockResolvedValue("AQID");
-    const clips = ["a", "b"].map(id => ({ ...mediaReferenceBlock({
+    const clips = ["a", "b"].map(id => mediaReferenceBlock({
       ref: `attachments/${id.repeat(64)}`, mimeType: "audio/wav", size: 3,
-    }), voice: true as const }));
+    }));
     const messages: Message[] = [
       { role: "user", content: clips, timestamp: 0 },
       { role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: 1,
@@ -341,7 +341,7 @@ describe("原生音频输入", () => {
     ];
     if (nextTurn) messages.push({ role: "user", content: "下一个问题", timestamp: 5 });
     const streamSimple = vi.fn<ProviderStreams["streamSimple"]>();
-    withMediaInput({ stream: vi.fn(), streamSimple }, { ...geminiAudioUrl, supportsVoiceInput: true }, undefined, store)
+    withMediaInput({ stream: vi.fn(), streamSimple }, { supportsAudio: true }, undefined, store)
       .streamSimple(model, normalizeContext({ messages }));
     await vi.waitFor(() => expect(streamSimple).toHaveBeenCalledOnce());
     expect(read).toHaveBeenCalledTimes(2);
@@ -355,17 +355,17 @@ describe("原生音频输入", () => {
   it.each(["openai-responses", "google-generative-ai"] as const)("%s 按原顺序内联历史和当前录音", async api => {
     const store = new MediaStore();
     const read = vi.spyOn(store, "read").mockResolvedValueOnce("BAUG").mockResolvedValueOnce("AQID");
-    const voice = (id: string) => ({ ...mediaReferenceBlock({
+    const wav = (id: string) => mediaReferenceBlock({
       ref: `attachments/${id.repeat(64)}`, mimeType: "audio/wav", size: 3,
-    }), voice: true as const });
-    const current = voice("b");
+    });
+    const current = wav("b");
     const context = normalizeContext({ messages: [
-      { role: "user", content: [voice("a")], timestamp: 0 },
+      { role: "user", content: [wav("a")], timestamp: 0 },
       { role: "user", content: [current], timestamp: 1 },
     ] });
     let payload: unknown;
     const sdk = api === "openai-responses" ? responses : google;
-    await withMediaInput(sdk, { ...geminiAudioUrl, supportsVoiceInput: true }, undefined, store)
+    await withMediaInput(sdk, { supportsAudio: true }, undefined, store)
       .streamSimple({ ...model, api, input: ["text"] }, context, {
         apiKey: "fixture-key",
         onPayload(value) { payload = value; throw new Error("在网络请求前停止"); },
@@ -404,6 +404,75 @@ describe("原生音频输入", () => {
       ? { input: [{ role: "user", content: [{ type: "input_audio", audio_url: url }] }] }
       : { messages: [{ role: "user", content: [{ type: "input_audio", input_audio: { data: "AQID", format: "mp3" } }] }] });
     expect(uploadMedia).not.toHaveBeenCalled();
+  });
+
+  it("Responses 仅启用视频时，中断轮次的超限 Read 不阻塞新一轮", async () => {
+    const streamSimple = vi.fn<ProviderStreams["streamSimple"]>();
+    const old = mediaReferenceBlock({ ref: `attachments/${"a".repeat(64)}`, mimeType: "video/mp4", size: 21_000_000 });
+    const context = normalizeContext({ messages: [
+      { role: "toolResult", toolCallId: "read", toolName: "Read", isError: false, timestamp: 0, content: [old] },
+      { role: "user", timestamp: 1, content: [{ type: "image", mimeType: "video/mp4", data: "AQID" }] },
+    ] });
+    withMediaInput({ stream: vi.fn(), streamSimple }, { supportsVideo: true }).streamSimple(
+      { ...model, api: "openai-responses", input: ["text"] }, context);
+    const [wireModel, sent, options] = streamSimple.mock.calls[0];
+    expect(JSON.stringify(sent.messages)).toContain("历史媒体未附带");
+    expect(wireModel.input).toContain("image");
+    const url = "data:video/mp4;base64,AQID";
+    const payload = { input: [{ role: "user", content: [{ type: "input_image", image_url: url }] }] };
+    expect(await options?.onPayload?.(payload, wireModel)).toEqual({
+      input: [{ role: "user", content: [{ type: "input_video", video_url: url }] }],
+    });
+  });
+
+  it.each(["base64", "data-format"] as const)("Responses 混排图片、%s 音频和视频，Read 召回遵循相同规则", async audioTransport => {
+    const store = new MediaStore();
+    const media = ["image/png", "audio/mpeg", "video/mp4"].map(mime => mediaReferenceBlock(store.transientBase64("AQID", mime)));
+    const context = normalizeContext({ messages: [
+      { role: "user", content: media, timestamp: 0 },
+      { role: "toolResult", toolCallId: "read", toolName: "Read", isError: false, timestamp: 1,
+        content: [{ type: "text", text: "读取素材" }, ...media] },
+    ] });
+    let payload: unknown;
+    await withMediaInput(responses, { supportsAudio: true, supportsVideo: true, audioTransport }, undefined, store)
+      .streamSimple({ ...model, api: "openai-responses", input: ["text", "image"] }, context, {
+        apiKey: "fixture-key", onPayload(value) { payload = value; throw new Error("在网络请求前停止"); },
+      }).result();
+    const parts = [
+      expect.objectContaining({ type: "input_image", image_url: "data:image/png;base64,AQID" }),
+      audioTransport === "base64" ? { type: "input_audio", audio_url: "data:audio/mpeg;base64,AQID" }
+        : { type: "input_audio", input_audio: { data: "AQID", format: "mp3" } },
+      { type: "input_video", video_url: "data:video/mp4;base64,AQID" },
+    ];
+    expect(payload).toMatchObject({ input: expect.arrayContaining([
+      expect.objectContaining({ role: "user", content: parts }),
+      expect.objectContaining({ role: "user", content: [expect.objectContaining({ type: "input_text" }), ...parts] }),
+    ]) });
+    expect(uploadMedia).not.toHaveBeenCalled();
+  });
+
+  it("Responses 独立上传图片、音频与视频，WAV 同样上传，复用已托管链接", async () => {
+    const store = new MediaStore();
+    const media = ["image/png", "audio/mpeg", "video/mp4"].map(mime => mediaReferenceBlock(store.transientBase64("AQID", mime)));
+    const wav = mediaReferenceBlock(store.transientBase64("BAUG", "audio/wav"));
+    const hosted = externalMediaBlock({ mimeType: "video/mp4", url: "https://example.com/hosted.mp4" });
+    vi.mocked(uploadMedia).mockImplementation(async ref => ({ mimeType: ref.mimeType, url: `https://example.com/${ref.mimeType}` }));
+    const context = normalizeContext({ messages: [{ role: "user", content: [...media, wav, hosted], timestamp: 0 }] });
+    let payload: unknown;
+    await withMediaInput(responses, { supportsAudio: true, supportsVideo: true,
+      imageTransport: "url", audioTransport: "url", videoTransport: "url" }, undefined, store)
+      .streamSimple({ ...model, api: "openai-responses", input: ["text", "image"] }, context, {
+        apiKey: "fixture-key", onPayload(value) { payload = value; throw new Error("在网络请求前停止"); },
+      }).result();
+    expect(uploadMedia).toHaveBeenCalledTimes(4);
+    expect(payload).toMatchObject({ input: expect.arrayContaining([expect.objectContaining({ role: "user", content: [
+      expect.objectContaining({ type: "input_image", image_url: "https://example.com/image/png" }),
+      { type: "input_audio", audio_url: "https://example.com/audio/mpeg" },
+      { type: "input_video", video_url: "https://example.com/video/mp4" },
+      { type: "input_audio", audio_url: "https://example.com/audio/wav" },
+      { type: "input_video", video_url: "https://example.com/hosted.mp4" },
+    ] })]) });
+    expect(JSON.stringify(payload)).not.toMatch(/pi-external-media:|attachments\//);
   });
 
   it("Gemini URL 上传失败后遵守默认音频上限，不读取超限文件", async () => {

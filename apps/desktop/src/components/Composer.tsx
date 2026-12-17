@@ -489,8 +489,8 @@ export function Composer({
   const target = recordingTarget(provider, selectedBinding, providers, settings?.audioEnhancement);
   const voice = useVoiceSubmission(draft,
     modelReady && !sendBlocked && !nativeSession && !remoteSession && !revisionPlan && attachmentsAllowed && !!target,
-    JSON.stringify([provider?.id, modelId, provider?.apiStyle, target?.provider.id, target?.model.id, target?.provider.apiStyle, target?.model.maxInlineAudioMB]),
-    target?.model.maxInlineAudioMB, submittingDrafts.current);
+    JSON.stringify([provider?.id, modelId, provider?.apiStyle, target?.provider.id, target?.model.id, target?.provider.apiStyle, target?.model.maxInlineAudioMB, target?.uploadsRecording]),
+    target?.model.maxInlineAudioMB, !!target?.uploadsRecording, submittingDrafts.current);
   const enterToSend = settings?.enterToSend ?? true;
   // Chips occupy sentinel characters, which `trim()` preserves. Keep the
   // explicit reference check for migrated drafts and annotations as content.

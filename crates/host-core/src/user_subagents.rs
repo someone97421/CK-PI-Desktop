@@ -590,22 +590,15 @@ impl UserSubagentRegistry {
         self.find(id)
     }
 
-    /// 返回已关闭的内置子代理；原生媒体理解与顾问默认关闭。
+    /// 返回已关闭的内置子代理；顾问默认关闭。
     pub fn disabled_builtins(&self) -> Vec<String> {
         let mut disabled = self.builtins
             .disabled_ids(SUBAGENT_BUILTIN_KIND, CapabilityLevel::Global);
-        for name in ["media-analyst", "advisor"] {
-            if self.builtins
-                .get(SUBAGENT_BUILTIN_KIND, CapabilityLevel::Global, name, None)
-                .is_none()
-            {
-                disabled.push(name.to_string());
-            }
-        }
-        for name in &mut disabled {
-            if name == "media-analyst" {
-                *name = "native-media-analyst".to_string();
-            }
+        if self.builtins
+            .get(SUBAGENT_BUILTIN_KIND, CapabilityLevel::Global, "advisor", None)
+            .is_none()
+        {
+            disabled.push("advisor".to_string());
         }
         disabled.sort();
         disabled
@@ -622,15 +615,13 @@ impl UserSubagentRegistry {
         if name.is_empty() {
             bail!("SUBAGENT_INVALID: a builtin handle is required");
         }
-        // 保留旧持久化键，两种名称共用已有开关，不迁移用户文件。
-        let stored_name = if name == "native-media-analyst" { "media-analyst" } else { &name };
         self.builtins.set_explicit_enabled(
             SUBAGENT_BUILTIN_KIND,
             CapabilityLevel::Global,
-            stored_name,
+            &name,
             enabled,
         )?;
-        Ok(if name == "media-analyst" { "native-media-analyst".to_string() } else { name })
+        Ok(name)
     }
 }
 
@@ -906,23 +897,21 @@ Keep the body.
     fn builtin_defaults_and_switches_are_respected() {
         let dir = tempdir().unwrap();
         let mut registry = UserSubagentRegistry::new(dir.path());
-        assert_eq!(registry.disabled_builtins(), vec!["advisor".to_string(), "native-media-analyst".to_string()]);
+        assert_eq!(registry.disabled_builtins(), vec!["advisor".to_string()]);
 
         let handle = registry.set_builtin_enabled("Fixer", false).unwrap();
         assert_eq!(handle, "fixer");
-        assert_eq!(registry.disabled_builtins(), vec!["advisor".to_string(), "fixer".to_string(), "native-media-analyst".to_string()]);
+        assert_eq!(registry.disabled_builtins(), vec!["advisor".to_string(), "fixer".to_string()]);
 
         registry.set_builtin_enabled("fixer", true).unwrap();
-        assert_eq!(registry.disabled_builtins(), vec!["advisor".to_string(), "native-media-analyst".to_string()]);
-        assert_eq!(registry.set_builtin_enabled("media-analyst", true).unwrap(), "native-media-analyst");
         assert_eq!(registry.disabled_builtins(), vec!["advisor".to_string()]);
         registry.set_builtin_enabled("advisor", true).unwrap();
         assert!(registry.disabled_builtins().is_empty());
         let mut reopened = UserSubagentRegistry::new(dir.path());
         assert!(reopened.disabled_builtins().is_empty());
-        reopened.set_builtin_enabled("native-media-analyst", false).unwrap();
+        reopened.set_builtin_enabled("advisor", false).unwrap();
         let reopened = UserSubagentRegistry::new(dir.path());
-        assert_eq!(reopened.disabled_builtins(), vec!["native-media-analyst".to_string()]);
+        assert_eq!(reopened.disabled_builtins(), vec!["advisor".to_string()]);
     }
 
     #[test]
@@ -938,7 +927,7 @@ Keep the body.
         // Sorted, so the answer never depends on insertion order.
         assert_eq!(
             reopened.disabled_builtins(),
-            vec!["advisor".to_string(), "code-reviewer".to_string(), "fixer".to_string(), "native-media-analyst".to_string()]
+            vec!["advisor".to_string(), "code-reviewer".to_string(), "fixer".to_string()]
         );
     }
 
@@ -948,7 +937,7 @@ Keep the body.
         let mut registry = UserSubagentRegistry::new(dir.path());
         let error = registry.set_builtin_enabled("   ", false).unwrap_err();
         assert!(error.to_string().contains("SUBAGENT_INVALID"));
-        assert_eq!(registry.disabled_builtins(), vec!["advisor".to_string(), "native-media-analyst".to_string()]);
+        assert_eq!(registry.disabled_builtins(), vec!["advisor".to_string()]);
     }
 
     #[test]
@@ -966,14 +955,14 @@ Keep the body.
         test_support::with_global_agents(agents.path(), || {
             registry.list().unwrap();
         });
-        assert_eq!(registry.disabled_builtins(), vec!["advisor".to_string(), "fixer".to_string(), "native-media-analyst".to_string()]);
+        assert_eq!(registry.disabled_builtins(), vec!["advisor".to_string(), "fixer".to_string()]);
 
         // And a rebuilt registry still agrees after the listing.
         let mut reopened = UserSubagentRegistry::new(dir.path());
         test_support::with_global_agents(agents.path(), || {
             reopened.list().unwrap();
         });
-        assert_eq!(reopened.disabled_builtins(), vec!["advisor".to_string(), "fixer".to_string(), "native-media-analyst".to_string()]);
+        assert_eq!(reopened.disabled_builtins(), vec!["advisor".to_string(), "fixer".to_string()]);
 
         // The document kind keeps its own file, so the builtin entry is not
         // mistaken for a user subagent either.

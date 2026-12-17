@@ -166,10 +166,13 @@ test("基础、外观和 AI 设置各自显示对应控件", () => {
   assert.match(settingsPageSource, /tab === "voice" && !tabHidden && settings && [\s\S]*?<VoiceSettingsSection/);
   assert.match(voiceSettingsSource, /<RecordingSettings/);
   assert.match(voiceSettingsSource, /audioEnhancement/);
+  assert.match(voiceSettingsSource, /videoEnhancement/);
   assert.doesNotMatch(voiceSettingsSource, /LiveVoiceSettings/);
   assert.doesNotMatch(voiceSettingsSource, /voiceIpc|voiceEnable|voiceMicrophone|voiceModel/);
   assert.doesNotMatch(settingsSearchSource, /settings\.voiceEnable|settings\.voiceMicrophone|settings\.voiceModel/);
-  assert.match(settingsSearchSource, /settings\.recording\.enhancement/);
+  assert.match(settingsSearchSource, /settings\.multimodal/);
+  assert.match(settingsSearchSource, /settings\.recording\.audioPrompt/);
+  assert.match(settingsSearchSource, /settings\.recording\.videoPrompt/);
   assert.doesNotMatch(settingsSearchSource, /liveVoice\.enable/);
   assert.doesNotMatch(settingsSearchSource, /settings\.speech/);
   assert.doesNotMatch(stylesSource, /\.settings-speech/);

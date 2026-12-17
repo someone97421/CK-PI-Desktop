@@ -1190,14 +1190,14 @@ fn validate_settings_value(value: &Value) -> Result<(), JsonRpcError> {
             return Err(rpc_err(1002, "fileHosting.cacheHours must be a positive integer", "INVALID_PARAMS"));
         }
         if let Some(hosts) = hosting.get("hosts") {
-            let ids = ["tflink", "litterbox", "uguu", "storageto", "tmpfiles", "imgbed"];
+            let ids = ["tflink", "litterbox", "uguu", "tmpfiles", "imgbed", "uguume", "qurl"];
             let valid = hosts.as_array().is_some_and(|hosts| {
                 hosts.len() == ids.len() && ids.iter().all(|id| {
                     hosts.iter().filter(|host| host.get("id").and_then(Value::as_str) == Some(*id)).count() == 1
                 }) && hosts.iter().all(|host| host.get("enabled").is_some_and(Value::is_boolean))
             });
             if !valid {
-                return Err(rpc_err(1002, "fileHosting.hosts must contain each of the six hosts exactly once, with an enabled boolean", "INVALID_PARAMS"));
+                return Err(rpc_err(1002, "fileHosting.hosts must contain each supported host exactly once, with an enabled boolean", "INVALID_PARAMS"));
             }
         }
         if hosting.get("tflink").is_some_and(|value| !value.get("userId").is_some_and(Value::is_string)) {

@@ -184,7 +184,8 @@ const commandShell: CommandShellOption = {
 function createRuntime(
   overrides: Partial<{
     provider: RuntimeProviderConfig;
-    audioEnhancement: import("./audio-enhancement.js").AudioEnhancement;
+    audioEnhancement: import("./audio-enhancement.js").MediaEnhancement;
+    videoEnhancement: import("./audio-enhancement.js").MediaEnhancement;
     mode: Mode | "chat";
     thinkingLevel: SessionThinkingLevel;
     providerRetryCount: number;
@@ -224,6 +225,7 @@ function createRuntime(
     turnId: overrides.turnId,
     provider: overrides.provider ?? provider,
     audioEnhancement: overrides.audioEnhancement,
+    videoEnhancement: overrides.videoEnhancement,
     readPluginModelContext: overrides.readPluginModelContext,
     commandShell: overrides.commandShell ?? commandShell,
     thinkingLevel: overrides.thinkingLevel ?? "medium",
@@ -252,20 +254,43 @@ function createRuntime(
   });
 }
 
-it.each(["agent", "plan"] as const)("%s 模式直接提供回听，纯音频历史仅传增强描述", async mode => {
+it.each(["agent", "plan"] as const)("%s 模式提供回听和回看，混合历史按顺序仅传增强描述", async mode => {
   const ref = `attachments/${"a".repeat(64)}`;
   const audioId = `audio_${"a".repeat(24)}`;
+  const videoId = `video_${"b".repeat(24)}`;
   const runtime = createRuntime({ mode,
     audioEnhancement: { provider, thinkingLevel: "omit", prompt: "理解", contextTurns: 2 },
+    videoEnhancement: { provider, thinkingLevel: "omit", prompt: "看画面", contextTurns: 1 },
     history: [{ role: "user", id: "audio", content: "", createdAt: new Date().toISOString(), attachments: [{
       kind: "file", name: "song.wav", mimeType: "audio/wav", ref, size: 3,
       audioUnderstanding: { audioId, modelId: "audio", providerId: "vendor", text: "钢琴独奏", promptHash: "hash", createdAt: "now" },
+    }, {
+      kind: "file", name: "clip.mp4", mimeType: "video/mp4", ref: `attachments/${"b".repeat(64)}`, size: 3,
+      videoUnderstanding: { videoId, modelId: "video", providerId: "vendor", text: "舞台", promptHash: "hash", createdAt: "now" },
     }] }],
   });
   try {
-    expect(runtime["activeTools"]().map(tool => tool.name)).toContain("UnderstandAudio");
+    expect(runtime["activeTools"]().map(tool => tool.name)).toEqual(expect.arrayContaining(["UnderstandAudio", "UnderstandVideo"]));
     const user = runtime["agent"].state.messages.find(message => message.role === "user");
-    expect(user?.content).toEqual([{ type: "text", text: `[音频 audioId=${audioId} · 增强模型理解] 钢琴独奏` }]);
+    expect(user?.content).toEqual([
+      { type: "text", text: `[音频 audioId=${audioId} · 增强模型理解] 钢琴独奏` },
+      { type: "text", text: `[视频 videoId=${videoId} · 增强模型理解] 舞台` },
+    ]);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+it("只开启视频时不注册回听，切换任一增强配置都不复用运行时", async () => {
+  const videoEnhancement = { provider, thinkingLevel: "omit" as const, prompt: "看画面", contextTurns: 1 };
+  const runtime = createRuntime({ videoEnhancement });
+  try {
+    const tools = runtime["activeTools"]().map(tool => tool.name);
+    expect(tools).toContain("UnderstandVideo");
+    expect(tools).not.toContain("UnderstandAudio");
+    expect(runtimeFirstMismatch(runtime, { videoEnhancement })).toBeNull();
+    expect(runtimeFirstMismatch(runtime, { videoEnhancement: { ...videoEnhancement, contextTurns: 2 } })).toBe("videoEnhancement");
+    expect(runtimeFirstMismatch(runtime, { videoEnhancement, audioEnhancement: videoEnhancement })).toBe("audioEnhancement");
   } finally {
     await runtime.dispose();
   }
@@ -14787,6 +14812,23 @@ describe("toolResultFromUi image restoration (issue #1073)", () => {
     } finally {
       put.mockRestore();
       await runtime.dispose();
+    }
+  });
+
+  it("主对话与子代理从工具数组和对象中恢复相同的图音视频引用", async () => {
+    const { encodeAgentMessages, decodeAgentMessages } = await import("./subagent-checkpoint.js");
+    const { mediaReferenceBlock, externalMediaBlock } = await import("@pi-desktop/shared");
+    const blocks = [
+      mediaReferenceBlock({ ref: `attachments/${"a".repeat(64)}`, mimeType: "image/png", size: 3 }),
+      mediaReferenceBlock({ ref: `attachments/${"b".repeat(64)}`, mimeType: "audio/wav", size: 3 }),
+      externalMediaBlock({ mimeType: "video/mp4", url: "https://example.com/movie.mp4" }),
+    ];
+    for (const toolResult of [blocks, { content: blocks }]) {
+      const result = toolResultFromUi({ id: "media", role: "tool", content: "", toolResult, toolName: "Read", toolCallId: "read",
+        createdAt: new Date(timestamp).toISOString() }, timestamp);
+      expect(result.content).toEqual(blocks);
+      const call = assistantMessage({ content: [toolCall("read", "Read", { path: "clip.mp4" })], stopReason: "toolUse" });
+      expect(decodeAgentMessages(encodeAgentMessages([call as AgentMessage, result]))[1]).toMatchObject({ content: blocks });
     }
   });
 

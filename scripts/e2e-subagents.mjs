@@ -323,7 +323,7 @@ try {
       ),
     `${withDisabledBuiltin.definitions.length} definitions, ${withDisabledBuiltin.builtins.length} builtins`,
   );
-  const builtinNames = ["explorer", "code-reviewer", "ui-designer", "native-media-analyst", "advisor"];
+  const builtinNames = ["explorer", "code-reviewer", "ui-designer", "advisor"];
   check(
     "the global registry document reaches the loader as a user definition",
     byName.get("log-reader")?.source === "user",

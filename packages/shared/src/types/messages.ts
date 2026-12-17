@@ -78,8 +78,11 @@ export type AudioUnderstanding = {
   promptHash: string;
 };
 
+export type VideoUnderstanding = Omit<AudioUnderstanding, "audioId"> & { videoId: string };
+
 export type MessageAttachment = {
   audioUnderstanding?: AudioUnderstanding;
+  videoUnderstanding?: VideoUnderstanding;
   localReference?: string;
   lineRange?: import("../file-line-reference.js").FileLineRange;
   kind: "image" | "file" | "session";

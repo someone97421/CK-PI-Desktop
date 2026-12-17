@@ -182,12 +182,17 @@ test("line ranges stay deferred and cannot escape the session project", async (t
   }
 });
 
-test("非原生模型仅开启增强后接受录音，原音频与主模型请求分开", async t => {
+test("录音沿用音频的路径引用、原生外链与增强策略", async t => {
   const { data, path } = await fixture(t);
   const name = "pi-voice-3000.wav";
   const file = { path: join(dirname(path), name), kind: "file", name, mimeType: "audio/wav" };
   await writeFile(file.path, "voice");
-  await assert.rejects(preparePromptAttachments(data, sessionId, undefined, [file], false), /原声音频/);
+  const [fallback] = await preparePromptAttachments(data, sessionId, undefined, [file], false);
+  assert.ok(appendPromptFallbackPaths("", [fallback]).includes(name));
+  const [native] = await preparePromptAttachments(data, sessionId, undefined, [file], false,
+    { supportsAudio: true, audioTransport: "url", maxInlineRequestBytes: 1 }, "", true);
+  assert.equal(native.mediaRef.mimeType, "audio/wav");
+  assert.equal(native.enhancementRef, undefined);
   const [prepared] = await preparePromptAttachments(data, sessionId, undefined, [file], false, {}, "", true);
   assert.equal(prepared.mediaRef, undefined);
   assert.equal(prepared.enhancementRef.ref, prepared.message.ref);

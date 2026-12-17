@@ -90,8 +90,8 @@ export async function readContextMessages(host: HistoryHost, sessionId: string, 
           messages.push(await mediaStore.externalize(message).catch(() => message));
         } else if ((message.role === "user" || message.role === "assistant") && !message.parentToolCallId && !message.nestedParentToolCallId) {
           messages.push({ ...message, thinking: undefined, toolResult: undefined,
-            attachments: message.attachments?.map(({ kind, name, ref, inlinePath, audioUnderstanding }) =>
-              ({ kind, name, ref, inlinePath, audioUnderstanding })) });
+            attachments: message.attachments?.map(({ kind, name, ref, inlinePath, audioUnderstanding, videoUnderstanding }) =>
+              ({ kind, name, ref, inlinePath, audioUnderstanding, videoUnderstanding })) });
         }
       }
     }

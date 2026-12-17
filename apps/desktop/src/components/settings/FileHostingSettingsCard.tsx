@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   FILE_HOSTING_HOSTS,
@@ -16,7 +16,7 @@ import { SettingsCard, SettingsRow } from "../../features/settings/primitives";
 import { api, invoke } from "../../lib/api";
 import { useAppStore } from "../../stores/app-store";
 import { IconArrowDown, IconArrowUp, IconGripVertical } from "../icons";
-import { Button, HelpIcon, Input, SettingsToggle } from "../ui";
+import { Badge, Button, HelpIcon, Input, OverlayBackdrop, SettingsToggle, portalOverlay } from "../ui";
 import { SettingsDisclosure } from "./SettingsDisclosure";
 import { SettingsMenuSelect } from "./SettingsMenuSelect";
 import "./FileHostingSettingsCard.css";
@@ -60,6 +60,9 @@ function BlurInput({ label, value, disabled, numeric, onCommit }: {
 export function FileHostingSettingsCard({ settings }: { settings?: AppSettings }) {
   const { t } = useTranslation();
   const showToast = useAppStore((state) => state.showToast);
+  const [open, setOpen] = useState(false);
+  const manageButton = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDivElement>(null);
   const [pendingSettings, setPendingSettings] = useState<NormalizedFileHostingSettings | null>(null);
   const latestPending = useRef<NormalizedFileHostingSettings | null>(null);
   const writes = useRef(Promise.resolve());
@@ -74,6 +77,46 @@ export function FileHostingSettingsCard({ settings }: { settings?: AppSettings }
   const [clearingCache, setClearingCache] = useState(false);
   const fileHosting = pendingSettings ?? normalizeFileHostingSettings(settings?.fileHosting);
   const disabled = !settings;
+
+  const close = useCallback(() => {
+    // 必须在卸载输入框之前失焦，让草稿进入同一条保存队列。
+    const active = document.activeElement;
+    if (active instanceof HTMLInputElement && dialog.current?.contains(active)) active.blur();
+    setOpen(false);
+    manageButton.current?.focus({ preventScroll: true });
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const root = dialog.current;
+      if (!root || event.defaultPrevented || event.isComposing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const menu = root.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"][aria-expanded="true"]');
+      if (menu) {
+        event.preventDefault();
+        menu.click();
+        return;
+      }
+      const controls = [...root.querySelectorAll<HTMLElement>("button:enabled, input:enabled, summary")]
+        .filter((node) => node.tabIndex >= 0 && node.getClientRects().length > 0);
+      const first = controls[0];
+      const last = controls.at(-1);
+      if (!root.contains(document.activeElement) || document.activeElement === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
+    };
+    // 使用冒泡阶段，让 AnchoredMenu 在捕获阶段优先处理 Escape。
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [open, close]);
 
   useEffect(() => {
     let active = true;
@@ -206,8 +249,13 @@ export function FileHostingSettingsCard({ settings }: { settings?: AppSettings }
   };
 
   const recommended = fileHosting.hosts.every((host, index) => host.id === FILE_HOSTING_HOSTS[index]);
-  return (
-    <SettingsCard title={t("settings.fileHostingTitle")}>
+  const manager = open && (
+    <div ref={dialog} className="dialog file-hosting-dialog" role="dialog" aria-modal="true"
+      aria-labelledby="file-hosting-title" onClick={(event) => event.stopPropagation()}>
+      <div className="vendor-account-head">
+        <h3 id="file-hosting-title" className="vendor-account-title">{t("settings.fileHostingTitle")}</h3>
+        <Button type="button" variant="ghost" size="sm" autoFocus onClick={close}>{t("settings.close")}</Button>
+      </div>
       <div className="file-hosting-settings">
         <SettingsRow title={t("settings.fileHostingEnable")} description={t("settings.fileHostingPublicHint")}>
           <SettingsToggle checked={fileHosting.enabled} label={t("settings.fileHostingEnable")} disabled={disabled}
@@ -350,6 +398,28 @@ export function FileHostingSettingsCard({ settings }: { settings?: AppSettings }
           </SettingsRow>
         </SettingsDisclosure>
       </div>
+    </div>
+  );
+
+  return (
+    <SettingsCard>
+      <div className="file-hosting-summary">
+        <SettingsRow title={t("settings.fileHostingTitle")}>
+          {settings && (
+            <Badge tone={fileHosting.enabled ? "success" : "neutral"}>
+              {t(fileHosting.enabled ? "settings.fileHostingEnabled" : "settings.fileHostingDisabled")}
+            </Badge>
+          )}
+          <Button ref={manageButton} type="button" size="sm" aria-haspopup="dialog" disabled={disabled} onClick={() => setOpen(true)}>
+            {t("settings.fileHostingManage")}
+          </Button>
+        </SettingsRow>
+      </div>
+      {manager && portalOverlay(
+        <OverlayBackdrop className="overlay" role="presentation" onClick={close}>
+          {manager}
+        </OverlayBackdrop>
+      )}
     </SettingsCard>
   );
 }

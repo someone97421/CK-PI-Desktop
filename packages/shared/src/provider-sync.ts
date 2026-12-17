@@ -23,7 +23,7 @@ const API_STYLES = new Set(["auto", "chat_completions", "responses", "anthropic_
 const EXCLUDED_VENDORS = new Set(["claude-cli", "codex", "openai-codex", "github-copilot", "google-antigravity", "google-gemini-cli", "ollama", "lmstudio", "lm-studio", "local"]);
 const RESERVED_HEADERS = new Set(["authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie", "set-cookie", "host", "content-type", "content-length", "connection", "transfer-encoding", "te", "trailer", "upgrade", "keep-alive", "chatgpt-account-id", "x-opencode-session"]);
 const INPUT_FIELDS = ["name", "vendorKey", "type", "protocol", "baseUrl", "authKind", "models", "defaultModelId", "secretValue", "apiStyle", "headers", "supportsReasoning", "supportedThinkingLevels", "contextWindow", "maxOutputTokens", "temperature"];
-const MODEL_FIELDS = ["id", "alias", "contextWindow", "contextWindowSource", "maxTokens", "maxTokensSource", "thinkingLevels", "defaultThinkingLevel", "thinkingProtocol", "supportsReasoningEffort", "supportsImages", "supportsDocuments", "supportsAudio", "supportsVideo", "videoTransport", "maxInlineAudioMB", "maxInlineVideoMB", "availableForSubagents", "nativeWebSearch", "fastModeAllowed", "allowEmptyThinkingSignature"];
+const MODEL_FIELDS = ["id", "alias", "contextWindow", "contextWindowSource", "maxTokens", "maxTokensSource", "thinkingLevels", "defaultThinkingLevel", "thinkingProtocol", "supportsReasoningEffort", "supportsImages", "supportsDocuments", "supportsAudio", "supportsVideo", "imageTransport", "audioTransport", "videoTransport", "maxInlineAudioMB", "maxInlineVideoMB", "availableForSubagents", "nativeWebSearch", "fastModeAllowed", "allowEmptyThinkingSignature"];
 
 function invalid(): never {
   // Never include input values, unknown field names, parser diagnostics or causes.
@@ -82,7 +82,9 @@ function validateModel(value: unknown): ModelBinding {
   const thinking = value.defaultThinkingLevel;
   if (thinking !== null && thinking !== "omit" && !(typeof thinking === "string" && (value.thinkingLevels as string[]).includes(thinking))) invalid();
   if (value.thinkingProtocol !== undefined && value.thinkingProtocol !== "legacy" && value.thinkingProtocol !== "adaptive") invalid();
-  const { videoTransport } = value;
+  const { imageTransport, audioTransport, videoTransport } = value;
+  if (imageTransport !== undefined && imageTransport !== "base64" && imageTransport !== "url") invalid();
+  if (audioTransport !== undefined && audioTransport !== "base64" && audioTransport !== "data-format" && audioTransport !== "url") invalid();
   if (videoTransport !== undefined && videoTransport !== "base64" && videoTransport !== "url" && videoTransport !== "provider-file") invalid();
   for (const key of ["maxInlineAudioMB", "maxInlineVideoMB"] as const) {
     const limit = value[key];

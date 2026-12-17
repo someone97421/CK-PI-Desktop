@@ -1,11 +1,23 @@
 import { createHash, randomUUID } from "node:crypto";
+import { Blob } from "node:buffer";
 import { createReadStream, createWriteStream, openAsBlob } from "node:fs";
-import { mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isMediaReference, mediaReferenceBlock, toolResultText, type MediaReference } from "@pi-desktop/shared";
+
+export async function readImageHeader(path: string): Promise<Buffer> {
+  const handle = await open(path, "r");
+  try {
+    const buffer = Buffer.alloc(128 * 1024);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
 
 /** 与普通附件共用内容寻址存储；先写文件，成功后才返回可持久化的引用。 */
 export class MediaStore {
@@ -101,7 +113,8 @@ export class MediaStore {
     for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
     if (hash.digest("hex") !== ref.ref.slice(12)) throw new Error(`媒体文件校验失败：${ref.ref}`);
     signal?.throwIfAborted();
-    return openAsBlob(path, { type: ref.mimeType });
+    // openAsBlob 实际返回 Node Blob，但启用 DOM 类型时其声明会解析成浏览器 Blob。
+    return openAsBlob(path, { type: ref.mimeType }) as Promise<Blob>;
   }
 
   async read(ref: MediaReference, signal?: AbortSignal): Promise<string> {
@@ -120,7 +133,7 @@ export class MediaStore {
   async externalize<T>(value: T): Promise<T> {
     if (!value || typeof value !== "object") return value;
     const record = value as Record<string, unknown>;
-    if ((record.type === "image" || record.type === "audio") &&
+    if ((record.type === "image" || record.type === "audio" || record.type === "video") &&
         typeof record.data === "string" && typeof record.mimeType === "string" &&
         /^(image|audio|video)\//i.test(record.mimeType)) {
       return mediaReferenceBlock(await this.putBase64(record.data, record.mimeType)) as T;

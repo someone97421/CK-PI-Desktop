@@ -1,5 +1,5 @@
 /** Shared public types grouped by the owning application domain. */
-import type { VideoTransport } from "../media-input.js";
+import type { AudioTransport, VideoTransport } from "../media-input.js";
 
 export const THINKING_LEVELS = [
   "off",
@@ -244,6 +244,9 @@ export type ModelBinding = {
   /** 音视频输入能力，由用户显式启用。 */
   supportsAudio?: boolean | null;
   supportsVideo?: boolean | null;
+  /** Responses 图片与音频分别默认使用 Base64，不继承视频设置。 */
+  imageTransport?: VideoTransport;
+  audioTransport?: AudioTransport;
   videoTransport?: VideoTransport;
   /** 内联音视频大小上限（MB），不设置则使用运行时默认值。 */
   maxInlineAudioMB?: number;

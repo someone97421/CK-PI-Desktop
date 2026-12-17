@@ -103,6 +103,8 @@ export function modelConfigWithBinding(
         | "supportsDocuments"
         | "supportsAudio"
         | "supportsVideo"
+        | "imageTransport"
+        | "audioTransport"
         | "videoTransport"
         | "maxInlineAudioMB"
         | "maxInlineVideoMB"
@@ -197,6 +199,8 @@ export function modelConfigWithBinding(
     ...modalityOverride(model, binding),
     supportsAudio: binding.supportsAudio === true,
     supportsVideo: binding.supportsVideo === true,
+    imageTransport: binding.imageTransport ?? "base64",
+    audioTransport: binding.audioTransport ?? "base64",
     videoTransport: binding.videoTransport ?? "base64",
     maxInlineAudioMB: binding.maxInlineAudioMB,
     maxInlineVideoMB: binding.maxInlineVideoMB,

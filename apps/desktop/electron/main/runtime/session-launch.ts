@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
   GEN_UI_DIRECTORY_NAME,
   DEFAULT_AUDIO_ENHANCEMENT_PROMPT,
+  DEFAULT_VIDEO_ENHANCEMENT_PROMPT,
   ErrorCodes as SharedErrorCodes,
   isActiveInProject,
   isCommandShellCatalog,
@@ -296,7 +297,7 @@ export function createSessionLaunchRuntime({
 
   async function resolveAuxiliaryProvider(
     providers: RuntimeProvider[],
-    settings: Pick<AppSettings, "imageGeneration" | "imageGenerationModels">,
+    settings: Pick<AppSettings, "imageGeneration" | "imageGenerationModels" | "fileHosting">,
     providerId?: string,
     modelId?: string,
   ): Promise<RuntimeProviderConfig | undefined> {
@@ -348,6 +349,7 @@ export function createSessionLaunchRuntime({
         supportsReasoning: capabilities.supportsReasoning,
         supportedThinkingLevels: [...capabilities.supportedThinkingLevels],
         modelConfig,
+        fileHosting: settings.fileHosting,
       };
     } catch {
       // 辅助模型不可用时不阻断普通文本请求。
@@ -578,16 +580,20 @@ export function createSessionLaunchRuntime({
       resolveAuxiliaryProvider(providers.providers, settings, providerId, modelId);
     const compactionProvider = (sessionCompactionModel && await resolveAux(sessionCompactionModel.providerId, sessionCompactionModel.modelId))
       ?? await resolveAux(settings.compactionProviderId, settings.compactionModelId);
-    const audio: AppSettings["audioEnhancement"] = settings.audioEnhancement;
-    const audioProvider = audio?.enabled && !mediaCapabilitiesForProvider(runtimeProvider).supportsVoiceInput
-      ? await resolveAux(audio.providerId, audio.modelId) : undefined;
-    const audioEnhancement = audio && audioProvider && mediaCapabilitiesForProvider(audioProvider).supportsVoiceInput
-      ? {
-          provider: audioProvider,
-          thinkingLevel: audioProvider.supportedThinkingLevels.find(level => level === audio.thinkingLevel) ?? "omit" as const,
-          prompt: audio.prompt?.trim() || DEFAULT_AUDIO_ENHANCEMENT_PROMPT,
-          contextTurns: Number.isSafeInteger(audio.contextTurns) && audio.contextTurns >= 0 ? audio.contextTurns : 2,
-        } : undefined;
+    const native = mediaCapabilitiesForProvider(runtimeProvider);
+    async function resolveEnhancement(config: AppSettings["audioEnhancement"], capability: "supportsAudio" | "supportsVideo", defaultPrompt: string) {
+      if (!config?.enabled || native[capability]) return undefined;
+      const provider = await resolveAux(config.providerId, config.modelId);
+      if (!provider || !mediaCapabilitiesForProvider(provider)[capability]) return undefined;
+      return {
+        provider,
+        thinkingLevel: provider.supportedThinkingLevels.find(level => level === config.thinkingLevel) ?? "omit" as const,
+        prompt: config.prompt?.trim() || defaultPrompt,
+        contextTurns: Number.isSafeInteger(config.contextTurns) && config.contextTurns >= 0 ? config.contextTurns : 2,
+      };
+    }
+    const audioEnhancement = await resolveEnhancement(settings.audioEnhancement, "supportsAudio", DEFAULT_AUDIO_ENHANCEMENT_PROMPT);
+    const videoEnhancement = await resolveEnhancement(settings.videoEnhancement, "supportsVideo", DEFAULT_VIDEO_ENHANCEMENT_PROMPT);
     const projectPath =
       session.projectPath?.trim() || session.temporaryWorkspacePath?.trim() || undefined;
     const localInstructionRoot = remoteWorkspace ? undefined : projectPath;
@@ -848,7 +854,6 @@ export function createSessionLaunchRuntime({
     for (const binding of Object.values(subagentBindings.providers)) {
       binding.fileHosting = settings.fileHosting;
     }
-    if (compactionProvider) compactionProvider.fileHosting = settings.fileHosting;
 
     const subagentDiagnostics = [
       ...subagentCatalog.diagnostics,
@@ -870,6 +875,7 @@ export function createSessionLaunchRuntime({
         provider.id,
         ...(compactionProvider ? [compactionProvider.id] : []),
         ...(audioEnhancement ? [audioEnhancement.provider.id] : []),
+        ...(videoEnhancement ? [videoEnhancement.provider.id] : []),
         ...Object.values(subagentBindings.providers).map((binding) => binding.id),
       ]
         .map((id) => providers.providers.find((row) => row.id === id))
@@ -958,6 +964,7 @@ export function createSessionLaunchRuntime({
         projectMemory,
         compactionProvider,
         audioEnhancement,
+        videoEnhancement,
         provider: runtimeProvider,
         pluginTools: [
           ...plugins

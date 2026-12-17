@@ -28,7 +28,7 @@ const CACHE_WARMING_SETTINGS = [
   "runStatusReminderMinutes", "compactionProviderId", "compactionModelId",
   "defaultProviderId", "defaultModelId", "defaultMode", "language",
   "imageGeneration", "imageGenerationModels", "computerUse",
-  "fileHosting", "audioEnhancement",
+  "fileHosting", "audioEnhancement", "videoEnhancement",
 ] as const satisfies readonly (keyof AppSettings)[];
 
 function cacheWarmingSettingsChanged(patch: unknown, before: AppSettings, after: AppSettings): boolean {

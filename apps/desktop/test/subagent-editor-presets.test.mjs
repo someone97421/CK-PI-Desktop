@@ -45,7 +45,7 @@ test("the shared index re-exports the preset catalog", () => {
 });
 
 test("the preset catalog covers the builtin roles", () => {
-  for (const id of ["explorer", "code-reviewer", "worker", "ui-designer", "native-media-analyst", "advisor"]) {
+  for (const id of ["explorer", "code-reviewer", "worker", "ui-designer", "advisor"]) {
     assert.match(
       sharedPresets,
       new RegExp(`id: "${id}"`),
@@ -166,8 +166,6 @@ test("the English catalog ships every mapped preset copy key", async () => {
     "presetWorkerDesc",
     "presetUiDesignerName",
     "presetUiDesignerDesc",
-    "presetMediaAnalystName",
-    "presetMediaAnalystDesc",
     "presetAdvisorName",
     "presetAdvisorDesc",
     "presetBlank",

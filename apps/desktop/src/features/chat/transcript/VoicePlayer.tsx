@@ -24,7 +24,9 @@ export function VoicePlayer({ path, label, mimeType, onOpen, onClose, children }
   const pane = useSlotSessionId();
   const sessionId = useAppStore((s) => pane || s.activeSessionId || undefined);
   const [src, setSrc] = useState<string | null>();
+  const audio = mimeType.startsWith("audio/");
   useEffect(() => {
+    if (!audio) return;
     let disposed = false;
     let url: string | undefined;
     setSrc(undefined);
@@ -39,11 +41,12 @@ export function VoicePlayer({ path, label, mimeType, onOpen, onClose, children }
       disposed = true;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [path, sessionId, mimeType]);
+  }, [audio, path, sessionId, mimeType]);
   return portalOverlay(<OverlayBackdrop className="overlay" onClick={onClose}>
     <div ref={dialog} className="dialog chat-voice-player" role="dialog" aria-modal="true" aria-label={label}>
       <div className="chat-voice-controls">
-        {src ? <audio controls autoPlay src={src} onError={() => setSrc(null)} />
+        {!audio ? <span dir="auto" className="composer-chip-name" title={label}>{label}</span>
+          : src ? <audio controls autoPlay src={src} onError={() => setSrc(null)} />
           : <span role="status">{t(src === null ? "chat.fileRefLookupFailed" : "common.loading")}</span>}
         {onOpen && <TooltipButton type="button" tooltip={t("chat.openFile")} onClick={() => { onClose(); onOpen(); }}>
           <IconExternal size={16} />

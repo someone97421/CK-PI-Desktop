@@ -1,20 +1,58 @@
+.file-hosting-summary .settings-row,
 .file-hosting-settings .settings-row {
-  gap: 6px 12px;
-  padding-block: 8px;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px 12px;
   flex-wrap: wrap;
 }
 
+.file-hosting-summary .settings-row-copy,
 .file-hosting-settings .settings-row-copy {
+  width: auto;
   flex: 1 1 max-content;
+  overflow-wrap: anywhere;
 }
 
+.file-hosting-summary .settings-row-control,
 .file-hosting-settings .settings-row-control {
-  margin-inline-start: auto;
+  width: auto;
   max-width: 100%;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+.dialog.file-hosting-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(680px, 100%);
+  max-height: 100%;
+  padding: 16px;
+}
+
+.file-hosting-settings {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  margin: -4px;
+}
+
+.file-hosting-settings,
+.file-hosting-parameters > .settings-disclosure-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.file-hosting-settings .settings-row {
+  padding-block: 8px;
 }
 
 .file-hosting-hosts {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   margin: 0;
   padding: 0;
@@ -66,6 +104,7 @@
 
 .file-hosting-actions {
   justify-content: flex-end;
+  min-width: 0;
 }
 
 .file-hosting-actions .file-hosting-move {

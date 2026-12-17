@@ -92,6 +92,7 @@ export type AudioEnhancementSettings = {
 
 export type AppSettings = {
   audioEnhancement?: AudioEnhancementSettings;
+  videoEnhancement?: AudioEnhancementSettings;
   fileHosting?: FileHostingSettings;
   imageGeneration?: import("../image-generation.js").ImageGenerationBinding | null;
   /** All models marked for image generation; absent falls back to imageGeneration. */

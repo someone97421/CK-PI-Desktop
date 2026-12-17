@@ -17,7 +17,7 @@
 | COMPAT-001 | 保留 | 宿主提示词增强设置迁入可选插件 | 2026-11-14 |
 | COMPAT-002 | 保留 | 旧定时任务 JSON 导入 SQLite | 2026-11-14 |
 | COMPAT-003 | 保留 | ToolSearch 顶层工具激活字段读取 | 2026-11-14 |
-| COMPAT-004 | 保留 | 原生媒体子代理旧名称与持久化键 | 2026-11-14 |
+| COMPAT-004 | 已移除 | 原生媒体子代理旧名称与持久化键 | 2026-12-17 |
 | COMPAT-005 | 待确认移除 | Edit 的旧字符串替换参数桥 | 2026-11-14 |
 | COMPAT-006 | 已移除 | 像素字号 `fontSize` 转换 | 2026-11-14 |
 | COMPAT-007 | 已移除 | 全局 `contextCompaction` 死设置 | 2026-11-14 |
@@ -30,11 +30,11 @@
 | COMPAT-014 | 已替换 | 计划审批本地权限偏好 | 2026-11-17 |
 | COMPAT-015 | 保留 | 插件市场旧目录字段与元数据刷新 | 2026-11-18 |
 | COMPAT-016 | 保留 | 项目目录替换时保留数据绑定 | 2026-11-22 |
-| COMPAT-017 | 保留 | 旧附件记录、源码行引用与音频理解结果 | 2026-12-16 |
+| COMPAT-017 | 保留 | 旧附件记录、源码行引用与音视频理解结果 | 2026-12-17 |
 | COMPAT-018 | 保留 | 旧单文件夹项目、附加指令与共享副目录 | 2026-12-12 |
 | COMPAT-019 | 部分保留 | 旧聊天设置、技能文本与 Anthropic 模型绑定 | 2026-12-02 |
 | COMPAT-020 | 已移除 | 子代理状态栏的旧执行计数回退 | 2026-12-02 |
-| COMPAT-022 | 保留 | 模型音视频传输与 Base64 单文件上限 | 2026-12-12 |
+| COMPAT-022 | 保留 | 模型媒体传输与 Base64 单文件上限 | 2026-12-17 |
 | COMPAT-021 | 保留 | 工具参数别名及旧转录中的路径 | 2026-11-28 |
 | COMPAT-023 | 保留 | 上游数据库 schema 33→36、旧队列与回报 | 2026-12-02 |
 | COMPAT-024 | 保留 | Litterbox 单站配置扩展为公网托管链 | 2026-12-03 |
@@ -91,10 +91,7 @@
 
 ### COMPAT-004：原生媒体子代理旧名称与持久化键
 
-- **来源与替代**：2026-10-07 的 `548974321` 将 `media-analyst` 改为 `native-media-analyst`。旧持久化开关键仍被沿用，用户定义中的旧名称也会归一。
-- **入口与断言**：[宿主开关与断言](../crates/host-core/src/user_subagents.rs)、[名称归一](../packages/shared/src/subagent-definition.ts)、[加载与模型绑定断言](../packages/agent-runtime/src/subagent-definitions.test.ts)。
-- **保留原因**：直接移除别名会使旧开关或旧名称配置失效；持久化写端也仍使用兼容键，不属于只剩历史读者的分支。
-- **移除条件**：先明确开关键和用户定义名称的迁移方式，保留启停、模型绑定及思考配置，再统一读写名称并移除别名。状态为保留，最近复核 2026-11-14。
+已移除内置音视频分析子代理及专用名称映射。已存开关不再启用该预设；用户自定义定义按自己的名称加载，不修改用户文件和历史任务。
 
 ### COMPAT-005：Edit 的旧字符串替换参数桥
 
@@ -149,12 +146,12 @@
 - **保留条件**　存在受影响的 worktree、冲突的初始化命令、活跃轮次或任务、未结束的模式运行，或绑定旧根子目录的任务时，继续沿用组根替换和原项目绑定。桌面启动准备及仅由桌面跟踪的手动压缩仍存在宿主不可见的窗口。
 - **移除条件与验证依据**　等到 Git 登记、双向链接和活跃执行可一并协调后，再评估扩展迁移。已静态核对 `db/tests.rs` 的迁移与回退断言和 `rpc/mod.rs` 的工作区跟随断言。未执行测试或修改真实业务数据库。
 
-### COMPAT-017：旧附件记录、源码行引用与音频理解结果
+### COMPAT-017：旧附件记录、源码行引用与音视频理解结果
 
 - **来源与替代**　上游 #2129（`7b8c31690`）。消息附件、队列附件和转录附件块增加可选 `lineRange`，按从 1 开始的闭区间记录。旧记录缺少该字段时继续按原类型读取。
 - **入口**　`packages/shared/src/file-line-reference.ts` 校验范围，`apps/desktop/electron/main/prompt-attachments.ts` 准备附件，`crates/host-core/src/sessions.rs` 读写转录附件块。源码行引用发送时读取实际文件内容，历史只保存引用元数据。
-- **音频理解**　附件块可选 `audioUnderstanding` 保存 `audioId`、`text`、`providerId`、`modelId`、`createdAt`、`promptHash` 六个字符串，不混入消息正文或会话引用 `text`。缺失时不补写，不迁移旧消息，不变更数据库 schema、转录格式或协议版本。
-- **保留条件与验证依据**　历史附件共用该结构，扩展字段保持可选。`sessions.rs` 附件往返测试覆盖旧附件、源码行引用及音频理解结果的恢复与展示。
+- **音视频理解**　附件块可选 `audioUnderstanding` / `videoUnderstanding`，分别保存 `audioId` / `videoId` 及 `text`、`providerId`、`modelId`、`createdAt`、`promptHash`，不混入正文。保留原音频 ID 算法与设置，视频独立使用 `video_` 前缀和 `videoEnhancement`，默认关闭。旧消息无需补写或迁移。
+- **验证依据**　`sessions.rs` 附件往返用例覆盖旧附件、源码行引用与音视频摘要。
 
 ### COMPAT-018：旧单文件夹项目、附加指令与共享副目录
 
@@ -220,9 +217,13 @@
 - **当前路径**：[参数校验](../packages/agent-runtime/src/tool-param-aliases.ts)继续接受单个别名和同值写法。不同值的当前调用返回 `INVALID_ARGUMENT`，重试时传一个规范参数即可。[转录压缩](../packages/agent-runtime/src/pi-runtime-compaction-plan.ts)沿原顺序读取已执行的历史记录。
 - **复核与移除条件**：已静态核对执行入口、压缩路径及回归用例。确认受支持模型可以稳定使用规范参数，且旧转录仍可完整读取后，再评估收窄别名范围。
 
-### COMPAT-022：模型音视频传输与 Base64 单文件上限
+### COMPAT-022：模型媒体传输与 Base64 单文件上限
 
-模型绑定沿用 `videoTransport`，缺省为 `base64`。旧 `provider-file` 按未设置读取，不再使用厂商文件 ID，也不会自动改传公网。`url` 在 Gemini 用于音视频，在 Chat Completions 仅用于视频；Chat 和 Responses 的音频使用 Base64。
+模型绑定沿用 `videoTransport`，缺省为 `base64`。旧 `provider-file` 按未设置读取，不再使用厂商文件 ID，也不会自动改传公网。`url` 在 Gemini 用于音视频，在 Chat Completions 仅用于视频，Chat 音频仍使用 Base64。
+
+Responses 新增可选的 `imageTransport`（`base64` / `url`）和 `audioTransport`。两者缺省均为 `base64`，不继承 `videoTransport`，无需迁移旧数据或修改 schema。音频的 `base64` 使用 `audio_url` Data URI，`data-format` 使用 `input_audio` 对象；仅对支持音频外链的网关显式选择 `url`。同步含新字段的配置需要接收端支持这些字段。
+
+录音 WAV 与普通音频使用同一能力和传输设置。显式选用音频外链（含 Gemini 共用的音视频外链）时，录音也会上传至已配置的文件托管。旧检查点的 `voice` 标记不再影响发送。
 
 `maxInlineAudioMB`、`maxInlineVideoMB` 按原始单文件大小计算（1 MB = 1,000,000 字节），未配置的旧模型也使用 10/20 MB 默认值。URL 回退到 Base64 时同样生效。通过 SSH 同步自定义上限时，接收端须支持这两个字段。
 
@@ -234,7 +235,9 @@
 
 ### COMPAT-024：Litterbox 单站配置扩展为公网托管链
 
-`fileHosting` 新增总开关、有序 `hosts`、`cacheHours` 和站点公开参数，旧 `litterbox.enabled/expiration` 继续可读。总开关优先取新 `enabled`，缺失时沿用旧开关，缺省关闭；未保存过平台列表时采用 tfLink → Litterbox → uguu → storage.to → tmpfiles.org → 图床小镇，开启后按此顺序回退。原 Litterbox 有效期保留。图床小镇需要本机配置 Token，tfLink 支持匿名或成对填写用户 ID 与 Token。
+`fileHosting` 新增总开关、有序 `hosts`、`cacheHours` 和站点公开参数，旧 `litterbox.enabled/expiration` 继续可读。总开关优先取新 `enabled`，缺失时沿用旧开关，缺省关闭；未保存过平台列表时采用 tfLink → Litterbox → uguu.se → tmpfiles.org → 图床小镇 → uguu.me → qurl.sh，开启后按此顺序回退。原 Litterbox 有效期保留。图床小镇需要本机配置 Token，tfLink 支持匿名或成对填写用户 ID 与 Token。
+
+读取或导入旧五站、六站列表时移除 storage.to，保留其余平台的顺序与开关，在队尾追加 uguu.me 和 qurl.sh。仅当保留的平台中有已启用项时，两个新站才默认启用。原 `uguu` 标识仍指向 uguu.se。新配置按七站保存。
 
 普通设置只保存公开参数；Token 使用既有 Host 密钥存储，不随托管设置导出。旧文件局部导入合并当前托管配置，缺失项保留。公网链接缓存仍为上传进程内缓存，重启清空；配置变化、凭据变化和清缓存均不会复用对应旧链接。
 

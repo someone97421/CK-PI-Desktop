@@ -44,7 +44,6 @@ import {
   type ThinkingLevel,
   type MediaInputCapabilities,
   type FileHostingSettings,
-  supportsVoiceInput,
   GEMINI_EXTERNAL_FILE_BYTES,
   GEMINI_INLINE_REQUEST_BYTES,
 } from "@pi-desktop/shared";
@@ -252,12 +251,14 @@ type ProviderTransport = Pick<RuntimeProviderConfig, "apiStyle" | "vendorKey" | 
 export function mediaCapabilitiesForProvider(provider: ProviderTransport): MediaInputCapabilities {
   const api = apiBindingForProviderModel(provider).api;
   const gemini = api === "google-generative-ai";
-  const chat = api === "openai-completions";
+  const responses = api === "openai-responses";
+  const media = gemini || responses || api === "openai-completions";
   const config = provider.modelConfig;
   return {
-    supportsAudio: (gemini || chat || api === "openai-responses") && config?.supportsAudio === true,
-    supportsVoiceInput: supportsVoiceInput(api, config?.supportsAudio),
-    supportsVideo: (gemini || chat) && config?.supportsVideo === true,
+    supportsAudio: media && config?.supportsAudio === true,
+    supportsVideo: media && config?.supportsVideo === true,
+    imageTransport: responses ? config?.imageTransport ?? "base64" : "base64",
+    audioTransport: responses ? config?.audioTransport ?? "base64" : "base64",
     videoTransport: config?.videoTransport === "url" ? "url" : "base64",
     maxInlineAudioMB: config?.maxInlineAudioMB,
     maxInlineVideoMB: config?.maxInlineVideoMB,

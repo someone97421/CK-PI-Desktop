@@ -3,6 +3,10 @@ import { mediaMimeType, type FileHostingSettings, type MediaReference } from "@p
 import type { MediaStore } from "./media-store.js";
 
 function fileName(ref: MediaReference): string {
+  if (ref.mimeType.startsWith("image/")) {
+    const subtype = ref.mimeType.slice("image/".length);
+    return `image.${subtype === "jpeg" ? "jpg" : subtype}`;
+  }
   const mime = mediaMimeType(ref.mimeType);
   if (mime?.startsWith("audio/")) {
     const extension: Readonly<Record<string, string>> = {

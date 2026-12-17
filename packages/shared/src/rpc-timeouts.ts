@@ -93,7 +93,7 @@ export function rpcTimeoutMs(
   method: string,
   _params: unknown,
 ): number | undefined {
-  if (method === "agent.prepareAudio") return undefined;
+  if (method === "agent.prepareMedia") return undefined;
   if (method === "agent.compact") return AGENT_COMPACT_RPC_TIMEOUT_MS;
   if (method === "fileHosting.test") return 160_000;
   if (method === "worktree.delegate.create" || method === "worktree.delegate.settle") {

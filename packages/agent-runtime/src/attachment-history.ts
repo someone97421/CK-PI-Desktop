@@ -1,9 +1,9 @@
 /** Session-root-confined attachment hydration for restored user messages. */
 import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { copyFile, mkdir, open, realpath, stat } from "node:fs/promises";
+import { copyFile, mkdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
-import { MediaStore } from "./media-store.js";
+import { MediaStore, readImageHeader } from "./media-store.js";
 import {
   formatFileInsert,
   imageExceedsInlineDimensions,
@@ -12,7 +12,6 @@ import {
   MAX_INLINED_IMAGE_HISTORY_BYTES,
   probeImageDimensions,
   SVG_MIME_TYPE,
-  voiceDurationMs,
   mediaMimeType,
   supportsMediaMime,
   mediaInlineBytes,
@@ -34,7 +33,7 @@ export type AttachmentHistoryContext = MediaInputCapabilities & {
   projectPath?: string;
   attachmentsDir?: string;
   supportsVision: boolean;
-  /** 图片与用户录音共享的历史原始字节预算，默认及上限均为 30 MB。 */
+  /** 历史内联图片的原始字节预算，默认及上限均为 30 MB。 */
   maxInlinedImageBytes?: number;
 };
 
@@ -47,7 +46,8 @@ async function replayedAttachmentPath(
   params: AttachmentHistoryContext,
   attachment: NonNullable<UiMessage["attachments"]>[number],
   source: string,
-): Promise<string> {
+): Promise<string | undefined> {
+  if (attachment.audioUnderstanding || attachment.videoUnderstanding) return undefined;
   if (!params.scratchDir || !attachment.ref.startsWith("attachments/")) {
     return source;
   }
@@ -55,28 +55,17 @@ async function replayedAttachmentPath(
   await mkdir(root, { recursive: true });
   const safeName =
     attachment.name.replace(/[^\p{L}\p{N}._-]+/gu, "_") || "attachment";
-  const suffix = createHash("sha256")
+  const prefix = createHash("sha256")
     .update(attachment.ref)
     .digest("hex")
     .slice(0, 12);
-  const target = resolve(root, `${safeName}-${suffix}`);
+  const target = resolve(root, `${prefix}-${safeName}`);
   try {
     await copyFile(source, target, fsConstants.COPYFILE_EXCL);
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
   }
   return target;
-}
-
-async function readImageHeader(path: string): Promise<Buffer> {
-  const handle = await open(path, "r");
-  try {
-    const buffer = Buffer.alloc(128 * 1024);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    return buffer.subarray(0, bytesRead);
-  } finally {
-    await handle.close();
-  }
 }
 
 export async function hydrateAttachmentHistory(
@@ -145,27 +134,20 @@ export async function hydrateAttachmentHistory(
         return { attachment };
       }
       const size = (await stat(canonical)).size;
-      const recording = voiceDurationMs(attachment.name, attachment.mimeType);
-      const media = supportsMediaMime(attachment.mimeType, params) && (!recording || params.supportsVoiceInput);
-      if (!media && attachment.audioUnderstanding) return { attachment };
-      // 用户录音只内联，即使线路允许将普通音视频转成外链。
-      const transport = recording ? { ...params, videoTransport: "base64" as const } : params;
-      const upload = mediaUploadOptions(attachment.mimeType, transport);
-      const dimensions = supportsVision && attachment.kind === "image" && size <= MAX_INLINE_IMAGE_BYTES
-        ? probeImageDimensions(await readImageHeader(canonical))
-        : undefined;
-      const canInline = media
-        ? upload && (!upload.inlineFallback || size <= upload.maxBytes)
-          ? size <= upload.maxBytes
-          : attachment.mimeType !== undefined && size <= inlineMediaLimitBytes(attachment.mimeType, params)
-        : supportsVision && attachment.kind === "image" && size <= MAX_INLINE_IMAGE_BYTES
-          && !imageExceedsInlineDimensions(dimensions);
+      const image = attachment.kind === "image";
+      const media = image ? supportsVision : supportsMediaMime(mediaMimeType(attachment.mimeType), params);
+      const upload = mediaUploadOptions(attachment.mimeType, params);
+      const external = upload && (!upload.inlineFallback || size <= upload.maxBytes);
+      const limit = external ? upload.maxBytes : image ? MAX_INLINE_IMAGE_BYTES
+        : inlineMediaLimitBytes(attachment.mimeType ?? "", params);
+      const canInline = media && size <= limit &&
+        (!image || !imageExceedsInlineDimensions(probeImageDimensions(await readImageHeader(canonical))));
       if (canInline) return {
         attachment,
         inline: {
           path: canonical, size,
-          requestBytes: mediaInlineBytes(size, attachment.mimeType, transport),
-          historyBytes: !media || recording ? size : 0,
+          requestBytes: mediaInlineBytes(size, attachment.mimeType, params),
+          historyBytes: !external && image ? size : 0,
         },
       };
       return {

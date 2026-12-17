@@ -975,6 +975,12 @@ function bindingFromGenericModel(
       (maxTokens === undefined ? base.maxTokensSource : "user"),
     ...(typeof record?.supportsAudio === "boolean" ? { supportsAudio: record.supportsAudio } : {}),
     ...(typeof record?.supportsVideo === "boolean" ? { supportsVideo: record.supportsVideo } : {}),
+    ...(record?.imageTransport === "base64" || record?.imageTransport === "url"
+      ? { imageTransport: record.imageTransport }
+      : {}),
+    ...(record?.audioTransport === "base64" || record?.audioTransport === "data-format" || record?.audioTransport === "url"
+      ? { audioTransport: record.audioTransport }
+      : {}),
     ...(record?.videoTransport === "base64" || record?.videoTransport === "url"
       ? { videoTransport: record.videoTransport }
       : {}),

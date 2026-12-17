@@ -1,6 +1,7 @@
 export type VideoTransport = "base64" | "url";
+export type AudioTransport = VideoTransport | "data-format";
 export type LitterboxExpiration = "1h" | "12h" | "24h" | "72h";
-export type FileHostingHostId = "tflink" | "litterbox" | "uguu" | "storageto" | "tmpfiles" | "imgbed";
+export type FileHostingHostId = "tflink" | "litterbox" | "uguu" | "tmpfiles" | "imgbed" | "uguume" | "qurl";
 export type FileHostingHost = { id: FileHostingHostId; enabled: boolean };
 export type FileHostingSettings = {
   enabled?: boolean;
@@ -32,14 +33,12 @@ export function voiceDurationMs(name?: string, mimeType?: string): number | unde
   return match && Number.isSafeInteger(Number(match[1])) ? Number(match[1]) : undefined;
 }
 
-export function supportsVoiceInput(api: string | undefined, supportsAudio?: boolean | null): boolean {
-  return supportsAudio === true && (api === "openai-responses" || api === "google-generative-ai");
-}
-
 export type MediaInputCapabilities = {
+  supportsVision?: boolean;
   supportsAudio?: boolean;
-  supportsVoiceInput?: boolean;
   supportsVideo?: boolean;
+  imageTransport?: VideoTransport;
+  audioTransport?: AudioTransport;
   videoTransport?: VideoTransport;
   maxInlineAudioMB?: number;
   maxInlineVideoMB?: number;
@@ -48,14 +47,16 @@ export type MediaInputCapabilities = {
 };
 
 export function mediaUploadOptions(mime: string | undefined, capabilities: MediaInputCapabilities) {
-  if (capabilities.videoTransport !== "url") return undefined;
-  const normalized = mediaMimeType(mime);
+  const normalized = mediaMimeType(mime) ?? mime;
   if (!supportsMediaMime(normalized, capabilities)) return undefined;
-  if (capabilities.maxExternalMediaBytes !== undefined) {
-    return { maxBytes: capabilities.maxExternalMediaBytes, inlineFallback: true };
-  }
-  // Chat 的 URL 选项只作用于视频，音频始终内联。
-  return normalized?.startsWith("video/") ? { maxBytes: LITTERBOX_MAX_FILE_BYTES, inlineFallback: false } : undefined;
+  // Gemini 的旧配置共用音视频开关；其他线路不得从视频设置推断图片或音频外发意图。
+  const transport = normalized?.startsWith("image/") ? capabilities.imageTransport
+    : normalized?.startsWith("audio/") && capabilities.maxExternalMediaBytes === undefined
+      ? capabilities.audioTransport : capabilities.videoTransport;
+  if (transport !== "url") return undefined;
+  return capabilities.maxExternalMediaBytes !== undefined
+    ? { maxBytes: capabilities.maxExternalMediaBytes, inlineFallback: true }
+    : { maxBytes: LITTERBOX_MAX_FILE_BYTES, inlineFallback: false };
 }
 
 export function inlineMediaLimitBytes(mime: string, capabilities: MediaInputCapabilities): number {
@@ -100,7 +101,8 @@ export function mediaMimeType(supplied?: string, ...names: Array<string | undefi
 }
 
 export function supportsMediaMime(mime: string | undefined, capabilities: MediaInputCapabilities): boolean {
-  return (mime?.startsWith("audio/") === true && capabilities.supportsAudio === true) ||
+  return (mime?.startsWith("image/") === true && capabilities.supportsVision === true) ||
+    (mime?.startsWith("audio/") === true && capabilities.supportsAudio === true) ||
     (mime?.startsWith("video/") === true && capabilities.supportsVideo === true);
 }
 

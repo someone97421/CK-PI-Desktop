@@ -119,7 +119,7 @@ export function assertNoDisallowedScratchAttachment(attachmentRef: unknown, loca
   }
 }
 
-function checkedMediaReference(part: Record<string, unknown>): { mediaRef?: MediaReference; mediaUrl?: ExternalMediaReference } {
+function checkedMediaReference(part: Record<string, unknown>): Pick<SerializedTextContent, "mediaRef" | "mediaUrl"> {
   if (part.mediaRef !== undefined && !isMediaReference(part.mediaRef)) {
     throw new SubagentCodecError("SUBAGENT_CODEC_INVALID_STRUCTURE", "Invalid media reference");
   }

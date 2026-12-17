@@ -288,13 +288,23 @@ test("model settings let the user allow Fast mode per model on Responses wires",
 test("Google retains its thinking, audio, video and native search controls", () => {
   assert.match(advancedSource, /const googleGenerativeAi = apiStyle === "google_generative_ai"/);
   assert.match(advancedSource, /\{googleGenerativeAi \? \([\s\S]*?settings\.googleThinkingHint[\s\S]*?\) : \(\s*<SettingsMenuSelect/);
-  assert.match(advancedSource, /const showVideoInput = !apiStyle \|\| apiStyle === "chat_completions" \|\| googleGenerativeAi/);
-  assert.match(advancedSource, /\{showVideoInput \? \(\s*<CapabilityToggle[\s\S]*?supportsVideo: next/);
-  assert.match(advancedSource, /const showAudioInput = showVideoInput \|\| apiStyle === "responses"/);
-  assert.match(advancedSource, /\{showAudioInput \? \(\s*<CapabilityToggle[\s\S]*?supportsAudio: next/);
+  assert.match(advancedSource, /const showMediaInput = !apiStyle \|\| apiStyle === "chat_completions" \|\| googleGenerativeAi \|\| responses/);
+  assert.match(advancedSource, /\{showMediaInput \? \(\s*<CapabilityToggle\s+label=\{t\("settings\.videoInput"\)\}[\s\S]*?supportsVideo: next/);
+  assert.match(advancedSource, /\{showMediaInput \? \(\s*<CapabilityToggle\s+label=\{t\("settings\.audioInput"\)\}[\s\S]*?supportsAudio: next/);
   assert.match(pickerSource, /nativeWebSearchSupportedOn\(apiStyle, lookupContext\?\.baseUrl\)/);
   assert.match(advancedSource, /googleGenerativeAi\s*\? "settings\.nativeWebSearchGoogleHint"/);
   assert.match(advancedSource, /disabled=\{!nativeWebSearchWireCapable\}/);
+});
+
+test("Responses 按生效能力独立设置图片、音频和视频传输", () => {
+  assert.match(advancedSource, /const responses = apiStyle === "responses"/);
+  assert.match(advancedSource, /const imageEnabled = binding\.supportsImages \?\? publishedImages/);
+  assert.match(advancedSource, /responses && imageEnabled \? \(\s*<TransportSelect[\s\S]*?value=\{binding\.imageTransport \?\? "base64"\}/);
+  assert.match(advancedSource, /responses && audioEnabled \? \(\s*<TransportSelect\s+audio\s+[\s\S]*?value=\{binding\.audioTransport \?\? "base64"\}/);
+  assert.match(advancedSource, /audio \? \[\{ id: "data-format"/);
+  assert.match(advancedSource, /updateBinding\(binding\.id, \{ imageTransport: value as VideoTransport \}\)/);
+  assert.match(advancedSource, /updateBinding\(binding\.id, \{ audioTransport: value as AudioTransport \}\)/);
+  assert.match(advancedSource, /updateBinding\(binding\.id, \{ videoTransport: value as VideoTransport \}\)/);
 });
 
 test("media transport supports audio-only and video-only Gemini bindings and stays video-only for Chat Completions", () => {

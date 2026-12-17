@@ -105,6 +105,8 @@ describe("parseOpenCodeModelConfig", () => {
           models: {
             current: { supportsVideo: true, videoTransport: "url", maxInlineAudioMB: 2.5, maxInlineVideoMB: 21.75 },
             legacy: { supportsVideo: true, videoTransport: "provider-file", maxInlineAudioMB: 0, maxInlineVideoMB: "2.5" },
+            explicit: { imageTransport: "url", audioTransport: "data-format" },
+            invalid: { imageTransport: "data-format", audioTransport: "provider-file" },
           },
         },
       },
@@ -114,6 +116,11 @@ describe("parseOpenCodeModelConfig", () => {
     expect(draft?.models[1]).not.toHaveProperty("videoTransport");
     expect(draft?.models[1]).not.toHaveProperty("maxInlineAudioMB");
     expect(draft?.models[1]).not.toHaveProperty("maxInlineVideoMB");
+    expect(draft?.models[0]).not.toHaveProperty("imageTransport");
+    expect(draft?.models[0]).not.toHaveProperty("audioTransport");
+    expect(draft?.models[2]).toMatchObject({ imageTransport: "url", audioTransport: "data-format" });
+    expect(draft?.models[3]).not.toHaveProperty("imageTransport");
+    expect(draft?.models[3]).not.toHaveProperty("audioTransport");
   });
 
   it("does not attach a bare default model onto providers that already list models", () => {

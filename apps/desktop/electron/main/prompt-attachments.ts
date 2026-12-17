@@ -16,9 +16,9 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { copyFile, open } from "node:fs/promises";
+import { copyFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { MediaStore } from "@pi-desktop/agent-runtime/media-store";
+import { MediaStore, readImageHeader } from "@pi-desktop/agent-runtime/media-store";
 import { resolveComposerFileReference } from "./composer-file-references.ts";
 import {
   ErrorCodes,
@@ -35,7 +35,6 @@ import {
   SVG_MIME_TYPE,
   MAX_INLINE_IMAGE_BYTES,
   mediaMimeType,
-  voiceDurationMs,
   supportsMediaMime,
   mediaInlineBytes,
   mediaUploadOptions,
@@ -86,7 +85,7 @@ const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
 };
 type PromptPath = {
   absolute: string;
-  root: "project" | "scratch" | "attachment" | "localAudio";
+  root: "project" | "scratch" | "attachment" | "localMedia";
 };
 
 export type PreparedPromptAttachment = {
@@ -235,7 +234,7 @@ async function fallbackPathForStoredAttachment(
   const root = join(dataRoot, "scratch", sessionId, "replayed");
   mkdirSync(root, { recursive: true });
   const safeName = name.replace(/[^\p{L}\p{N}._-]+/gu, "_") || "attachment";
-  const target = join(root, `${safeName}-${createHash("sha256").update(source.absolute).digest("hex").slice(0, 12)}`);
+  const target = join(root, `${createHash("sha256").update(source.absolute).digest("hex").slice(0, 12)}-${safeName}`);
   if (!existsSync(target)) {
     try {
       await copyFile(source.absolute, target, fsConstants.COPYFILE_EXCL);
@@ -244,17 +243,6 @@ async function fallbackPathForStoredAttachment(
     }
   }
   return target;
-}
-
-async function readImageHeader(path: string): Promise<Buffer> {
-  const handle = await open(path, "r");
-  try {
-    const buffer = Buffer.alloc(128 * 1024);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    return buffer.subarray(0, bytesRead);
-  } finally {
-    await handle.close();
-  }
 }
 
 export async function preparePromptAttachments(
@@ -266,8 +254,11 @@ export async function preparePromptAttachments(
   mediaCapabilities: MediaInputCapabilities = {},
   promptContent = "",
   enhanceAudio = false,
+  enhanceVideo = false,
 ): Promise<PreparedPromptAttachment[]> {
   const prepared: PreparedPromptAttachment[] = [];
+  const inputs = { ...mediaCapabilities, supportsVision };
+  const enhancements = { supportsAudio: enhanceAudio, supportsVideo: enhanceVideo };
   let inlineBytes = 0;
   if (attachments.filter(attachment => attachment.lineRange !== undefined).length > MAX_FILE_LINE_REFERENCES) {
     throw Object.assign(new Error("Too many file line references"), { errorCode: ErrorCodes.INVALID_ARGUMENT });
@@ -299,7 +290,8 @@ export async function preparePromptAttachments(
     }
     const file = attachment.localReference === undefined ? undefined
       : await resolveComposerFileReference(dataRoot, projectPath, attachment.path, attachment.localReference, sessionId);
-    if (file && !mediaMimeType(file.mimeType, file.name)?.startsWith("audio/")) {
+    const localMedia = file && mediaMimeType(file.mimeType, file.name);
+    if (file && !supportsMediaMime(localMedia, inputs) && !supportsMediaMime(localMedia, enhancements)) {
       prepared.push({
         message: {
           kind: "file", name: file.name, ref: file.path, mimeType: file.mimeType,
@@ -310,7 +302,7 @@ export async function preparePromptAttachments(
       });
       continue;
     }
-    const source: PromptPath | undefined = file ? { absolute: file.path, root: "localAudio" }
+    const source: PromptPath | undefined = file ? { absolute: file.path, root: "localMedia" }
       : resolvePromptPath(dataRoot, sessionId, projectPath, attachment.path);
     if (!source) {
       throw Object.assign(new Error(`Attachment path is outside the session roots: ${attachment.path}`), {
@@ -338,10 +330,9 @@ export async function preparePromptAttachments(
     }
 
     let size = statSync(source.absolute).size;
-    const mediaEnabled = isMedia && supportsMediaMime(mimeType, mediaCapabilities);
-    const voice = voiceDurationMs(name, mimeType);
+    const mediaEnabled = supportsMediaMime(mimeType, inputs);
     const audio = mimeType.startsWith("audio/");
-    if (enhanceAudio && audio && (!mediaEnabled || (voice && !mediaCapabilities.supportsVoiceInput))) {
+    if (!mediaEnabled && supportsMediaMime(mimeType, enhancements)) {
       const stored = await new MediaStore(join(dataRoot, "attachments")).putFile(source.absolute, mimeType, size);
       prepared.push({
         message: { kind: "file", name, ...stored,
@@ -351,24 +342,20 @@ export async function preparePromptAttachments(
       });
       continue;
     }
-    if (voice && !mediaCapabilities.supportsVoiceInput) {
-      throw new Error("当前模型或协议未启用原声音频，请切换到支持的模型后重试。");
-    }
-    const transport = voice ? { ...mediaCapabilities, videoTransport: "base64" as const } : mediaCapabilities;
-    const read = isImage && supportsVision && size <= MAX_INLINE_IMAGE_BYTES
+    const upload = mediaUploadOptions(mimeType, inputs);
+    const read = isImage && supportsVision && (upload || size <= MAX_INLINE_IMAGE_BYTES)
       ? await readImageHeader(source.absolute)
       : undefined;
     // A provider rejects an image past the pixel limit even when the bytes are
     // small; it takes the `@path` fallback instead of poisoning history (#1913).
     const pixelAllowed = !imageExceedsInlineDimensions(probeImageDimensions(read ?? Buffer.alloc(0)));
-    const inline = ((isImage && supportsVision && size <= MAX_INLINE_IMAGE_BYTES && pixelAllowed) || mediaEnabled);
-    const upload = mediaUploadOptions(mimeType, transport);
+    const inline = isImage ? supportsVision && (Boolean(upload) || size <= MAX_INLINE_IMAGE_BYTES) && pixelAllowed : mediaEnabled;
     if (upload && !upload.inlineFallback && size > upload.maxBytes) {
-      const mediaLabel = mimeType.startsWith("audio/") ? "音频" : "视频";
+      const mediaLabel = isImage ? "图片" : audio ? "音频" : "视频";
       throw new Error(`${mediaLabel}超过当前传输方式的 ${(upload.maxBytes / 1_000_000).toFixed(0)}MB 文件上限。`);
     }
     if (inline) {
-      const encodedSize = mediaInlineBytes(size, mimeType, transport);
+      const encodedSize = mediaInlineBytes(size, mimeType, inputs);
       if (mediaEnabled && encodedSize > 0) {
         const error = inlineMediaSizeError(size, mimeType, mediaCapabilities);
         if (error) throw new Error(`${name}：${error}`);
@@ -387,7 +374,7 @@ export async function preparePromptAttachments(
       source.root === "attachment" && attachment.path.trim().startsWith("attachments/")
         ? attachment.path.trim()
         : await ensureAttachmentBlobFromFile(dataRoot, source.absolute));
-    const inlinePath = (isImage || audio) && inlineSpans[index]
+    const inlinePath = inlineSpans[index]
       ? formatPromptPathText(attachment.path)
       : undefined;
     const fallbackPath = inline

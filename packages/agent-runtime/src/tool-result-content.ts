@@ -8,8 +8,9 @@
  */
 
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import { externalMediaReferenceOf, mediaReferenceOf } from "@pi-desktop/shared";
 import { isRecord } from "./agent-messages.js";
-import { splitToolAudio } from "./tool-audio.js";
+import { splitToolMedia } from "./tool-audio.js";
 
 /**
  * Model-visible text for one host tool content block. Besides plain `text`
@@ -54,7 +55,10 @@ function appendContentBlocks(
     if (!isRecord(block)) continue;
     const blockText = hostContentBlockText(block);
     if (blockText !== undefined) {
-      blocks.push({ type: "text", text: blockText });
+      const mediaRef = block.type === "text" ? mediaReferenceOf(block) : undefined;
+      const mediaUrl = block.type === "text" ? externalMediaReferenceOf(block) : undefined;
+      blocks.push({ type: "text", text: blockText, ...(mediaRef ? { mediaRef } : {}),
+        ...(mediaUrl ? { mediaUrl } : {}) });
     } else if (
       block.type === "image" &&
       typeof block.data === "string" &&
@@ -77,7 +81,11 @@ function appendContentBlocks(
 export function restoredToolResultContent(
   value: unknown,
 ): ToolResultMessage["content"] {
-  const { content: raw, tracks } = splitToolAudio(value);
+  return restoreToolResult(value).blocks;
+}
+
+export function restoreToolResult(value: unknown) {
+  const { content: raw, tracks, media } = splitToolMedia(value);
   const blocks: ToolResultMessage["content"] = [];
   const rawBlocks =
     isRecord(raw) && Array.isArray(raw.content) ? raw.content : undefined;
@@ -111,6 +119,7 @@ export function restoredToolResultContent(
       blocks.push({ type: "text", text: safeJson(raw) });
     }
   }
-  if (tracks.length) blocks.push({ type: "text", text: "[历史工具音频未附带]" });
-  return blocks;
+  if (tracks.length || media.some(item => item.type === "audio")) blocks.push({ type: "text", text: "[历史工具音频未附带]" });
+  if (media.some(item => item.type === "video")) blocks.push({ type: "text", text: "[历史工具视频未附带]" });
+  return { raw, blocks };
 }

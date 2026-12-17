@@ -33,7 +33,7 @@ import { createGoogleSearchTool, GOOGLE_SEARCH_TOOL_NAME } from "./google-search
 import { scheduledToolParameters, scheduledToolDescriptions } from "./scheduled-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { remoteMutationIdentity } from "./remote-workspace.js";
-import { SessionAudio, type AudioEnhancement } from "./audio-enhancement.js";
+import { SessionMedia, summaryText, type MediaEnhancement } from "./audio-enhancement.js";
 import { mkdirSync } from "node:fs";
 import { withPiFileOpToolNames } from "./pi-file-ops.js";
 import {
@@ -77,7 +77,6 @@ import { Type } from "typebox";
 import {
   APP_VERSION,
   toolResultText,
-  voiceDurationMs,
   mediaReferenceOf,
   externalMediaReferenceOf,
   externalMediaBlock,
@@ -184,8 +183,8 @@ import {
   usageFromPi,
   usageToPi,
 } from "./agent-messages.js";
-import { hostContentBlockText } from "./tool-result-content.js";
-import { splitToolAudio, toolAudioBlock } from "./tool-audio.js";
+import { hostContentBlockText, restoreToolResult } from "./tool-result-content.js";
+import { splitToolMedia, toolMediaBlock } from "./tool-audio.js";
 import { withExplicitRequired } from "./tool-schema.js";
 import { buildSessionContext } from "./session-context.js";
 import {
@@ -411,6 +410,7 @@ export type RuntimePromptAttachment = Omit<AgentPromptAttachment, "kind"> & {
   data?: string;
   mediaRef?: MediaReference;
   audioUnderstanding?: MessageAttachment["audioUnderstanding"];
+  videoUnderstanding?: MessageAttachment["videoUnderstanding"];
   text?: string;
   /** Set by the runtime when an explicit line reference could not be read. */
   fileReferenceError?: "blocked" | "failed";
@@ -462,15 +462,15 @@ function promptText(input: RuntimePrompt): string {
   return appendLocalFileReferenceContext(text, input.attachments ?? []);
 }
 
-function promptContent(input: string | RuntimePrompt, capabilities: MediaInputCapabilities = {}, audio?: SessionAudio): UserMessage["content"] {
+function promptContent(input: string | RuntimePrompt, capabilities: MediaInputCapabilities = {}, session?: SessionMedia): UserMessage["content"] {
   if (typeof input === "string") return input;
   const text = promptText(input);
   const media = (input.attachments ?? []).flatMap((attachment) => {
-    const audioId = audio?.register(attachment);
-    const summary = attachment.audioUnderstanding;
-    const block = promptMediaBlock(attachment, capabilities) ?? (summary
-      ? { type: "text" as const, text: `[音频 audioId=${summary.audioId} · 增强模型理解] ${summary.text}` }
-      : audioId ? { type: "text" as const, text: `[音频 audioId=${audioId}]` } : undefined);
+    const id = session?.register(attachment);
+    const summary = attachment.audioUnderstanding ?? attachment.videoUnderstanding;
+    const fallback = summary ? (id ? summaryText(summary) : `[${attachment.videoUnderstanding ? "视频" : "音频"} · 增强模型理解] ${summary.text}`)
+      : id && (id.startsWith("video_") ? `[视频 videoId=${id}]` : `[音频 audioId=${id}]`);
+    const block = promptMediaBlock(attachment, capabilities) ?? (fallback ? { type: "text" as const, text: fallback } : undefined);
     return block ? [{ inlinePath: attachment.inlinePath, block }] : [];
   });
   if (!media.length) return text;
@@ -488,10 +488,7 @@ function promptContent(input: string | RuntimePrompt, capabilities: MediaInputCa
 function promptMediaBlock(attachment: RuntimePromptAttachment, capabilities: MediaInputCapabilities): ImageContent | MediaReferenceBlock | undefined {
   const media = mediaMimeType(attachment.mimeType, attachment.name, attachment.path);
   if ((!attachment.data && !attachment.mediaRef) || (media ? !supportsMediaMime(media, capabilities) : attachment.kind !== "image")) return undefined;
-  if (attachment.mediaRef) {
-    const block = mediaReferenceBlock(attachment.mediaRef);
-    return voiceDurationMs(attachment.name, media) ? { ...block, voice: true } : block;
-  }
+  if (attachment.mediaRef) return mediaReferenceBlock(attachment.mediaRef);
   return {
     type: "image",
     data: attachment.data!,
@@ -518,6 +515,7 @@ function runtimeAttachmentFromMessage(
     ...(data ? { data } : {}),
     ...(attachment.mediaRef ? { mediaRef: attachment.mediaRef } : {}),
     ...(attachment.audioUnderstanding ? { audioUnderstanding: attachment.audioUnderstanding } : {}),
+    ...(attachment.videoUnderstanding ? { videoUnderstanding: attachment.videoUnderstanding } : {}),
   };
 }
 
@@ -861,10 +859,11 @@ const PATH_SCOPED_INSTRUCTION_TOOLS = new Set([
  * concurrently against the same file (see `PathMutex`). */
 const PATH_MUTATING_TOOLS = new Set(["Write", "Edit"]);
 /** Declared up front at the contract level (Plan and read-only modes). */
-const CONTRACT_CORE_TOOL_NAMES = new Set(["Read", "Glob", "Grep", "Bash", "BrowserPreview", "UnderstandAudio", ASK_TOOL_NAME]);
+const CONTRACT_CORE_TOOL_NAMES = new Set(["Read", "Glob", "Grep", "Bash", "BrowserPreview", "UnderstandAudio", "UnderstandVideo", ASK_TOOL_NAME]);
 const AGENT_CORE_TOOL_NAMES = new Set([
   "Read",
   "UnderstandAudio",
+  "UnderstandVideo",
   "Glob",
   "Grep",
   "Write",
@@ -1161,7 +1160,8 @@ export type AgentRuntimeOptions = {
    * `compaction-model.ts`, means the summary follows the session model.
    */
   compactionProvider?: RuntimeProviderConfig;
-  audioEnhancement?: AudioEnhancement;
+  audioEnhancement?: MediaEnhancement;
+  videoEnhancement?: MediaEnhancement;
   /** Plugin agent tools to expose to the model this session. */
   pluginTools?: PluginToolDef[];
   /** Plugin skills advertised in the system prompt and loaded via `Skill`. */
@@ -1225,7 +1225,8 @@ export type RuntimeMatchConfig = {
   externalSubagentModels?: ExternalSubagentModels;
   /** Launched summary-model candidate; changing it retires the runtime. */
   compactionProvider?: RuntimeProviderConfig;
-  audioEnhancement?: AudioEnhancement;
+  audioEnhancement?: MediaEnhancement;
+  videoEnhancement?: MediaEnhancement;
 };
 
 /** Tool calls ride in the assistant content array as `type: "toolCall"`. A
@@ -1577,66 +1578,7 @@ export function toolResultFromUi(
   m: UiMessage,
   timestamp: number,
 ): ToolResultMessage {
-  const { content: raw, tracks } = splitToolAudio(m.toolResult);
-  const blocks: ToolResultMessage["content"] = [];
-  const rawBlocks =
-    isRecord(raw) && Array.isArray(raw.content) ? raw.content : undefined;
-  if (rawBlocks) {
-    for (const b of rawBlocks) {
-      if (!isRecord(b)) continue;
-      // Same text rule as live execution: embedded MCP resources and resource
-      // links stay visible after a session restore. Binary resources have no
-      // text and stay out. Plain text blocks keep the fork's media references.
-      const blockText = hostContentBlockText(b);
-      if (blockText !== undefined) {
-        const mediaRef = b.type === "text" ? mediaReferenceOf(b) : undefined;
-        const mediaUrl = b.type === "text" ? externalMediaReferenceOf(b) : undefined;
-        blocks.push({ type: "text", text: blockText, ...(mediaRef ? { mediaRef } : {}), ...(mediaUrl ? { mediaUrl } : {}) });
-      } else if (
-        b.type === "image" &&
-        typeof b.data === "string" &&
-        typeof b.mimeType === "string"
-      ) {
-        blocks.push({ type: "image", data: b.data, mimeType: b.mimeType });
-      }
-    }
-  } else if (Array.isArray(raw)) {
-    for (const b of raw) {
-      if (!isRecord(b)) continue;
-      const blockText = hostContentBlockText(b);
-      if (blockText !== undefined) {
-        blocks.push({ type: "text", text: blockText });
-      } else if (
-        b.type === "image" &&
-        typeof b.data === "string" &&
-        typeof b.mimeType === "string"
-      ) {
-        blocks.push({ type: "image", data: b.data, mimeType: b.mimeType });
-      }
-    }
-  } else if (typeof raw === "string" && raw.trim()) {
-    blocks.push({ type: "text", text: raw });
-  } else if (raw !== undefined && raw !== null) {
-    const rawObject = isRecord(raw) ? raw : undefined;
-    const images = rawObject?.images;
-    if (rawObject && Array.isArray(images)) {
-      const rest = { ...rawObject };
-      delete rest.images;
-      blocks.push({ type: "text", text: safeJson(rest) });
-      for (const image of images) {
-        if (
-          isRecord(image) &&
-          typeof image.data === "string" &&
-          typeof image.mimeType === "string"
-        ) {
-          blocks.push({ type: "image", data: image.data, mimeType: image.mimeType });
-        }
-      }
-    } else {
-      blocks.push({ type: "text", text: safeJson(raw) });
-    }
-  }
-  if (tracks.length) blocks.push({ type: "text", text: "[历史工具音频未附带]" });
+  const { raw, blocks } = restoreToolResult(m.toolResult);
   const interrupted = m.toolStatus === "running";
   const rawRecord: Record<string, unknown> | undefined = isRecord(raw)
     ? raw
@@ -2050,8 +1992,9 @@ export class DesktopAgentRuntime {
    * that did not prove compatible.
    */
   private compactionProvider?: RuntimeProviderConfig;
-  readonly audioEnhancement?: AudioEnhancement;
-  private readonly sessionAudio?: SessionAudio;
+  readonly audioEnhancement?: MediaEnhancement;
+  readonly videoEnhancement?: MediaEnhancement;
+  private readonly sessionMedia?: SessionMedia;
   private compactionModel?: Model<Api>;
   /**
    * Independent registry for the summary request: it is built from the
@@ -2131,7 +2074,10 @@ export class DesktopAgentRuntime {
     this.planningState = proposalKindForMode(this.mode) ? "planning" : "inactive";
     this.provider = opts.provider;
     this.audioEnhancement = opts.audioEnhancement;
-    if (this.audioEnhancement) this.sessionAudio = new SessionAudio();
+    this.videoEnhancement = opts.videoEnhancement;
+    if (this.audioEnhancement || this.videoEnhancement) {
+      this.sessionMedia = new SessionMedia({ audioEnhancement: this.audioEnhancement, videoEnhancement: this.videoEnhancement });
+    }
     this.thinkingLevel = clampThinkingLevel(opts.provider, opts.thinkingLevel);
     this.providerRetryCount = readProviderRetryCount(opts);
     this.runStatusReminderIntervalMs = runStatusReminderIntervalMs(opts.runStatusReminderMinutes);
@@ -2224,7 +2170,7 @@ export class DesktopAgentRuntime {
       ...(this.subagents.length
         ? [
             `## Delegation
-You may delegate when a suitable subagent can help—for example, \`explorer\` for bounded codebase investigation, \`worker\` for implementation and repairs, \`ui-designer\` for focused interface work, \`code-reviewer\` for an independent review, and \`native-media-analyst\` for audio/video understanding. Use delegation deliberately: prefer doing the work directly unless a subagent offers a clear, substantial benefit or the task calls for one, because unnecessary handoffs can lose context, introduce errors, and make the work harder to coordinate. Choose by capability and adapt delegation to the user's instructions and your working style.
+You may delegate when a suitable subagent can help—for example, \`explorer\` for bounded codebase investigation, \`worker\` for implementation and repairs, \`ui-designer\` for focused interface work, and \`code-reviewer\` for an independent review. Use delegation deliberately: prefer doing the work directly unless a subagent offers a clear, substantial benefit or the task calls for one, because unnecessary handoffs can lose context, introduce errors, and make the work harder to coordinate. Choose by capability and adapt delegation to the user's instructions and your working style.
 
 Delegation rules:
 - Give each delegate a bounded question or deliverable, necessary context, constraints including testing limits, completion criteria, and a short \`description\`. Read the delegate's report interval from the Task catalog for reporting cadence; specify reportIntervalSteps unless user-fixed. Choose a convergence estimate suited to task complexity using these reference tiers: short 12, medium 20, long 32, extra-long 48 model turns. End the task brief with the approximate estimate, allowing early completion and reasonable variation; ask for current findings and remaining work if substantially more effort is needed. These tiers are pacing references, not quotas or hard limits; the report interval controls reporting frequency, not expected task size.
@@ -3165,10 +3111,8 @@ Delegation rules:
       ["externalSubagentModels", safeJson(this.externalSubagentModels) === safeJson(config.externalSubagentModels ?? {})],
       ["trustedExtensions", trustedExtensionIds(this.trustedExtensionSpecs) === trustedExtensionIds(config.trustedExtensions ?? [])],
       ["compactionProvider", compactionProvidersEqual(this.compactionProvider, nextCompactionProvider)],
-      ["audioEnhancement", compactionProvidersEqual(this.audioEnhancement?.provider, config.audioEnhancement?.provider)
-        && this.audioEnhancement?.thinkingLevel === config.audioEnhancement?.thinkingLevel
-        && this.audioEnhancement?.prompt === config.audioEnhancement?.prompt
-        && this.audioEnhancement?.contextTurns === config.audioEnhancement?.contextTurns],
+      ["audioEnhancement", safeJson(this.audioEnhancement) === safeJson(config.audioEnhancement)],
+      ["videoEnhancement", safeJson(this.videoEnhancement) === safeJson(config.videoEnhancement)],
     ];
     for (const [field, ok] of checks) {
       if (!ok) return field;
@@ -3533,7 +3477,7 @@ Delegation rules:
         const content = promptContent({
           text: m.sessionMessage ? formatSessionMessage(m.content, m.sessionMessage) : m.content,
           attachments,
-        }, mediaCapabilitiesForProvider(this.provider), this.sessionAudio);
+        }, mediaCapabilitiesForProvider(this.provider), this.sessionMedia);
         if (
           !(m.content || "").trim() &&
           typeof content === "string" && !content.trim()
@@ -3629,7 +3573,14 @@ Delegation rules:
           ...(thoughtSignature ? { thoughtSignature } : {}),
         });
         toolCarrier.stopReason = "toolUse";
-        append(m.id, toolResultFromUi(m, timestamp));
+        const restored = toolResultFromUi(m, timestamp);
+        const ref = restored.toolName === "Read" ? mediaReferenceOf(restored.details) : undefined;
+        if (ref) this.sessionMedia?.register({ ...ref, path: ref.ref, name: ref.ref });
+        for (const part of restored.content) {
+          const source = mediaReferenceOf(part);
+          if (source) this.sessionMedia?.register({ ...source, path: source.ref, name: source.ref });
+        }
+        append(m.id, restored);
       }
     }
     return entries.filter(
@@ -4267,80 +4218,49 @@ Delegation rules:
             });
           }
         }
-        const { content: rawContent, tracks } = splitToolAudio(result.content);
+        const { content: rawContent, tracks, media } = splitToolMedia(result.content);
         const inputCapabilities = this.delegateInputCapabilities.get(toolCallId) ?? {
           supportsVision: visionFromModelConfig(this.provider.modelConfig),
           ...mediaCapabilitiesForProvider(this.provider),
         };
         if (toolName === "Read" && result.ok && isRecord(rawContent) &&
             isRecord(rawContent.mediaFile) && typeof rawContent.mediaFile.path === "string") {
-          const mediaResult = await readMediaToolResult(rawContent.mediaFile.path, inputCapabilities, signal);
+          const mediaResult = await readMediaToolResult(rawContent.mediaFile.path, inputCapabilities, signal, this);
+          const ref = mediaReferenceOf(mediaResult.details);
+          if (ref) this.sessionMedia?.register({ ...ref, path: ref.ref, name: rawContent.mediaFile.path });
           if (mediaResult.isError) this.failedHostToolCalls.add(toolCallId);
           return mediaResult;
         }
-        const audio = await toolAudioBlock(tracks, inputCapabilities, signal);
+        const audio = tracks.length ? await toolMediaBlock(tracks[0], inputCapabilities, signal, false, this.sessionMedia) : undefined;
         const hostedMedia = externalMediaReferenceOf(rawContent) ??
           externalMediaReferenceOf(isRecord(rawContent) ? rawContent.structuredContent : undefined);
-        if (result.ok && hostedMedia && !audio) {
+        if (result.ok && hostedMedia && !audio && isRecord(rawContent) && !Array.isArray(rawContent.images) && !Array.isArray(rawContent.content)) {
           return {
             content: [{ type: "text" as const, text: toolResultText(rawContent) }, externalMediaBlock(hostedMedia)],
             details: rawContent,
             isError: false,
           };
         }
-        const imageBlocks: Array<{ type: "image"; data: string; mimeType: string }> = [];
+        const mediaBlocks: ToolResultMessage["content"] = [];
         let text: string;
         let details: unknown = rawContent;
         const vision = inputCapabilities.supportsVision;
-        // Collect image blocks from a content-block array; only well-formed
-        // image entries ({ type, data, mimeType }) are accepted.
-        const collectImageBlocks = (blocks: unknown[]): void => {
-          for (const block of blocks) {
-            if (
-              isRecord(block) &&
-              block.type === "image" &&
-              typeof block.data === "string" &&
-              typeof block.mimeType === "string"
-            ) {
-              if (vision) {
-                imageBlocks.push({
-                  type: "image",
-                  data: block.data,
-                  mimeType: block.mimeType,
-                });
-              }
-            }
+        let imageCount = 0;
+        for (const block of media) {
+          if (block.type !== "image") {
+            mediaBlocks.push(await toolMediaBlock(block, inputCapabilities, signal, false, this.sessionMedia));
+          } else if (vision && typeof block.data === "string" && typeof block.mimeType === "string") {
+            mediaBlocks.push({ type: "image", data: block.data, mimeType: block.mimeType });
+            imageCount++;
           }
-        };
+        }
         if (typeof rawContent === "string") {
           text = rawContent;
-        } else if (Array.isArray(rawContent)) {
-          // Plugin tools may return a bare content-block array
-          // ([{ type: "text" }, { type: "image" }]); render the text blocks
-          // and hand images to the model instead of stringifying (#1360).
-          const textParts: string[] = [];
-          for (const block of rawContent) {
-            const blockText = hostContentBlockText(block);
-            if (blockText !== undefined) textParts.push(blockText);
-          }
-          collectImageBlocks(rawContent);
-          text =
-            textParts.join("\n") ||
+        } else if (Array.isArray(rawContent) || (isRecord(rawContent) && Array.isArray(rawContent.content))) {
+          const entries: unknown[] = Array.isArray(rawContent) ? rawContent : rawContent.content as unknown[];
+          text = entries.map(hostContentBlockText).filter(value => value !== undefined).join("\n") ||
             JSON.stringify(withoutInlineBinary(rawContent), null, 2);
-          details = { blocks: rawContent, imageCount: imageBlocks.length };
-        } else if (isRecord(rawContent) && Array.isArray(rawContent.content)) {
-          // MCP tools return `content: [{ type: "image" | "text", ... }]`.
-          const contentBlocks = rawContent.content;
-          const textParts: string[] = [];
-          for (const block of contentBlocks) {
-            const blockText = hostContentBlockText(block);
-            if (blockText !== undefined) textParts.push(blockText);
-          }
-          collectImageBlocks(contentBlocks);
-          text =
-            textParts.join("\n") ||
-            JSON.stringify(withoutInlineBinary(rawContent), null, 2);
-          details = { ...rawContent, imageCount: imageBlocks.length };
+          details = Array.isArray(rawContent) ? { blocks: rawContent, imageCount } : { ...rawContent, imageCount };
         } else if (isRecord(rawContent) && Array.isArray(rawContent.images)) {
           text =
             typeof rawContent.text === "string"
@@ -4359,7 +4279,7 @@ Delegation rules:
               continue;
             }
             if (vision) {
-              imageBlocks.push({
+              mediaBlocks.push({
                 type: "image",
                 data: image.data,
                 mimeType: image.mimeType,
@@ -4370,7 +4290,7 @@ Delegation rules:
           details = {
             ...rest,
             ...(typeof rawContent.path === "string" ? { path: rawContent.path } : {}),
-            imageCount: imageBlocks.length,
+            imageCount: mediaBlocks.length,
           };
         } else if (audio && isRecord(rawContent) && typeof rawContent.text === "string") {
           text = rawContent.text;
@@ -4390,7 +4310,7 @@ Delegation rules:
           if (issues.length > 0) text += `\n${genUiFragmentCheckNote(issues)}`;
         }
         return {
-          content: [{ type: "text", text }, ...imageBlocks,
+          content: [{ type: "text", text }, ...mediaBlocks,
             ...(result.ok && hostedMedia ? [externalMediaBlock(hostedMedia)] : []),
             ...(audio ? [audio] : [])],
           details,
@@ -4620,7 +4540,8 @@ Delegation rules:
     return [
       ...builtins,
       ...jevTools,
-      ...(this.sessionAudio && this.audioEnhancement ? [this.sessionAudio.tool(this.audioEnhancement)] : []),
+      ...(this.sessionMedia && this.audioEnhancement ? [this.sessionMedia.audioTool(this.audioEnhancement)] : []),
+      ...(this.sessionMedia && this.videoEnhancement ? [this.sessionMedia.videoTool(this.videoEnhancement)] : []),
       ...(googleSearchTool ? [googleSearchTool] : []),
       askTool,
       ...pluginTools,
@@ -10523,7 +10444,7 @@ Delegation rules:
       }
     }
     if (report.audio) {
-      const audio = await toolAudioBlock([report.audio], mediaCapabilitiesForProvider(this.provider), undefined, transient);
+      const audio = await toolMediaBlock(report.audio, mediaCapabilitiesForProvider(this.provider), undefined, transient, this.sessionMedia);
       if (audio) content.push(audio);
     }
     return { role: "user", content, timestamp: Date.now(), pluginTaskReport: true, ...(transient ? { pluginTurnReport: true } : {}) };
@@ -10596,7 +10517,7 @@ Delegation rules:
       }
       const incomingUserMessage: AgentMessage = report ? this.pendingPluginReports[0]! : {
         role: "user",
-        content: promptContent(modelInput, mediaCapabilitiesForProvider(this.provider), this.sessionAudio),
+        content: promptContent(modelInput, mediaCapabilitiesForProvider(this.provider), this.sessionMedia),
         timestamp: Date.now(),
       };
       const incoming = report ? [incomingUserMessage] : [...this.pendingPluginReports, incomingUserMessage];
@@ -10761,7 +10682,7 @@ Delegation rules:
   }
 
   /** Resolve attachments against the configuration of the running turn. */
-  steeringContext(expectedTurnId: string): { projectPath?: string; remoteWorkspace?: { hostKey: string; path: string }; supportsVision: boolean; enhanceAudio?: boolean } & MediaInputCapabilities {
+  steeringContext(expectedTurnId: string): { projectPath?: string; remoteWorkspace?: { hostKey: string; path: string }; supportsVision: boolean; enhanceAudio?: boolean; enhanceVideo?: boolean } & MediaInputCapabilities {
     if (
       this.disposed || !this.acceptingSteering || this.runCancelled ||
       this.turnHadError || !this.getStatus().isRunning ||
@@ -10774,6 +10695,7 @@ Delegation rules:
     }
     return { projectPath: this.projectPath, ...(this.remoteWorkspace ? { remoteWorkspace: this.remoteWorkspace } : {}),
       ...(this.audioEnhancement ? { enhanceAudio: true } : {}),
+      ...(this.videoEnhancement ? { enhanceVideo: true } : {}),
       supportsVision: this.model.input.includes("image"), ...mediaCapabilitiesForProvider(this.provider) };
   }
 
@@ -10830,7 +10752,7 @@ Delegation rules:
   private acceptSteering(input: RuntimePrompt, expectedTurnId: string, message: UiMessage, fingerprint: string): { accepted: boolean; turnId: string } {
     this.steeringContext(expectedTurnId);
     const toolNames = this.preactivatedToolsForPrompt(input);
-    const queued: AgentMessage = { role: "user", content: promptContent(input, mediaCapabilitiesForProvider(this.provider), this.sessionAudio), timestamp: Date.now() };
+    const queued: AgentMessage = { role: "user", content: promptContent(input, mediaCapabilitiesForProvider(this.provider), this.sessionMedia), timestamp: Date.now() };
     this.pendingSteering.set(queued, { id: message.id, toolNames });
     this.agent.steer(queued);
     this.acceptedSteering.set(message.id, { turnId: expectedTurnId, fingerprint });

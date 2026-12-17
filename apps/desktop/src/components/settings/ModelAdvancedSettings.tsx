@@ -8,6 +8,7 @@ import {
   modelMatchesFilter,
   resolveBindingDefaultThinkingLevel,
   sortThinkingLevels,
+  type AudioTransport,
   type FastModeBilling,
   type ModelBinding,
   type ModelInfo,
@@ -71,10 +72,11 @@ export function ModelAdvancedSettings({
   const publishedImages = info ? modelMatchesFilter(info, "vision") : false;
   const publishedDocuments = info ? modelMatchesFilter(info, "pdf") : false;
   const googleGenerativeAi = apiStyle === "google_generative_ai";
-  const showVideoInput = !apiStyle || apiStyle === "chat_completions" || googleGenerativeAi;
-  const showAudioInput = showVideoInput || apiStyle === "responses";
-  const audioEnabled = showAudioInput && binding.supportsAudio === true;
-  const videoEnabled = showVideoInput && binding.supportsVideo === true;
+  const responses = apiStyle === "responses";
+  const showMediaInput = !apiStyle || apiStyle === "chat_completions" || googleGenerativeAi || responses;
+  const imageEnabled = binding.supportsImages ?? publishedImages;
+  const audioEnabled = showMediaInput && binding.supportsAudio === true;
+  const videoEnabled = showMediaInput && binding.supportsVideo === true;
   const mediaTransport = binding.videoTransport ?? "base64";
   const showMediaTransport = videoEnabled || (googleGenerativeAi && audioEnabled);
   const showAudioLimit = audioEnabled && (!googleGenerativeAi || mediaTransport === "base64");
@@ -82,9 +84,9 @@ export function ModelAdvancedSettings({
   const mediaTransportLabel = t(
     googleGenerativeAi ? "settings.audioVideoTransport" : "settings.videoTransport",
   );
-  const mediaTransportHint = t(
-    googleGenerativeAi ? "settings.audioVideoTransportHint" : "settings.videoTransportHint",
-  );
+  const mediaTransportHint = responses
+    ? t("settings.responsesTransportHint")
+    : t(googleGenerativeAi ? "settings.audioVideoTransportHint" : "settings.videoTransportHint");
   const showReasoningEffort =
     !apiStyle || apiStyle === "chat_completions" || apiStyle === "opencode_go";
   const nativeWebSearchHint = t(
@@ -264,7 +266,7 @@ export function ModelAdvancedSettings({
             value={binding.supportsDocuments}
             onChange={(next) => updateBinding(binding.id, { supportsDocuments: next })}
           />
-          {showVideoInput ? (
+          {showMediaInput ? (
             <CapabilityToggle
               label={t("settings.videoInput")}
               published={false}
@@ -272,7 +274,7 @@ export function ModelAdvancedSettings({
               onChange={(next) => updateBinding(binding.id, { supportsVideo: next })}
             />
           ) : null}
-          {showAudioInput ? (
+          {showMediaInput ? (
             <CapabilityToggle
               label={t("settings.audioInput")}
               published={false}
@@ -339,27 +341,33 @@ export function ModelAdvancedSettings({
             <HelpIcon label={t("settings.allowEmptyThinkingSignatureHint")} />
           </span>
         </div>
+        {responses && imageEnabled ? (
+          <TransportSelect
+            label={t("settings.imageTransport")}
+            hint={t("settings.responsesTransportHint")}
+            value={binding.imageTransport ?? "base64"}
+            disabled={busy}
+            onChange={(value) => updateBinding(binding.id, { imageTransport: value as VideoTransport })}
+          />
+        ) : null}
+        {responses && audioEnabled ? (
+          <TransportSelect
+            audio
+            label={t("settings.audioTransport")}
+            hint={t("settings.responsesAudioTransportHint")}
+            value={binding.audioTransport ?? "base64"}
+            disabled={busy}
+            onChange={(value) => updateBinding(binding.id, { audioTransport: value as AudioTransport })}
+          />
+        ) : null}
         {showMediaTransport ? (
-          <div className="provider-advanced-option">
-            <span className="provider-chosen-field-label">
-              {mediaTransportLabel}
-              <HelpIcon label={mediaTransportHint} />
-            </span>
-            <SettingsMenuSelect
-              className="provider-chosen-thinking-select"
-              fullWidth
-              label={mediaTransportLabel}
-              value={mediaTransport}
-              disabled={busy}
-              onChange={(value) =>
-                updateBinding(binding.id, { videoTransport: value as VideoTransport })
-              }
-              options={[
-                { id: "base64", label: t("settings.videoTransportBase64") },
-                { id: "url", label: t("settings.videoTransportUrl") },
-              ]}
-            />
-          </div>
+          <TransportSelect
+            label={mediaTransportLabel}
+            hint={mediaTransportHint}
+            value={mediaTransport}
+            disabled={busy}
+            onChange={(value) => updateBinding(binding.id, { videoTransport: value as VideoTransport })}
+          />
         ) : null}
         {showAudioLimit || showVideoLimit ? (
           <div className="provider-chosen-limits">
@@ -384,6 +392,38 @@ export function ModelAdvancedSettings({
           </div>
         ) : null}
       </section>
+    </div>
+  );
+}
+
+function TransportSelect({ label, hint, value, disabled, onChange, audio }: {
+  label: string;
+  hint: string;
+  value: AudioTransport;
+  disabled: boolean;
+  onChange: (value: string) => void;
+  audio?: boolean;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="provider-advanced-option">
+      <span className="provider-chosen-field-label">
+        {label}
+        <HelpIcon label={hint} />
+      </span>
+      <SettingsMenuSelect
+        className="provider-chosen-thinking-select"
+        fullWidth
+        label={label}
+        value={value}
+        disabled={disabled}
+        onChange={onChange}
+        options={[
+          { id: "base64", label: t("settings.videoTransportBase64") },
+          ...(audio ? [{ id: "data-format", label: t("settings.audioTransportDataFormat") }] : []),
+          { id: "url", label: t("settings.videoTransportUrl") },
+        ]}
+      />
     </div>
   );
 }

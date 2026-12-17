@@ -189,6 +189,8 @@ pub(crate) fn declared_providers(manifest: &PluginManifest) -> Vec<DeclaredPlugi
                                 supports_documents: None,
                                 supports_audio: None,
                                 supports_video: None,
+                                image_transport: None,
+                                audio_transport: None,
                                 video_transport: None,
                                 max_inline_audio_mb: None,
                                 max_inline_video_mb: None,

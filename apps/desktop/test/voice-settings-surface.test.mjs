@@ -7,7 +7,7 @@ import { createServer } from "vite";
 import { enhancementModels, recordingTarget } from "../src/features/chat/composer/voice-model.ts";
 
 const model = { id: "audio", supportsAudio: true, maxInlineAudioMB: 8 };
-const provider = { id: "a", name: "Demo", enabled: true, hasSecret: true, models: [model], voiceInputModelIds: [model.id] };
+const provider = { id: "a", name: "Demo", enabled: true, hasSecret: true, models: [model], audioInputModelIds: [model.id] };
 const enhancement = { enabled: true, providerId: provider.id, modelId: model.id, contextTurns: 0, prompt: "Demo" };
 
 test("原声优先，增强仅允许已启用、凭据就绪且协议和模型均支持音频的配置", () => {
@@ -16,16 +16,35 @@ test("原声优先，增强仅允许已启用、凭据就绪且协议和模型�
   assert.equal(recordingTarget(other, other.models[0], providers, enhancement).model.maxInlineAudioMB, 2);
   assert.equal(recordingTarget(other, undefined, providers, enhancement).model.maxInlineAudioMB, 8);
   assert.equal(recordingTarget(other, undefined, providers, { ...enhancement, enabled: false }), undefined);
-  for (const patch of [{ enabled: false }, { hasSecret: false }, { voiceInputModelIds: [] },
+  for (const patch of [{ enabled: false }, { hasSecret: false }, { audioInputModelIds: [] },
     { models: [{ ...model, supportsAudio: false }] }, { models: [] }]) {
     const invalid = [{ ...provider, ...patch }];
-    assert.deepEqual(enhancementModels(invalid), []);
+    assert.deepEqual(enhancementModels(invalid, "audio"), []);
     assert.equal(recordingTarget(other, undefined, invalid, enhancement), undefined);
   }
-  assert.equal(enhancementModels([{ ...provider, hasSecret: false, authKind: "none" }]).length, 1);
+  assert.equal(enhancementModels([{ ...provider, hasSecret: false, authKind: "none" }], "audio").length, 1);
 });
 
-test("语音设置渲染、录音设备约束与释放", async (t) => {
+test("按实际录音接收模型的音频传输设置提示上传", () => {
+  const urlModel = { ...model, audioTransport: "url" };
+  const responses = { ...provider, apiStyle: "responses", models: [urlModel] };
+  assert.equal(recordingTarget(undefined, undefined, [responses], enhancement).uploadsRecording, true);
+  const shared = { ...model, videoTransport: "url" };
+  assert.equal(recordingTarget(responses, shared, [], enhancement).uploadsRecording, false);
+  assert.equal(recordingTarget({ ...provider, apiStyle: "google_generative_ai" }, shared, [], enhancement).uploadsRecording, true);
+});
+
+const video = { id: "video", supportsVideo: true };
+const both = { ...provider, models: [model, video], videoInputModelIds: [video.id] };
+
+test("音视频能力与协议分别筛选，录音不使用视频辅助模型", () => {
+  assert.deepEqual(enhancementModels([both], "video").map(item => item.model), [video]);
+  assert.deepEqual(enhancementModels([both], "audio").map(item => item.model), [model]);
+  assert.deepEqual(enhancementModels([{ ...both, videoInputModelIds: [model.id] }], "video"), []);
+  assert.equal(recordingTarget(both, video, [both], { ...enhancement, modelId: video.id }), undefined);
+});
+
+test("多模态设置渲染、录音设备约束与释放", async (t) => {
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   Object.defineProperty(globalThis, "window", {
     configurable: true,
@@ -89,9 +108,16 @@ test("语音设置渲染、录音设备约束与释放", async (t) => {
   assert.match(html, /settings\.recording\.turns"[^>]*value="2"/);
   assert.doesNotMatch(html, /liveVoice/);
   const enabled = renderToStaticMarkup(React.createElement(VoiceSettingsSection, {
-    providers: [provider], settings: { audioEnhancement: enhancement }, saveSettings: assert.fail,
+    providers: [both], settings: {
+      audioEnhancement: enhancement,
+      videoEnhancement: { ...enhancement, modelId: video.id, contextTurns: 4, prompt: "Summarize video" },
+    }, saveSettings: assert.fail,
   }));
   assert.match(enabled, /Demo · audio/);
+  assert.match(enabled, /Demo · video/);
+  assert.match(enabled, /settings\.recording\.videoPrompt"[^>]*>Summarize video/);
+  assert.match(enabled, /settings\.recording\.turns"[^>]*value="4"/);
+  assert.equal(enabled.match(/settings\.recording\.reset/g)?.length, 2);
   assert.match(enabled, /aria-checked="true" aria-label="settings\.recording\.enable"/);
   assert.match(enabled, /settings\.recording\.turns"[^>]*value="0"/);
   for (const legacyLabel of [

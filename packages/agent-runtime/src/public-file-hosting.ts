@@ -1,3 +1,4 @@
+import { Blob } from "node:buffer";
 import { createHash } from "node:crypto";
 import { fetch, FormData } from "undici";
 import {
@@ -12,9 +13,10 @@ const ENDPOINTS: Record<FileHostingHostId, string> = {
   tflink: "https://tmpfile.link/api/upload",
   litterbox: "https://litterbox.catbox.moe/resources/internals/api.php",
   uguu: "https://uguu.se/upload",
-  storageto: "https://storage.to/api/sharex/upload",
   tmpfiles: "https://tmpfiles.org/api/v1/upload",
   imgbed: "https://vip2.imgbed.cn/img/api/upload",
+  uguume: "https://uguu.me/upload",
+  qurl: "https://qurl.sh",
 };
 
 type UploadResult = { url: string; expiresAt?: number; cleanup?: () => Promise<void>; credentialFingerprint?: string };
@@ -114,13 +116,18 @@ async function uploadToHost(
   parentSignal?.throwIfAborted();
   if (host === "tmpfiles" && blob.size > 100_000_000) throw new Error("文件超过 tmpfiles.org 的 100MB 上限");
   if (host === "litterbox" && blob.size > 1_000_000_000) throw new Error("文件超过 Litterbox 的 1GB 上限");
+  if (host === "uguume" && blob.size > 128 * 1024 * 1024) throw new Error("文件超过 uguu.me 的 128 MiB 上限");
+  if (host === "qurl" && blob.size > 500_000_000) throw new Error("文件超过 qurl.sh 的 500 MB 上限");
   const timeout = AbortSignal.timeout(TIMEOUT);
   const signal = parentSignal ? AbortSignal.any([parentSignal, timeout]) : timeout;
   let token = "";
   try {
     const body = new FormData();
     const headers: Record<string, string> = {};
-    body.set(host === "uguu" ? "files[]" : host === "litterbox" ? "fileToUpload" : "file", blob, filename);
+    if (host !== "qurl") {
+      const field = host === "uguu" || host === "uguume" ? "files[]" : host === "litterbox" ? "fileToUpload" : "file";
+      body.set(field, blob, filename);
+    }
     if (host === "tflink") {
       token = await readSecret(FILE_HOSTING_SECRET_REFS.tflink) ?? "";
       if (Boolean(settings.tflink.userId) !== Boolean(token)) throw new Error("tfLink 用户 ID 与 Token 需同时配置，或同时清空以匿名上传");
@@ -142,7 +149,13 @@ async function uploadToHost(
     signal.throwIfAborted();
     const startedAt = Date.now();
     // 公网请求只携带本站凭据，不能继承模型的认证 headers 或 fetch 包装器。
-    const response = await fetch(ENDPOINTS[host], { method: "POST", body, headers, signal, redirect: "error" });
+    // qurl 的二进制文件默认只能读取一次，模型预取和后续回放需要可复用的直链。
+    const response = host === "qurl"
+      ? await fetch(`${ENDPOINTS.qurl}/${encodeURIComponent(filename)}`, {
+        method: "PUT", body: blob, signal, redirect: "error",
+        headers: { "Content-Type": "application/octet-stream", "X-Format": "json", "X-Downloads": "100" },
+      })
+      : await fetch(ENDPOINTS[host], { method: "POST", body, headers, signal, redirect: "error" });
     if (!response.ok) {
       await response.body?.cancel();
       throw new Error(`上传失败（HTTP ${response.status}）`);
@@ -163,23 +176,21 @@ async function uploadToHost(
     switch (host) {
       case "tflink": value = result.downloadLinkEncoded || result.downloadLink; break;
       case "uguu":
+      case "uguume":
         value = (Array.isArray(result.files) ? object(result.files[0]).url : undefined) || result.url;
         expiresAt = startedAt + 3 * HOUR;
         break;
+      case "qurl": {
+        const direct = new URL(publicUrl(result.url));
+        if (direct.origin !== ENDPOINTS.qurl) throw new Error("qurl.sh 返回非预期链接");
+        direct.searchParams.set("raw", "true");
+        if (typeof result.expires_at !== "number" || !Number.isFinite(result.expires_at)) throw new Error("qurl.sh 未返回有效过期时间");
+        return { url: direct.href, expiresAt: result.expires_at * 1000 };
+      }
       case "tmpfiles":
         if (result.status !== "success") throw new Error("tmpfiles.org 返回上传失败");
         value = await tmpfilesDirectUrl(object(result.data).url, signal);
         expiresAt = startedAt + HOUR;
-        break;
-      case "storageto":
-        value = result.url;
-        if (typeof result.expires_at === "string" && Number.isFinite(Date.parse(result.expires_at))) expiresAt = Date.parse(result.expires_at);
-        if (test) cleanup = async () => {
-          const url = new URL(publicUrl(value));
-          const id = /^\/([a-zA-Z0-9]{9})\/?$/.exec(url.pathname)?.[1];
-          if (url.origin !== "https://storage.to" || !id) throw new Error("storage.to 未返回可删除的文件 ID");
-          await deleteTestFile(`https://storage.to/api/file/${id}`);
-        };
         break;
       case "imgbed":
         value = result.url;

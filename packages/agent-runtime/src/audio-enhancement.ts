@@ -3,22 +3,42 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { isMediaReference, type AudioUnderstanding, type MediaReference, type SessionThinkingLevel, type UiMessage } from "@pi-desktop/shared";
-import { inferAudio } from "./audio-inference.js";
+import { isMediaReference, type AudioUnderstanding, type VideoUnderstanding, type MediaReference, type SessionThinkingLevel, type UiMessage } from "@pi-desktop/shared";
+import { inferMedia } from "./audio-inference.js";
 import type { RuntimeProviderConfig } from "./provider-binding.js";
 
-export type AudioEnhancement = {
+export type MediaEnhancement = {
   provider: RuntimeProviderConfig;
   thinkingLevel: SessionThinkingLevel;
   prompt: string;
   contextTurns: number;
 };
+export type Enhancements = { audioEnhancement?: MediaEnhancement; videoEnhancement?: MediaEnhancement };
+type Understanding = AudioUnderstanding | VideoUnderstanding;
 type Clip = { mediaRef: MediaReference; name: string };
 type TextMessage = { role: "user" | "assistant"; text: string };
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-export const audioIdFor = (ref: string) => `audio_${ref.slice("attachments/".length, "attachments/".length + 24)}`;
+export const mediaIdFor = (ref: MediaReference) => `${ref.mimeType.startsWith("video/") ? "video" : "audio"}_${ref.ref.slice("attachments/".length, "attachments/".length + 24)}`;
 
-export function audioHistory(messages: UiMessage[], turns: number): TextMessage[] {
+export function enhancementFor(config: Enhancements, mime: string) {
+  return mime.startsWith("video/") ? config.videoEnhancement : mime.startsWith("audio/") ? config.audioEnhancement : undefined;
+}
+
+export function summaryText(summary: { audioId: string; text: string } | { videoId: string; text: string }) {
+  const label = "videoId" in summary ? `视频 videoId=${summary.videoId}` : `音频 audioId=${summary.audioId}`;
+  return `[${label} · 增强模型理解] ${summary.text}`;
+}
+
+/** 工具读取不转发会话历史，使用所选辅助模型的摘要提示。 */
+export async function summarizeToolMedia(helper: MediaEnhancement, ref: MediaReference, name: string, signal?: AbortSignal, transient = false) {
+  const text = await inferMedia({ provider: helper.provider, thinkingLevel: helper.thinkingLevel, systemPrompt: helper.prompt,
+    mediaRef: ref, name, history: [], text: "", signal });
+  if (transient) return text;
+  const id = mediaIdFor(ref);
+  return summaryText(ref.mimeType.startsWith("video/") ? { videoId: id, text } : { audioId: id, text });
+}
+
+export function mediaHistory(messages: UiMessage[], turns: number): TextMessage[] {
   const history: TextMessage[] = [];
   let reply: string | undefined;
   for (let i = messages.length - 1; i >= 0 && turns > 0; i--) {
@@ -32,7 +52,7 @@ export function audioHistory(messages: UiMessage[], turns: number): TextMessage[
     if (!m.sessionMessage) {
       let text = m.command ?? m.content;
       for (const file of m.attachments ?? []) {
-        const summary = file.audioUnderstanding?.text ?? "";
+        const summary = file.audioUnderstanding?.text ?? file.videoUnderstanding?.text ?? "";
         if (file.inlinePath && text.includes(file.inlinePath)) text = text.replace(file.inlinePath, () => summary);
         else if (summary) text += `\n${summary}`;
       }
@@ -48,36 +68,39 @@ export function audioHistory(messages: UiMessage[], turns: number): TextMessage[
 }
 
 /** 正式结果随用户附件持久化；发送失败时按相同请求复用已完成的各段。 */
-export async function prepareAudio(config: AudioEnhancement, clips: Clip[], text: string, messages: UiMessage[],
-  scratchDir: string, signal: AbortSignal): Promise<AudioUnderstanding[]> {
-  const { provider, thinkingLevel, prompt, contextTurns } = config;
-  const history = audioHistory(messages, contextTurns);
-  const promptHash = digest(prompt);
-  const dir = join(scratchDir, "audio-understanding");
-  await mkdir(dir, { recursive: true });
-  const request = digest(JSON.stringify([provider.id, provider.modelId, thinkingLevel, promptHash, text, history]));
-  const pending = new Map<string, Promise<AudioUnderstanding>>();
-  async function understand(clip: Clip) {
+export async function prepareMedia(config: Enhancements, clips: Clip[], text: string, messages: UiMessage[],
+  scratchDir: string, signal: AbortSignal): Promise<Understanding[]> {
+  const pending = new Map<string, Promise<Understanding>>();
+  async function understand(clip: Clip, id: string) {
     signal.throwIfAborted();
-    const audioId = audioIdFor(clip.mediaRef.ref);
-    const file = join(dir, `${request}-${audioId}.json`);
+    const selected = enhancementFor(config, clip.mediaRef.mimeType);
+    if (!selected) throw new Error("辅助模型不可用，请检查多模态设置");
+    const { provider, thinkingLevel, prompt, contextTurns } = selected;
+    const history = mediaHistory(messages, contextTurns);
+    const promptHash = digest(prompt);
+    const video = clip.mediaRef.mimeType.startsWith("video/");
+    const dir = join(scratchDir, video ? "video-understanding" : "audio-understanding");
+    await mkdir(dir, { recursive: true });
+    const request = digest(JSON.stringify([provider.id, provider.modelId, thinkingLevel, promptHash, text, history]));
+    const file = join(dir, `${request}-${id}.json`);
     try {
-      const saved = JSON.parse(await readFile(file, "utf8")) as AudioUnderstanding;
-      if (saved.audioId === audioId && saved.providerId === provider.id && saved.modelId === provider.modelId &&
+      const saved = JSON.parse(await readFile(file, "utf8")) as Understanding;
+      if (("videoId" in saved ? saved.videoId : saved.audioId) === id && saved.providerId === provider.id && saved.modelId === provider.modelId &&
           saved.promptHash === promptHash && saved.text?.trim()) return saved;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
     }
-    const answer = await inferAudio({ provider, thinkingLevel, ...clip, systemPrompt: prompt, history, text, signal });
-    const result = { audioId, text: answer, providerId: provider.id, modelId: provider.modelId, createdAt: new Date().toISOString(), promptHash };
+    const answer = await inferMedia({ provider, thinkingLevel, ...clip, systemPrompt: prompt, history, text, signal });
+    const result = { ...(video ? { videoId: id } : { audioId: id }), text: answer, providerId: provider.id, modelId: provider.modelId, createdAt: new Date().toISOString(), promptHash };
     const tmp = `${file}.${randomUUID()}.tmp`;
     await writeFile(tmp, JSON.stringify(result));
     await rename(tmp, file);
     return result;
   }
   const results = await Promise.allSettled(clips.map(clip => {
-    const key = clip.mediaRef.ref;
-    if (!pending.has(key)) pending.set(key, understand(clip));
+    if (!isMediaReference(clip.mediaRef)) throw new Error("无效的媒体附件引用");
+    const key = mediaIdFor(clip.mediaRef);
+    if (!pending.has(key)) pending.set(key, understand(clip, key));
     return pending.get(key)!;
   }));
   signal.throwIfAborted();
@@ -88,34 +111,52 @@ export async function prepareAudio(config: AudioEnhancement, clips: Clip[], text
 }
 
 /** 只索引当前会话已收到的内容寻址附件。模型传入的 ID 从不作为文件路径。 */
-export class SessionAudio {
+export class SessionMedia {
   private clips = new Map<string, Clip>();
+
+  constructor(readonly enhancements: Enhancements) {}
 
   register(file: { path: string; name: string; mimeType?: string; size?: number }): string | undefined {
     const mediaRef = { ref: file.path, mimeType: file.mimeType, size: file.size };
-    if (!isMediaReference(mediaRef) || !mediaRef.mimeType.startsWith("audio/")) return;
-    const id = audioIdFor(mediaRef.ref);
+    if (!isMediaReference(mediaRef) || !enhancementFor(this.enhancements, mediaRef.mimeType)) return;
+    const id = mediaIdFor(mediaRef);
     this.clips.set(id, { mediaRef, name: file.name });
     return id;
   }
 
-  private static readonly parameters = Type.Object({
-    audioId: Type.String({ description: "当前会话中音频标记的 ID。" }),
-    prompt: Type.String({ description: "本次独立使用的系统提示词，不自动附带对话历史。" }),
+  private static readonly prompt = Type.String({ description: "本次独立使用的系统提示词，不自动附带对话历史。" });
+  private static readonly audioParams = Type.Object({
+    audioId: Type.String({ description: "当前会话中音频标记的 ID。" }), prompt: SessionMedia.prompt,
+  });
+  private static readonly videoParams = Type.Object({
+    videoId: Type.String({ description: "当前会话中视频标记的 ID。" }), prompt: SessionMedia.prompt,
   });
 
-  tool({ provider, thinkingLevel }: AudioEnhancement): AgentTool<typeof SessionAudio.parameters> {
+  private async recall(config: MediaEnhancement, kind: "audio" | "video", id: string, prompt: string, signal?: AbortSignal) {
+    const clip = this.clips.get(id);
+    const label = kind === "audio" ? "音频" : "视频";
+    if (!clip?.mediaRef.mimeType.startsWith(`${kind}/`)) throw new Error(`当前会话中找不到该${label}`);
+    if (!prompt.trim()) throw new Error(`请提供本次${label}理解任务`);
+    const text = await inferMedia({ ...clip, provider: config.provider, thinkingLevel: config.thinkingLevel,
+      systemPrompt: prompt, text: "", history: [], signal });
+    return { content: [{ type: "text" as const, text }], details: { [`${kind}Id`]: id } };
+  }
+
+  audioTool(config: MediaEnhancement): AgentTool<typeof SessionMedia.audioParams> {
     return {
       name: "UnderstandAudio", label: "UnderstandAudio",
       description: "仅当已有音频描述不足以完成任务时，按 audioId 重新聆听当前会话的原始音频。用 prompt 明确本次需要核实或深入分析的问题和输出要求。已有信息足够时直接使用，不重复回听。",
-      parameters: SessionAudio.parameters,
-      execute: async (_callId, { audioId, prompt }, signal) => {
-        const clip = this.clips.get(audioId);
-        if (!clip) throw new Error("当前会话中找不到该音频");
-        if (!prompt.trim()) throw new Error("请提供本次音频理解任务");
-        const text = await inferAudio({ ...clip, provider, thinkingLevel, systemPrompt: prompt, text: "", history: [], signal });
-        return { content: [{ type: "text", text }], details: { audioId } };
-      },
+      parameters: SessionMedia.audioParams,
+      execute: (_callId, { audioId, prompt }, signal) => this.recall(config, "audio", audioId, prompt, signal),
+    };
+  }
+
+  videoTool(config: MediaEnhancement): AgentTool<typeof SessionMedia.videoParams> {
+    return {
+      name: "UnderstandVideo", label: "UnderstandVideo",
+      description: "仅当已有视频描述不足以完成任务时，按 videoId 重新查看当前会话的原始视频。用 prompt 明确本次需要核实或深入分析的问题和输出要求。已有信息足够时直接使用，不重复观看。",
+      parameters: SessionMedia.videoParams,
+      execute: (_callId, { videoId, prompt }, signal) => this.recall(config, "video", videoId, prompt, signal),
     };
   }
 }

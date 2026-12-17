@@ -211,6 +211,21 @@ test("普通音频在正文或尾部只显示一个增强 Chip，摘要不进入
   assert.equal(html.match(/chat-file-chip/g)?.length, 1);
 });
 
+test("视频摘要仅在详情可读，正文和尾部均显示唯一标记", () => {
+  const videoUnderstanding = { text: "Private summary", providerId: "p", modelId: "m" };
+  const file = { kind: "file", name: "clip.mp4", ref: "assets/clip.mp4", videoUnderstanding };
+  for (const content of ["watch", "watch assets/clip.mp4"]) {
+    locale = "en";
+    const html = renderRow({ ...userMessage, content, attachments: [file] });
+    assert.equal(html.match(/chat-file-chip/g)?.length, 1);
+    assert.match(html, /chat-audio-enhanced/);
+    assert.match(html, /Video summary/);
+    assert.doesNotMatch(html, /Private summary/);
+  }
+  locale = "zh-CN";
+  assert.match(renderRow({ ...userMessage, content: "watch", attachments: [file] }), /视频摘要/);
+});
+
 test("音频读取沿用桌面与远控通道，哈希附件保留播放类型", async (context) => {
   globalThis.window = {};
   context.after(() => { delete globalThis.window; });

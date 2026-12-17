@@ -20,7 +20,7 @@ import { DEFAULT_SUBAGENT_TOOLS, type SubagentDefinition } from "./subagent-defi
  */
 export type SubagentPreset = {
   /** Stable id used for i18n keys and analytics; matches `definition.name`. */
-  id: "explorer" | "code-reviewer" | "worker" | "ui-designer" | "native-media-analyst" | "advisor";
+  id: "explorer" | "code-reviewer" | "worker" | "ui-designer" | "advisor";
   /** Display name shown on the preset chip. */
   name: string;
   /** One-line description mirroring the definition's frontmatter. */
@@ -37,7 +37,6 @@ export const BUILTIN_SUBAGENT_REPORT_INTERVALS: Readonly<Record<SubagentPreset["
   "code-reviewer": 16,
   worker: 24,
   "ui-designer": 24,
-  "native-media-analyst": 6,
   advisor: 16,
 };
 
@@ -174,19 +173,6 @@ Report in this shape:
 `,
   },
   {
-    id: "native-media-analyst",
-    name: "Native Media Analyst",
-    description: "Understand audio/video with Gemini, including necessary preprocessing. Provide source paths, questions, scope, and details to preserve.",
-    tools: ["Read", "Glob", "Bash"],
-    body: `Use a Gemini model with native audio/video understanding.
-Check input size and use ffprobe when needed. Budget for the full request, including Base64 expansion and history.
-Prefer complete media. When needed, use ffmpeg to create uniquely named analysis copies in scratch, preserving originals and task-relevant detail.
-If splitting is necessary, track source offsets and cover the requested scope with enough overlap for continuity. Use frames for supplemental inspection.
-Check prepared media, read it with Read, and report findings with original timestamps, coverage, preprocessing, and material limitations. Distinguish observations from inference.
-Handle routine preparation within the task and session permissions; return concrete blockers to the parent agent.
-`,
-  },
-  {
     id: "advisor",
     name: "Advisor",
     description: "Independent advice on a hard, open technical decision. Pass only requirements, constraints, and verified facts (`path:line`), without your own analysis or proposed options.",
@@ -204,7 +190,7 @@ Report: recommended approach and why; key alternatives and trade-offs; risks wit
 
 /** Lookup by preset id, used by the editor's "apply preset" handler. */
 export function findSubagentPreset(id: string): SubagentPreset | undefined {
-  return SUBAGENT_PRESETS.find((preset) => preset.id === (id === "media-analyst" ? "native-media-analyst" : id));
+  return SUBAGENT_PRESETS.find((preset) => preset.id === id);
 }
 
 /** Tools a fresh subagent draft starts with when no preset is chosen. */

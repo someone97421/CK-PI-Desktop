@@ -29,7 +29,7 @@ function userMessage(
 }
 
 describe("hydrateAttachmentHistory", () => {
-  it("重开会话恢复纯语音和行内录音，与图片共用预算，较新的附件优先", async () => {
+  it("重开会话恢复纯语音和行内录音，不占用图片预算", async () => {
     await withTempDir(async tmp => {
       const attachmentsDir = join(tmp, "attachments");
       const store = new MediaStore(attachmentsDir);
@@ -43,11 +43,11 @@ describe("hydrateAttachmentHistory", () => {
         { ...userMessage("混排", [{ ...voice, inlinePath: "@录音" }]), content: "按照 @录音 继续" },
       ];
       const restored = await hydrateAttachmentHistory(history, {
-        projectPath: tmp, attachmentsDir, supportsVision: true, supportsAudio: true, supportsVoiceInput: true,
-        maxInlinedImageBytes: 6,
+        projectPath: tmp, attachmentsDir, supportsVision: true, supportsAudio: true,
+        maxInlinedImageBytes: 3,
       });
-      expect(restored[0].attachments?.[0].mediaRef).toBeUndefined();
-      expect(restored[0].content).toContain(await realpath(image));
+      expect(restored[0].attachments?.[0].mediaRef?.size).toBe(3);
+      expect(restored[0].content).toBe("旧图");
       for (const message of restored.slice(1)) expect(message.attachments?.[0].mediaRef).toEqual(clip);
       expect(restored[1].content).toBe("");
       expect(restored[2].content).toBe("按照 @录音 继续");
@@ -55,22 +55,71 @@ describe("hydrateAttachmentHistory", () => {
     });
   });
 
-  it("外链模式也按内联大小恢复录音，超预算或不支持原声则保留文件引用", async () => {
+  it("录音外链不占内联预算，内联超限或不支持音频则保留文件引用", async () => {
     await withTempDir(async tmp => {
       const ref = resolve(tmp, "voice.wav");
       await writeFile(ref, "abc");
       const history = [userMessage("录音", [{ name: "pi-voice-10.wav", ref, kind: "file", mimeType: "audio/wav" }])];
       const options = {
         projectPath: tmp, attachmentsDir: join(tmp, "attachments"), supportsVision: false, supportsAudio: true,
-        supportsVoiceInput: true, videoTransport: "url" as const, maxExternalMediaBytes: 100, maxInlineRequestBytes: 5,
+        audioTransport: "url" as const, maxInlineRequestBytes: 4,
       };
       const [restored] = await hydrateAttachmentHistory(history, options);
       expect(restored.attachments?.[0].mediaRef?.size).toBe(3);
-      for (const override of [{ maxInlineRequestBytes: 4 }, { supportsVoiceInput: false }]) {
+      for (const override of [{ audioTransport: "base64" as const }, { supportsAudio: false }]) {
         const [skipped] = await hydrateAttachmentHistory(history, { ...options, ...override });
         expect(skipped.attachments?.[0].mediaRef).toBeUndefined();
         expect(skipped.content).toContain(await realpath(ref));
       }
+    });
+  });
+
+  it("音视频优先恢复原件，不支持、单文件超限或请求预算不足时保留摘要且不追加路径", async () => {
+    await withTempDir(async tmp => {
+      const attachmentsDir = join(tmp, "attachments");
+      const store = new MediaStore(attachmentsDir);
+      const summary = { text: "摘要", providerId: "p", modelId: "m", createdAt: new Date().toISOString(), promptHash: "h" };
+      const history = [userMessage("混排", [
+        { kind: "file", name: "a.wav", ...await store.putBase64("AQID", "audio/wav"), audioUnderstanding: { ...summary, audioId: "a" } },
+        { kind: "file", name: "b.mp4", ...await store.putBase64("BAUG", "video/mp4"), videoUnderstanding: { ...summary, videoId: "b" } },
+      ])];
+      const options = { attachmentsDir, supportsVision: false, supportsAudio: true, supportsVideo: true };
+      const [native] = await hydrateAttachmentHistory(history, options);
+      expect(native.attachments?.map(item => item.mediaRef?.mimeType)).toEqual(["audio/wav", "video/mp4"]);
+      for (const override of [
+        { supportsAudio: false, supportsVideo: false },
+        { maxInlineAudioMB: 0, maxInlineVideoMB: 0 },
+        { maxInlineRequestBytes: 4 },
+      ]) {
+        const [restored] = await hydrateAttachmentHistory(history, { ...options, ...override });
+        expect(restored.content).toBe("混排");
+        expect(restored.attachments).toMatchObject(history[0].attachments!);
+        expect(restored.attachments?.map(item => item.mediaRef)).toEqual([undefined, undefined]);
+      }
+    });
+  });
+
+  it("按当前的独立传输配置恢复混排媒体，外链不挤占内联预算", async () => {
+    await withTempDir(async tmp => {
+      const attachmentsDir = join(tmp, "attachments");
+      const store = new MediaStore(attachmentsDir);
+      const history = [userMessage("@图 @音 @视频", [
+        { kind: "image", name: "a.png", inlinePath: "@图", ...await store.putBase64("AQID", "image/png") },
+        { kind: "file", name: "a.mp3", inlinePath: "@音", ...await store.putBase64("BAUG", "audio/mpeg") },
+        { kind: "file", name: "a.mp4", inlinePath: "@视频", ...await store.putBase64("BwgJ", "video/mp4") },
+      ])];
+      const [message] = await hydrateAttachmentHistory(history, {
+        attachmentsDir, supportsVision: true, supportsAudio: true, supportsVideo: true,
+        imageTransport: "url", videoTransport: "url", maxInlinedImageBytes: 0, maxInlineRequestBytes: 5,
+      });
+      expect(message.content).toBe(history[0].content);
+      expect(message.attachments?.map(a => a.mediaRef?.mimeType)).toEqual(["image/png", "audio/mpeg", "video/mp4"]);
+      const [disabled] = await hydrateAttachmentHistory(history, {
+        attachmentsDir, scratchDir: tmp, supportsVision: true, supportsAudio: true, supportsVideo: false,
+      });
+      expect(disabled.attachments?.[2].mediaRef).toBeUndefined();
+      expect(disabled.content).toMatch(/[a-f0-9]{12}-a\.mp4/);
+      expect(message.attachments?.map(a => a.inlinePath)).toEqual(["@图", "@音", "@视频"]);
     });
   });
 

@@ -211,6 +211,17 @@ pub struct AudioUnderstanding {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct VideoUnderstanding {
+    pub video_id: String,
+    pub text: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub created_at: String,
+    pub prompt_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MessageAttachment {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_reference: Option<String>,
@@ -236,6 +247,8 @@ pub struct MessageAttachment {
     pub line_range: Option<FileLineRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_understanding: Option<AudioUnderstanding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_understanding: Option<VideoUnderstanding>,
 }
 
 /// 与运行时的可选计时快照兼容；无需数据库迁移。
@@ -677,6 +690,9 @@ pub(crate) fn ui_to_record(message: &UiMessage) -> (MessageRecord, Option<String
                 if let Some(understanding) = &attachment.audio_understanding {
                     block.insert("audioUnderstanding".into(), json!(understanding));
                 }
+                if let Some(understanding) = &attachment.video_understanding {
+                    block.insert("videoUnderstanding".into(), json!(understanding));
+                }
                 blocks.push(Value::Object(block));
             }
         }
@@ -848,6 +864,9 @@ pub(crate) fn record_to_ui(record: MessageRecord) -> UiMessage {
                 audio_understanding: block
                     .get("audioUnderstanding")
                     .and_then(|value| AudioUnderstanding::deserialize(value).ok()),
+                video_understanding: block
+                    .get("videoUnderstanding")
+                    .and_then(|value| VideoUnderstanding::deserialize(value).ok()),
             })
         })
         .collect::<Vec<_>>();
@@ -7311,6 +7330,7 @@ mod tests {
             local_reference: Some("11111111-2222-4333-8444-555555555555".into()),
             line_range: None,
             audio_understanding: None,
+            video_understanding: None,
             kind: "file".into(),
             name: "large.bin".into(),
             reference: "/synthetic/large.bin".into(),
@@ -7334,6 +7354,7 @@ mod tests {
                 local_reference: None,
                 line_range: None,
                 audio_understanding: None,
+                video_understanding: None,
                 kind: "image".into(),
                 name: "image.png".into(),
                 reference: "attachments/abc123".into(),
@@ -7346,6 +7367,7 @@ mod tests {
                 local_reference: None,
                 line_range: None,
                 audio_understanding: None,
+                video_understanding: None,
                 kind: "session".into(),
                 name: "相关会话".into(),
                 reference: "referenced-session".into(),
@@ -7358,6 +7380,7 @@ mod tests {
                 local_reference: None,
                 line_range: Some(FileLineRange { start: 85, end: 86 }),
                 audio_understanding: None,
+                video_understanding: None,
                 kind: "file".into(),
                 name: "gpt.py".into(),
                 reference: "/project/src/gpt.py".into(),
@@ -7392,7 +7415,7 @@ mod tests {
     }
 
     #[test]
-    fn audio_attachments_roundtrip_as_canonical_blocks() {
+    fn media_attachments_roundtrip_as_canonical_blocks() {
         let db = test_db();
         let session = create_session(&db, None, None, None, None, None).unwrap();
         let mut user = user_msg("audio-1", "请总结", "2026-12-01T00:00:00Z");
@@ -7404,7 +7427,16 @@ mod tests {
                 "modelId": "model", "createdAt": "2026-12-01T00:00:01Z", "promptHash": "hash"
             }
         });
-        user.attachments = Some(vec![serde_json::from_value(attachment.clone()).unwrap()]);
+        let video = json!({
+            "kind": "file", "name": "clip.mp4", "ref": "attachments/clip.mp4",
+            "mimeType": "video/mp4",
+            "videoUnderstanding": {
+                "videoId": "video-1", "text": "会议现场", "providerId": "provider",
+                "modelId": "model", "createdAt": "2026-12-01T00:00:02Z", "promptHash": "hash"
+            }
+        });
+        let attachments = json!([attachment, video]);
+        user.attachments = Some(serde_json::from_value(attachments.clone()).unwrap());
         append_message(&db, &session.id, &user, None).unwrap();
 
         let record = transcripts::read_transcript(db.data_dir(), &session.id)
@@ -7414,12 +7446,13 @@ mod tests {
             .unwrap();
         let block = &record.blocks[1];
         assert_eq!(block["audioUnderstanding"], attachment["audioUnderstanding"]);
+        assert_eq!(record.blocks[2]["videoUnderstanding"], video["videoUnderstanding"]);
         assert!(block.get("text").is_none());
         let restored = record_to_ui(record.clone());
         assert_eq!(restored.content, user.content);
-        assert_eq!(json!(restored.attachments)[0], attachment);
+        assert_eq!(json!(restored.attachments), attachments);
         let displayed = record_to_ui_for_display(record, 2);
-        assert_eq!(json!(displayed.attachments)[0], attachment);
+        assert_eq!(json!(displayed.attachments), attachments);
     }
 
     #[test]

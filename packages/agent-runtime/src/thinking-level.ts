@@ -10,6 +10,7 @@ import type {
   SessionThinkingLevel,
   ThinkingProtocol,
   ThinkingLevel,
+  AudioTransport,
   VideoTransport,
 } from "@pi-desktop/shared";
 
@@ -37,6 +38,8 @@ export type ModelConfig = {
   attachment?: boolean;
   supportsAudio?: boolean;
   supportsVideo?: boolean;
+  imageTransport?: VideoTransport;
+  audioTransport?: AudioTransport;
   videoTransport?: VideoTransport;
   maxInlineAudioMB?: number;
   maxInlineVideoMB?: number;

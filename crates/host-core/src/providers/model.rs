@@ -139,6 +139,27 @@ impl VideoTransport {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum AudioTransport {
+    Base64,
+    DataFormat,
+    Url,
+}
+
+impl AudioTransport {
+    fn deserialize_optional<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Option<Self>, D::Error> {
+        Ok(match Option::<String>::deserialize(deserializer)?.as_deref() {
+            Some("base64") => Some(Self::Base64),
+            Some("data-format") => Some(Self::DataFormat),
+            Some("url") => Some(Self::Url),
+            _ => None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelBinding {
@@ -184,6 +205,18 @@ pub struct ModelBinding {
     pub supports_audio: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_video: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "VideoTransport::deserialize_optional"
+    )]
+    pub image_transport: Option<VideoTransport>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "AudioTransport::deserialize_optional"
+    )]
+    pub audio_transport: Option<AudioTransport>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

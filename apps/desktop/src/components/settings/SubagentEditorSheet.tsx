@@ -122,7 +122,6 @@ export const SUBAGENT_PRESET_COPY = {
   "code-reviewer": { name: "presetReviewerName", desc: "presetReviewerDesc" },
   worker: { name: "presetWorkerName", desc: "presetWorkerDesc" },
   "ui-designer": { name: "presetUiDesignerName", desc: "presetUiDesignerDesc" },
-  "native-media-analyst": { name: "presetMediaAnalystName", desc: "presetMediaAnalystDesc" },
   advisor: { name: "presetAdvisorName", desc: "presetAdvisorDesc" },
 } as const satisfies Record<SubagentPreset["id"], { name: string; desc: string }>;
 

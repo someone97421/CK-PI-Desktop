@@ -82,6 +82,8 @@ pub(crate) fn normalize_model_bindings(bindings: &[ModelBinding]) -> Vec<ModelBi
                 supports_documents: binding.supports_documents,
                 supports_audio: binding.supports_audio,
                 supports_video: binding.supports_video,
+                image_transport: binding.image_transport,
+                audio_transport: binding.audio_transport,
                 video_transport: binding.video_transport,
                 max_inline_audio_mb: binding
                     .max_inline_audio_mb
@@ -117,6 +119,8 @@ fn legacy_model_binding(model_id: Option<String>) -> Vec<ModelBinding> {
                 supports_documents: None,
                 supports_audio: None,
                 supports_video: None,
+                image_transport: None,
+                audio_transport: None,
                 video_transport: None,
                 max_inline_audio_mb: None,
                 max_inline_video_mb: None,
@@ -553,6 +557,8 @@ mod tests {
             supports_documents: None,
             supports_audio: None,
             supports_video: None,
+            image_transport: None,
+            audio_transport: None,
             video_transport: None,
             max_inline_audio_mb: None,
             max_inline_video_mb: None,
@@ -574,10 +580,11 @@ mod tests {
         let raw = r#"{"keep":"unchanged","models":[
             {"id":"legacy","alias":"keep alias","supportsVideo":true,
              "videoTransport":"provider-file","maxInlineAudioMB":0,"maxInlineVideoMB":-0.5},
-            {"id":"explicit-inline","videoTransport":"base64"}
+            {"id":"explicit-inline","videoTransport":"base64"},
+            {"id":"video-only","videoTransport":"url"}
         ]}"#;
         let bindings = read(raw);
-        assert_eq!(bindings.len(), 2);
+        assert_eq!(bindings.len(), 3);
         assert_eq!(bindings[0].video_transport, None);
         assert_eq!(bindings[0].max_inline_audio_mb, None);
         assert_eq!(bindings[0].max_inline_video_mb, None);
@@ -591,6 +598,10 @@ mod tests {
         assert!(model.get("maxInlineAudioMB").is_none());
         assert!(model.get("maxInlineVideoMB").is_none());
         assert_eq!(value["models"][1]["videoTransport"], "base64");
+        let video_only = &value["models"][2];
+        assert_eq!(video_only["videoTransport"], "url");
+        assert!(video_only.get("imageTransport").is_none());
+        assert!(video_only.get("audioTransport").is_none());
     }
 
     /// The settings surface round-trips a provider through `config_json`, so a

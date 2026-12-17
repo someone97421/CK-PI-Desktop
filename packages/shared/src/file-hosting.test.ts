@@ -12,6 +12,24 @@ describe("公网文件托管配置", () => {
     expect(normalizeFileHostingSettings({ enabled: false, litterbox: { enabled: true } }).enabled).toBe(false);
   });
 
+  it("读取和导入旧六站配置时移除已下线站点，保留其余站点全部禁用的选择", () => {
+    const hosts = ["tmpfiles", "imgbed", "uguu", "litterbox", "tflink"].map(id => ({ id, enabled: false }));
+    const legacy = { enabled: true, hosts: [...hosts.slice(0, 2), { id: "storageto", enabled: true }, ...hosts.slice(2)] };
+    const expected = [...hosts, { id: "uguume", enabled: false }, { id: "qurl", enabled: false }];
+    expect(normalizeFileHostingSettings(legacy).hosts).toEqual(expected);
+    expect(parsePortableSettings({ fileHosting: legacy }, "media").fileHosting).toEqual({ enabled: true, hosts: expected });
+    expect(fileHostingWriteError(legacy)).not.toBeNull();
+  });
+
+  it("旧五站列表保留自定义顺序和开关，只在队尾补入两个新站", () => {
+    const hosts = ["imgbed", "tmpfiles", "tflink", "litterbox", "uguu"].map(id => ({ id, enabled: id === "uguu" }));
+    const expected = [...hosts, { id: "uguume", enabled: true }, { id: "qurl", enabled: true }];
+    const settings = normalizeFileHostingSettings({ enabled: true, hosts });
+    expect(settings.hosts).toEqual(expected);
+    expect(fileHostingWriteError(settings)).toBeNull();
+    expect(parsePortableSettings({ fileHosting: { hosts } }, "media").fileHosting).toEqual({ hosts: expected });
+  });
+
   it("拒绝缺站、重复站点、非法开关和无效缓存时长", () => {
     const hosts = normalizeFileHostingSettings(undefined).hosts;
     for (const input of [

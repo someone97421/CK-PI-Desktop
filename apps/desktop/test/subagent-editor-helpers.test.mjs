@@ -68,7 +68,6 @@ test("preset ids and builtin document ids agree", () => {
     "code-reviewer",
     "worker",
     "ui-designer",
-    "native-media-analyst",
     "advisor",
   ]);
 });
@@ -99,10 +98,8 @@ test("preset bodies mirror the runtime markdown frontmatter bodies", () => {
   // ui-designer
   assert.match(bodies[3], /UI designer/);
   assert.match(bodies[3], /design contract/);
-  // native-media-analyst
-  assert.match(bodies[4], /native audio\/video understanding/);
   // advisor
-  assert.match(bodies[5], /independent technical advice/);
+  assert.match(bodies[4], /independent technical advice/);
 });
 
 test("the removed turn cap leaves no trace in the editor or the presets", () => {

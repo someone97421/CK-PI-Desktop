@@ -1,73 +1,134 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { UiMessage } from "@pi-desktop/shared";
-import { audioHistory, audioIdFor, prepareAudio, SessionAudio } from "./audio-enhancement.js";
-import { inferAudio } from "./audio-inference.js";
+import { mediaReferenceBlock, type UiMessage } from "@pi-desktop/shared";
+import { mediaHistory, mediaIdFor, prepareMedia, SessionMedia } from "./audio-enhancement.js";
+import { inferMedia } from "./audio-inference.js";
 import { hydrateAttachmentHistory } from "./attachment-history.js";
-import { MediaStore } from "./media-store.js";
+import { MediaStore, mediaStore } from "./media-store.js";
+import { genericModelConfig } from "./model-capabilities.js";
+import { readMediaToolResult } from "./read-media.js";
+import { toolMediaBlock } from "./tool-audio.js";
 import { readContextMessages } from "./session-history-restore.js";
 
-vi.mock("./audio-inference.js", () => ({ inferAudio: vi.fn() }));
+vi.mock("./audio-inference.js", () => ({ inferMedia: vi.fn() }));
 const provider = { id: "vendor", name: "vendor", modelId: "audio", apiKey: "", baseUrl: "", supportsReasoning: false, supportedThinkingLevels: [] };
 const config = { provider, thinkingLevel: "omit" as const, prompt: "原文和听觉细节", contextTurns: 2 };
 const clip = { name: "music.wav", mediaRef: { ref: `attachments/${"a".repeat(64)}`, size: 3, mimeType: "audio/wav" } };
-const audioId = audioIdFor(clip.mediaRef.ref);
+const video = { name: "clip.mp4", mediaRef: { ...clip.mediaRef, mimeType: "video/mp4" } };
+const videoConfig = { ...config, provider: { ...provider, modelId: "video" }, prompt: "描述画面", contextTurns: 1 };
+const enhancements = { audioEnhancement: config, videoEnhancement: videoConfig };
+const audioId = mediaIdFor(clip.mediaRef);
+const videoId = mediaIdFor(video.mediaRef);
 const summary = { audioId, text: "钢琴独奏", providerId: "vendor", modelId: "audio", createdAt: "now", promptHash: "hash" };
 const row = (role: UiMessage["role"], content: string): UiMessage => ({ role, content, id: content, createdAt: "now" });
 let dir: string;
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.resetAllMocks();
   if (dir) await rm(dir, { recursive: true, force: true });
 });
 
-it("只携带最近两轮的人机正文及已有音频理解，不发系统、思考、过程和工具内容", () => {
+it("只携带最近两轮的人机正文及已有音视频理解，不发系统、思考、过程和工具内容", () => {
   const messages = [row("user", "最早"), row("assistant", "最早答复"),
     { ...row("user", "展开的指令"), command: "问一" }, row("assistant", "过程"),
     { ...row("assistant", "答一"), thinking: "推理" }, row("system", "系统"),
-    { ...row("user", "听 @音乐"), attachments: [{ kind: "file" as const, name: clip.name, ...clip.mediaRef, inlinePath: "@音乐", audioUnderstanding: summary }] },
+    { ...row("user", "听 @音乐"), attachments: [
+      { kind: "file" as const, name: clip.name, ...clip.mediaRef, inlinePath: "@音乐", audioUnderstanding: summary },
+      { kind: "file" as const, name: video.name, ...video.mediaRef, videoUnderstanding: {
+        videoId, text: "舞台", providerId: "vendor", modelId: "video", createdAt: "now", promptHash: "hash",
+      } },
+    ] },
     { ...row("assistant", "子任务"), parentToolCallId: "task" }, row("assistant", "答二")];
-  expect(audioHistory(messages, 2).map(m => m.text)).toEqual(["问一", "答一", "听 钢琴独奏", "答二"]);
-  expect(audioHistory(messages, 0)).toEqual([]);
+  expect(mediaHistory(messages, 2).map(m => m.text)).toEqual(["问一", "答一", "听 钢琴独奏\n舞台", "答二"]);
+  expect(mediaHistory(messages, 0)).toEqual([]);
 });
 
 it("多段按原顺序返回，部分失败重试复用成功结果，改变语境重新理解", async () => {
   dir = await mkdtemp(join(tmpdir(), "audio-test-"));
-  const other = { name: "b.wav", mediaRef: { ...clip.mediaRef, ref: `attachments/${"b".repeat(64)}` } };
-  const run = (text: string) => prepareAudio(config, [clip, other, clip], text, [], dir, new AbortController().signal);
-  vi.mocked(inferAudio).mockImplementation(async input => {
-    if (input.name === other.name) throw new Error("不可用");
+  const run = (text: string) => prepareMedia(enhancements, [clip, video, clip], text, [], dir, new AbortController().signal);
+  vi.mocked(inferMedia).mockImplementation(async input => {
+    if (input.name === video.name) throw new Error("不可用");
     return "音乐";
   });
   await expect(run("听听")).rejects.toThrow("不可用");
-  vi.mocked(inferAudio).mockResolvedValue("人声");
-  expect((await run("听听")).map(x => x.text)).toEqual(["音乐", "人声", "音乐"]);
-  expect(inferAudio).toHaveBeenCalledTimes(3);
+  vi.mocked(inferMedia).mockResolvedValue("舞台");
+  expect(await run("听听")).toMatchObject([{ audioId, text: "音乐" }, { videoId, text: "舞台" }, { audioId, text: "音乐" }]);
+  expect(inferMedia).toHaveBeenCalledTimes(3);
   await run("分析乐器");
-  expect(inferAudio).toHaveBeenCalledTimes(5);
-  await prepareAudio({ ...config, thinkingLevel: "high" }, [clip], "分析乐器", [], dir, new AbortController().signal);
-  expect(inferAudio).toHaveBeenCalledTimes(6);
-  expect(inferAudio).toHaveBeenLastCalledWith(expect.objectContaining({ thinkingLevel: "high" }));
+  expect(inferMedia).toHaveBeenCalledTimes(5);
+  await prepareMedia({ ...enhancements, audioEnhancement: { ...config, thinkingLevel: "high" } }, [clip, video], "分析乐器", [], dir, new AbortController().signal);
+  expect(inferMedia).toHaveBeenCalledTimes(6);
+  expect(inferMedia).toHaveBeenLastCalledWith(expect.objectContaining({ thinkingLevel: "high", mediaRef: clip.mediaRef }));
+});
+
+it("相同内容的音视频按类型独立选择模型、提示词和上下文轮数", async () => {
+  dir = await mkdtemp(join(tmpdir(), "media-test-"));
+  const messages = [row("user", "一"), row("assistant", "答一"), row("user", "二")];
+  vi.mocked(inferMedia).mockResolvedValue("理解");
+  await prepareMedia(enhancements, [clip, video], "分析", messages, dir, new AbortController().signal);
+  expect(inferMedia).toHaveBeenCalledWith(expect.objectContaining({ ...clip, provider, systemPrompt: config.prompt,
+    history: [{ role: "user", text: "一" }, { role: "assistant", text: "答一" }, { role: "user", text: "二" }] }));
+  expect(inferMedia).toHaveBeenCalledWith(expect.objectContaining({ ...video, provider: videoConfig.provider,
+    systemPrompt: videoConfig.prompt, history: [{ role: "user", text: "二" }] }));
 });
 
 it("取消后不调用模型", async () => {
   dir = await mkdtemp(join(tmpdir(), "audio-test-"));
-  await expect(prepareAudio(config, [clip], "", [], dir, AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
-  expect(inferAudio).not.toHaveBeenCalled();
+  await expect(prepareMedia(enhancements, [clip], "", [], dir, AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
+  expect(inferMedia).not.toHaveBeenCalled();
 });
 
 it("回听只用本次指令及本会话原音频，不附带历史或默认提示词", async () => {
-  const audio = new SessionAudio();
-  expect(audio.register({ ...clip.mediaRef, name: clip.name, path: clip.mediaRef.ref })).toBe(audioId);
+  const session = new SessionMedia({ audioEnhancement: config });
+  expect(session.register({ ...video.mediaRef, name: video.name, path: video.mediaRef.ref })).toBeUndefined();
+  expect(session.register({ ...clip.mediaRef, name: clip.name, path: clip.mediaRef.ref })).toBe(audioId);
   const params = { audioId, prompt: "分析节奏" };
-  await expect(new SessionAudio().tool(config).execute("other", params)).rejects.toThrow("找不到");
-  vi.mocked(inferAudio).mockResolvedValue("四拍");
-  const result = await audio.tool({ ...config, thinkingLevel: "medium" }).execute("listen", params);
+  await expect(new SessionMedia({ audioEnhancement: config }).audioTool(config).execute("other", params)).rejects.toThrow("找不到");
+  vi.mocked(inferMedia).mockResolvedValue("四拍");
+  const result = await session.audioTool({ ...config, thinkingLevel: "medium" }).execute("listen", params);
   expect(result.content).toEqual([{ type: "text", text: "四拍" }]);
-  expect(inferAudio).toHaveBeenCalledWith(expect.objectContaining({
+  expect(inferMedia).toHaveBeenCalledWith(expect.objectContaining({
     thinkingLevel: "medium", systemPrompt: params.prompt, history: [], text: "", mediaRef: clip.mediaRef,
   }));
+});
+
+it("回看拒绝跨会话和跨类型引用，只按本次指令查看视频", async () => {
+  const session = new SessionMedia({ videoEnhancement: videoConfig });
+  expect(session.register({ ...video.mediaRef, name: video.name, path: video.mediaRef.ref })).toBe(videoId);
+  const params = { videoId, prompt: "确认字幕" };
+  await expect(new SessionMedia({ videoEnhancement: videoConfig }).videoTool(videoConfig).execute("other", params)).rejects.toThrow("找不到");
+  await expect(session.audioTool(config).execute("listen", { audioId: videoId, prompt: "分析" })).rejects.toThrow("找不到");
+  expect(inferMedia).not.toHaveBeenCalled();
+  vi.mocked(inferMedia).mockResolvedValue("开场");
+  const result = await session.videoTool(videoConfig).execute("watch", params);
+  expect(result).toEqual({ content: [{ type: "text", text: "开场" }], details: { videoId } });
+  expect(inferMedia).toHaveBeenCalledWith(expect.objectContaining({ ...video, systemPrompt: params.prompt, history: [], text: "" }));
+});
+
+it.each([clip, video])("Read 无原生能力时使用对应辅助模型，切回原生后只返回媒体引用：$name", async ({ name, mediaRef }) => {
+  dir = await mkdtemp(join(tmpdir(), "read-test-"));
+  const path = join(dir, name);
+  await writeFile(path, "abc");
+  vi.spyOn(mediaStore, "putFile").mockResolvedValue(mediaRef);
+  vi.mocked(inferMedia).mockResolvedValue("片段描述");
+  const audioEnhancement = { ...config, provider: { ...provider, apiStyle: "responses",
+    modelConfig: { ...genericModelConfig("audio"), supportsAudio: true } } };
+  const videoEnhancement = { ...videoConfig, provider: { ...videoConfig.provider, apiStyle: "responses",
+    modelConfig: { ...genericModelConfig("video"), supportsVideo: true } } };
+  const helpers = { audioEnhancement, videoEnhancement };
+  const isVideo = mediaRef.mimeType === "video/mp4";
+  const selected = isVideo ? videoEnhancement : audioEnhancement;
+  const label = isVideo ? `视频 videoId=${videoId}` : `音频 audioId=${audioId}`;
+  const result = await readMediaToolResult(path, { supportsVision: false }, undefined, helpers);
+  expect(result.content).toEqual([{ type: "text", text: `已读取 ${path}\n[${label} · 增强模型理解] 片段描述` }]);
+  expect(result.details).toMatchObject({ mediaRef });
+  expect(inferMedia).toHaveBeenCalledWith(expect.objectContaining({ provider: selected.provider, systemPrompt: selected.prompt,
+    mediaRef, name, history: [], text: "" }));
+  const native = await readMediaToolResult(path, { supportsVision: false, supportsAudio: true, supportsVideo: true }, undefined, helpers);
+  expect(native.content[1]).toEqual(mediaReferenceBlock(mediaRef));
+  expect(inferMedia).toHaveBeenCalledTimes(1);
 });
 
 it("冷恢复纯音频时不追加文件路径，切回原生优先恢复原音频", async () => {
@@ -107,4 +168,19 @@ it("按页保留最近两轮，取消后不再翻页", async () => {
   const stopped = read(true);
   await expect(stopped.result).rejects.toMatchObject({ name: "AbortError" });
   expect(stopped.call).toHaveBeenCalledTimes(1);
+});
+
+it("插件视频仅在缺少原生能力时生成摘要，保存后可追问原片", async () => {
+  const videoEnhancement = { ...videoConfig, provider: { ...videoConfig.provider, apiStyle: "responses",
+    modelConfig: { ...genericModelConfig("video"), supportsVideo: true } } };
+  const session = new SessionMedia({ videoEnhancement });
+  vi.spyOn(mediaStore, "putBase64").mockResolvedValue(video.mediaRef);
+  vi.mocked(inferMedia).mockResolvedValueOnce("镜头切换").mockResolvedValueOnce("开场");
+  const part = { type: "video", mimeType: "video/mp4", data: "AQID" };
+  expect(await toolMediaBlock(part, { supportsVideo: true }, undefined, false, session)).toEqual(mediaReferenceBlock(video.mediaRef));
+  expect(inferMedia).not.toHaveBeenCalled();
+  const result = await toolMediaBlock(part, {}, undefined, false, session);
+  expect(result).toMatchObject({ mediaRef: video.mediaRef, text: `[视频 videoId=${videoId} · 增强模型理解] 镜头切换` });
+  const answer = await session.videoTool(videoEnhancement).execute("watch", { videoId, prompt: "确认字幕" });
+  expect(answer.content).toEqual([{ type: "text", text: "开场" }]);
 });

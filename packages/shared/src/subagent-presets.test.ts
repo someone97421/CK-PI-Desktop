@@ -22,7 +22,6 @@ describe("SUBAGENT_PRESETS", () => {
       "code-reviewer",
       "worker",
       "ui-designer",
-      "native-media-analyst",
       "advisor",
     ]);
   });
@@ -71,8 +70,6 @@ describe("findSubagentPreset", () => {
     expect(findSubagentPreset("explorer")?.id).toBe("explorer");
     expect(findSubagentPreset("worker")?.id).toBe("worker");
     expect(findSubagentPreset("ui-designer")?.id).toBe("ui-designer");
-    expect(findSubagentPreset("media-analyst")?.id).toBe("native-media-analyst");
-    expect(findSubagentPreset("native-media-analyst")?.name).toBe("Native Media Analyst");
   });
 
   it("returns undefined for unknown ids", () => {

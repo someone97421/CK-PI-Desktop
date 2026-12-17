@@ -463,6 +463,7 @@ export function FileRefChip({
   kind,
   mimeType,
   audioUnderstanding,
+  videoUnderstanding,
   onOpen,
   line,
   column,
@@ -473,6 +474,7 @@ export function FileRefChip({
   kind?: "image" | "file";
   mimeType?: string;
   audioUnderstanding?: MessageAttachment["audioUnderstanding"];
+  videoUnderstanding?: MessageAttachment["videoUnderstanding"];
   onOpen: (
     path: string,
     baseDir?: string,
@@ -482,12 +484,12 @@ export function FileRefChip({
   line?: number;
   column?: number;
 } & SourcePositionProps) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const media = kind === "file" ? mediaMimeType(mimeType, name, path) : undefined;
   const audio = media?.startsWith("audio/") ? media : undefined;
   const duration = audio ? voiceDuration(name, audio) : null;
-  const summary = audio && audioUnderstanding;
-  const summaryLabel = i18n.language.startsWith("zh") ? "音频摘要" : "Audio summary";
+  const summary = audio ? audioUnderstanding : media?.startsWith("video/") ? videoUnderstanding : undefined;
+  const summaryLabel = t(audio ? "chat.audioSummary" : "chat.videoSummary");
   const openFile = () => onOpen(path, undefined, mimeType, { line, column });
   const [playing, setPlaying] = useState(false);
   const Icon = audio ? IconAudio : fileChipIcon(name, kind);
@@ -499,9 +501,9 @@ export function FileRefChip({
         type="button"
         className="composer-chip chat-file-chip"
         {...position}
-        title={audio ? `${summary ? summaryLabel : t("chat.previewFile")} — ${name}` : `${html ? t("chat.previewUrl") : t("chat.openFile")} — ${path}`}
+        title={audio || summary ? `${summary ? summaryLabel : t("chat.previewFile")} — ${name}` : `${html ? t("chat.previewUrl") : t("chat.openFile")} — ${path}`}
         aria-label={`${name} — ${duration ?? path}${summary ? ` — ${summaryLabel}` : ""}`}
-        onClick={audio ? () => setPlaying(true) : openFile}
+        onClick={audio || summary ? () => setPlaying(true) : openFile}
         onContextMenu={(event) => openFileMenu(event, { path })}
       >
         <span className="composer-chip-icon" aria-hidden>
@@ -510,8 +512,8 @@ export function FileRefChip({
         <span className="composer-chip-name">{duration ?? name}</span>
         {summary && <span className="chat-audio-enhanced" aria-hidden><IconSparkles size={13} /></span>}
       </button>
-      {playing && audio && (
-        <VoicePlayer path={path} label={duration ?? name} mimeType={audio}
+      {playing && media && (
+        <VoicePlayer path={path} label={duration ?? name} mimeType={media}
           onOpen={duration ? undefined : openFile} onClose={() => setPlaying(false)}>
           {summary && <section className="chat-audio-summary">
             <header>
@@ -670,7 +672,7 @@ export function LinkifiedText({
         const position = { "data-source-start": start, "data-source-end": sourceOffset + offset };
         const filePath = segment.kind === "target" && segment.target.kind === "file" ? segment.target.path : null;
         const file = filePath ? attachments?.find((item) => item.kind === "file" && item.ref === filePath
-          && mediaMimeType(item.mimeType, item.name, filePath)?.startsWith("audio/")) : undefined;
+          && mediaMimeType(item.mimeType, item.name, filePath)) : undefined;
         return segment.kind === "text" ? (
           <span key={index} {...position}>{segment.text}</span>
         ) : segment.target.kind === "file" ? (
@@ -680,6 +682,7 @@ export function LinkifiedText({
             kind={file ? "file" : undefined}
             mimeType={file?.mimeType}
             audioUnderstanding={file?.audioUnderstanding}
+            videoUnderstanding={file?.videoUnderstanding}
             path={segment.target.path}
             line={segment.target.line}
             column={segment.target.column}

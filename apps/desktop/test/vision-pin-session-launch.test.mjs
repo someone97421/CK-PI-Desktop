@@ -108,22 +108,29 @@ test("session launch honors a binding's image pin even when the catalog misses t
     );
 
     const audio = { ...provider.models[0], id: "audio-model", supportsAudio: true };
-    provider.models.push(audio);
-    const launchAudio = async modelId => (await launchRuntime.resolveAgentRuntimeLaunch(
+    const video = { ...provider.models[0], id: "video-model", supportsVideo: true };
+    provider.models.push(audio, video);
+    const launchMedia = async modelId => (await launchRuntime.resolveAgentRuntimeLaunch(
       "session-fixture", { providerId: provider.id, modelId }, {
         defaultMode: "agent", audioEnhancement: { enabled: true, providerId: provider.id, modelId: audio.id, prompt: "原声理解", contextTurns: 0 },
+        videoEnhancement: { enabled: true, providerId: provider.id, modelId: video.id, contextTurns: 1 },
+        fileHosting: { enabled: true },
       },
     )).sidecarParams;
-    assert.equal((await launchAudio("Agents-A1")).audioEnhancement, undefined);
-    const originalStyle = provider.apiStyle;
-    provider.apiStyle = "google_generative_ai";
-    const enhanced = await launchAudio("Agents-A1");
+    const enhanced = await launchMedia("Agents-A1");
+    assert.equal(enhanced.videoEnhancement.provider.modelId, video.id);
+    assert.equal(enhanced.videoEnhancement.provider.fileHosting.enabled, true);
+    assert.equal(enhanced.audioEnhancement.provider.fileHosting.enabled, true);
     assert.equal(enhanced.audioEnhancement?.provider.modelId, audio.id);
     assert.equal(enhanced.audioEnhancement.contextTurns, 0);
     assert.equal(enhanced.audioEnhancement.prompt, "原声理解");
-    assert.equal((await launchAudio(audio.id)).audioEnhancement, undefined);
-    provider.models.pop();
-    provider.apiStyle = originalStyle;
+    const nativeAudio = await launchMedia(audio.id);
+    assert.equal(nativeAudio.audioEnhancement, undefined);
+    assert.equal(nativeAudio.videoEnhancement.provider.modelId, video.id);
+    const nativeVideo = await launchMedia(video.id);
+    assert.equal(nativeVideo.videoEnhancement, undefined);
+    assert.equal(nativeVideo.audioEnhancement.provider.modelId, audio.id);
+    provider.models.splice(-2);
 
     modelsDevCatalog.modelConfigFor = () => ({
       ...sidecarParams.provider.modelConfig,

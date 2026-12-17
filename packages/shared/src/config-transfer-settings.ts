@@ -13,6 +13,7 @@ import { isCommandShellId } from "./command-shells.js";
 import {
   fileHostingWriteError,
   normalizeFileHostingSettings,
+  upgradeFileHostingHosts,
 } from "./file-hosting.js";
 import {
   imageGenerationBindings,
@@ -208,7 +209,7 @@ function parseSetting(key: keyof AppSettings, value: unknown): unknown {
         invalid(label, "格式不合法，请检查供应商及模型标识和列表长度");
       }
     case "fileHosting": {
-      const source = record(value, label);
+      const source = upgradeFileHostingHosts(record(value, label));
       if (fileHostingWriteError(source)) invalid(label, "格式不合法，请检查平台顺序、开关、参数及缓存时长");
       const normalized = normalizeFileHostingSettings(source);
       const litterbox = has(source, "litterbox") ? record(source.litterbox, `${label}.litterbox`) : undefined;

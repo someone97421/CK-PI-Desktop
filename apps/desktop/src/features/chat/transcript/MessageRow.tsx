@@ -351,6 +351,7 @@ export const MessageRow = memo(function MessageRow({
         kind={part.attachment.kind}
         mimeType={part.attachment.mimeType}
         audioUnderstanding={part.attachment.audioUnderstanding}
+        videoUnderstanding={part.attachment.videoUnderstanding}
         onOpen={openFileRef}
         {...position}
       />
@@ -383,6 +384,7 @@ export const MessageRow = memo(function MessageRow({
               kind={attachment.kind}
               mimeType={attachment.mimeType}
               audioUnderstanding={attachment.audioUnderstanding}
+              videoUnderstanding={attachment.videoUnderstanding}
               onOpen={openFileRef}
             />
           </span>

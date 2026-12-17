@@ -10,7 +10,7 @@ import { expandSlashInvocation, visionFromModelConfig, type ComposerTemplate } f
 import { mediaCapabilitiesForProvider } from "@pi-desktop/agent-runtime";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { AgentStatus, AudioUnderstanding, MediaInputCapabilities, SessionThinkingLevel } from "@pi-desktop/shared";
+import type { AgentStatus, AudioUnderstanding, VideoUnderstanding, MediaInputCapabilities, SessionThinkingLevel } from "@pi-desktop/shared";
 import type { RuntimeProviderConfig } from "@pi-desktop/agent-runtime";
 import { appendPromptFallbackPaths, durableUserMessageId, preparePromptAttachments, type PreparedPromptAttachment } from "../prompt-attachments";
 import { resolveSessionReferences } from "../session-references";
@@ -147,48 +147,65 @@ export function registerAgentIpc({
   const compactingSessions = pluginTasks?.compactingSessions ?? new Set<string>();
   let host: HostProcess | null = null;
   let sidecar: AgentSidecar | null = null;
-  const pendingAudio = new Map<string, { sessionId: string; turnId: string; status?: AgentStatus; cancelled: boolean }>();
+  type Enhancement = { provider: RuntimeProviderConfig; thinkingLevel: SessionThinkingLevel; prompt: string; contextTurns: number };
+  const pendingMedia = new Map<string, { sessionId: string; turnId: string; status?: AgentStatus; cancelled: boolean }>();
+  function runtimeAttachments(prepared: PreparedPromptAttachment[]) {
+    return prepared.filter(item => item.inlineData || item.mediaRef || item.message.lineRange || item.enhancementRef)
+      .map(({ message, inlineData, mediaRef }) => ({
+        path: message.ref, name: message.name, kind: message.kind,
+        mimeType: message.mimeType, size: message.size, data: inlineData, mediaRef,
+        audioUnderstanding: message.audioUnderstanding, videoUnderstanding: message.videoUnderstanding,
+        ...(message.lineRange ? { lineRange: message.lineRange } : {}),
+        ...(message.inlinePath ? { inlinePath: message.inlinePath } : {}),
+      }));
+  }
   async function enhanceAttachments(runtime: AgentSidecar, prepared: PreparedPromptAttachment[],
     sessionId: string, turnId: string, content: string,
-    audioEnhancement?: { provider: RuntimeProviderConfig; thinkingLevel: SessionThinkingLevel; prompt: string; contextTurns: number }) {
+    audioEnhancement?: Enhancement, videoEnhancement?: Enhancement) {
     const targets = prepared.filter(item => item.enhancementRef);
     if (!targets.length) return;
     const requestId = randomUUID();
     const since = Date.now();
-    const status: AgentStatus | undefined = audioEnhancement ? {
+    const kinds = new Set(targets.map(item => item.message.mimeType?.startsWith("video/") ? "video" : "audio"));
+    const status: AgentStatus | undefined = audioEnhancement || videoEnhancement ? {
       sessionId, isRunning: true, currentTurnId: turnId, pendingToolConfirmations: 0,
-      activity: { phase: "starting", since, understandingAudio: true },
+      activity: { phase: "starting", since, understandingMedia: kinds.size > 1 ? "mixed" : kinds.has("video") ? "video" : "audio" },
     } : undefined;
     const job = { sessionId, turnId, status, cancelled: false };
-    pendingAudio.set(requestId, job);
+    pendingMedia.set(requestId, job);
     try {
       if (status) emitAgentEvent({ sessionId, turnId, ts: since, event: { type: "status", status } });
       let text = content;
       for (const { message } of prepared) if (message.inlinePath) text = text.replace(message.inlinePath, "");
-      const results = await runtime.call<AudioUnderstanding[]>("agent.prepareAudio", {
+      const results = await runtime.call<(AudioUnderstanding | VideoUnderstanding)[]>("agent.prepareMedia", {
         sessionId, requestId, scratchDir: join(dataDir, "scratch", sessionId), text: text.trim(),
-        ...(audioEnhancement ? { audioEnhancement } : { expectedTurnId: turnId }),
+        ...(status ? { audioEnhancement, videoEnhancement } : { expectedTurnId: turnId }),
         clips: targets.map(item => ({ mediaRef: item.enhancementRef, name: item.message.name })),
       });
-      if (job.cancelled) throw new Error("已取消音频理解");
-      if (results.length !== targets.length) throw new Error("音频理解结果不完整");
-      targets.forEach((item, index) => { item.message.audioUnderstanding = results[index]; });
+      if (job.cancelled) throw new Error("已取消媒体理解");
+      if (results.length !== targets.length) throw new Error("媒体理解结果不完整");
+      results.forEach((result, index) => {
+        const { message } = targets[index];
+        if ("videoId" in result && message.mimeType?.startsWith("video/")) message.videoUnderstanding = result;
+        else if ("audioId" in result && message.mimeType?.startsWith("audio/")) message.audioUnderstanding = result;
+        else throw new Error("媒体理解结果与附件类型不符");
+      });
     } catch (error) {
       if (status) emitAgentEvent({ sessionId, turnId, ts: Date.now(), event: { type: "status",
         status: { sessionId, isRunning: false, pendingToolConfirmations: 0 } } });
-      if (job.cancelled) throw Object.assign(new Error("已取消音频理解"), { errorCode: "TURN_ABORTED" });
+      if (job.cancelled) throw Object.assign(new Error("已取消媒体理解"), { errorCode: "TURN_ABORTED" });
       throw error;
     } finally {
-      pendingAudio.delete(requestId);
+      pendingMedia.delete(requestId);
     }
   }
   // 发送准备阶段持有会话锁，必须在等待锁之前取消模型请求。
-  function cancelAudio(runtime: AgentSidecar, sessionId: string, turnId?: string) {
-    for (const [requestId, job] of pendingAudio) {
+  function cancelMedia(runtime: AgentSidecar, sessionId: string, turnId?: string) {
+    for (const [requestId, job] of pendingMedia) {
       if (job.sessionId !== sessionId || (turnId && turnId !== job.turnId)) continue;
       job.cancelled = true;
-      void runtime.call("agent.cancelAudio", { requestId }).catch(error => {
-        logger.app("session", "warn", "取消音频理解失败", { sessionId, data: String(error) });
+      void runtime.call("agent.cancelMedia", { requestId }).catch(error => {
+        logger.app("session", "warn", "取消媒体理解失败", { sessionId, data: String(error) });
       });
     }
   }
@@ -237,7 +254,7 @@ export function registerAgentIpc({
         errorCode: ErrorCodes.TURN_NOT_FOUND,
       });
     }
-    const context = await sidecar.call<{ projectPath?: string; remoteWorkspace?: unknown; supportsVision: boolean; enhanceAudio?: boolean } & MediaInputCapabilities>(
+    const context = await sidecar.call<{ projectPath?: string; remoteWorkspace?: unknown; supportsVision: boolean; enhanceAudio?: boolean; enhanceVideo?: boolean } & MediaInputCapabilities>(
       "agent.steeringContext", { sessionId: req.sessionId, expectedTurnId: req.expectedTurnId },
     );
     const localProjectPath = context.remoteWorkspace ? undefined : context.projectPath;
@@ -255,7 +272,7 @@ export function registerAgentIpc({
     const steerContent = mcpExpansion?.expanded ?? req.content;
     const prepared = await preparePromptAttachments(
       dataDir, req.sessionId, localProjectPath, req.attachments ?? [],
-      context.supportsVision, context, steerContent, context.enhanceAudio,
+      context.supportsVision, context, steerContent, context.enhanceAudio, context.enhanceVideo,
     );
     await enhanceAttachments(sidecar, prepared, req.sessionId, req.expectedTurnId, req.content);
     const session = await host.call<{ session?: { messages?: UiMessage[]; projectPath?: string; temporaryWorkspacePath?: string } }>("session.get", {
@@ -305,14 +322,7 @@ export function registerAgentIpc({
       content: appendPromptFallbackPaths(steerContent, prepared),
       ...(mcpExpansion ? { mcpServerIds: mcpExpansion.mcpServerIds, mcpToolNames: mcpExpansion.mcpToolNames } : {}),
       attachments: [
-        ...prepared.filter((attachment) => attachment.inlineData || attachment.mediaRef || attachment.message.lineRange || attachment.message.audioUnderstanding).map((attachment) => ({
-          path: attachment.message.ref, name: attachment.message.name, kind: attachment.message.kind,
-          mimeType: attachment.message.mimeType, size: attachment.message.size, data: attachment.inlineData,
-          mediaRef: attachment.mediaRef,
-          audioUnderstanding: attachment.message.audioUnderstanding,
-          ...(attachment.message.lineRange ? { lineRange: attachment.message.lineRange } : {}),
-          ...(attachment.message.inlinePath ? { inlinePath: attachment.message.inlinePath } : {}),
-        })),
+        ...runtimeAttachments(prepared),
         ...sessionReferences.map((attachment) => ({
           path: attachment.ref, name: attachment.name, kind: attachment.kind, text: attachment.text,
         })),
@@ -678,8 +688,10 @@ export function registerAgentIpc({
         mediaCapabilitiesForProvider(launch.sidecarParams.provider),
         promptContent,
         Boolean(launch.sidecarParams.audioEnhancement),
+        Boolean(launch.sidecarParams.videoEnhancement),
       );
-      await enhanceAttachments(sidecar, preparedAttachments, req.sessionId, durableTurnId, req.content, launch.sidecarParams.audioEnhancement);
+      await enhanceAttachments(sidecar, preparedAttachments, req.sessionId, durableTurnId, req.content,
+        launch.sidecarParams.audioEnhancement, launch.sidecarParams.videoEnhancement);
     } catch (error) {
       if (preparedMode?.modeTurn) await modeRuns.abandonTurn(req.sessionId, durableTurnId).catch(() => undefined);
       const errorCode = (error as { errorCode?: string })?.errorCode;
@@ -823,22 +835,7 @@ export function registerAgentIpc({
           ...(mcpExpansion ? { mcpServerIds: mcpExpansion.mcpServerIds, mcpToolNames: mcpExpansion.mcpToolNames } : {}),
           ...(sessionMessage ? { sessionMessage: sessionMessage.origin } : {}),
           attachments: [
-            ...preparedAttachments
-              .filter((attachment) => attachment.inlineData || attachment.mediaRef || attachment.message.lineRange || attachment.message.audioUnderstanding)
-              .map((attachment) => ({
-                path: attachment.message.ref,
-                name: attachment.message.name,
-                kind: attachment.message.kind,
-                mimeType: attachment.message.mimeType,
-                size: attachment.message.size,
-                data: attachment.inlineData,
-                mediaRef: attachment.mediaRef,
-                audioUnderstanding: attachment.message.audioUnderstanding,
-                ...(attachment.message.lineRange ? { lineRange: attachment.message.lineRange } : {}),
-                ...(attachment.message.inlinePath
-                  ? { inlinePath: attachment.message.inlinePath }
-                  : {}),
-              })),
+            ...runtimeAttachments(preparedAttachments),
             ...sessionReferences.map((attachment) => ({
               path: attachment.ref,
               name: attachment.name,
@@ -1059,7 +1056,7 @@ export function registerAgentIpc({
 
   handle(IPC.invoke.agentAbort, async (req: { sessionId: string; turnId?: string }) => {
     if (!sidecar) throw new Error("sidecar unavailable");
-    cancelAudio(sidecar, req.sessionId, req.turnId);
+    cancelMedia(sidecar, req.sessionId, req.turnId);
     // Prompt admission holds this same session operation until the sidecar has
     // accepted the turn. Waiting here closes the startup window where the
     // renderer already shows Stop but activeTurns/runtime are not ready yet.
@@ -1181,7 +1178,7 @@ export function registerAgentIpc({
 
   handle(IPC.invoke.agentStop, async (req: AgentStopRequest) => {
     if (!sidecar) throw new Error("sidecar unavailable");
-    cancelAudio(sidecar, req.sessionId, req.turnId);
+    cancelMedia(sidecar, req.sessionId, req.turnId);
     const release = await acquireSessionOperation(req.sessionId);
     try {
       const activeTurnId = activeTurns.get(req.sessionId);
@@ -1199,7 +1196,9 @@ export function registerAgentIpc({
 
   handle(IPC.invoke.agentGetStatus, async (sessionId: string) => {
     if (!sidecar) throw new Error("sidecar unavailable");
-    for (const job of pendingAudio.values()) if (job.sessionId === sessionId && job.status) return job.status;
+    for (const job of pendingMedia.values()) {
+      if (job.sessionId === sessionId && job.status) return { scratchBusy: true, status: job.status };
+    }
     return sidecar.call("agent.getStatus", { sessionId });
   });
 

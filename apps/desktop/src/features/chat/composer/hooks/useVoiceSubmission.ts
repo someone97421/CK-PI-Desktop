@@ -11,7 +11,7 @@ import type { ComposerDraftController } from "./useComposerDraft";
 const uploaded = new WeakMap<File, ComposerPastedFile>();
 
 export function useVoiceSubmission(draft: ComposerDraftController, enabled: boolean, modelKey: string,
-  maxInlineAudioMB: number | undefined, submitting: Set<string>) {
+  maxInlineAudioMB: number | undefined, uploadsRecording: boolean, submitting: Set<string>) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const sessionId = useAppStore(s => s.activeSessionId);
@@ -32,7 +32,7 @@ export function useVoiceSubmission(draft: ComposerDraftController, enabled: bool
     };
     assertCurrent();
     if (submitting.has(key)) throw new Error(zh ? "正在发送" : "Already sending");
-    const error = inlineMediaSizeError(file.size, file.type, { maxInlineAudioMB });
+    const error = !uploadsRecording && inlineMediaSizeError(file.size, file.type, { maxInlineAudioMB });
     if (error) throw new Error(error);
     const raw = draft.readLiveDraft();
     submitting.add(key);
@@ -95,5 +95,5 @@ export function useVoiceSubmission(draft: ComposerDraftController, enabled: bool
       submitting.delete(key);
     }
   }
-  return { scope, enabled, modelKey, editor: draft.ref, onConfirm };
+  return { scope, enabled, modelKey, uploadsRecording, editor: draft.ref, onConfirm };
 }

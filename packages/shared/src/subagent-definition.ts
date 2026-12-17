@@ -266,8 +266,7 @@ export function normalizeSubagentName(value: string): string {
     .split("/")
     .pop()!
     .replace(/\.md$/i, "");
-  const name = basename.trim().toLowerCase().replace(/[\s_]+/g, "-");
-  return name === "media-analyst" ? "native-media-analyst" : name;
+  return basename.trim().toLowerCase().replace(/[\s_]+/g, "-");
 }
 
 export type SubagentParseResult =

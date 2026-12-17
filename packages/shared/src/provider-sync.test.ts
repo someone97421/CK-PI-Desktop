@@ -31,6 +31,16 @@ describe("provider sync boundary", () => {
     Object.assign(value.providers[0]!.input.models[0]!, { videoTransport, maxInlineAudioMB: 2.5, maxInlineVideoMB: 21.75 });
     expect(parseProviderImportPayload(value)).toEqual(value);
   });
+  it.each([
+    { videoTransport: "url" },
+    { imageTransport: "url", audioTransport: "data-format" },
+    { imageTransport: "base64", audioTransport: "url" },
+    { audioTransport: "base64", videoTransport: "url" },
+  ])("preserves independent transports: %j", (settings) => {
+    const value = payload();
+    Object.assign(value.providers[0]!.input.models[0]!, settings);
+    expect(parseProviderImportPayload(value)).toEqual(value);
+  });
   it("omits legacy provider-file transport without changing the source or other settings", () => {
     const value = payload();
     const original = value.providers[0]!.input.models[0]!;
@@ -71,6 +81,8 @@ describe("provider sync boundary", () => {
     { models: [{ ...model, supportsDocuments: "yes" }] }, { defaultModelId: "missing" },
     { models: [{ ...model, supportsAudio: "yes" }] }, { models: [{ ...model, supportsVideo: "yes" }] },
     { models: [{ ...model, supportsReasoningEffort: "true" }] },
+    { models: [{ ...model, imageTransport: "data-format" }] },
+    { models: [{ ...model, audioTransport: "provider-file" }] },
     { models: [{ ...model, videoTransport: "unsupported" }] },
     { models: [{ ...model, maxInlineAudioMb: 2.5 }] },
   ])("rejects malformed inputs without echoing diagnostics: %j", (patch) => {

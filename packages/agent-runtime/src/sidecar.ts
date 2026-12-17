@@ -12,7 +12,7 @@ import { cleanupSessionResources, type ModelAuth } from "@earendil-works/pi-ai";
 import { ParentHostProxy } from "./parent-host-proxy.js";
 import { visionFromModelConfig } from "./model-capabilities.js";
 import { readContextMessages, readSessionSubagentResults, restoreSessionHistory } from "./session-history-restore.js";
-import { prepareAudio, type AudioEnhancement } from "./audio-enhancement.js";
+import { enhancementFor, prepareMedia, type Enhancements, type MediaEnhancement } from "./audio-enhancement.js";
 import { IDLE_RUNTIME_SWEEP_MS, IdleRuntimes } from "./idle-runtimes.js";
 import { classifyAgentError } from "./agent-errors.js";
 import { readLocalRequestErrorDetails } from "./local-request-errors.js";
@@ -80,7 +80,7 @@ const idleRuntimes = new IdleRuntimes(runtimes, {
 });
 setInterval(() => void idleRuntimes.release(), IDLE_RUNTIME_SWEEP_MS).unref();
 const hostProxy = new ParentHostProxy();
-const pendingAudio = new Map<string, AbortController>();
+const pendingMedia = new Map<string, AbortController>();
 configureFileHostingSecrets(async (secretRef) => {
   const result = await hostProxy.call<{ value: string | null }>("fileHosting.readSecret", { secretRef }, 10_000);
   return result.value;
@@ -150,7 +150,8 @@ type RuntimeParams = {
    * capability gate falls back to it as well.
    */
   compactionProvider?: RuntimeProviderConfig;
-  audioEnhancement?: AudioEnhancement;
+  audioEnhancement?: MediaEnhancement;
+  videoEnhancement?: MediaEnhancement;
   commandShell: CommandShellOption;
   pluginTools?: PluginToolDef[];
   pluginSkills?: PluginSkillDef[];
@@ -194,6 +195,11 @@ function write(msg: unknown) {
  * auth instead. Main answers only for a provider it bound to this session, and
  * only with a short-lived `ModelAuth`; the refresh token stays on its side.
  */
+function authenticatedEnhancements(sessionId: string, config: Enhancements): Enhancements {
+  const bind = (item?: MediaEnhancement) => item && { ...item, provider: withVendorAuth(sessionId, item.provider) };
+  return { audioEnhancement: bind(config.audioEnhancement), videoEnhancement: bind(config.videoEnhancement) };
+}
+
 function withVendorAuth<T extends RuntimeProviderConfig>(
   sessionId: string,
   provider: T,
@@ -257,9 +263,7 @@ async function runtimeFor(
           ),
         })
       : undefined;
-  const audioEnhancement = params.audioEnhancement && {
-    ...params.audioEnhancement, provider: withVendorAuth(sessionId, params.audioEnhancement.provider),
-  };
+  const enhancements = authenticatedEnhancements(sessionId, params);
   const thinkingLevel = normalizeThinkingLevel(params.thinkingLevel);
   const pluginTools = params.pluginTools ?? [];
   const pluginSkills = params.pluginSkills ?? [];
@@ -313,7 +317,7 @@ async function runtimeFor(
     configurationGuidePath: params.configurationGuidePath,
     commandShell: params.commandShell,
     compactionProvider,
-    audioEnhancement,
+    ...enhancements,
   };
   const providerRetryCount = readProviderRetryCount(params);
   const mismatch = existing?.firstMismatch(config) ?? null;
@@ -377,7 +381,7 @@ async function runtimeFor(
     checkpointAnchorIndex,
     compactionSettings: params.compactionSettings,
     compactionProvider,
-    audioEnhancement,
+    ...enhancements,
     pluginTools,
     pluginSkills,
     trustedExtensions,
@@ -553,24 +557,25 @@ async function handle(method: string, params: any): Promise<unknown> {
       }
       return { ok: true };
     }
-    case "agent.cancelAudio":
-      pendingAudio.get(params.requestId)?.abort();
+    case "agent.cancelMedia":
+      pendingMedia.get(params.requestId)?.abort();
       return { ok: true };
-    case "agent.prepareAudio": {
+    case "agent.prepareMedia": {
       const { sessionId, requestId, clips, text, scratchDir, expectedTurnId } = params;
       const runtime = runtimes.get(sessionId);
       if (expectedTurnId) runtime?.steeringContext(expectedTurnId);
-      const config: AudioEnhancement | undefined = expectedTurnId ? runtime?.audioEnhancement : params.audioEnhancement;
-      if (!config) throw new Error("音频增强模型不可用，请检查语音设置");
+      const config = expectedTurnId ? runtime : authenticatedEnhancements(sessionId, params);
+      if (!config) throw new Error("当前会话已结束");
+      const inputs: Parameters<typeof prepareMedia>[1] = clips;
+      const turns = inputs.reduce((max, clip) => Math.max(max, enhancementFor(config, clip.mediaRef.mimeType)?.contextTurns ?? 0), 0);
       const controller = new AbortController();
-      pendingAudio.set(requestId, controller);
+      pendingMedia.set(requestId, controller);
       try {
-        const messages = config.contextTurns ? (await readContextMessages(hostProxy, sessionId, undefined,
-          { turns: config.contextTurns, signal: controller.signal })).messages : [];
-        return await prepareAudio({ ...config, provider: withVendorAuth(sessionId, config.provider) },
-          clips, text, messages, scratchDir, controller.signal);
+        const messages = turns ? (await readContextMessages(hostProxy, sessionId, undefined,
+          { turns, signal: controller.signal })).messages : [];
+        return await prepareMedia(config, inputs, text, messages, scratchDir, controller.signal);
       } finally {
-        pendingAudio.delete(requestId);
+        pendingMedia.delete(requestId);
       }
     }
     case "agent.prompt": {

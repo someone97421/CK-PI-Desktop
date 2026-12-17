@@ -1,5 +1,6 @@
+import { Blob } from "node:buffer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fetch, Response } from "undici";
+import { fetch, FormData, Response } from "undici";
 import { normalizeFileHostingSettings, type FileHostingHostId } from "@pi-desktop/shared";
 import { clearFileHostingCache, configureFileHostingSecrets, testFileHosting, uploadToPublicFileHosting } from "./public-file-hosting.js";
 
@@ -29,6 +30,31 @@ describe("公网文件托管回退", () => {
     expect(request.mock.calls.map(([url]) => url)).toEqual([
       "https://tmpfile.link/api/upload", "https://litterbox.catbox.moe/resources/internals/api.php",
     ]);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("uguu.me 独立于 uguu.se，按 files[] 上传并限制三小时缓存", async () => {
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    request.mockResolvedValueOnce(json({ success: true, files: [{ url: "https://a.uguu.me/sample.mp4" }] }));
+    expect(await upload(settings("uguume"))).toMatchObject({ url: "https://a.uguu.me/sample.mp4", expiresAt: now + 3 * 3_600_000 });
+    const [url, init] = request.mock.calls[0];
+    expect(url).toBe("https://uguu.me/upload");
+    expect(init?.method).toBe("POST");
+    expect(init?.body instanceof FormData && init.body.get("files[]")).toMatchObject({ name: "video.mp4", size: 6 });
+  });
+
+  it("uguu.me 失败后以原始文件回退到 qurl.sh，使用可重复读取的直链及服务端有效期", async () => {
+    const expires = Math.floor(Date.now() / 1000) + 3600;
+    request.mockResolvedValueOnce(new Response("busy", { status: 503 }))
+      .mockResolvedValueOnce(json({ url: "https://qurl.sh/abc/video.mp4", expires_at: expires }));
+    const result = await upload(settings("uguume", "qurl"));
+    expect(result).toMatchObject({ url: "https://qurl.sh/abc/video.mp4?raw=true", expiresAt: expires * 1000 });
+    expect(request.mock.calls.map(([url]) => url)).toEqual(["https://uguu.me/upload", "https://qurl.sh/video.mp4"]);
+    const init = request.mock.calls[1][1];
+    expect(init?.method).toBe("PUT");
+    expect(init?.body).toBe(await load.mock.results[0].value);
+    expect(init?.headers).toMatchObject({ "X-Format": "json", "X-Downloads": "100" });
     expect(load).toHaveBeenCalledTimes(1);
   });
 
@@ -114,9 +140,10 @@ describe("公网文件托管回退", () => {
   });
 
   it("单站测试不回退且区分上传成功与清理失败", async () => {
-    request.mockResolvedValueOnce(json({ url: "https://storage.to/Abc123456" }))
+    configureFileHostingSecrets(async ref => ref === "file-hosting:imgbed" ? "example-token" : null);
+    request.mockResolvedValueOnce(json({ id: 123, url: "https://files.example.com/hosting-test.png" }))
       .mockResolvedValueOnce(new Response("failed", { status: 503 }));
-    expect(await testFileHosting({ hostId: "storageto", settings: settings() }))
+    expect(await testFileHosting({ hostId: "imgbed", settings: settings() }))
       .toMatchObject({ ok: true, cleanup: "failed" });
     expect(request.mock.calls[1][1]?.method).toBe("DELETE");
     request.mockReset().mockRejectedValue(new Error("offline"));

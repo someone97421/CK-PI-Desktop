@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { DEFAULT_AUDIO_ENHANCEMENT_PROMPT, type AppSettings, type ProviderPublic, type SessionThinkingLevel } from "@pi-desktop/shared";
+import { DEFAULT_AUDIO_ENHANCEMENT_PROMPT, DEFAULT_VIDEO_ENHANCEMENT_PROMPT, type AppSettings, type ProviderPublic, type SessionThinkingLevel } from "@pi-desktop/shared";
 import { SettingsMenuSelect } from "../../../components/settings/SettingsMenuSelect";
 import { Button, Input, SettingsToggle, Textarea } from "../../../components/ui";
 import { enhancementModels } from "../../chat/composer/voice-model";
@@ -14,32 +14,46 @@ type Props = {
   saveSettings: (patch: Partial<AppSettings>) => Promise<void>;
 };
 
-export function VoiceSettingsSection({ settings, providers, saveSettings }: Props) {
+export function VoiceSettingsSection(props: Props) {
+  return (
+    <div className="settings-stack">
+      <RecordingSettings />
+      <MediaEnhancement {...props} media="audio" />
+      <MediaEnhancement {...props} media="video" />
+    </div>
+  );
+}
+
+function MediaEnhancement({ media, settings, providers, saveSettings }: Props & { media: "audio" | "video" }) {
   const { t } = useTranslation();
   const [failed, setFailed] = useState(false);
   const [invalid, setInvalid] = useState(false);
-  const config: Enhancement = settings.audioEnhancement ?? {
-    enabled: false, providerId: "", modelId: "", contextTurns: 2, prompt: DEFAULT_AUDIO_ENHANCEMENT_PROMPT,
+  const audio = media === "audio";
+  const key = audio ? "audioEnhancement" : "videoEnhancement";
+  const defaultPrompt = audio ? DEFAULT_AUDIO_ENHANCEMENT_PROMPT : DEFAULT_VIDEO_ENHANCEMENT_PROMPT;
+  const promptTitle = t(audio ? "settings.recording.audioPrompt" : "settings.recording.videoPrompt");
+  const config: Enhancement = settings[key] ?? {
+    enabled: false, providerId: "", modelId: "", contextTurns: 2, prompt: defaultPrompt,
   };
-  const choices = enhancementModels(providers).map(({ provider, model }) => ({
+  const choices = enhancementModels(providers, media).map(({ provider, model }) => ({
     id: JSON.stringify([provider.id, model.id]), label: `${provider.name} · ${model.alias || model.id}`,
     providerId: provider.id, modelId: model.id, thinkingLevels: model.thinkingLevels,
   }));
   const selected = choices.find(c => c.providerId === config.providerId && c.modelId === config.modelId);
   const levels: SessionThinkingLevel[] = ["omit", ...(selected?.thinkingLevels ?? [])];
   const thinkingLevel = levels.find(level => level === config.thinkingLevel) ?? "omit";
-  const unavailable = !choices.length ? t("settings.recording.empty")
+  const unavailable = !choices.length ? t(audio ? "settings.recording.audioEmpty" : "settings.recording.videoEmpty")
     : !selected && config.modelId ? t("settings.recording.unavailable") : undefined;
 
   function update(patch: Partial<Enhancement>) {
     setFailed(false);
-    void saveSettings({ audioEnhancement: { ...config, ...patch } }).catch(() => setFailed(true));
+    void saveSettings({ [key]: { ...config, ...patch } }).catch(() => setFailed(true));
   }
 
   return (
-    <div className="settings-stack">
-      <RecordingSettings />
-      <SettingsCard title={t("settings.recording.enhancement")} description={t("settings.recording.priority")}>
+    <>
+      <SettingsCard title={t(audio ? "settings.recording.audio" : "settings.recording.video")}
+        description={t(audio ? "settings.recording.audioPriority" : "settings.recording.videoPriority")}>
         <SettingsRow title={t("settings.recording.model")} detail={unavailable}>
           <SettingsMenuSelect label={t("settings.recording.model")} disabled={!choices.length}
             value={selected?.id ?? ""} options={selected ? choices : [
@@ -60,7 +74,7 @@ export function VoiceSettingsSection({ settings, providers, saveSettings }: Prop
           <SettingsToggle label={t("settings.recording.enable")} checked={config.enabled}
             disabled={!selected && !config.enabled} onChange={() => update({ enabled: !config.enabled })} />
         </SettingsRow>
-        <SettingsRow title={t("settings.recording.turns")} description={t("settings.recording.privacy")}
+        <SettingsRow title={t("settings.recording.turns")} description={t("settings.recording.turnsHint")}
           detail={invalid && <span role="alert" className="shortcut-error">{t("settings.recording.invalid")}</span>}>
           <div className="settings-number-control">
             <Input type="number" min={0} step={1} required inputMode="numeric" disabled={!config.modelId}
@@ -78,21 +92,21 @@ export function VoiceSettingsSection({ settings, providers, saveSettings }: Prop
         </SettingsRow>
         {failed && <div role="alert" className="shortcut-error">{t("settings.recording.saveFailed")}</div>}
       </SettingsCard>
-      <SettingsCard title={t("settings.recording.prompt")} action={
+      <SettingsCard title={promptTitle} action={
         <Button size="sm" variant="ghost" disabled={!config.modelId}
           onClick={() => {
-            if (config.prompt !== DEFAULT_AUDIO_ENHANCEMENT_PROMPT) update({ prompt: DEFAULT_AUDIO_ENHANCEMENT_PROMPT });
+            if (config.prompt !== defaultPrompt) update({ prompt: defaultPrompt });
           }}>
           {t("settings.recording.reset")}
         </Button>
       }>
-        <Textarea rows={6} disabled={!config.modelId} aria-label={t("settings.recording.prompt")}
+        <Textarea rows={6} disabled={!config.modelId} aria-label={promptTitle}
           key={config.prompt} defaultValue={config.prompt} onBlur={({ currentTarget: field }) => {
-            const prompt = field.value.trim() ? field.value : DEFAULT_AUDIO_ENHANCEMENT_PROMPT;
+            const prompt = field.value.trim() ? field.value : defaultPrompt;
             field.value = prompt;
             if (prompt !== config.prompt) update({ prompt });
           }} />
       </SettingsCard>
-    </div>
+    </>
   );
 }

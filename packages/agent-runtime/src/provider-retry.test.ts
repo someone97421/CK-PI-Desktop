@@ -109,7 +109,7 @@ describe("附件请求恢复", () => {
   const controller = { claim: () => undefined, headers: () => undefined };
   function send(messages: Message[], response: ReturnType<typeof failedStream>, source = store) {
     const adapter = withMediaInput({ stream: vi.fn(), streamSimple: () => response },
-      { supportsAudio: true, supportsVoiceInput: true }, undefined, source);
+      { supportsAudio: true }, undefined, source);
     return adapter.streamSimple({ ...model, input: ["text", "image"] }, normalizeContext({ messages }));
   }
 
@@ -205,20 +205,20 @@ describe("附件请求恢复", () => {
     expect(classifyProviderError("Upstream request failed", 400)).toMatchObject({ code: "PROVIDER_ERROR", retriable: false });
   });
 
-  it("音频总量超限时保留新语音和图片", async () => {
-    const voice = { ...mediaReferenceBlock(store.transientBase64("BwgJ", "audio/wav")), voice: true as const };
+  it("音频总量超限时保留新音频和图片", async () => {
+    const wav = mediaReferenceBlock(store.transientBase64("BwgJ", "audio/wav"));
     const messages: Message[] = [
       { role: "user", timestamp: 0, content: [audio, image] },
       assistantMessage({ stopReason: "stop", errorMessage: undefined }),
-      { role: "user", timestamp: 2, content: [voice] },
+      { role: "user", timestamp: 2, content: [wav] },
     ];
     const attempts = await recover(messages, "400 audio_too_large");
     expect(attempts[1][0].content).toEqual([{ type: "text", text: expect.stringContaining("audio/m4a") }, image]);
-    expect(attempts[1][2].content).toEqual([voice]);
+    expect(attempts[1][2].content).toEqual([wav]);
   });
 
   it.each(["400 invalid tool_choice", "400 context_length_exceeded", "422 invalid parameter", "400 invalid image format"])(
-    "无关错误不动录音：%s", async errorMessage => {
+    "无关错误不动音频：%s", async errorMessage => {
       expect(await recover([{ role: "user", content: [audio], timestamp: 0 }], errorMessage)).toHaveLength(1);
     });
 

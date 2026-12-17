@@ -218,7 +218,7 @@ export type AgentActivityAgent = {
 
 /** The runtime phase that explains a quiet interval in an active turn. */
 export type AgentActivity =
-  | { phase: "starting"; since: number; understandingAudio?: boolean }
+  | { phase: "starting"; since: number; understandingMedia?: "audio" | "video" | "mixed" }
   | { phase: "waiting-model"; since: number }
   | { phase: "preparing"; since: number }
   | { phase: "waiting-tool-stop"; since: number }

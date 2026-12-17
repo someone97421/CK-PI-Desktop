@@ -2,7 +2,7 @@ import { createAssistantMessageEventStream, type AssistantMessage, type Assistan
 import { randomUUID } from "node:crypto";
 import {
   GEMINI_EXTERNAL_FILE_BYTES, GEMINI_INLINE_REQUEST_BYTES, base64ByteLength, inlineMediaSizeError,
-  mediaUploadOptions, mediaReferenceOf, externalMediaReferenceOf, mediaMimeType, supportsMediaMime,
+  mediaUploadOptions, mediaReferenceBlock, mediaReferenceOf, externalMediaReferenceOf, mediaMimeType, supportsMediaMime,
   type ExternalMediaReference, type FileHostingSettings, type MediaInputCapabilities, type MediaReference,
 } from "@pi-desktop/shared";
 import { mediaStore, type MediaStore } from "./media-store.js";
@@ -38,12 +38,11 @@ export function withMediaInput(
   // Session-scoped memory: avoid repeating a 400 round-trip on every turn after a gateway rejects fileData.
   let preferInline = false;
   const toolAudio = new WeakSet<ImageContent>();
-  const voice = new WeakSet<ImageContent>();
 
   function uploadFor(part: ImageContent, model: Model<Api>, inline = false) {
-    if (inline || preferInline || voice.has(part)) return undefined;
-    if (toolAudio.has(part) && fileHosting?.enabled !== true) return undefined;
-    const upload = mediaUploadOptions(part.mimeType, capabilities);
+    if (inline || preferInline) return undefined;
+    if (toolAudio.has(part) && fileHosting?.enabled !== true && model.api !== "openai-responses") return undefined;
+    const upload = mediaUploadOptions(part.mimeType, { ...capabilities, supportsVision: model.input.includes("image") });
     if (upload?.inlineFallback && (GEMINI_2_0_MODEL.test(model.id) ||
       (mediaReferenceOf(part)?.size ?? Buffer.byteLength(part.data, "base64")) > upload.maxBytes)) return undefined;
     return upload;
@@ -67,8 +66,8 @@ export function withMediaInput(
   function prepare(model: Model<Api>, context: TranscriptContext, forceInline = false) {
     const gemini = model.api === "google-generative-ai";
     const chat = model.api === "openai-completions";
-    const supportsMime = (mime: string) => supportsMediaMime(mime, capabilities);
-    const lastAssistant = findLastMessageIndex(context.messages, (message) => message.role === "assistant");
+    const responses = model.api === "openai-responses";
+    const inputs = { ...capabilities, supportsVision: model.input.includes("image") };
     const lastRequest = findLastMessageIndex(context.messages, message => message.role === "assistant" ||
       (message.role === "user" && !("runtimeReminder" in message)));
     let hasMedia = false;
@@ -79,18 +78,16 @@ export function withMediaInput(
       return { ...message, content: message.content.map((part) => {
         const mediaRef = mediaReferenceOf(part);
         if (mediaRef) {
-          const recording = "voice" in part && part.voice === true;
-          if (recording && !capabilities.supportsVoiceInput) {
-            if (index < lastRequest) return { type: "text" as const, text: "[语音附件：当前线路未启用原声音频]" };
-            externalError = new Error("当前线路未启用原声音频");
+          // 工具摘要与原件共用一个块；非原生模型只接收摘要，不暴露附件存储引用。
+          if (part.type === "text" && !supportsMediaMime(mediaRef.mimeType, inputs) && part.text !== mediaReferenceBlock(mediaRef).text) {
+            return { type: "text" as const, text: part.text };
           }
           part = { type: "image", data: "", mimeType: mediaRef.mimeType, ...{ mediaRef } };
-          if (recording) voice.add(part);
         }
         if (((message.role === "toolResult" && message.toolName !== "Read") ||
              (message.role === "user" && "pluginTaskReport" in message && message.pluginTaskReport === true)) &&
             part.type === "image" && part.mimeType.startsWith("audio/")) {
-          if (index < lastRequest && !("pluginTurnReport" in message && message.pluginTurnReport === true)) {
+          if (!responses && index < lastRequest && !("pluginTurnReport" in message && message.pluginTurnReport === true)) {
             return { type: "text" as const, text: "[历史工具音频未附带]" };
           }
           toolAudio.add(part);
@@ -100,10 +97,10 @@ export function withMediaInput(
           if (mediaUrl.expiresAt !== undefined && mediaUrl.expiresAt <= Date.now()) {
             return { type: "text" as const, text: `[外部媒体 ${mediaUrl.mimeType} 的临时链接已过期，本次未附带素材；需要继续理解时请重新上传原文件。]` };
           }
-          const supported = mediaUrl.mimeType.startsWith("image/")
-            ? gemini && model.input.includes("image")
-            : supportsMime(mediaUrl.mimeType) && (gemini || (chat && mediaUrl.mimeType.startsWith("video/")));
+          const supported = supportsMediaMime(mediaUrl.mimeType, inputs) &&
+            (gemini || responses || (chat && mediaUrl.mimeType.startsWith("video/")));
           if (!supported || (gemini && GEMINI_2_0_MODEL.test(model.id))) {
+            if (index < lastRequest) return { type: "text" as const, text: `[历史外部媒体 ${mediaUrl.mimeType}：当前模型不支持该链接]` };
             externalError = new Error("当前模型不支持此媒体的外部 URL 输入，请切换支持的模型或使用本地附件。");
           }
           const marker = `pi-external-media:${randomUUID()}`;
@@ -112,24 +109,21 @@ export function withMediaInput(
           part = { type: "image", data: marker, mimeType: mediaUrl.mimeType };
         }
         if (part.type !== "image") return part;
-        if (!mediaMimeType(part.mimeType)) {
-          return !model.input.includes("image")
-            ? { type: "text" as const, text: "[图片附件：当前模型未启用图片理解能力]" }
-            : part;
-        }
-        if (!supportsMime(part.mimeType)) {
+        const image = part.mimeType.startsWith("image/");
+        if (image && !inputs.supportsVision) return { type: "text" as const, text: "[图片附件：当前模型未启用图片理解能力]" };
+        if (image && !responses) return part;
+        if (!supportsMediaMime(part.mimeType, inputs)) {
           return { type: "text" as const, text: `[媒体附件 ${part.mimeType}：当前模型未启用对应理解能力]` };
         }
         if (!mediaUrl) {
           const upload = uploadFor(part, model, forceInline);
           const size = mediaRef?.size ?? Buffer.byteLength(part.data, "base64");
-          if (upload && size > upload.maxBytes) externalError = new Error(`媒体文件超过当前传输方式的 ${(upload.maxBytes / 1_000_000).toFixed(0)}MB 上限。`);
-          if (!upload) {
-            const error = inlineMediaSizeError(size, part.mimeType, capabilities);
-            if (error && toolAudio.has(part)) return { type: "text" as const, text: `[工具音频未附带：${error}]` };
-            if (error && index < lastAssistant) return { type: "text" as const, text: `[历史媒体未附带：${error}]` };
-            if (error) externalError = new Error(error);
-          }
+          const error = upload
+            ? size > upload.maxBytes ? `媒体文件超过当前传输方式的 ${(upload.maxBytes / 1_000_000).toFixed(0)}MB 上限。` : undefined
+            : inlineMediaSizeError(size, part.mimeType, capabilities);
+          if (error && toolAudio.has(part)) return { type: "text" as const, text: `[工具音频未附带：${error}]` };
+          if (error && index < lastRequest) return { type: "text" as const, text: `[历史媒体未附带：${error}]` };
+          if (error) externalError = new Error(error);
         }
         hasMedia = true;
         return part;
@@ -144,7 +138,7 @@ export function withMediaInput(
       let estimatedBytes = estimate({ ...context, messages }, model, forceInline);
       const newestRead = findLastMessageIndex(messages, (message) => message.role === "toolResult" && message.toolName === "Read");
       messages = messages.map((message, index) => {
-        if (estimatedBytes <= budget || index === newestRead || message.role !== "toolResult" || message.toolName !== "Read") return message;
+        if (estimatedBytes <= budget || (index === newestRead && index >= lastRequest) || message.role !== "toolResult" || message.toolName !== "Read") return message;
         return { ...message, content: message.content.map((part) => {
           if (estimatedBytes <= budget || part.type !== "image") return part;
           const notice = { type: "text" as const, text: `[为控制请求体积，本次未附带此 Read 的 ${part.mimeType} 二进制，来源文字仍保留；需要细查时请按原路径读取较小片段。]` };
@@ -200,7 +194,7 @@ export function withMediaInput(
         }
         timestamp = message.timestamp;
         lifted.push({ ...message, content: message.content.filter((part) => {
-          if (part.type !== "image" || (!mediaMimeType(part.mimeType) && !externalFiles.has(part.data))) return true;
+          if (part.type !== "image" || (!responses && !mediaMimeType(part.mimeType) && !externalFiles.has(part.data))) return true;
           pending.push(part);
           return false;
         }) });
@@ -345,7 +339,7 @@ export function withMediaInput(
       ...options,
       onPayload: async (payload: unknown, model: Model<Api>) => {
         const translated = model.api === "google-generative-ai" ? applyGoogleMediaUrls(payload, externalFiles)
-          : applyOpenAIMediaInput(payload, externalFiles);
+          : applyOpenAIMediaInput(payload, externalFiles, capabilities.audioTransport);
         const replaced = await options?.onPayload?.(translated, model);
         const current = replaced ?? translated;
         if (budget === undefined) return current;

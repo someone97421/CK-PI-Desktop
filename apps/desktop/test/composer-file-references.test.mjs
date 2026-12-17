@@ -77,6 +77,26 @@ test("selection records reject forged paths, another project, remote context, an
   await assert.rejects(resolve(project), /Referenced file is unavailable/);
 });
 
+test("本地视频按能力决定是否保留媒体快照，正文位置不变", async t => {
+  const { data, project, path } = await fixture(t);
+  const video = path + ".mp4";
+  await rename(path, video);
+  const [reference] = await referenceComposerFiles(data, "source", project, [video]);
+  const text = `分析 @"${video}" 的画面`;
+  const [file] = await preparePromptAttachments(data, "source", project, [reference], false, {}, text);
+  assert.equal(file.message.localReference, reference.localReference);
+  assert.equal(file.mediaRef, undefined);
+  const [enhanced] = await preparePromptAttachments(data, "source", project, [reference], false, {}, text, false, true);
+  assert.equal(enhanced.enhancementRef.mimeType, "video/mp4");
+  assert.equal(enhanced.message.inlinePath, `@"${video}"`);
+  assert.equal(enhanced.mediaRef, undefined);
+  const [enabled] = await preparePromptAttachments(data, "source", project, [reference], false, { supportsVideo: true }, text, false, true);
+  assert.equal(enabled.enhancementRef, undefined);
+  assert.equal(enabled.mediaRef?.mimeType, "video/mp4");
+  assert.equal(enabled.message.inlinePath, `@"${video}"`);
+  assert.equal(enabled.mediaRef.ref, enabled.message.ref);
+});
+
 test("a reference to an image remains metadata and never hydrates outside-project image bytes", async t => {
   const { data, project, path } = await fixture(t);
   const image = path + ".png";
