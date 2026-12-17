@@ -25,6 +25,8 @@ export function promptAttachmentsFromDraft(
   references: ComposerDraftSnapshot["fileReferences"],
 ): AgentPromptAttachment[] {
   return references.flatMap((reference) => {
+    // 插件标记和折叠引用通过正文发送，显示名即使带媒体扩展名也不是文件。
+    if (reference.plugin && reference.plugin.kind !== "attachment") return [];
     // A session link is prompt text: main resolves it into a conversation
     // reference, and it never travels as a structured attachment.
     // Agent and Skill mentions are resolved from prompt text at send time.

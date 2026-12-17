@@ -8,6 +8,7 @@ import {
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { mediaMimeType, serializeInlineComposerFileReferences } from "@pi-desktop/shared";
 import { slotSsr } from "./helpers/slot-ssr.mjs";
 import { composerToolbar } from "./helpers/composer-toolbar.mjs";
 
@@ -336,9 +337,20 @@ test("draft attachment routing keeps image chips structured and file chips textu
     "function promptAttachmentsFromDraft(references) {",
   );
   const promptAttachmentsFromDraft = new Function(
+    "mediaMimeType",
     `${executable}; return promptAttachmentsFromDraft;`,
-  )();
+  )(mediaMimeType);
+  const pluginId = "local.canvas-bridge";
+  const marks = [
+    { path: "", name: "视频.mp4", kind: "file", token: "\uE004", plugin: { kind: "mark", pluginId, send: "[画布视频引用]" } },
+    { path: "", name: "音频.wav", kind: "file", token: "\uE005", plugin: { kind: "mark", pluginId, send: "[画布音频引用]" } },
+  ];
+  assert.equal(serializeInlineComposerFileReferences("分析 \uE004 \uE005", marks), "分析 [画布视频引用] [画布音频引用]");
   const attachments = promptAttachmentsFromDraft([
+    ...marks,
+    { path: "/tmp/视频.mp4", name: "视频.mp4", kind: "file", token: "\uE006",
+      plugin: { kind: "attachment", pluginId, id: "video", size: 42 } },
+    { path: "/tmp/音频.wav", name: "音频.wav", kind: "file", token: "\uE007" },
     {
       path: "/tmp/photo.png",
       name: "photo.png",
@@ -360,6 +372,8 @@ test("draft attachment routing keeps image chips structured and file chips textu
     { path: "src/index.ts", name: "index.ts", kind: "file" },
   ]);
   assert.deepEqual(attachments, [
+    { path: "/tmp/视频.mp4", name: "视频.mp4", kind: "file" },
+    { path: "/tmp/音频.wav", name: "音频.wav", kind: "file" },
     {
       path: "/tmp/photo.png",
       name: "photo.png",
