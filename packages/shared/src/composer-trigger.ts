@@ -278,7 +278,8 @@ export function splitComposerDirectoryPrompt(content: string): { text: string; p
     const paths: string[] = [];
     const text = content.replace(/<dir>([^<>]+)<\/dir>([ \t]?)/g, (tag, escaped: string, space: string, offset: number) => {
       const path = escaped.replace(/&(amp|lt|gt);/g, (entity) => entity === "&amp;" ? "&" : entity === "&lt;" ? "<" : ">");
-      if (!/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(path)) return tag;
+      // @ 选取的目录以 ./ 标明工作区相对路径；不把普通示例标签当成引用。
+      if (!/^(?:\.\/|\/|[A-Za-z]:[\\/]|\\\\)/.test(path)) return tag;
       paths.push(path);
       return offset > 0 && /[ \t]/.test(content[offset - 1]) ? "" : space;
     }).trim();

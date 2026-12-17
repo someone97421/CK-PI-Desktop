@@ -19,7 +19,8 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
-import { detectTrigger, type BrowserReferenceTab } from "@pi-desktop/shared";
+import { applyCompletion, detectTrigger, fuzzyMatchCommand, type BrowserReferenceTab, type ComposerCommand, type FuzzyMatch } from "@pi-desktop/shared";
+import { useQuickPhrases, type QuickPhrase } from "../../../../lib/quick-phrases";
 import {
   useComposerAutocomplete,
   type AutocompleteItem,
@@ -48,13 +49,27 @@ export type PluginCompletionItem = {
 
 export type BrowserCompletionItem = { kind: "browser"; tab: BrowserReferenceTab };
 
-export type CompletionItem = AutocompleteItem | PluginCompletionItem | BrowserCompletionItem;
+type PhraseItem = { kind: "phrase"; phrase: QuickPhrase; match: FuzzyMatch };
+export type CompletionItem = AutocompleteItem | PluginCompletionItem | BrowserCompletionItem | PhraseItem;
+export type CompletionGroup = ComposerCommand["kind"] | Exclude<CompletionItem["kind"], "command">;
+
+function groupOf(item: CompletionItem): CompletionGroup {
+  return item.kind === "command" ? item.command.kind : item.kind;
+}
 
 export type CompletionController = {
   open: boolean;
   /** The host's mode, or `plugin` when only a plugin's group is listed. */
   mode: "slash" | "file" | "plugin" | null;
   items: CompletionItem[];
+  groups: CompletionGroup[];
+  group: CompletionGroup | null;
+  selectGroup: (group: CompletionGroup | null) => void;
+  directory: string | null;
+  directoryLoading: boolean;
+  directoryError?: string;
+  /** 不传路径时返回上一级。 */
+  browseDirectory: (path?: string) => void;
   hasItems: boolean;
   highlight: number;
   setHighlight: (index: number) => void;
@@ -161,13 +176,29 @@ export function useComposerCompletions({
   useEffect(() => {
     if (!composing) frozenBrowserItemsRef.current = browserItems;
   }, [composing, browserItems]);
-  const items = useMemo<CompletionItem[]>(
-    () => [...hostItems, ...browserItems, ...pluginItems],
-    [hostItems, browserItems, pluginItems],
-  );
+  const phrases = useQuickPhrases();
+  const [group, selectGroup] = useState<CompletionGroup | null>(null);
+  useEffect(() => { selectGroup(null); }, [host.triggerKey, host.open, referenceSessionId]);
+  const allItems = useMemo<CompletionItem[]>(() => {
+    if (host.directory) return hostItems;
+    const rows: CompletionItem[] = [...hostItems, ...browserItems, ...pluginItems];
+    if (host.allowPhrases) {
+      for (const phrase of phrases) {
+        const match = fuzzyMatchCommand(host.query, phrase.title);
+        if (match) rows.push({ kind: "phrase", phrase, match });
+      }
+    }
+    return rows;
+  }, [hostItems, host.directory, host.allowPhrases, host.query, browserItems, pluginItems, phrases]);
+  const groups = useMemo(() => {
+    const available = new Set(allItems.map(groupOf));
+    if (group) available.add(group);
+    return [...available];
+  }, [allItems, group]);
+  const items = useMemo(() => group ? allItems.filter(item => groupOf(item) === group) : allItems, [allItems, group]);
 
   // A new query restarts keyboard navigation at the top hit.
-  const itemsKey = `${host.mode}:${host.query}|${requestKey}`;
+  const itemsKey = `${host.triggerKey}:${group}:${host.query}|${requestKey}`;
   useEffect(() => {
     setHighlight(0);
   }, [itemsKey]);
@@ -183,21 +214,43 @@ export function useComposerCompletions({
     open,
     mode: host.mode ?? (open ? "plugin" : null),
     items,
+    groups,
+    group,
+    selectGroup,
+    directory: host.directory,
+    directoryLoading: host.directoryLoading,
+    directoryError: host.directoryError,
+    browseDirectory(path) {
+      const result = host.browseDirectory(path);
+      if (!result) return;
+      invalidateComposerTransforms();
+      applyEditorDraft(result.value, fileReferencesRef.current, result.cursor);
+    },
     hasItems: items.length > 0,
     highlight: Math.min(highlight, Math.max(0, items.length - 1)),
     setHighlight,
-    truncated: host.truncated,
+    truncated: host.truncated && (!group || group === "path"),
     noWorkspace: host.noWorkspace,
     close,
   };
 
   const acceptCompletion = (index: number) => {
-    const browserItem = items[index];
-    if (browserItem?.kind === "browser") {
+    const item = items[index];
+    if (!item) return;
+    if (item.kind === "phrase") {
+      const trigger = detectTrigger(value, cursor);
+      if (trigger?.mode !== "slash") return;
+      const result = applyCompletion(value, trigger, item.phrase.body);
+      invalidateComposerTransforms();
+      close();
+      applyEditorDraft(result.value, fileReferencesRef.current, result.cursor);
+      return;
+    }
+    if (item.kind === "browser") {
       const trigger = detectTrigger(value, cursor);
       if (!trigger || trigger.mode !== "file") return;
       try {
-        const mark = checkedBrowserReferenceMark(browserItem.tab);
+        const mark = checkedBrowserReferenceMark(item.tab);
         const text = value.slice(0, trigger.tokenStart) + value.slice(trigger.tokenEnd);
         const placed = placePluginMark(fileReferencesRef.current, text, mark, referenceSessionId);
         const token = placed.token ?? "";
@@ -209,9 +262,8 @@ export function useComposerCompletions({
       }
       return;
     }
-    if (index >= hostItems.length) {
-      const item = pluginItems[index - hostItems.length - browserItems.length];
-      if (!item || !match) return;
+    if (item.kind === "plugin") {
+      if (!match) return;
       invalidateComposerTransforms();
       const text = value.slice(0, match.tokenStart) + value.slice(match.tokenEnd);
       const placed = placePluginMark(
@@ -228,7 +280,7 @@ export function useComposerCompletions({
       );
       return;
     }
-    const result = host.accept(index);
+    const result = host.accept(item);
     if (!result) return;
     invalidateComposerTransforms();
     const mention = result.mention;
@@ -265,7 +317,8 @@ export function useComposerCompletions({
           acceptedFileReference.name,
           referenceSessionId,
           {
-            kind: isImageFilePath(acceptedFileReference.path) ? "image" : "file",
+            kind: acceptedFileReference.kind === "dir" ? "directory"
+              : isImageFilePath(acceptedFileReference.path) ? "image" : "file",
             token,
           },
         ),
@@ -286,6 +339,7 @@ export function useComposerCompletions({
     if (!enabled) return;
     invalidateComposerTransforms();
     setHighlight(0);
+    selectGroup(null);
     const existing = selection.start === selection.end ? detectTrigger(value, selection.start) : null;
     if (existing?.mode === "slash" && (kind === "skills" || existing.tokenStart === 0)) {
       applyEditorDraft(value, fileReferencesRef.current, selection.start);

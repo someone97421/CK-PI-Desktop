@@ -447,6 +447,7 @@
   content (editors, form grids) stay one tile.
 */
 .settings-panel:has(> .settings-row),
+.settings-panel:has(> .settings-quick-phrase),
 .settings-panel.shortcut-map,
 .settings-panel.agent-capability-panel,
 .settings-panel.model-provider-panel:has(> .model-provider-list) {
@@ -474,6 +475,24 @@
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   line-height: var(--leading-body);
+}
+
+.settings-quick-phrase {
+  background: var(--ds-tile);
+  border-radius: var(--radius-lg);
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.settings-quick-phrase textarea {
+  grid-column: 1 / -1;
+  resize: vertical;
+  line-height: var(--leading-body);
+}
+
+.settings-quick-phrase-actions {
+  display: flex;
+  gap: 6px;
 }
 
 .settings-form-grid {

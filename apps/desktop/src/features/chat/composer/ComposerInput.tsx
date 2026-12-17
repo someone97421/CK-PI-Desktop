@@ -157,6 +157,23 @@ export function ComposerInput({
               composerAc.close();
               return;
             }
+            if (composerAc.open && event.key === "Tab" && !event.altKey && !event.metaKey && !event.ctrlKey) {
+              const item = composerAc.items[composerAc.highlight];
+              if (event.shiftKey && composerAc.directory) {
+                event.preventDefault();
+                composerAc.browseDirectory();
+                return;
+              }
+              if (!event.shiftKey && item?.kind === "path" && item.entry.kind === "dir") {
+                event.preventDefault();
+                composerAc.browseDirectory(item.entry.path);
+                return;
+              }
+            }
+            if (composerAc.open && (composerAc.directory || composerAc.group) && !composerAc.hasItems && event.key === "Enter" && !event.shiftKey) {
+              event.preventDefault();
+              return;
+            }
             if (composerAc.hasItems) {
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 event.preventDefault();

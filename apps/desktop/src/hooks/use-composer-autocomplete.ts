@@ -254,7 +254,12 @@ export function useComposerAutocomplete({
     truncated: boolean;
   } | null>(null);
   const [agents, setAgents] = useState<AutocompleteAgent[] | null>(null);
-  const [highlight, setHighlight] = useState(0);
+  const [browse, setBrowse] = useState<{ key: string; path: string } | null>(null);
+  const [listing, setListing] = useState<{
+    key: string;
+    entries: FsIndexEntry[];
+    error?: string;
+  } | null>(null);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   const frozenRef = useRef<ComposerTrigger | null>(null);
   const [commandFilter, setCommandFilter] = useState<{
@@ -275,6 +280,29 @@ export function useComposerAutocomplete({
 
   const triggerKey = trigger ? `${trigger.mode}:${trigger.tokenStart}` : null;
   const dismissed = triggerKey !== null && triggerKey === dismissedKey;
+  const browseKey = `${workspaceKey}:${triggerKey}`;
+  const directory = trigger?.mode === "file" && !dismissed && browse?.key === browseKey &&
+    trigger.query.startsWith(`${browse.path}/`) ? browse.path : null;
+  const listingKey = directory ? `${browseKey}:${directory}` : null;
+  const currentListing = listing?.key === listingKey ? listing : null;
+
+  useEffect(() => {
+    if (!directory || !listingKey) {
+      setBrowse(null);
+      setListing(null);
+      return;
+    }
+    let cancelled = false;
+    void api.fsList(directory, scope).then(({ entries }) => {
+      if (!cancelled) setListing({
+        key: listingKey,
+        entries: entries.map(({ name, kind }) => ({ path: name, kind })),
+      });
+    }).catch((error: unknown) => {
+      if (!cancelled) setListing({ key: listingKey, entries: [], error: String(error) });
+    });
+    return () => { cancelled = true; };
+  }, [directory, listingKey, scope]);
 
   // Escape-dismissal clears once the trigger token goes away.
   useEffect(() => {
@@ -377,7 +405,7 @@ export function useComposerAutocomplete({
   // searches the main process's full listing (D669); the answer belongs to
   // this `@` token and its rows merge with the index's.
   const fileQuery =
-    trigger?.mode === "file" && !dismissed && files?.truncated ? trigger.query : "";
+    trigger?.mode === "file" && !dismissed && !directory && files?.truncated ? trigger.query : "";
   // 结果归属于本次查询文本；改写查询后旧结果不再参与过滤或截断判断。
   const searchScope = `${commandKey}\n${workspaceKey}\n${triggerKey ?? ""}\n${fileQuery}`;
   useEffect(() => {
@@ -428,6 +456,15 @@ export function useComposerAutocomplete({
         : [];
     }
     if (!files) return [];
+    if (directory) {
+      const query = trigger.query.slice(directory.length + 1);
+      const children = currentListing?.entries ?? [];
+      // 目录内展示所有匹配的直接子项，不受全局模糊搜索前 50 条的限制。
+      return children.flatMap((entry): AutocompleteItem[] => {
+        const match = fuzzyMatchPath(query, entry.path, entry.kind);
+        return match ? [{ kind: "path", entry: { ...entry, path: `${directory}/${entry.path}` }, match }] : [];
+      });
+    }
     const agentItems =
       agentsEnabled && agents ? filterAgents(agents, trigger.query, files.entries) : [];
     return [
@@ -437,13 +474,7 @@ export function useComposerAutocomplete({
         trigger.query,
       ),
     ];
-  }, [trigger, dismissed, commands, remoteSession, files, foundHere, agentsEnabled, agents, commandFilter]);
-
-  // New query or mode restarts keyboard navigation at the top hit.
-  const itemsKey = trigger ? `${trigger.mode}:${trigger.query}` : "";
-  useEffect(() => {
-    setHighlight(0);
-  }, [itemsKey]);
+  }, [trigger, dismissed, commands, remoteSession, files, foundHere, agentsEnabled, agents, commandFilter, directory, currentListing]);
 
   const sourceReady =
     !!trigger &&
@@ -456,60 +487,58 @@ export function useComposerAutocomplete({
   }, [triggerKey]);
 
   const accept = useCallback(
-    (
-      index: number,
-    ):
+    (item: AutocompleteItem):
       | {
           value: string;
           cursor: number;
-          fileReference?: { path: string; name: string };
+          fileReference?: { path: string; name: string; kind: FsIndexEntry["kind"] };
           mention?: { kind: "agent" | "skill"; id: string; label: string };
         }
       | null => {
       if (!trigger) return null;
-      const item = items[index];
-      if (!item) return null;
       if (item.kind === "agent") {
         return {
           ...applyCompletion(value, trigger, ""),
           mention: { kind: "agent", id: item.agent.name, label: item.agent.name },
         };
       }
-      if (item.kind === "path" && item.entry.kind === "file") {
+      if (item.kind === "path") {
         return {
           ...applyCompletion(value, trigger, ""),
           fileReference: {
-            path: item.entry.path,
+            path: item.entry.kind === "dir" ? `./${item.entry.path}` : item.entry.path,
+            kind: item.entry.kind,
             name: fileReferenceLabel(item.entry.path),
           },
         };
       }
-      const insert =
-        item.kind === "command"
-          ? formatCommandInsert(item.command.name)
-          : formatFileInsert(item.entry.path, item.entry.kind);
       let replacement = trigger;
-      if (item.kind === "command" && commandFilter?.tokenStart === trigger.tokenStart) {
+      if (commandFilter?.tokenStart === trigger.tokenStart) {
         let tokenEnd = trigger.tokenEnd;
         while (tokenEnd < value.length && !/\s/.test(value[tokenEnd])) tokenEnd += 1;
         replacement = { ...trigger, tokenEnd };
       }
-      if (item.kind === "command" && item.command.kind === "skill" && item.command.skillId) {
+      if (item.command.kind === "skill" && item.command.skillId) {
         const { skillId, title } = item.command;
         return {
           ...applyCompletion(value, replacement, ""),
           mention: { kind: "skill", id: skillId, label: title || skillId },
         };
       }
-      return applyCompletion(value, replacement, insert);
+      return applyCompletion(value, replacement, formatCommandInsert(item.command.name));
     },
-    [trigger, items, value, commandFilter],
+    [trigger, value, commandFilter],
   );
 
   const openCommandPicker = (kind: "commands" | "skills", tokenStart: number) => {
     setDismissedKey(null);
     setCommandFilter({ kind, tokenStart });
-    setHighlight(0);
+  };
+
+  const browseDirectory = (path = directory?.split("/").slice(0, -1).join("/")) => {
+    if (trigger?.mode !== "file") return;
+    setBrowse(path ? { key: browseKey, path } : null);
+    return applyCompletion(value, trigger, path ? formatFileInsert(path, "dir") : "@");
   };
 
   return {
@@ -517,10 +546,13 @@ export function useComposerAutocomplete({
     mode: open && trigger ? trigger.mode : null,
     query: open && trigger ? trigger.query : "",
     items: open ? items : [],
-    hasItems: open && items.length > 0,
-    highlight,
-    setHighlight,
-    truncated: open && trigger?.mode === "file" ? fileTruncated : false,
+    triggerKey,
+    allowPhrases: open && trigger?.mode === "slash" && commandFilter?.kind !== "skills",
+    directory,
+    directoryLoading: !!directory && !currentListing,
+    directoryError: currentListing?.error,
+    browseDirectory,
+    truncated: open && trigger?.mode === "file" && !directory ? fileTruncated : false,
     noWorkspace: open && trigger?.mode === "file" && !hasWorkspace,
     close,
     accept,

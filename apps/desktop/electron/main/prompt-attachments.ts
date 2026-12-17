@@ -46,6 +46,7 @@ import {
   type MediaReference,
 } from "@pi-desktop/shared";
 import { fileLinePathInProject } from "./file-line-reference.ts";
+import { projectFolderPaths } from "./workspace-roots.ts";
 
 export { MAX_INLINE_IMAGE_BYTES } from "@pi-desktop/shared";
 
@@ -147,7 +148,7 @@ function resolvePromptPath(
   const roots: Array<{ path: string; root: PromptPath["root"] }> = [
     { path: scratchRoot, root: "scratch" },
     { path: attachmentRoot, root: "attachment" },
-    ...(projectPath ? [{ path: projectPath, root: "project" as const }] : []),
+    ...projectFolderPaths(projectPath ?? null).map(path => ({ path, root: "project" as const })),
   ];
   const candidate = isAbsolute(trimmed)
     ? resolve(trimmed)

@@ -2054,6 +2054,8 @@ export const api = {
    */
   onComposerFileLines: (listener: (payload: { sessionId: string; reference: import("@pi-desktop/shared").FileLineReference }) => void) =>
     window.piDesktop?.on?.(IPC.event.composerFileLines, (payload) => listener(payload as Parameters<typeof listener>[0])) ?? (() => {}),
+  onComposerFile: (listener: (payload: { sessionId: string | null; workspace: string; path: string }) => void) =>
+    window.piDesktop?.on?.(IPC.event.composerFile, (payload) => listener(payload as Parameters<typeof listener>[0])) ?? (() => {}),
   onPluginComposerReferences: (listener: (event: import("@pi-desktop/shared").PluginReferenceOffer) => void) =>
     window.piDesktop?.on(PLUGIN_REFERENCE_OFFER, (payload) => listener(payload as Parameters<typeof listener>[0])) ?? (() => {}),
   pluginComposerReferencesResult: (answer: import("@pi-desktop/shared").PluginReferenceAnswer) =>

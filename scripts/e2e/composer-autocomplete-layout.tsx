@@ -5,7 +5,8 @@ import { createInstance } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import { en } from "@pi-desktop/i18n";
 import { ComposerAutocomplete } from "../../apps/desktop/src/components/ComposerAutocomplete";
-import type { AutocompleteItem, useComposerAutocomplete } from "../../apps/desktop/src/hooks/use-composer-autocomplete";
+import type { AutocompleteItem } from "../../apps/desktop/src/hooks/use-composer-autocomplete";
+import type { CompletionController } from "../../apps/desktop/src/features/chat/composer/hooks/useComposerCompletions";
 
 const host = document.createElement("div");
 document.body.append(host);
@@ -44,10 +45,12 @@ const fileItems: AutocompleteItem[] = [
 function Fixture({ width, fileMode }: { width: number; fileMode: boolean }) {
   const anchorRef = useRef<HTMLTextAreaElement>(null);
   const rows = fileMode ? fileItems : items;
-  const ac: ReturnType<typeof useComposerAutocomplete> = {
-    open: true, mode: fileMode ? "file" : "slash", query: "", items: rows,
+  const ac: CompletionController = {
+    open: true, mode: fileMode ? "file" : "slash", items: rows,
+    groups: fileMode ? ["path"] : ["skill", "template"], group: null, selectGroup: noop,
+    directory: null, directoryLoading: false, browseDirectory: noop,
     hasItems: true, highlight: 0, setHighlight: noop, truncated: false,
-    noWorkspace: false, close: noop, accept: () => null,
+    noWorkspace: false, close: noop,
   };
   return <I18nextProvider i18n={i18n}>
     <textarea ref={anchorRef} aria-label="Composer" defaultValue="/" style={{ position: "absolute", left: 24, top: 520, width, height: 60 }} />

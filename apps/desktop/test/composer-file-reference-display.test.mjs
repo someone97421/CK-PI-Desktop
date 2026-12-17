@@ -29,19 +29,17 @@ test("file autocomplete rows show the leaf name with the full relative path", ()
   );
 });
 
-test("accepted files become compact references while directories keep completion", () => {
+test("文件和目录均可选为引用，独立的箭头按钮进入目录", () => {
   assert.match(autocomplete, /title=\{item\.entry\.path\}/);
   assert.match(autocomplete, /aria-label=\{item\.entry\.path\}/);
-  assert.match(
-    autocompleteHook,
-    /item\.kind === "path" && item\.entry\.kind === "file"/,
-  );
+  assert.match(autocompleteHook, /if \(item\.kind === "path"\) \{/);
+  assert.match(autocompleteHook, /kind: item\.entry\.kind/);
+  assert.match(composer, /acceptedFileReference\.kind === "dir" \? "directory"/);
+  assert.match(autocomplete, /ac\.browseDirectory\(item\.entry\.path\)/);
   assert.match(autocompleteHook, /\.\.\.applyCompletion\(value, trigger, ""\)/);
-  assert.match(autocompleteHook, /path: item\.entry\.path/);
-  assert.match(
-    autocompleteHook,
-    /formatFileInsert\(item\.entry\.path, item\.entry\.kind\)/,
-  );
+  assert.match(autocompleteHook, /path: item\.entry\.kind === "dir" \? `\.\/\$\{item\.entry\.path\}` : item\.entry\.path/);
+  assert.match(autocompleteHook, /formatFileInsert\(path, "dir"\)/);
+  assert.match(autocompleteHook, /api\.fsList\(directory, scope\)/);
   // Enter/Tab must splice a sentinel into the draft. A token-less reference
   // no longer paints after chips moved inline, so the @ token just vanished.
   assert.match(

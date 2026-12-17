@@ -3,11 +3,14 @@ import { useTranslation } from "react-i18next";
 import type { ComposerCommand } from "@pi-desktop/shared";
 import type {
   CompletionController,
+  CompletionGroup,
   CompletionItem,
 } from "../features/chat/composer/hooks/useComposerCompletions";
 import {
   IconBookOpen,
   IconBot,
+  IconChevronLeft,
+  IconChevronRight,
   IconFileText,
   IconFolder,
   IconGlobe,
@@ -16,12 +19,6 @@ import {
   IconSparkles,
 } from "./icons";
 import { AnchoredMenu } from "./settings/AnchoredMenu";
-
-/**
- * Composer autocomplete panel (D123–D125, spec 08 §11.8): full composer
- * width above the input, focus stays in the textarea — rows accept on
- * mousedown so the caret never leaves the draft.
- */
 
 function Highlighted({
   text,
@@ -46,13 +43,17 @@ function Highlighted({
   return <>{parts}</>;
 }
 
-const GROUP_KEYS: Record<ComposerCommand["kind"], string> = {
+const GROUP_KEYS: Record<CompletionGroup, string> = {
   template: "chat.slashGroupTemplates",
   builtin: "chat.slashGroupApp",
   plugin: "chat.slashGroupPlugins",
   extension: "chat.slashGroupExtensions",
   skill: "chat.slashGroupSkills",
   mcp: "chat.slashGroupMcp",
+  phrase: "settings.quickPhrases",
+  agent: "chat.mentionGroupAgents",
+  path: "chat.mentionGroupFiles",
+  browser: "chat.mentionGroupBrowserTabs",
 };
 
 function CommandIcon({ kind }: { kind: ComposerCommand["kind"] }) {
@@ -71,47 +72,47 @@ export function ComposerAutocomplete({
   ac: CompletionController;
   onAccept: (index: number) => void;
 }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!ac.open) return;
-    listRef.current
-      ?.querySelector(`[data-ac-index="${ac.highlight}"]`)
-      ?.scrollIntoView({ block: "nearest" });
-  }, [ac.open, ac.highlight]);
+    const list = listRef.current;
+    if (!list) return;
+    if (ac.highlight === 0) list.scrollTop = 0;
+    else list.querySelector(`[data-ac-index="${ac.highlight}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [ac.open, ac.highlight, ac.group, ac.directory]);
 
   if (!ac.open) return null;
 
   const renderRow = (item: CompletionItem, index: number) => {
     const active = index === ac.highlight;
-    const rowClass = `composer-plus-item composer-ac-item ${active ? "kb-active" : ""}`;
     const commonProps = {
-      key:
-        item.kind === "command"
-          ? `c:${item.command.kind}:${item.command.name}`
-          : item.kind === "agent"
-            ? `a:${item.agent.name}`
-            : item.kind === "plugin"
-              ? `pl:${item.pluginId}:${index}`
-              : item.kind === "browser"
-                ? `b:${item.tab.sourceId}:${item.tab.tabId}`
-                : `p:${item.entry.path}`,
       type: "button" as const,
       role: "option" as const,
       "aria-selected": active,
       "data-ac-index": index,
-      className: rowClass,
-      // Mousedown keeps focus in the textarea (input-retained overlay).
+      className: `composer-plus-item composer-ac-item ${active ? "kb-active" : ""}`,
+      // 保留编辑器焦点和光标，避免接收补全前触发失焦。
       onMouseDown: (e: React.MouseEvent) => {
         e.preventDefault();
-        onAccept(index);
+        if (e.button === 0) onAccept(index);
       },
       onMouseMove: () => ac.setHighlight(index),
     };
+    if (item.kind === "phrase") {
+      return (
+        <button key={`q:${item.phrase.id}`} {...commonProps}>
+          <span className="composer-ac-icon"><IconFileText size={14} /></span>
+          <span className="composer-ac-name">
+            <Highlighted text={item.phrase.title} ranges={item.match.ranges} />
+          </span>
+        </button>
+      );
+    }
     if (item.kind === "command") {
       return (
-        <button {...commonProps}>
+        <button key={`c:${item.command.kind}:${item.command.name}`} {...commonProps}>
           <span className="composer-ac-icon">
             <CommandIcon kind={item.command.kind} />
           </span>
@@ -132,10 +133,8 @@ export function ComposerAutocomplete({
     }
     if (item.kind === "agent") {
       return (
-        <button {...commonProps} aria-label={`@${item.agent.name}`} title={item.agent.description}>
-          <span className="composer-ac-icon">
-            <IconBot size={14} />
-          </span>
+        <button key={`a:${item.agent.name}`} {...commonProps} aria-label={`@${item.agent.name}`} title={item.agent.description}>
+          <span className="composer-ac-icon"><IconBot size={14} /></span>
           <span className="composer-ac-name">
             @<Highlighted text={item.agent.name} ranges={item.match.ranges} />
           </span>
@@ -147,7 +146,7 @@ export function ComposerAutocomplete({
     }
     if (item.kind === "browser") {
       return (
-        <button {...commonProps} title={`${item.tab.title}\n${item.tab.url}`}>
+        <button key={`b:${item.tab.sourceId}:${item.tab.tabId}`} {...commonProps} title={`${item.tab.title}\n${item.tab.url}`}>
           <span className="composer-ac-icon"><IconGlobe size={14} /></span>
           <span className="composer-ac-name">{item.tab.title || item.tab.url}</span>
           <span className="composer-ac-path">{item.tab.url}</span>
@@ -156,10 +155,8 @@ export function ComposerAutocomplete({
     }
     if (item.kind === "plugin") {
       return (
-        <button {...commonProps} title={item.row.detail}>
-          <span className="composer-ac-icon">
-            <IconPlug size={14} />
-          </span>
+        <button key={`pl:${item.pluginId}:${index}`} {...commonProps} title={item.row.detail}>
+          <span className="composer-ac-icon"><IconPlug size={14} /></span>
           <span className="composer-ac-name">{item.row.label}</span>
           {item.row.detail ? <span className="composer-ac-desc">{item.row.detail}</span> : null}
         </button>
@@ -168,12 +165,8 @@ export function ComposerAutocomplete({
     const isDir = item.entry.kind === "dir";
     const name = item.entry.path.split("/").pop() ?? item.entry.path;
     const displayName = `${name}${isDir ? "/" : ""}`;
-    return (
-      <button
-        {...commonProps}
-        aria-label={item.entry.path}
-        title={item.entry.path}
-      >
+    const row = (
+      <button key={`p:${item.entry.path}`} {...commonProps} aria-label={item.entry.path} title={item.entry.path}>
         <span className="composer-ac-icon">
           {isDir ? <IconFolder size={14} /> : <IconFileText size={14} />}
         </span>
@@ -181,51 +174,36 @@ export function ComposerAutocomplete({
         <span className="composer-ac-path">{item.entry.path}</span>
       </button>
     );
+    if (!isDir) return row;
+    return (
+      <div key={`dir:${item.entry.path}`} className="composer-ac-folder">
+        {row}
+        <button type="button" className="composer-ac-browse" title={t("chat.acEnterDirectory")}
+          aria-label={`${t("chat.acEnterDirectory")} ${item.entry.path}`}
+          onMouseDown={e => e.preventDefault()} onClick={() => ac.browseDirectory(item.entry.path)}>
+          <IconChevronRight size={15} />
+        </button>
+      </div>
+    );
   };
 
   const rows: React.ReactNode[] = [];
   let lastGroup: string | null = null;
-  const hasMentionGroups = ac.items.some((item) => item.kind === "agent" || item.kind === "browser");
   ac.items.forEach((item, index) => {
-    if ((item.kind === "browser" || item.kind === "agent" || (item.kind === "path" && hasMentionGroups)) && lastGroup !== item.kind) {
-      lastGroup = item.kind;
-      rows.push(
-        <div key={`g:${item.kind}`} className="composer-model-group-label">
-          {item.kind === "browser" ? t("chat.mentionGroupBrowserTabs", {
-            defaultValue: (i18n.resolvedLanguage ?? i18n.language).startsWith("zh") ? "浏览器标签页" : "Browser tabs",
-          })
-            : t(item.kind === "agent" ? "chat.mentionGroupAgents" : "chat.mentionGroupFiles")}
-        </div>,
-      );
-    } else if (item.kind === "command") {
-      const group = item.command.kind;
-      if (group !== lastGroup) {
-        lastGroup = group;
-        rows.push(
-          <div key={`g:${group}`} className="composer-model-group-label">
-            {t(GROUP_KEYS[group])}
-          </div>,
-        );
-      }
-    } else if (item.kind === "plugin" && lastGroup !== `plugin:${item.pluginId}`) {
-      // A plugin's rows sit under its own name, after the host's.
-      lastGroup = `plugin:${item.pluginId}`;
-      rows.push(
-        <div key={`g:${lastGroup}`} className="composer-model-group-label">
-          {item.pluginName}
-        </div>,
-      );
+    const group = item.kind === "command" ? item.command.kind : item.kind;
+    const heading = item.kind === "plugin" ? item.pluginName : t(GROUP_KEYS[group]);
+    if (heading !== lastGroup && !ac.directory && (!ac.group || item.kind === "plugin")) {
+      lastGroup = heading;
+      rows.push(<div key={`g:${index}`} className="composer-model-group-label">{heading}</div>);
     }
     rows.push(renderRow(item, index));
   });
 
-  const emptyKey =
-    ac.mode === "file"
-      ? ac.noWorkspace
-        ? "chat.fileNoWorkspace"
-        : "chat.fileEmpty"
-      : "chat.slashEmpty";
-
+  const emptyKey = ac.directoryLoading ? "common.loading" : ac.mode === "file"
+    ? ac.noWorkspace ? "chat.fileNoWorkspace" : "chat.fileEmpty"
+    : "chat.slashEmpty";
+  const current = ac.items[ac.highlight];
+  const overFolder = current?.kind === "path" && current.entry.kind === "dir";
   return (
     <AnchoredMenu
       className="composer-autocomplete-anchor"
@@ -233,28 +211,38 @@ export function ComposerAutocomplete({
       onClose={ac.close}
       anchorRef={anchorRef}
       menuClassName="composer-autocomplete"
-      label={t(
-        ac.mode === "file"
-          ? "chat.fileMenu"
-          : ac.mode === "plugin"
-            ? "chat.pluginTriggerMenu"
-            : "chat.slashMenu",
-      )}
+      label={t(ac.mode === "file" ? "chat.fileMenu" : ac.mode === "plugin" ? "chat.pluginTriggerMenu" : "chat.slashMenu")}
       role="listbox"
       side="top"
       matchAnchorWidth
       initialFocus="none"
       trigger={() => null}
     >
+      {ac.directory ? (
+        <div className="composer-ac-categories">
+          <button type="button" title={t("chat.acParentDirectory")} aria-label={t("chat.acParentDirectory")}
+            onMouseDown={e => e.preventDefault()} onClick={() => ac.browseDirectory()}>
+            <IconChevronLeft size={15} />
+          </button>
+          <span className="composer-ac-path" title={ac.directory}>{ac.directory}/</span>
+        </div>
+      ) : ac.mode !== "plugin" && (ac.groups.length > 1 || ac.group) ? (
+        <div className="composer-ac-categories">
+          {[null, ...ac.groups].map(group => (
+            <button type="button" key={group ?? "all"} aria-pressed={ac.group === group}
+              onMouseDown={e => e.preventDefault()} onClick={() => ac.selectGroup(group)}>
+              {t(group ? GROUP_KEYS[group] : "chat.acAll")}
+            </button>
+          ))}
+        </div>
+      ) : null}
       <div className="composer-ac-list" ref={listRef}>
-        {rows.length > 0 ? (
-          rows
-        ) : (
-          <div className="composer-model-empty">{t(emptyKey)}</div>
+        {rows.length > 0 ? rows : (
+          <div className="composer-model-empty">{ac.directoryError ?? t(emptyKey)}</div>
         )}
       </div>
       <div className="composer-ac-footer">
-        <span>{t("chat.acHint")}</span>
+        <span>{t(overFolder ? "chat.acDirectoryHint" : "chat.acHint")}</span>
         {ac.truncated ? (
           <span className="composer-ac-truncated">{t("chat.fileTruncated")}</span>
         ) : null}

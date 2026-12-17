@@ -3900,6 +3900,11 @@ const CHANNELS = {
   "fm.prefs.get": handleHello,
   "fm.prefs.set": handlePrefsSet,
   "fm.list": handleList,
+  "fm.composerFile": async ({ path }) => {
+    const { abs } = await resolveInsideRoot(path);
+    if (!(await fs.stat(abs)).isFile()) throw fail("NOT_FILE", "Not a file");
+    return { ok: true, path: abs };
+  },
   "fm.read": handleRead,
   "fm.write": handleWrite,
   "fm.create": handleCreate,

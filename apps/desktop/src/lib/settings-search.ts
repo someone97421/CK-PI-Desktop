@@ -223,6 +223,8 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
     keywordKeys: [
       "settings.instructionsGlobal",
       "settings.instructionsPath",
+      "settings.quickPhrases",
+      "settings.quickPhraseAdd",
     ],
   },
   {

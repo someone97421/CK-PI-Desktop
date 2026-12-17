@@ -14,7 +14,30 @@
  *
  * This source code is licensed under the MIT license found in the
  * LICENSE file in the root directory of this source tree.
- */var Y2=x,k2=Symbol.for("react.element"),S2=Symbol.for("react.fragment"),U2=Object.prototype.hasOwnProperty,y2=Y2.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentOwner,R2={key:!0,ref:!0,__self:!0,__source:!0};function KF(t,A,e){var g,i={},n=null,B=null;e!==void 0&&(n=""+e),A.key!==void 0&&(n=""+A.key),A.ref!==void 0&&(B=A.ref);for(g in A)U2.call(A,g)&&!R2.hasOwnProperty(g)&&(i[g]=A[g]);if(t&&t.defaultProps)for(g in A=t.defaultProps,A)i[g]===void 0&&(i[g]=A[g]);return{$$typeof:k2,type:t,key:n,ref:B,props:i,_owner:y2.current}}Yl.Fragment=S2,Yl.jsx=KF,Yl.jsxs=KF,GF.exports=Yl;var d=GF.exports,JF={exports:{}},jg={},PF={exports:{}},TF={};/**
+ */var Y2=x,k2=Symbol.for("react.element"),S2=Symbol.for("react.fragment"),U2=Object.prototype.hasOwnProperty,y2=Y2.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentOwner,R2={key:!0,ref:!0,__self:!0,__source:!0};function KF(t,A,e){var g,i={},n=null,B=null;e!==void 0&&(n=""+e),A.key!==void 0&&(n=""+A.key),A.ref!==void 0&&(B=A.ref);for(g in A)U2.call(A,g)&&!R2.hasOwnProperty(g)&&(i[g]=A[g]);if(t&&t.defaultProps)for(g in A=t.defaultProps,A)i[g]===void 0&&(i[g]=A[g]);return{$$typeof:k2,type:t,key:n,ref:B,props:i,_owner:y2.current}}Yl.Fragment=S2,Yl.jsx=KF,Yl.jsxs=KF,GF.exports=Yl;var d=GF.exports,JF={exports:{}},jg={},PF={exports:{}},TF={};
+// 本地适配：在预构建视图的文件树菜单中加入整文件引用，保持原菜单的焦点和关闭行为。
+const originalTreeMenu = dtA;
+dtA = function (options) {
+  const items = originalTreeMenu(options);
+  const { target, labels, readOnly } = options;
+  const bridge = window.pluginBridge;
+  if (!target || target.isDirectory || target.outside || readOnly || !bridge?.startComposerFileDrag) return items;
+  const zh = labels.copyPath === "复制路径";
+  items.splice(items.findIndex(item => item.label === labels.revealInFolder) + 1, 0, {
+    kind: "item", label: zh ? "插入到对话" : "Insert into chat",
+    async onPick() {
+      try {
+        const result = await bridge.invoke("fm.composerFile", { path: target.path });
+        if (!result.ok) throw new Error(result.message);
+      } catch (error) {
+        await bridge.invoke("ui.showToast", { level: "error", message:
+          (zh ? "无法插入文件：" : "Could not insert file: ") + error.message });
+      }
+    },
+  });
+  return items;
+};
+/**
  * @license React
  * scheduler.production.min.js
  *

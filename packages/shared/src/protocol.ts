@@ -586,6 +586,7 @@ export const IPC = {
      */
     pluginComposerSuggestion: "pi-desktop/plugin/composer/event/suggestion",
     composerFileLines: "pi-desktop/composer/event/fileLines",
+    composerFile: "pi-desktop/composer/event/file",
     /** A picked Browser element attachment request, or cancellation of that request. */
     composerBrowserElement: "pi-desktop/composer/event/browserElement",
     windowMaximized: "pi-desktop/window/event/maximized",

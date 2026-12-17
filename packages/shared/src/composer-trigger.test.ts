@@ -41,6 +41,12 @@ describe("splitComposerDirectoryPrompt", () => {
     expect(splitComposerDirectoryPrompt(serializeInlineComposerFileReferences("", [reference]))).toEqual({ text: "", paths: [path] });
   });
 
+  it("回显 @ 选中的工作区目录，保留空格和特殊字符", () => {
+    const path = "./src/a & b";
+    const content = serializeInlineComposerFileReferences("查看 \ue001", [{ path, kind: "directory", token: "\ue001" }]);
+    expect(splitComposerDirectoryPrompt(content)).toEqual({ text: "查看", paths: [path] });
+  });
+
   it("保留非绝对目录标记，并兼容无引导语的历史标记", () => {
     const text = "Explain <dir>relative/example</dir>";
     expect(splitComposerDirectoryPrompt(text)).toEqual({ text, paths: [] });

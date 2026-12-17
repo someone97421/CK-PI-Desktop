@@ -27,6 +27,7 @@ import {
   createFileReference,
   editorSelectionRange,
   formatDroppedDirectoryPath,
+  isImageFilePath,
   insertClipboardText,
   nextChipToken,
   normalizeClipboardLineEndings,
@@ -114,14 +115,20 @@ export function useComposerAttachments({
     };
   };
 
-  const addFileLineReference = (reference: FileLineReference, editor: HTMLDivElement) => {
+  const insertFileReference = (
+    reference: FileLineReference | { path: string; workspace: string }, editor: HTMLDivElement,
+  ) => {
     const state = useAppStore.getState();
-    if (isInputBlocked || state.activeSessionId !== activeSessionId || !state.activeProjectPath ||
-        normalizeProjectPath(reference.workspace) !== normalizeProjectPath(state.activeProjectPath)) return false;
+    const session = state.sessions.find(item => item.id === activeSessionId);
+    const workspace = session ? session.projectPath ?? session.temporaryWorkspacePath
+      : state.draftSessionKind === "temporary" ? state.draftTemporaryWorkspacePath : state.activeProjectPath;
+    if (isInputBlocked || state.activeSessionId !== activeSessionId || !workspace ||
+        normalizeProjectPath(reference.workspace) !== normalizeProjectPath(workspace)) return false;
     const owner = activeSessionId ?? "";
     const previous = snapshotReferences(owner);
-    if (previous.some(item => item.path === reference.path && item.lineRange?.start === reference.start && item.lineRange.end === reference.end)) return true;
-    if (previous.filter(item => item.lineRange).length >= MAX_FILE_LINE_REFERENCES) {
+    const lineRange = "start" in reference ? { start: reference.start, end: reference.end } : undefined;
+    if (lineRange && previous.some(item => item.path === reference.path && item.lineRange?.start === lineRange.start && item.lineRange.end === lineRange.end)) return true;
+    if (lineRange && previous.filter(item => item.lineRange).length >= MAX_FILE_LINE_REFERENCES) {
       state.showToast(t("chat.fileLineReferenceLimit", { count: MAX_FILE_LINE_REFERENCES }), { variant: "error" });
       return false;
     }
@@ -129,23 +136,28 @@ export function useComposerAttachments({
     const source = readEditorValue(editor);
     const token = nextChipToken();
     const chip = createFileReference(reference.path, undefined, owner, {
-      kind: "file",
-      lineRange: { start: reference.start, end: reference.end },
+      kind: !lineRange && isImageFilePath(reference.path) ? "image" : "file",
+      lineRange,
       token,
     });
     const text = source.slice(0, start) + token + source.slice(end);
     const references = [...previous.map(item => createFileReference(item.path, item.name, owner, item)), chip];
-    writeComposerDraft(draftKey, { text, fileReferences: references.map(draftFileReference) }, state.activeProjectPath);
+    writeComposerDraft(draftKey, { text, fileReferences: references.map(draftFileReference) }, workspace);
     draft.applyEditorDraft(text, references, start + token.length);
     return true;
   };
-  const fileLineInput = useRef({ activeSessionId, draft, addFileLineReference });
-  fileLineInput.current = { activeSessionId, draft, addFileLineReference };
-  useEffect(() => api.onComposerFileLines(({ sessionId, reference }) => {
-    const current = fileLineInput.current;
-    const editor = current.draft.ref.current;
-    if (editor && sessionId === current.activeSessionId && current.addFileLineReference(reference, editor)) editor.focus();
-  }), []);
+  const fileInput = useRef({ activeSessionId, draft, insertFileReference });
+  fileInput.current = { activeSessionId, draft, insertFileReference };
+  useEffect(() => {
+    const insert = (sessionId: string | null, reference: Parameters<typeof insertFileReference>[0]) => {
+      const current = fileInput.current;
+      const editor = current.draft.ref.current;
+      if (editor && sessionId === (current.activeSessionId ?? null) && current.insertFileReference(reference, editor)) editor.focus();
+    };
+    const offLines = api.onComposerFileLines(({ sessionId, reference }) => insert(sessionId, reference));
+    const offFile = api.onComposerFile(({ sessionId, ...reference }) => insert(sessionId, reference));
+    return () => { offLines(); offFile(); };
+  }, []);
 
   const pickAndAttach = async () => {
     // The ref closes the gap before React re-renders the disabled button.
@@ -310,7 +322,7 @@ export function useComposerAttachments({
     if (fileLines && fileLines.length <= 9000) {
       let reference: FileLineReference | undefined;
       try { reference = parseFileLineReference(JSON.parse(fileLines)); } catch { /* Plain text remains available. */ }
-      if (reference && addFileLineReference(reference, event.currentTarget)) {
+      if (reference && insertFileReference(reference, event.currentTarget)) {
         event.preventDefault();
         return;
       }

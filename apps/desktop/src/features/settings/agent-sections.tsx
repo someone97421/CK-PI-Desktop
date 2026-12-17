@@ -17,6 +17,7 @@ import { ReleaseNotesDialog } from "../../components/ReleaseNotesDialog";
 import { SettingsMenuSelect } from "../../components/settings/SettingsMenuSelect";
 import { persistUpdatePreference } from "./update-preference";
 import { SettingsCard, SettingsRow } from "./primitives";
+import { QuickPhraseSettings } from "./QuickPhraseSettings";
 
 export function AgentInstructionsSection() {
   const { t } = useTranslation();
@@ -77,6 +78,7 @@ export function AgentInstructionsSection() {
           </Button>
         </div>
       </SettingsCard>
+      <QuickPhraseSettings />
     </div>
   );
 }

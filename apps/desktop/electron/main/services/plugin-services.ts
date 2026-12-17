@@ -75,7 +75,7 @@ import { createPluginModelContext } from "../runtime/plugin-model-context";
 import type { Logger } from "../logger";
 import type { PluginAppearance } from "../../shared/plugin-panel-chrome";
 
-import { addFileLinesFromView, type FileManagerComposerContext } from "../file-line-reference";
+import { addFileLinesFromView, canUseFileLineView, FILE_LINES_VIEW_KEY, fileLinePathInProject, type FileManagerComposerContext } from "../file-line-reference";
 import { createFileManagerComposerDrag } from "../file-manager-composer-drag";
 import { PLUGIN_PANEL_COMPOSER_FILE_DRAG_CHANNEL } from "../../shared/plugin-panel-chrome";
 
@@ -221,6 +221,30 @@ export function createPluginServices({
             throw new Error("External files require a host-selected file reference");
           }
           payload = { ...payload, __workspaceScope: workspace };
+          if (channel === "fm.composerFile") {
+            const sender = context.senderId;
+            const loaded = plugins.getLoaded(pluginId);
+            const root = workspacePath === undefined ? getWorkspacePath() : workspacePath;
+            const revision = pluginSession.getSelectionRevision();
+            const visible = () => pluginViews.isVisibleViewSender(sender, FILE_LINES_VIEW_KEY);
+            if (!root || !visible() || !canUseFileLineView(loaded) || !pluginActiveInProject(pluginId, root)) {
+              throw new Error("File Manager unavailable");
+            }
+            const result = await plugins.invokePanelBridge(pluginId, channel, { ...payload, workspacePath: root },
+              { ...context, workspaceScope: workspace });
+            if (!result || typeof result !== "object" || !("ok" in result) || !result.ok) return result;
+            if (!("path" in result) || typeof result.path !== "string" || !fileLinePathInProject(result.path, root)) {
+              throw new Error("File outside the active workspace");
+            }
+            if (!visible() || pluginSession.getSelectionRevision() !== revision || plugins.getLoaded(pluginId) !== loaded) {
+              throw new Error("File Manager selection changed");
+            }
+            // 新任务没有会话 ID，仍由渲染端按当前草稿目录核对归属。
+            sendToRenderer(IPC.event.composerFile, {
+              sessionId: pluginSession.snapshot()?.sessionId ?? null, workspace: root, path: result.path,
+            });
+            return { ok: true };
+          }
           return plugins.invokePanelBridge(pluginId, channel, payload, { ...context, workspaceScope: workspace });
         }
       }
