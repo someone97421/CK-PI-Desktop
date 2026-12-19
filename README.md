@@ -1,12 +1,21 @@
 # 这是一个助手（this-is-a-agent）
 
-这是 [PI-Desktop](https://github.com/vastsa/PI-Desktop) 的个人 fork，仓库为 [someone97421/CK-PI-Desktop](https://github.com/someone97421/CK-PI-Desktop)。它保留上游的 Electron 桌面应用、Rust host-core、Pi Agent Runtime、插件、技能和 MCP 生态，重点维护自己的产品身份、本地数据兼容和主 Agent / 子 Agent 协作体验。
+这是 [PI-Desktop](https://github.com/vastsa/PI-Desktop) 的个人 fork，仓库为 [someone97421/CK-PI-Desktop](https://github.com/someone97421/CK-PI-Desktop)，定位是本地优先的 AI 编程助手桌面应用。它保留上游的 Electron 桌面应用、Rust host-core、Pi Agent Runtime、插件、技能和 MCP 生态，重点维护自己的产品身份、本地数据兼容和主 Agent / 子 Agent 协作体验。
 
 **[下载桌面应用](https://github.com/someone97421/CK-PI-Desktop/releases)** · **[插件目录与安装说明](https://github.com/someone97421/CK-PI-Desktop-plugin)** · [下载最新版插件](https://github.com/someone97421/CK-PI-Desktop-plugin/releases/tag/plugins-latest)
 
 本仓库维护应用和插件源码；独立的插件发布仓库提供插件介绍与 `.piplug` 下载。
 
 这个 fork 的特色是**子代理协调编排**：子代理在后台持续工作，程序按完成的模型轮次生成进度报告，主 Agent 可以在不中断执行的情况下纠偏，用户可以单独停止任务，完成后还可以把审核意见送回原上下文继续修改。
+
+**亮点速览**
+
+- **[子代理协调编排](#子代理协调编排)**：子代理在后台持续工作并按完成轮次汇报，主 Agent 可边工作边纠偏、单独停止某个任务，完成后还能把审核意见送回原上下文返工。
+- **[浏览器侧栏](#浏览器扩展与侧栏聊天)**：把聊天界面放进 Chrome／Chromium 侧栏，当前网页、选中文字和 DOM 元素直接成为对话上下文。
+- **语音与多模态**：录原声与文字混排后发送，历史录音可回听；图片、音频与视频统一走媒体输入，音频理解增强可独立选择模型。
+- **画布协作**：可选的画布插件把画布页面与节点带入对话，生成任务可在对话中以审批卡跟进。
+- **局域网远控**：用手机或浏览器远程操作本机助手，远控网页与桌面端共用同一聊天界面。
+- **[插件生态](#内置与可选插件)**：随包内置浏览器、文件管理器、终端、子代理观测和局域网远控，更多插件从独立插件仓库按需安装。
 
 ## 浏览器侧栏：边看网页，边与助手协作
 
@@ -156,14 +165,16 @@ type TaskResumeInput = {
 | --- | --- |
 | 产品身份 | 中文名「这是一个助手」，英文名及可执行程序名 `this-is-a-agent`，独立应用 ID `com.someone97421.this-is-a-agent`，独立图标、缓存、安装包和更新源 |
 | 数据目录 | 继续复用 `~/.pi-desktop` 业务数据，同时隔离 Electron / Chromium 缓存、日志和崩溃报告；支持 `PI_DESKTOP_DATA_DIR` |
-| 模型与上下文 | 内置供应商聊天元数据采用 models.dev；保留模型绑定、配置导入导出、独立压缩模型和用户填写的上下文窗口；支持模型发现状态、Gemini 原生思考等级与音视频传输回退、可选原生搜索 |
-| 聊天与审查 | 保留引用、批注、侧边对话、会话上下文卡、任务级过程抽屉与文件审查卡；默认使用对话拓扑展示子代理；任务抽屉汇总本轮消耗，展开可按模型查看用量；Plan 待审批时支持直接发送修改意见 |
-| 消息与队列 | 保留“立即发送”当前轮引导与持久化回执，支持待发送队列排序与编辑 |
+| 模型与上下文 | 内置供应商聊天元数据采用 models.dev；保留模型绑定、配置导入导出、独立压缩模型和用户填写的上下文窗口；支持模型发现状态、Gemini 原生思考等级、可选原生搜索；图片、音频与视频走统一媒体输入并按模型能力回退，音频理解增强可独立选择模型与推理强度，公网文件托管有独立管理入口 |
+| 聊天与审查 | 保留引用、批注、侧边对话、会话上下文卡、任务级过程抽屉与文件审查卡；默认使用对话拓扑展示子代理；任务抽屉汇总本轮消耗，展开可按模型查看用量；Plan 待审批时支持直接发送修改意见；命令与引用面板按分类展示并支持目录浏览，画布插件的生成送审可在对话中以审批卡跟进 |
+| 消息与队列 | 保留“立即发送”当前轮引导与持久化回执，支持待发送队列排序与编辑；设置中维护快捷短语，输入框可一键插入正文 |
 | 工作模式 | 使用阶段运行引擎；Goal 支持运行中调整目标与预算、暂停收尾和移除运行，桌面与远控提供相应入口 |
 | 工作区与外观 | 临时会话可选独立目录，Windows/macOS 文件管理器提供临时会话入口；固定 275px 折叠侧栏、分区系统字体字重和浅深配色 |
 | 浏览器与远控 | 内置 Browse CLI 与 MCP；Chrome 侧栏及远控网页复用主程序界面，支持页面引用、文件预览/下载、粘贴上传及打开插件原生面板 |
-| 插件生态 | 随包内置浏览器、文件管理器、终端、子代理观测、局域网远控，以及默认关闭的会话自动命名、Codex 宠物、追问（`ck.follow-up`）和画布（Canvas Bridge）插件；桌面控制以可选插件提供 |
-| 语言与版本 | 只维护简体中文和 English；构建版本使用北京时间 `YYYYMMDD-HHMMSS`（内部 SemVer `YYMM.DDHH.MMSS`），当前数据库 schema 为 36、转录格式为 2、宿主 protocol 为 11 |
+| 语音输入 | 桌面与手机远控均可录制原声、确认发送，录音可与文字行内混排和试听，历史录音按需回听；麦克风设备、保留轮数和音频理解增强模型在设置中管理；同轮保留用户原声，换轮后不再重传 |
+| 原生电脑操作 | 内置 `Computer` 工具，由「设置 → AI → 原生电脑操作」开启，默认关闭；另有可选的 Computer Use 插件（Windows / Mac）供需要离线驱动时接入 |
+| 插件生态 | 随包内置浏览器、文件管理器、终端、子代理观测、局域网远控，以及默认关闭的会话自动命名、Codex 宠物、追问（`ck.follow-up`）、画布（Canvas Bridge）和 Antigravity CLI 子代理插件；桌面控制以可选插件提供 |
+| 语言与版本 | 只维护简体中文和 English；构建版本使用北京时间 `YYYYMMDD-HHMMSS`（内部 SemVer `YYMM.DDHH.MMSS`），当前数据库 schema 为 38、转录格式为 2、宿主 protocol 为 11 |
 
 ## 快速开始
 
@@ -198,7 +209,7 @@ pnpm build:pi-host
 
 安装桌面应用后，再按 [扩展中文安装说明](https://github.com/someone97421/ck-pi-desktop-browse#安装扩展) 安装浏览器扩展。桌面应用已内置 Browse CLI 与 MCP，无需单独安装 CLI 或配置 MCP；侧栏首次访问时使用远控插件设置的账号和密码登录。
 
-预发布版本在 GitHub Releases 中标记为 **Pre-release**；需要稳定版本时选择未标记为 Pre-release 的正式版本。升级前建议完全退出应用并备份实际业务目录（默认 `~/.pi-desktop`）；若需回退到不支持当前数据库版本的旧版，须恢复升级前的完整业务目录。
+预发布版本在 GitHub Releases 中标记为 **Pre-release**；需要稳定版本时选择未标记为 Pre-release 的正式版本。升级前建议完全退出应用并备份实际业务目录（默认 `~/.pi-desktop`）；若需回退到不支持当前数据库版本的旧版，须恢复升级前的完整业务目录。macOS 安装包采用临时签名、未经 Apple 公证，首次打开被系统拦截时，可在「系统设置 → 隐私与安全性」中放行，或右键点击应用选择「打开」。
 
 ## 内置与可选插件
 
@@ -210,7 +221,7 @@ pnpm build:pi-host
 
 - **基础能力**：浏览器（`pi.browser`）、文件管理器（`pi.file-manager`）、终端（`pi.terminal`）、子代理观测（`local.subagent-observer`）
 - **局域网与浏览器协作**：[局域网远程控制](plugins/lan-remote-control/README.md)（`local.lan-remote-control`，默认启用，提供本机/局域网网页与 Chrome 侧栏连接）
-- **可选内置体验**（默认关闭，可在插件页一键启用）：[画布](plugins/canvas-bridge/README.md)（`local.canvas-bridge`）、[Codex 宠物](plugins/codex-pet/README.md)（`local.codex-pet`）、会话自动命名（`net.aiuo.session-title`）、追问建议气泡（`ck.follow-up`，源码见 [`plugins/next-reply/`](plugins/next-reply/)）
+- **可选内置体验**（默认关闭，可在插件页一键启用）：[画布](plugins/canvas-bridge/README.md)（`local.canvas-bridge`，支持在对话中跟进生成任务、审批卡和图音速览）、[Codex 宠物](plugins/codex-pet/README.md)（`local.codex-pet`）、会话自动命名（`net.aiuo.session-title`）、追问建议气泡（`ck.follow-up`，源码见 [`plugins/next-reply/`](plugins/next-reply/)）、[Antigravity CLI 子代理](plugins/antigravity-cli-subagent/README.md)（`local.antigravity-cli-subagent`，开发中，复用本机 `agy` 登录态执行子代理任务）
 
 仓库 [`plugins/`](plugins/) 下还提供以下独立可选插件源码，可打包为 `.piplug` 后通过应用插件页面导入：
 
