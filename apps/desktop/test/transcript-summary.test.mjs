@@ -609,6 +609,24 @@ test("activity summary and step counts include tool, search and thinking rows", 
   }
 });
 
+test("自动回报按实际份数统计，手动查询和后续操作仍计入工具数", () => {
+  const tool = (id, toolName, details) => ({
+    kind: "tool", message: message(id, "", { role: "tool", toolName, toolResult: { details } }),
+  });
+  const reports = [
+    tool("sub", "TaskReport", { automaticSubagentCompletion: true, delegations: [{}, {}] }),
+    tool("single", "BashOutput", { automaticBackgroundCompletion: true, job: {} }),
+    tool("batch", "BashOutput", { automaticBackgroundCompletion: true, jobs: [{}, {}] }),
+  ];
+  assert.equal(cachedActivitySummary(reports).tools, 0);
+  const mixed = cachedActivitySummary([
+    ...reports, tool("manual", "BashOutput", { job: {} }), tool("read", "Read", {}),
+  ]);
+  assert.deepEqual(mixed.reports, { subagent: 2, command: 3 });
+  assert.equal(mixed.tools, 2);
+  assert.equal(mixed.buckets.reduce((sum, bucket) => sum + bucket.count, 0), 2);
+});
+
 test("后台命令等待与子代理等待归入不同的活动标题", () => {
   const job = { kind: "bash", id: "pull" };
   const rows = [

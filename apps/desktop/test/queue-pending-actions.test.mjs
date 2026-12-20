@@ -66,6 +66,7 @@ test("sending the first prompt derives a replaceable title instead of renaming",
     });
 
     assert.equal(await slice.sendPrompt("Summarize the first turn", undefined, "session-a"), true);
+    assert.equal(state.transcriptFollowRequest?.sessionId, "session-a");
     // The host, not the renderer, owns the title: the sidebar keeps the
     // placeholder until the derived title comes back, and the rename path stays
     // unused so an installed title plugin can still replace the derived text.
@@ -116,23 +117,29 @@ test("Send now steers queued input into the identified running turn without stop
     let state = {
       activeSessionId: "session-a", sessions: [{ id: "session-a", source: "desktop" }],
       pendingPlans: {}, runningSessions: { "session-a": true }, queuedPrompts: {}, showToast: assert.fail,
+      responseAnnotations: {},
       agentStatuses: { "session-a": { currentTurnId: "active-turn" } },
     };
     const slice = createQueueSlice({
       get: () => state,
       set: (patch) => { state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) }; },
+      runtime: { recordUserActivity() {} },
       promptAttachmentsFromDraft: () => [],
     });
     Object.assign(state, slice);
     assert.equal(await slice.sendPrompt("Correct the plan now."), true);
     assert.equal(state.queuedPrompts["session-a"].length, 1);
+    assert.equal(state.transcriptFollowRequest, undefined);
     assert.equal(invoked.some(([channel]) => channel === IPC.invoke.agentQueuePrioritize), false);
     await slice.sendQueuedNow("queued-correction");
+    const follow = state.transcriptFollowRequest;
+    assert.equal(follow?.sessionId, "session-a");
     assert.equal(invoked.filter(([channel]) => channel === IPC.invoke.agentQueueSteer).length, 1);
     assert.equal(invoked.some(([channel]) => channel === IPC.invoke.agentQueuePrioritize), false);
     assert.equal(invoked.some(([channel]) => channel === IPC.invoke.agentStop), false);
     assert.equal(state.runningSessions["session-a"], true);
     slice.applyQueueChanged({ sessionId: "session-a", entries: [] });
+    assert.equal(state.transcriptFollowRequest, follow);
     assert.deepEqual(state.queuedPrompts["session-a"] ?? [], []);
   } finally {
     globalThis.window = previousWindow;

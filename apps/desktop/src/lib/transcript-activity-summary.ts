@@ -4,9 +4,11 @@ import {
   ACTIVITY_BUCKET_ORDER,
   type ActivityBucket,
   type ActivityBucketId,
+  type ActivityReports,
 } from "./activity-group-label";
 import { backgroundJobRowOf } from "./subagent-topology";
 import { getToolAction } from "./tool-display";
+import { automaticToolReport } from "./tool-presentation";
 import { messageContentFacts } from "./transcript-summary";
 
 const actionCache = new WeakMap<UiMessage, ActivityBucketId>();
@@ -51,8 +53,10 @@ export function cachedActivitySummary(items: readonly AssistantActivityItem[]): 
   buckets: ActivityBucket[];
   tools: number;
   thinking: number;
+  reports: ActivityReports;
 } {
   const counts = new Map<ActivityBucketId, number>();
+  const reports = { subagent: 0, command: 0 };
   let tools = 0;
   let thinking = 0;
   for (const item of items) {
@@ -65,6 +69,11 @@ export function cachedActivitySummary(items: readonly AssistantActivityItem[]): 
       countCalls(counts, item.nested);
       continue;
     }
+    const report = item.kind === "tool" && automaticToolReport(item.message);
+    if (report) {
+      reports[report.kind] += report.count;
+      continue;
+    }
     tools += 1;
     // A hosted search is a search even though it carries no tool name.
     const id = item.kind === "hostedSearch" ? "search" : cachedAction(item.message);
@@ -74,6 +83,7 @@ export function cachedActivitySummary(items: readonly AssistantActivityItem[]): 
     buckets: actionBuckets(counts),
     tools,
     thinking,
+    reports,
   };
 }
 

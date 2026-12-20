@@ -67,6 +67,15 @@ export type ActivityBucket = {
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
+export type ActivityReports = { subagent: number; command: number };
+
+export function activityReportPhrase({ subagent, command }: ActivityReports, t: Translate): string {
+  return [
+    subagent && t("chat.processSubagentReport", { count: subagent }),
+    command && t("chat.processCommandResult", { count: command }),
+  ].filter(Boolean).join(" · ");
+}
+
 function bucketRank(id: ActivityBucketId): number {
   return ACTIVITY_BUCKET_ORDER.indexOf(id);
 }

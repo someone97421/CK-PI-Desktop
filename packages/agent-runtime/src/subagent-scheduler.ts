@@ -252,6 +252,13 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
     this.notifyStatusChanged(sessionId);
   }
 
+  /** 领取不代表已送达；只查询该记录当前执行的回报。 */
+  outstandingDelivery(sessionId: string, record: T): SubagentDeliveryItem | undefined {
+    const entry = this.sessions.get(sessionId);
+    const id = deliveryIdFor(record);
+    return entry?.pendingDeliveries.get(id) ?? entry?.inFlight.get(id)?.item;
+  }
+
   /** Counts pending deliveries and claimed-but-unacknowledged deliveries. */
   outstandingDeliveryCount(sessionId: string): number {
     const entry = this.sessions.get(sessionId);

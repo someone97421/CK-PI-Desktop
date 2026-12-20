@@ -174,6 +174,7 @@ export function createTranscriptSlice({
 
       set((current) => ({
         messages: [...kept, optimisticMessage],
+        transcriptFollowRequest: { sessionId },
         isRunning: true,
         error: null,
         errorCode: null,
@@ -267,6 +268,7 @@ export function createTranscriptSlice({
       const truncateFromMessageId = state.messages[userIndex].id;
       set((current) => ({
         messages: kept,
+        transcriptFollowRequest: { sessionId },
         isRunning: true,
         error: null,
         errorCode: null,

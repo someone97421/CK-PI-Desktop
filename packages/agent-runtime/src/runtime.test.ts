@@ -2239,7 +2239,7 @@ describe("custom system prompt files (issue #542)", () => {
     expect(prompt).toContain(persona);
     expect(prompt).not.toContain("You are PI-Desktop");
     // Operational rules from the default prompt must survive the replacement.
-    expect(prompt).toContain("Collaboration: answer in the same language");
+    expect(prompt).toContain("Communicate in the user's language");
     expect(prompt).toContain("Searching and reading: prefer the Read");
     expect(prompt).toContain("multi_tool_use.parallel");
     expect(prompt).toContain("Editing workflow: use the built-in Edit or Write tool");
@@ -2487,12 +2487,12 @@ describe("DesktopAgentRuntime configuration matching", () => {
     const runtime = createRuntime();
     const prompt = (runtime as any).agent.state.systemPrompt as string;
 
-    expect(prompt).toContain("answer in the user's language");
-    expect(prompt).toContain("update the user when findings, decisions, or blockers change");
-    expect(prompt).toContain("Keep updates substantive rather than narrating each tool batch");
-    expect(prompt).toContain("Make the final answer self-contained");
-    expect(prompt).toContain("Carry the work through end to end within the requested scope");
-    expect(prompt).toContain("When the criteria are met and permitted checks are complete, deliver the result");
+    expect(prompt).toContain("Communicate in the user's language");
+    expect(prompt).toContain("without narrating routine operations");
+    expect(prompt).not.toContain("Before each tool batch");
+    expect(prompt).toContain("Distinguish progress from completion");
+    expect(prompt).toContain("Review and integrate relevant results before declaring completion");
+    expect(prompt).toContain("Results arrive automatically; do not poll");
 
     await runtime.dispose();
   });

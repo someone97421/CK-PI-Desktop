@@ -314,6 +314,7 @@ export function createQueueSlice({
       pendingQueueSends.set(sessionId, promptId);
       runtime.recordUserActivity(sessionId);
       set((state) => ({
+        ...(running ? { transcriptFollowRequest: { sessionId } } : {}),
         queuedPrompts: markQueuedPromptSendPending(
           state.queuedPrompts,
           sessionId,
@@ -399,6 +400,7 @@ export function createQueueSlice({
       message.steering = true;
       // 即时显示也保留任务归属，让引导消息按序进入当前任务块。
       message.taskId = expectedTurnId;
+      set({ transcriptFollowRequest: { sessionId } });
       runtime.insertOptimisticUserMessage(sessionId, message);
       try {
         await api.steer({
@@ -524,6 +526,7 @@ export function createQueueSlice({
         };
         runtime.submittedComposerDrafts.set(startedIn, submission);
         set((state) => ({
+          transcriptFollowRequest: { sessionId: startedIn },
           isRunning: state.activeSessionId === startedIn ? true : state.isRunning,
           error: null,
           errorCode: null,

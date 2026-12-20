@@ -175,6 +175,8 @@ export type AppState = {
   sessionHistory: Record<string, SessionHistoryWindow>;
   /** Reading ranges are separate from the live/runtime transcript projection. */
   transcriptViews: Record<string, TranscriptView>;
+  /** 每次本地主动发送使用新对象，仅供目标会话的可见视口消费。 */
+  transcriptFollowRequest?: { sessionId: string };
   isRunning: boolean;
   /** Run state per session id — sessions run independent agents. */
   runningSessions: Record<string, boolean>;

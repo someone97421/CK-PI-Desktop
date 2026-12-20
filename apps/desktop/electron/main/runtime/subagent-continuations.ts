@@ -208,9 +208,10 @@ export function createSubagentContinuationCoordinator(deps: {
           continue;
         }
 
+        // 列表只用于定位会话；领取时一并带上刚结束的执行，回执按实际领取结果生成。
         const { deliveries } = await sidecar.call<{ deliveries: SubagentDeliveryItem[] }>(
           "agent.claimSubagentDeliveries",
-          { sessionId: entry.sessionId, ids: entry.ids },
+          { sessionId: entry.sessionId },
         );
         if (deliveries.length === 0) continue;
 

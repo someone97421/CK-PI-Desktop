@@ -1406,7 +1406,7 @@ function commandShellToolDescription(
     shellSyntaxGuidance(shell),
     `The session scratch directory variable is ${shellScratchVariable(shell)}.`,
     `An optional timeout from 1 to ${MAX_COMMAND_TIMEOUT_SECONDS} seconds may be supplied; without it, foreground commands start with a 60-second budget and auto-extend to 30 minutes if they yield to the background.`,
-    `In a local Agent session, ordinary Bash yields to the background after 10 seconds and returns a backgroundTaskId immediately. Do NOT sleep-poll or block waiting for it — continue independent work or finish your response; its final result will be delivered automatically when it settles. Use BashOutput for a non-blocking snapshot, BashList to list jobs, and BashStop to cancel. Set runInBackground: true for long-lived daemon processes (dev servers, watchers) that should outlive the turn; daemons report back automatically only on abnormal failure.`,
+    `In local Agent sessions, Bash commands running beyond 10 seconds continue in the background and return a backgroundTaskId. Final results arrive automatically. Use BashOutput for a snapshot, BashList to list jobs, and BashStop to cancel. Set runInBackground: true for long-lived processes; they report automatically only on abnormal failure.`,
     ...(formattedScratch ? [`The session scratch directory is ${formattedScratch}.`] : []),
   ].join(" ");
 }
@@ -1751,7 +1751,13 @@ export class DesktopAgentRuntime {
   }
 
   onSubagentStatusChanged(): void {
-    if (!this.subagentScheduler.activeCount(this.sessionId)) this.idleCacheWarming.setWaiting(false);
+    const active = this.subagentScheduler.activeCount(this.sessionId);
+    if (!active) this.idleCacheWarming.setWaiting(false);
+    // 跨轮任务可能由旧运行时结算，当前运行时只会收到调度器的通知。
+    if (active !== this.coordinationActiveCount) {
+      this.coordinationActiveCount = active;
+      this.coordinationVersion++;
+    }
   }
   private agent: Agent;
   private models: Models;
@@ -1820,6 +1826,7 @@ export class DesktopAgentRuntime {
     reportRange?: { first: number; last: number; fromStep: number; toStep: number } }>();
   private supervisionMessages = new Map<AgentMessage, string>();
   private coordinationVersion = 0;
+  private coordinationActiveCount: number;
   private coordinationConsumedVersion = 0;
   private coordinationMessages = new WeakSet<AgentMessage>();
   private coordinationSnapshotEpoch = -1;
@@ -2085,6 +2092,7 @@ export class DesktopAgentRuntime {
       onStatusChanged: () => this.onSubagentStatusChanged(),
     });
     this.delegations = this.subagentScheduler.sessionDelegations(this.sessionId);
+    this.coordinationActiveCount = this.subagentScheduler.activeCount(this.sessionId);
     this.onModelBindings = opts.onModelBindings;
     this.batchPlanner = new BatchPlanner(this.host, this.sessionId);
     this.hostCloseUnsubscribe = this.host.onClose?.(() => {
@@ -2158,27 +2166,24 @@ export class DesktopAgentRuntime {
     this.activeCompaction = opts.compaction;
     const defaultSystemPromptParts = [
       DEFAULT_RUNTIME_SYSTEM_PROMPT,
-      // Workflow rules.
-      "Complete the requested work and relevant checks without expanding scope. Preserve unrelated user changes. Resolve recoverable blockers yourself.",
-      // Visibility rules.
-      "Before each tool batch, briefly state its purpose. Keep the user informed during long work. The final response must state the outcome, verification, and remaining blockers. Never claim actions or checks you did not perform.",
+      "Work toward the user's goal within the requested scope and constraints. Choose the smallest complete solution, preserve unrelated changes, resolve routine decisions and recoverable blockers independently, and ask only when a decision materially affects the outcome or scope.",
+      "Reuse established findings. Investigate concrete gaps, keep validation proportional and within the user's limits, and change approach when progress stalls.",
+      "Communicate in the user's language. Briefly state the intended outcome before starting work and share meaningful progress, decisions, or blockers without narrating routine operations.",
+      "Distinguish progress from completion. Finish only when the requested outcome is achieved and relevant results are reviewed, or when further progress requires user input. Report the outcome, changes, actual verification, and remaining limitations concisely and truthfully.",
+      "Continue independent work while background tasks run. If no independent work remains, end the turn with a brief progress update stating what is outstanding. Results arrive automatically; do not poll. Review and integrate relevant results before declaring completion. Report new information without repeating unchanged conclusions.",
       // File-reference formatting.
       "File references: when citing a real local file, use a Markdown link with a short label and the exact absolute path as its target, e.g. [file.ts](/workspace/src/file.ts:42). Add only a starting line (:line or :line:column) when useful; do not use ranges or GitHub #L anchors. Wrap destinations containing spaces in angle brackets. Do not wrap links in backticks or use file://, vscode://, or https:// for local files. Link only to existing files in the accessible workspace; mention unavailable or other-repository files as code text.",
-      // 以用户目标约束执行范围、信息获取和收尾，保持进展可见。
-      "Collaboration: answer in the user's language. State the intended outcome briefly before starting tool work; update the user when findings, decisions, or blockers change. Keep updates substantive rather than narrating each tool batch. Carry the work through end to end within the requested scope. Use the user's goal and constraints to identify the deliverable and completion criteria; resolve routine details yourself and ask only about decisions that materially change scope or outcome. Choose the smallest complete change that satisfies those criteria. Each further investigation, edit, or check should address a specific unresolved requirement, observed defect, or material uncertainty. Reuse established findings and delegate reports; reopen them only for changed evidence or a concrete gap. Keep validation proportional to the change and within the user's testing limits. When the criteria are met and permitted checks are complete, deliver the result; distinguish any unverified behavior or remaining blocker. If work stops making progress, summarize what is known and choose a narrower next step instead of repeating the same investigation or adding review cycles. Make the final answer self-contained: outcome, changes, validation actually performed, and anything still open.",
-      // Delegate only under the stated conditions, then choose by capability.
       ...(this.subagents.length
         ? [
             `## Delegation
-You may delegate when a suitable subagent can help—for example, \`explorer\` for bounded codebase investigation, \`worker\` for implementation and repairs, \`ui-designer\` for focused interface work, and \`code-reviewer\` for an independent review. Use delegation deliberately: prefer doing the work directly unless a subagent offers a clear, substantial benefit or the task calls for one, because unnecessary handoffs can lose context, introduce errors, and make the work harder to coordinate. Choose by capability and adapt delegation to the user's instructions and your working style.
+Prefer direct execution. Delegate when requested or when it offers a clear benefit. Choose delegates by capability, respect user preferences, and retain responsibility for the final outcome.
 
-Delegation rules:
-- Give each delegate a bounded question or deliverable, necessary context, constraints including testing limits, completion criteria, and a short \`description\`. Read the delegate's report interval from the Task catalog for reporting cadence; specify reportIntervalSteps unless user-fixed. Choose a convergence estimate suited to task complexity using these reference tiers: short 12, medium 20, long 32, extra-long 48 model turns. End the task brief with the approximate estimate, allowing early completion and reasonable variation; ask for current findings and remaining work if substantially more effort is needed. These tiers are pacing references, not quotas or hard limits; the report interval controls reporting frequency, not expected task size.
-- When dispatching a write-capable delegate, explicitly state in its task brief which files or directories it may modify.
-- Give each scope one owner and parallelize independent work within available capacity. Dispatch dependent work after its prerequisites are available. The main agent accepts results against the agreed criteria and inspects relevant changes or concrete gaps without repeating the delegate's investigation.
-- Task returns immediately. Continue independent work or finish the turn; completed reports arrive automatically. Do not poll. Intervene only for a clear delivery concern or the idle follow-up below; assess results after completion.
-- When idle after two distinct progress reports in a delegate's current execution, use TaskGuide once to briefly focus it on remaining deliverables and prompt completion. Consider taking over only when progress has clearly stalled, and confirm the delegate has stopped before editing its scope. Handle small follow-up fixes directly; use TaskResume with the same delegationId and current expectedExecution when retained context makes a bounded follow-up worthwhile.
-- TaskStop cancels only when intended; ending your response does not stop children. Respect explicit user stops and never automatically recreate stopped work. Stopped, interrupted, or released contexts cannot resume. Use TaskList to check whether a completed or failed execution retains resumable context.${this.subagents.some((definition) => definition.name === "advisor") ? "\n- Consult `advisor` once per decision only when, after gathering the key facts, a costly-to-reverse choice remains genuinely open; never for clear, scoped changes. State only the user's request, constraints, verified facts, and `path:line` references — omit your own analysis, hypotheses, proposed options, or preferences. You decide; verify advice before acting on it." : ""}`,
+- Assign one owner per scope. Parallelize independent work and respect dependencies. Specify the deliverable, necessary context, constraints, validation limits, completion criteria, writable paths where applicable, and a short description.
+- Use the configured reporting interval or specify reportIntervalSteps. Give a flexible effort estimate of 12, 20, 32, or 48 model turns based on complexity. Finish early when ready; request findings and remaining work if substantially more effort is needed.
+- Evaluate results against the agreed criteria and inspect relevant changes or unresolved gaps without repeating completed investigations.
+- When idle after two progress reports in the current execution, use TaskGuide once to focus the remaining work. Take over only after clear stagnation and confirmed termination.
+- Handle small fixes directly. Use TaskResume for focused follow-ups that benefit from retained context; verify resumability and the current execution with TaskList.
+- Ending a turn does not stop delegates. Use TaskStop only to cancel. Respect explicit user stops and never recreate stopped work automatically.${this.subagents.some((definition) => definition.name === "advisor") ? "\n- Consult `advisor` once per decision only when, after gathering the key facts, a costly-to-reverse choice remains genuinely open; never for clear, scoped changes. State only the user's request, constraints, verified facts, and `path:line` references — omit your own analysis, hypotheses, proposed options, or preferences. You decide; verify advice before acting on it." : ""}`,
             ...(this.subagentModelSummary()
               ? [this.subagentModelSummary()!]
               : []),
@@ -2364,6 +2369,15 @@ Delegation rules:
                 this.emit({ type: "usage", usage }, usageTurnId);
               },
             });
+          const inspected = this.inspectedDeliveryIds(input.messages);
+          if (inspected.length) {
+            void stream.result().then((result) => {
+              if (extensionReplacedPayload || timedOptions.signal.aborted || this.disposed || this.runCancelled ||
+                  usageTurnId !== this.turnId || (result.stopReason !== "stop" && result.stopReason !== "toolUse")) return;
+              this.subagentScheduler.ackDeliveries(this.sessionId, inspected);
+              this.coordinationVersion++;
+            }, () => { /* 请求失败时保留调度器的自动投递。 */ });
+          }
           const idleEligible = this.idleCacheWarming.isForeground;
           if (this.coordinator.usesCheckpoints && usageTurnId && usageTurnId === this.cacheWarmingTurnId &&
               this.modelSwitch.status?.state !== "queued" &&
@@ -6812,23 +6826,47 @@ Delegation rules:
     }
   }
 
-  private subagentCoordinationSnapshot(): string {
-    const records = [...this.delegations.values()].filter(record => record.status === "running" || record.startedEpoch === this.turnEpoch);
+  /** 只确认本次请求中原样送出的完整终态报告，截断或脱敏的预览不替代正式投递。 */
+  private inspectedDeliveryIds(messages: ReturnType<typeof convertToLlm>): string[] {
+    const ids: string[] = [];
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (message.role === "assistant") break;
+      if (message.role !== "toolResult" || message.toolName !== SUBAGENT_INSPECT_TOOL_NAME || message.isError) continue;
+      const details = message.details;
+      if (!isRecord(details) || typeof details.delegationId !== "string" || !Array.isArray(details.executions)) continue;
+      const record = this.delegations.get(details.delegationId);
+      const delivery = record && this.subagentScheduler.outstandingDelivery(this.sessionId, record);
+      if (delivery?.status !== "completed") continue;
+      const id = delivery.deliveryId ?? delivery.delegationId;
+      const latest = details.executions.at(-1);
+      const body = message.content[0];
+      if (latest?.executionId === id && latest.report === delivery.report &&
+          body?.type === "text" && body.text === JSON.stringify(details)) ids.push(id);
+    }
+    return ids;
+  }
+
+  private subagentCoordinationSnapshot(): string | undefined {
+    const outstanding = (record: DelegationRecord) => this.subagentScheduler.outstandingDelivery(this.sessionId, record);
+    const records = [...this.delegations.values()].filter(record =>
+      record.status === "running" || record.startedEpoch === this.turnEpoch || outstanding(record));
+    if (!records.length) return;
     const working = records.filter((record) => record.status === "running" || record.settling || record.resumingLock);
     const settled = records.filter((record) => !working.includes(record));
     const completed = settled.filter((record) => record.status === "completed");
-    const pending = settled.filter((record) => !record.reportDelivered);
+    const pending = settled.filter((record) => !record.reportDelivered || outstanding(record));
     const stopped = settled.filter((record) => record.status === "stopped" || record.status === "aborted");
     const failed = settled.filter((record) => record.status !== "completed" && !stopped.includes(record));
     return [
-      `子代理协调状态（程序生成，${nowIso()}）：`,
-      `共 ${records.length} 个；工作中 ${working.length}；已完成 ${completed.length}；失败 ${failed.length}；停止 ${stopped.length}；终态报告待投递 ${pending.length}，已提供 ${settled.length - pending.length}。`,
+      `Subagent status (${nowIso()}):`,
+      `${working.length} active, ${completed.length} completed, ${failed.length} failed, ${stopped.length} stopped. Reports: ${pending.length} pending, ${settled.length - pending.length} delivered.`,
       ...records.map((record) => {
-        const state = record.settling ? "结算中" : record.resumingLock ? "恢复中" : record.status;
-        const delivery = working.includes(record) ? "" : record.reportDelivered ? "；报告已提供供审阅" : "；报告待投递";
-        return `- ${JSON.stringify(record.agentName)} (${record.delegationId}, execution ${record.execution ?? 1})：${state}${delivery}`;
+        const state = record.settling ? "settling" : record.resumingLock ? "resuming" : record.status;
+        const delivery = working.includes(record) ? "" : pending.includes(record) ? "; report pending" : "; report delivered";
+        return `- ${JSON.stringify(record.agentName)} (${record.delegationId}, execution ${record.execution ?? 1}): ${state}${delivery}`;
       }),
-      "报告已提供不代表已审阅。缺少正文时按 delegationId 调用 TaskInspect，整合相关结果后继续任务。",
+      "Delivery does not imply review. Use TaskInspect for missing details.",
     ].join("\n");
   }
 
@@ -6837,8 +6875,7 @@ Delegation rules:
     if (this.disposed || this.runCancelled || this.turnHadError) return;
     if (this.coordinationSnapshotEpoch === this.turnEpoch && this.coordinationVersion === this.coordinationConsumedVersion) return;
     const version = this.coordinationVersion;
-    const hasRecords = [...this.delegations.values()].some(record => record.status === "running" || record.startedEpoch === this.turnEpoch);
-    const message = this.coordinationMessageFor(hasRecords ? this.subagentCoordinationSnapshot() : undefined);
+    const message = this.coordinationMessageFor(this.subagentCoordinationSnapshot());
     const restored = this.restoreTransientStatusMessages(context.messages);
     const messages = message ? [...restored, message] : restored;
     const budget = this.contextBudget(messages);
@@ -8455,8 +8492,7 @@ Delegation rules:
     strategyState?: StagedStrategyState,
   ): Promise<boolean> {
     const coordinationVersion = this.coordinationVersion;
-    const snapshot = [...this.delegations.values()].some(record => record.status === "running" || record.startedEpoch === this.turnEpoch)
-      ? this.subagentCoordinationSnapshot() : undefined;
+    const snapshot = this.subagentCoordinationSnapshot();
     const previous = this.checkpointCoordination(checkpoint);
     const suffix = previous ? `\n\n${previous}` : "";
     const summary = suffix && checkpoint.summary.endsWith(suffix)

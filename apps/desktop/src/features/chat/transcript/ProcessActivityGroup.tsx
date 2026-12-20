@@ -5,6 +5,7 @@ import {
   activityBucketPhrase,
   activityLabelBuckets,
   activityOpsText,
+  activityReportPhrase,
 } from "../../../lib/activity-group-label";
 import { cachedActivitySummary } from "../../../lib/transcript-activity-summary";
 import { IconChevronRight, IconSparkles } from "../../../components/icons";
@@ -42,7 +43,7 @@ export function ProcessActivityGroup({
     const summary = cachedActivitySummary(items);
     const { named, hidden } = activityLabelBuckets(summary.buckets);
     return {
-      phrase: activityBucketPhrase(named, hidden, t),
+      phrase: activityBucketPhrase(named, hidden, t) || activityReportPhrase(summary.reports, t),
       ops: activityOpsText(summary.tools, summary.thinking, t),
     };
   }, [items, t]);

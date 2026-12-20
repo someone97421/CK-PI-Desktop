@@ -150,6 +150,7 @@ describe("SubagentScheduler", () => {
     const taskRes = await findTool(firstRuntime, "Task").execute("tc-1", {
       agent: "researcher",
       task: "Analyze codebase.",
+      reportIntervalSteps: 12,
     });
     const delegationId = (taskRes.details as { delegationId: string }).delegationId;
     await childStarted.promise;
@@ -177,6 +178,19 @@ describe("SubagentScheduler", () => {
     expect(scheduler.hasActiveOrPending("sess-rebuild")).toBe(true);
     expect(deliveriesReady).toContain("sess-rebuild");
 
+    // 主模型只能确认本次请求里完整可见的报告，不能用预览或旧执行抵消新的回报。
+    const inspect = await findTool(rebuiltRuntime, "TaskInspect").execute("tc-inspect", { delegationId });
+    const message = {
+      role: "toolResult" as const, toolName: "TaskInspect", toolCallId: "tc-inspect", isError: false,
+      timestamp: Date.now(), content: inspect.content, details: inspect.details,
+    };
+    const inspected = (result: typeof message) => rebuiltRuntime["inspectedDeliveryIds"]([result]);
+    expect(inspected(message)).toEqual([delegationId]);
+    expect(inspected({ ...message, content: [{ type: "text", text: "…" }] })).toEqual([]);
+    expect(inspected({ ...message, isError: true })).toEqual([]);
+    const details = { delegationId, executions: [{ executionId: delegationId, report: "Subagent survived" }] };
+    expect(inspected({ ...message, details, content: [{ type: "text", text: JSON.stringify(details) }] })).toEqual([]);
+
     const claimed = scheduler.claimDeliveries("sess-rebuild");
     expect(claimed).toHaveLength(1);
     expect(claimed[0]).toMatchObject({
@@ -186,7 +200,10 @@ describe("SubagentScheduler", () => {
       report: "Subagent survived rebuild.",
     });
     expect(scheduler.hasActiveOrPending("sess-rebuild")).toBe(true);
+    expect(scheduler.outstandingDelivery("sess-rebuild", record)).toBe(claimed[0]);
+    expect(scheduler.outstandingDelivery("sess-rebuild", { ...record, execution: 2 })).toBeUndefined();
     expect(scheduler.ackDeliveries("sess-rebuild", [claimed[0].delegationId])).toEqual([delegationId]);
+    expect(inspected(message)).toEqual([]);
     expect(scheduler.hasActiveOrPending("sess-rebuild")).toBe(false);
   });
 

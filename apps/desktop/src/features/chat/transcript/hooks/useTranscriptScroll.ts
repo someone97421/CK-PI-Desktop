@@ -105,7 +105,8 @@ export function useTranscriptScroll({
   // hide transition must restore this rather than the collapsed value.
   const lastLaidOutScrollTopRef = useRef(0);
   const lastScrollGestureAtRef = useRef(-Infinity);
-  const wasRunningRef = useRef(isRunning);
+  const followRequest = useAppStore((state) => state.transcriptFollowRequest);
+  const seenFollowRequest = useRef(followRequest);
   const followFrameRef = useRef(0);
   const [showJump, setShowJump] = useState(false);
   const [pendingAnnotation, setPendingAnnotation] = useState<ResponseAnnotation | null>(null);
@@ -527,15 +528,12 @@ export function useTranscriptScroll({
     scheduleRememberReadingPosition();
   }, [cancelFollowScroll, historyReadLatency, latestNavigation, reachTop, readingPositionPendingRef, readingWindow, recordScrollPosition, scheduleFollowScroll, scheduleRememberReadingPosition, trackHistoryPosition, windowSize]);
 
-  // Send / retry / regenerate always re-pins follow mode so the new prompt and
-  // its stream stay in view, even if the user had scrolled up through history.
-  // This must run in the layout phase: the send state is committed before the
-  // persisted user-message event arrives, and a passive effect allows one
-  // frame where a long transcript can remain at its old/top position.
+  // 只在本地主动发送时于绘制前恢复跟随。后台续跑也会改变 isRunning，不能据此置底。
   useLayoutEffect(() => {
-    const turnStarted = isRunning && !wasRunningRef.current;
-    wasRunningRef.current = isRunning;
-    if (!turnStarted || !paneVisible || readingWindow) return;
+    if (!followRequest || followRequest === seenFollowRequest.current) return;
+    // 隐藏面板和历史窗口也消费信号，避免切回来时补跳。
+    seenFollowRequest.current = followRequest;
+    if (followRequest.sessionId !== sessionId || !paneVisible || readingWindow) return;
     latestNavigation.cancel(true);
     cancelHistoryPaging();
     cancelReadingPosition();
@@ -550,7 +548,8 @@ export function useTranscriptScroll({
     cancelFollowScroll,
     cancelHistoryPaging,
     cancelReadingPosition,
-    isRunning,
+    followRequest,
+    sessionId,
     latestNavigation,
     readingWindow,
     paneVisible,

@@ -131,14 +131,18 @@ test("manual upward scrolling cancels pending transcript follow work", () => {
   assert.match(transcript, /setShowJump\(transition\.showJump\)/);
 });
 
-test("send re-pins before paint instead of flashing the old transcript position", () => {
-  const turnStartEffect = transcript.match(
-    /\/\/ Send \/ retry \/ regenerate[\s\S]*?useLayoutEffect\(\(\) => \{([\s\S]*?)\n  \}, \[[\s\S]*?\]\);/,
-  )?.[1] ?? "";
-  assert.match(turnStartEffect, /const turnStarted = isRunning && !wasRunningRef\.current/);
-  assert.match(turnStartEffect, /cancelFollowScroll\(\)/);
-  assert.match(turnStartEffect, /pinnedRef\.current = true/);
-  assert.match(turnStartEffect, /scrollToBottom\(\)/);
+test("只有本会话的新发送请求在绘制前恢复跟随，后台启动和切回面板不抢阅读位置", () => {
+  const effect = transcript.match(
+    /useLayoutEffect\(\(\) => \{\s*if \(!followRequest[\s\S]*?\n  \}, \[[\s\S]*?\]\);/,
+  )?.[0] ?? "";
+  assert.doesNotMatch(transcript, /wasRunningRef/);
+  assert.doesNotMatch(effect, /isRunning/);
+  assert.match(transcript, /seenFollowRequest = useRef\(followRequest\)/);
+  assert.match(effect, /followRequest === seenFollowRequest\.current\) return;/);
+  assert.match(effect, /seenFollowRequest\.current = followRequest;\s*if \(followRequest\.sessionId !== sessionId \|\| !paneVisible \|\| readingWindow\) return;/);
+  assert.match(effect, /cancelFollowScroll\(\)/);
+  assert.match(effect, /pinnedRef\.current = true/);
+  assert.match(effect, /scrollToBottom\(\)/);
   assert.match(transcript, /const targetTop = Math\.max\(0, el\.scrollHeight - el\.clientHeight\)/);
 });
 

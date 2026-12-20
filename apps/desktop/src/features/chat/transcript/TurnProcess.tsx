@@ -2,6 +2,7 @@ import { useContext, useEffect, useId, useMemo, useState, type ReactNode } from 
 import { useTranslation } from "react-i18next";
 import type { AgentActivity } from "@pi-desktop/shared";
 import type { AssistantTurnPart } from "../../../lib/assistant-turns";
+import { activityReportPhrase } from "../../../lib/activity-group-label";
 import { formatToolDuration } from "../../../lib/tool-display";
 import { cachedActivitySummary } from "../../../lib/transcript-activity-summary";
 import { TranscriptSearchContext } from "../../../lib/transcript-search-context";
@@ -128,7 +129,7 @@ export function TurnProcess({
     if (phase.kind === "failed") return t("chat.processFailed");
     if (phase.kind === "stopped") return t("chat.processStopped");
     if (phase.kind === "unsettled") return t("chat.processUnsettled");
-    if (phase.kind === "completed") return t("chat.processCompleted");
+    if (phase.kind === "completed") return activityReportPhrase(summary.reports, t) || t("chat.processCompleted");
     // Live: only stages with their own settled wording get their own label. The
     // rest describe an instant at the start of a request, and naming them would
     // make the row flicker instead of telling the reader anything.

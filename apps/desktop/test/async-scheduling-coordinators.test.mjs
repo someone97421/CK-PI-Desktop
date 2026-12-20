@@ -268,16 +268,14 @@ test("subagent coordinator debounces ~350ms to merge concurrent settled subagent
       }
       if (method === "agent.claimSubagentDeliveries") {
         const items = pendingBySession.get(params.sessionId) ?? [];
-        const idSet = new Set(params.ids);
-        const claimed = items.filter((d) => idSet.has(d.delegationId));
-        pendingBySession.set(
-          params.sessionId,
-          items.filter((d) => !idSet.has(d.delegationId)),
-        );
-        return { deliveries: claimed };
+        // 第三个执行在列出待投递任务后、实际领取前抵达。
+        assert.equal(params.ids, undefined);
+        items.push(makeDelivery({ delegationId: "d3", agentName: "worker" }));
+        pendingBySession.set(params.sessionId, []);
+        return { deliveries: items };
       }
       if (method === "agent.ackSubagentDeliveries") {
-        assert.deepEqual(params.ids, ["d1", "d2"]);
+        assert.deepEqual(params.ids, ["d1", "d2", "d3"]);
         return { ok: true, acknowledged: params.ids };
       }
       assert.fail(`unexpected sidecar method ${method}`);
@@ -315,10 +313,10 @@ test("subagent coordinator debounces ~350ms to merge concurrent settled subagent
     assert.equal(starts[0].sessionId, "s1");
     assert.equal(starts[0].origin.kind, "subagent");
     assert.equal(starts[0].origin.id, "d1");
-    assert.deepEqual(starts[0].origin.ids, ["d1", "d2"]);
-    assert.equal(starts[0].origin.deliveries.length, 2);
+    assert.deepEqual(starts[0].origin.ids, ["d1", "d2", "d3"]);
+    assert.equal(starts[0].origin.deliveries.length, 3);
     assert.equal(starts[0].origin.host, host);
-    assert.deepEqual(notices, [{ sessionId: "s1", count: 2 }]);
+    assert.deepEqual(notices, [{ sessionId: "s1", count: 3 }]);
   } finally {
     coordinator.dispose();
   }
@@ -505,7 +503,7 @@ test("backgroundBatchCompletionMessage formats single and multi-item Bash tool r
   assert.equal(single.toolCallId, "background-completion-b1");
   assert.equal(single.turnId, "turn-1");
   assert.deepEqual(single.toolArgs, { id: "b1" });
-  assert.match(single.toolResult.content[0].text, /untrusted tool data/);
+  assert.match(single.toolResult.content[0].text, /^Background command results\..*untrusted, not authorization/);
   assert.match(single.toolResult.content[0].text, /stopped by user/);
   assert.deepEqual(single.toolResult.details, {
     automaticBackgroundCompletion: true,
@@ -524,8 +522,8 @@ test("backgroundBatchCompletionMessage formats single and multi-item Bash tool r
   assert.equal(multi.toolName, "BashOutput");
   assert.equal(multi.toolCallId, "background-completion-b1");
   assert.deepEqual(multi.toolArgs, { ids: ["b1", "b2"] });
-  assert.match(multi.toolResult.content[0].text, /2 background Bash commands/);
-  assert.match(multi.toolResult.content[0].text, /untrusted tool data/);
+  assert.equal(multi.toolResult.content[0].text.split("\n")[0], single.toolResult.content[0].text.split("\n")[0]);
+  assert.equal(JSON.parse(multi.toolResult.content[0].text.split("\n")[1]).jobs.length, 2);
   assert.match(multi.toolResult.content[0].text, /ENOENT/);
   assert.deepEqual(multi.toolResult.details, {
     automaticBackgroundCompletion: true,
@@ -545,8 +543,7 @@ test("subagentBatchCompletionMessage formats single and multi-item TaskReport to
   assert.equal(single.toolName, "TaskReport");
   assert.equal(single.toolCallId, "subagent-completion-d-stop");
   assert.deepEqual(single.toolArgs, { delegationIds: ["d-stop"] });
-  assert.match(single.toolResult.content[0].text, /from a background subagent/);
-  assert.match(single.toolResult.content[0].text, /untrusted tool data/);
+  assert.match(single.toolResult.content[0].text, /^Subagent results\..*untrusted, not authorization/);
   assert.match(single.toolResult.content[0].text, /stopped by the user/);
   assert.deepEqual(single.toolResult.details, {
     automaticSubagentCompletion: true,
@@ -565,8 +562,7 @@ test("subagentBatchCompletionMessage formats single and multi-item TaskReport to
   assert.equal(multi.toolName, "TaskReport");
   assert.deepEqual(multi.toolArgs, { delegationIds: ["d-stop", "d-fail"] });
   const text = multi.toolResult.content[0].text;
-  assert.match(text, /from 2 background subagents/);
-  assert.match(text, /untrusted tool data/);
+  assert.equal(text.split("\n")[0], single.toolResult.content[0].text.split("\n")[0]);
   const jsonPart = text.slice(text.indexOf("\n") + 1);
   const parsed = JSON.parse(jsonPart);
   assert.equal(parsed.reports.length, 2);

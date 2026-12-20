@@ -166,6 +166,18 @@ export function toolResultPayload(message: ToolPresentationMessage): unknown {
   return envelopeText(envelope) ?? envelope;
 }
 
+/** 只有自动投递的工具消息是回报，用户主动查询的同名工具仍按调用统计。 */
+export function automaticToolReport(message: ToolPresentationMessage) {
+  if (message.toolName !== "TaskReport" && message.toolName !== "BashOutput") return;
+  const details = asRecord(toolResultPayload(message));
+  if (message.toolName === "TaskReport" && details?.automaticSubagentCompletion === true) {
+    return { kind: "subagent", count: Array.isArray(details.delegations) ? details.delegations.length : 1 } as const;
+  }
+  if (message.toolName === "BashOutput" && details?.automaticBackgroundCompletion === true) {
+    return { kind: "command", count: Array.isArray(details.jobs) ? details.jobs.length : 1 } as const;
+  }
+}
+
 /**
  * A delegate's report. `toolResultPayload` prefers the `details` object, which
  * for `Task` holds only counters, so the report has to be read from the text
