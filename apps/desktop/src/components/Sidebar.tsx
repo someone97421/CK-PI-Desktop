@@ -301,7 +301,7 @@ export function Sidebar({
   const [projectMenu, setProjectMenu] = useState<string | null>(null);
   // Multi-select: Shift/Cmd+click session rows for batch operations.
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const lastClickedIdRef = useRef<string | null>(null);
+  const lastClickedRowRef = useRef<HTMLElement | null>(null);
   const [sectionMenu, setSectionMenu] = useState<"sessions" | "projects" | null>(null);
   const [menuPosition, setMenuPosition] = useState<{
     top: number;
@@ -955,10 +955,11 @@ export function Sidebar({
   const handleMultiSelectClick = (event: React.MouseEvent, sessionId: string): boolean => {
     const isMeta = event.metaKey || event.ctrlKey;
     const isShift = event.shiftKey;
+    const clickedRow = event.currentTarget.closest<HTMLElement>("[data-sidebar-session-row]");
+    if (!isShift) lastClickedRowRef.current = clickedRow;
     if (!isMeta && !isShift) {
       // Plain click: clear selection, let normal handler run.
       if (selectedIds.size > 0) setSelectedIds(new Set());
-      lastClickedIdRef.current = sessionId;
       return false;
     }
     event.preventDefault();
@@ -971,40 +972,30 @@ export function Sidebar({
         else next.add(sessionId);
         return next;
       });
-      lastClickedIdRef.current = sessionId;
       return true;
     }
     if (isShift) {
-      // Range select from lastClickedId to current
-      const anchor = lastClickedIdRef.current;
-      if (!anchor) {
-        setSelectedIds(new Set([sessionId]));
-        lastClickedIdRef.current = sessionId;
-        return true;
-      }
-      // 从当前侧栏取实际显示顺序，排除折叠区域与未展开记录。
+      // 同一会话可出现在多个区域，先按实际可见行定位范围，再按会话去重。
+      const anchor = lastClickedRowRef.current;
       const sidebar = event.currentTarget.closest("aside");
       const order = Array.from(
         sidebar?.querySelectorAll<HTMLElement>("[data-sidebar-session-row]") ?? [],
-      )
-        .filter((row) => !row.closest('[aria-hidden="true"], [inert]') && row.getClientRects().length > 0)
-        .map((row) => row.dataset.sidebarSessionRow!);
-      const startIdx = order.indexOf(anchor);
-      const endIdx = order.indexOf(sessionId);
+      ).filter((row) => !row.closest('[aria-hidden="true"], [inert]') && row.getClientRects().length > 0);
+      const startIdx = anchor ? order.indexOf(anchor) : -1;
+      const endIdx = clickedRow ? order.indexOf(clickedRow) : -1;
       if (startIdx === -1 || endIdx === -1) {
         setSelectedIds(new Set([sessionId]));
-        lastClickedIdRef.current = sessionId;
+        lastClickedRowRef.current = clickedRow;
         return true;
       }
       const lo = Math.min(startIdx, endIdx);
       const hi = Math.max(startIdx, endIdx);
-      const range = order.slice(lo, hi + 1);
+      const range = order.slice(lo, hi + 1).map((row) => row.dataset.sidebarSessionRow!);
       setSelectedIds((prev) => {
         const next = new Set(prev);
         for (const id of range) next.add(id);
         return next;
       });
-      // Don't update lastClickedIdRef on shift-click so further shifts extend from same anchor
       return true;
     }
     return false;

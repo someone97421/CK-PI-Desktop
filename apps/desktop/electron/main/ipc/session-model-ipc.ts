@@ -81,10 +81,14 @@ export function registerSessionModelIpc(deps: SessionModelIpcDependencies): void
         } else {
           // No await between the final ownership check and synchronous RPC dispatch.
           if (deps.isTurnDispatchable(id, turnId)) {
-            const rollback = sidecar.stageVendorAuthBinding(id, target.provider.id, { turnId, version });
+            const providerIds = new Set([target.provider.id]);
+            if (target.audioEnhancement) providerIds.add(target.audioEnhancement.provider.id);
+            if (target.videoEnhancement) providerIds.add(target.videoEnhancement.provider.id);
+            const rollbacks = Array.from(providerIds, providerId => sidecar.stageVendorAuthBinding(id, providerId, { turnId, version }));
             try {
               const acknowledgement = await sidecar.call<unknown>("agent.configureModel", {
                 sessionId: id, turnId, version, provider: target.binding,
+                audioEnhancement: target.audioEnhancement, videoEnhancement: target.videoEnhancement,
                 thinkingLevel: target.thinkingLevel, fastMode: target.fastMode,
               }, 5000);
               modelSwitch = matchesSelection(acknowledgement, queued) ? acknowledgement : {
@@ -94,8 +98,10 @@ export function registerSessionModelIpc(deps: SessionModelIpcDependencies): void
               modelSwitch = { ...queued, state: unknownDelivery(error) ? "unknown" : "failed", error: errorText(error) };
               // A failed status queried after a timeout can describe an accepted request.
               // Only a definite RPC rejection rolls back the staged grant.
-              if (modelSwitch.state === "failed") rollback();
-              else if (deps.getSidecar() === sidecar) {
+              if (modelSwitch.state === "failed") {
+                // 每次暂存都覆盖上一层版本标记，必须逆序撤销。
+                for (const rollback of rollbacks.reverse()) rollback();
+              } else if (deps.getSidecar() === sidecar) {
                 const response = await sidecar.call<{ status: AgentStatus }>("agent.getStatus", { sessionId: id }, 5000).catch(() => undefined);
                 const status = response?.status;
                 if (deps.getSidecar() === sidecar && deps.getHost() === host && deps.isTurnDispatchable(id, turnId) &&

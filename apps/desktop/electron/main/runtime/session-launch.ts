@@ -554,6 +554,25 @@ export function createSessionLaunchRuntime({
     }
   }
 
+  async function resolveMediaEnhancements(runtimeProvider: RuntimeProviderConfig, providers: RuntimeProvider[], settings: AppSettings) {
+    const native = mediaCapabilitiesForProvider(runtimeProvider);
+    async function resolveEnhancement(config: AppSettings["audioEnhancement"], capability: "supportsAudio" | "supportsVideo", defaultPrompt: string) {
+      if (!config?.enabled || native[capability]) return undefined;
+      const provider = await resolveAuxiliaryProvider(providers, settings, config.providerId, config.modelId);
+      if (!provider || !mediaCapabilitiesForProvider(provider)[capability]) return undefined;
+      return {
+        provider,
+        thinkingLevel: provider.supportedThinkingLevels.find(level => level === config.thinkingLevel) ?? "omit" as const,
+        prompt: config.prompt?.trim() || defaultPrompt,
+        contextTurns: Number.isSafeInteger(config.contextTurns) && config.contextTurns >= 0 ? config.contextTurns : 2,
+      };
+    }
+    return {
+      audioEnhancement: await resolveEnhancement(settings.audioEnhancement, "supportsAudio", DEFAULT_AUDIO_ENHANCEMENT_PROMPT),
+      videoEnhancement: await resolveEnhancement(settings.videoEnhancement, "supportsVideo", DEFAULT_VIDEO_ENHANCEMENT_PROMPT),
+    };
+  }
+
   async function resolveAgentRuntimeLaunch(
     sessionId: string,
     session: any,
@@ -582,20 +601,7 @@ export function createSessionLaunchRuntime({
       resolveAuxiliaryProvider(providers.providers, settings, providerId, modelId);
     const compactionProvider = (sessionCompactionModel && await resolveAux(sessionCompactionModel.providerId, sessionCompactionModel.modelId))
       ?? await resolveAux(settings.compactionProviderId, settings.compactionModelId);
-    const native = mediaCapabilitiesForProvider(runtimeProvider);
-    async function resolveEnhancement(config: AppSettings["audioEnhancement"], capability: "supportsAudio" | "supportsVideo", defaultPrompt: string) {
-      if (!config?.enabled || native[capability]) return undefined;
-      const provider = await resolveAux(config.providerId, config.modelId);
-      if (!provider || !mediaCapabilitiesForProvider(provider)[capability]) return undefined;
-      return {
-        provider,
-        thinkingLevel: provider.supportedThinkingLevels.find(level => level === config.thinkingLevel) ?? "omit" as const,
-        prompt: config.prompt?.trim() || defaultPrompt,
-        contextTurns: Number.isSafeInteger(config.contextTurns) && config.contextTurns >= 0 ? config.contextTurns : 2,
-      };
-    }
-    const audioEnhancement = await resolveEnhancement(settings.audioEnhancement, "supportsAudio", DEFAULT_AUDIO_ENHANCEMENT_PROMPT);
-    const videoEnhancement = await resolveEnhancement(settings.videoEnhancement, "supportsVideo", DEFAULT_VIDEO_ENHANCEMENT_PROMPT);
+    const { audioEnhancement, videoEnhancement } = await resolveMediaEnhancements(runtimeProvider, providers.providers, settings);
     const projectPath =
       session.projectPath?.trim() || session.temporaryWorkspacePath?.trim() || undefined;
     const localInstructionRoot = remoteWorkspace ? undefined : projectPath;
@@ -1017,6 +1023,7 @@ export function createSessionLaunchRuntime({
       settings: AppSettings, overrides?: Parameters<typeof resolveAgentModel>[2]) {
       const target = await resolveAgentModel(session, settings, overrides);
       return { provider: target.account, providers: target.providers, binding: target.provider, modelId: target.modelId, thinkingLevel: target.thinkingLevel,
+        ...await resolveMediaEnhancements(target.provider, target.providers.providers, settings),
         fastMode: session.fastMode === true && target.storedModel?.fastModeAllowed === true };
     },
     resolveAgentRuntimeLaunch,

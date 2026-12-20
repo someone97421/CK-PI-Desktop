@@ -98,13 +98,23 @@ export function useSessionContext(
     prevRunningRef.current = running;
   }, [running]);
 
-  // Throttle window focus refreshes and skip them while collapsed.
+  // 收起期间只记录一次待刷新，与手动展开一起更新，避免首次展开重复读取 Git。
+  const pendingFocusRef = useRef(false);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const lastFocusRefreshRef = useRef(0);
+  const flushPendingFocus = useCallback(() => {
+    if (!pendingFocusRef.current) return;
+    pendingFocusRef.current = false;
+    lastFocusRefreshRef.current = Date.now();
+    setFocus(n => n + 1);
+  }, []);
   useEffect(() => {
     const refresh = () => {
-      if (!visibleRef.current) return;
+      if (!visibleRef.current) {
+        pendingFocusRef.current = true;
+        return;
+      }
       const now = Date.now();
       if (lastFocusRefreshRef.current > 0 && now - lastFocusRefreshRef.current < FOCUS_REFRESH_COOLDOWN_MS) return;
       lastFocusRefreshRef.current = now;
@@ -305,6 +315,7 @@ export function useSessionContext(
     reviewRevision: effectiveReviewRevision,
     grantsCurrent: cardsState.grantsCurrent,
     hydratedFromCache,
+    flushPendingFocus,
     retry,
   }), [
     gitState.value,
@@ -317,6 +328,7 @@ export function useSessionContext(
     effectiveReviewRevision,
     cardsState.grantsCurrent,
     hydratedFromCache,
+    flushPendingFocus,
     retry,
   ]);
 }

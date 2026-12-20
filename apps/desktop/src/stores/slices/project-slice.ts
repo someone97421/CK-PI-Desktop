@@ -44,7 +44,8 @@ import {
 } from "../../lib/sidebar-session-groups";
 import type { AppState } from "../app-state";
 import type { SessionRuntime } from "../runtime/session-runtime";
-import { carryUnsentDraftSession } from "../runtime/unsent-draft-carry";
+import { activeUnsentDraftSession, carryUnsentDraftSession } from "../runtime/unsent-draft-carry";
+import { scheduleHomeDraftAdopt, temporaryDraftKey } from "../../lib/composer-draft-cache";
 import type { StoreAccess } from "./types";
 import { createSessionArchiveActions } from "./session-archive";
 
@@ -449,18 +450,20 @@ export function createProjectSlice({
       const preserveConversation = runtime.isSessionSelectionForIntent(intent);
       await api.clearProject();
       if (!runtime.navigationIntentIsCurrent(intent)) return;
-      // Leaving a project for Temporary keeps an unsent New Task the same
-      // conversation: the slot moves out of the project with its draft.
-      const carried =
-        !preserveConversation &&
-        opts?.carryUnsentDraft !== false &&
-        (await carryUnsentDraftSession({ get, set, runtime }, null));
-      if (!runtime.navigationIntentIsCurrent(intent)) return;
+      // 转交输入和模型选择，原空会话留在项目中，临时目录仍可在首发前选择。
+      const source = !preserveConversation && opts?.carryUnsentDraft !== false
+        ? activeUnsentDraftSession({ get, runtime }) : undefined;
+      const draftId = source?.projectPath ? crypto.randomUUID() : null;
+      const configuration = source && draftId ? {
+        mode: source.mode, permissionMode: source.permissionMode, fastMode: source.fastMode,
+        providerId: source.providerId, modelId: source.modelId, thinkingLevel: source.thinkingLevel,
+      } : null;
+      if (draftId && source) scheduleHomeDraftAdopt(temporaryDraftKey(draftId), source.id);
       if (!preserveConversation) get().resetWorkPanelContext();
       set({
         workspace: null,
         activeProjectPath: undefined,
-        ...(preserveConversation || carried
+        ...(preserveConversation || (source && !source.projectPath)
           ? {}
           : {
               ...clearSessionPanes(),
@@ -468,6 +471,17 @@ export function createProjectSlice({
               messages: [],
               isRunning: false,
             }),
+        ...(draftId ? {
+          draftSessionId: draftId,
+          draftSessionKind: "temporary" as const,
+          draftTemporaryWorkspacePath: null,
+          draftConfiguration: configuration,
+          lastTemporaryDraftId: draftId,
+          temporaryDrafts: {
+            ...get().temporaryDrafts,
+            [draftId]: { workspacePath: null, configuration },
+          },
+        } : {}),
       });
       persistCurrentSidebar(get);
       const onboarding = await api.getOnboarding();

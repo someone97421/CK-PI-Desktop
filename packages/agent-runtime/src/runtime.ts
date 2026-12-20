@@ -56,7 +56,7 @@ import { createSessionCodemodeTool, type ActiveSessionToolCall } from "./codemod
 import { scheduledToolParameters, scheduledToolDescriptions } from "./scheduled-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { remoteMutationIdentity } from "./remote-workspace.js";
-import { SessionMedia, summaryText, type MediaEnhancement } from "./audio-enhancement.js";
+import { SessionMedia, summaryText, type Enhancements, type MediaEnhancement } from "./audio-enhancement.js";
 import { mkdirSync } from "node:fs";
 import { withPiFileOpToolNames } from "./pi-file-ops.js";
 import {
@@ -1718,7 +1718,7 @@ export function isolatedWorkspaceGuidance(): string {
 export class DesktopAgentRuntime {
   private readonly idleCacheWarming = new IdleCacheWarming((waiting) =>
     !this.disposed && !this.runCancelled && !this.turnHadError &&
-    (waiting ? this.agentActivity?.phase === "waiting-subagents" : !this.getStatus().isRunning)
+    !this.getStatus().isRunning && (!waiting || this.subagentScheduler.activeCount(this.sessionId) > 0)
   );
   private cacheWarmingEnabled = false;
   private cacheWarmingTurnId?: string;
@@ -1740,9 +1740,18 @@ export class DesktopAgentRuntime {
 
   invalidateCacheWarming(providerId?: string): void {
     if (providerId !== undefined && providerId !== this.provider.id) return;
-    this.cacheWarmingAttempt++;
     this.cacheWarmingTurnId = undefined;
+    this.clearCacheWarmingCandidate();
+  }
+
+  private clearCacheWarmingCandidate(): void {
+    this.cacheWarmingAttempt++;
+    this.idleCacheWarming.setWaiting(false);
     this.idleCacheWarming.clear();
+  }
+
+  onSubagentStatusChanged(): void {
+    if (!this.subagentScheduler.activeCount(this.sessionId)) this.idleCacheWarming.setWaiting(false);
   }
   private agent: Agent;
   private models: Models;
@@ -1987,27 +1996,9 @@ export class DesktopAgentRuntime {
   private restoredCheckpointAnchor?: { checkpointId: string; throughMessageId: string; entryId: string };
   private compactionEnabled: boolean;
   private readonly compactionStrategy: CompactionStrategy;
-  /**
-   * Launched summary-model candidate, kept raw so it can be re-evaluated
-   * against a session model that changes later (extension agent activation).
-   */
-  private compactionCandidate?: RuntimeProviderConfig;
-  /**
-   * Dedicated summary binding. All three stay unset when the summary follows
-   * the session model, which is the default and the fallback for any candidate
-   * that did not prove compatible.
-   */
-  private compactionProvider?: RuntimeProviderConfig;
-  readonly audioEnhancement?: MediaEnhancement;
-  readonly videoEnhancement?: MediaEnhancement;
-  private readonly sessionMedia?: SessionMedia;
-  private compactionModel?: Model<Api>;
-  /**
-   * Independent registry for the summary request: it is built from the
-   * selected provider row, so a dedicated model never reuses the session's
-   * registry (and a following model reuses it exactly as before).
-   */
-  private compactionModels?: Models;
+  private readonly compactionCandidate?: RuntimeProviderConfig;
+  private readonly sessionMedia: SessionMedia;
+  get mediaEnhancements(): Enhancements { return this.sessionMedia.enhancements; }
   private pendingUserMessageId?: string;
   private acceptingSteering = false;
   private steeringContinuation = false;
@@ -2076,11 +2067,7 @@ export class DesktopAgentRuntime {
     this.modeState = new RuntimeModeState(opts.mode, opts.modeDefinition, { compacted: Boolean(opts.compaction) });
     this.planningState = proposalKindForMode(this.mode) ? "planning" : "inactive";
     this.provider = opts.provider;
-    this.audioEnhancement = opts.audioEnhancement;
-    this.videoEnhancement = opts.videoEnhancement;
-    if (this.audioEnhancement || this.videoEnhancement) {
-      this.sessionMedia = new SessionMedia({ audioEnhancement: this.audioEnhancement, videoEnhancement: this.videoEnhancement });
-    }
+    this.sessionMedia = new SessionMedia({ audioEnhancement: opts.audioEnhancement, videoEnhancement: opts.videoEnhancement });
     this.thinkingLevel = clampThinkingLevel(opts.provider, opts.thinkingLevel);
     this.providerRetryCount = readProviderRetryCount(opts);
     this.runStatusReminderIntervalMs = runStatusReminderIntervalMs(opts.runStatusReminderMinutes);
@@ -2094,7 +2081,9 @@ export class DesktopAgentRuntime {
     this.persistenceClient = new SubagentPersistenceClient(opts.host, opts.sessionId);
     this.onDiagnostic = opts.onDiagnostic ?? (() => undefined);
     this.backgroundJobContinuationEnabled = opts.backgroundJobContinuationEnabled === true;
-    this.subagentScheduler = opts.subagentScheduler ?? new SubagentScheduler<DelegationRecord>();
+    this.subagentScheduler = opts.subagentScheduler ?? new SubagentScheduler<DelegationRecord>({
+      onStatusChanged: () => this.onSubagentStatusChanged(),
+    });
     this.delegations = this.subagentScheduler.sessionDelegations(this.sessionId);
     this.onModelBindings = opts.onModelBindings;
     this.batchPlanner = new BatchPlanner(this.host, this.sessionId);
@@ -2152,7 +2141,6 @@ export class DesktopAgentRuntime {
     // The summary follows the session model unless the launched candidate
     // proved compatible with it (see `compaction-model.ts`).
     this.compactionCandidate = opts.compactionProvider;
-    this.applyCompactionBinding();
 
     let entryHistory = opts.history ?? [];
     let boundaryId = opts.compaction?.throughMessageId;
@@ -2378,6 +2366,7 @@ Delegation rules:
             });
           const idleEligible = this.idleCacheWarming.isForeground;
           if (this.coordinator.usesCheckpoints && usageTurnId && usageTurnId === this.cacheWarmingTurnId &&
+              this.modelSwitch.status?.state !== "queued" &&
               (idleEligible || this.cacheWarmingEnabled) &&
               input === requestContext && !m.webSearch && !copilotHeaders && m.provider !== "github-copilot") {
             const model = thinkingLevel === "omit" ? omitThinkingModel(m) : m;
@@ -2785,16 +2774,19 @@ Delegation rules:
   }
 
   queueModelSelection(input: { turnId: string; version: number; provider: RuntimeProviderConfig;
-    thinkingLevel: SessionThinkingLevel; fastMode: boolean }) {
+    thinkingLevel: SessionThinkingLevel; fastMode: boolean } & Enhancements) {
     if (this.disposed || this.runCancelled || this.turnId !== input.turnId || !this.activeTurnSettlements.has(input.turnId)) {
       throw new Error("Model selection turn is no longer active");
     }
     if (input.provider.extensionAgentKey || this.provider.extensionAgentKey) {
       throw new Error("Active model switching is unavailable for extension agents");
     }
-    const binding = requestModelBinding(input.provider, input.thinkingLevel, input.fastMode);
-    const selection = this.modelSwitch.stage(input.turnId, input.version, binding);
-    this.invalidateCacheWarming();
+    const selection = this.modelSwitch.stage(input.turnId, input.version, {
+      ...requestModelBinding(input.provider, input.thinkingLevel, input.fastMode),
+      audioEnhancement: input.audioEnhancement, videoEnhancement: input.videoEnhancement,
+    });
+    // 旧响应不能再续缓存，但本轮下一个已应用新绑定的请求仍可保活。
+    this.clearCacheWarmingCandidate();
     this.publishModelBindings();
     this.emit({ type: "status", status: this.getStatus() });
     return selection;
@@ -2808,14 +2800,14 @@ Delegation rules:
   private publishModelBindings(): void {
     const children = this.runningDelegations();
     this.onModelBindings?.([...new Set([this.provider.id, ...this.modelSwitch.providerIds, ...(this.summaryBinding ? [this.summaryBinding.provider.id] : []),
-      ...[this.compactionProvider, this.compactionCandidate, this.audioEnhancement?.provider, this.videoEnhancement?.provider]
+      ...[this.compactionCandidate, this.mediaEnhancements.audioEnhancement?.provider, this.mediaEnhancements.videoEnhancement?.provider]
         .flatMap(provider => provider ? [provider.id] : []),
       ...Object.values(this.subagentOverrideProviders).map(provider => provider.id),
       ...Object.values(this.subagentProviders).map(provider => provider.id)])], this.modelSwitch.bindingTarget(children.length > 0));
   }
 
   private currentModelBinding(): RequestModelBinding {
-    return { provider: this.provider, model: this.model, models: this.models, thinkingLevel: this.thinkingLevel, fastMode: this.fastMode };
+    return { provider: this.provider, model: this.model, models: this.models, thinkingLevel: this.thinkingLevel, fastMode: this.fastMode, ...this.mediaEnhancements };
   }
 
   private prospectiveModelContext(binding: RequestModelBinding, additional: AgentMessage[] = []): AgentContext {
@@ -2886,7 +2878,8 @@ Delegation rules:
     this.thinkingLevel = binding.thinkingLevel;
     this.fastMode = binding.fastMode;
     if (modelChanged) {
-      this.applyCompactionBinding();
+      // 更换辅助模型时保留已登记的音视频，回听和回看仍使用原会话的引用。
+      this.sessionMedia.enhancements = { audioEnhancement: binding.audioEnhancement, videoEnhancement: binding.videoEnhancement };
       this.rebuildToolCatalog();
     }
     this.agent.state.model = binding.model;
@@ -3253,12 +3246,6 @@ Delegation rules:
         if (!ok) return field;
       }
     }
-    // A summary-model selection change retires the runtime so the next launch
-    // rebuilds the summary binding.
-    const nextCompactionProvider = resolveCompactionProvider(
-      config.provider,
-      config.compactionProvider,
-    );
     const checks: Array<[string, boolean]> = [
       ["disposed", !this.disposed],
       ["mode", this.mode === config.mode],
@@ -3282,10 +3269,10 @@ Delegation rules:
       ["subagentModelKeys", safeJson([...this.subagentModelKeys].sort()) === safeJson([...new Set(config.subagentModelKeys ?? [])].sort())],
       ["externalSubagentModels", safeJson(this.externalSubagentModels) === safeJson(config.externalSubagentModels ?? {})],
       ["trustedExtensions", trustedExtensionIds(this.trustedExtensionSpecs) === trustedExtensionIds(config.trustedExtensions ?? [])],
-      ["compactionProvider", compactionProvidersEqual(this.compactionProvider, nextCompactionProvider)],
+      ["compactionProvider", compactionProvidersEqual(this.compactionCandidate, config.compactionProvider)],
       ["contextStrategy", this.coordinator.matches(config.contextStrategy)],
-      ["audioEnhancement", safeJson(this.audioEnhancement) === safeJson(config.audioEnhancement)],
-      ["videoEnhancement", safeJson(this.videoEnhancement) === safeJson(config.videoEnhancement)],
+      ["audioEnhancement", safeJson(this.mediaEnhancements.audioEnhancement) === safeJson(config.audioEnhancement)],
+      ["videoEnhancement", safeJson(this.mediaEnhancements.videoEnhancement) === safeJson(config.videoEnhancement)],
     ];
     for (const [field, ok] of checks) {
       if (!ok) return field;
@@ -3362,7 +3349,6 @@ Delegation rules:
     // The session model changed, so a launched candidate has to be proven
     // against the one actually in use — an extension agent's catalog-free
     // model cannot be verified, so the summary follows it.
-    this.applyCompactionBinding();
     this.rebuildToolCatalog();
     this.setAgentTools();
   }
@@ -3749,10 +3735,10 @@ Delegation rules:
         toolCarrier.stopReason = "toolUse";
         const restored = toolResultFromUi(m, timestamp);
         const ref = restored.toolName === "Read" ? mediaReferenceOf(restored.details) : undefined;
-        if (ref) this.sessionMedia?.register({ ...ref, path: ref.ref, name: ref.ref });
+        if (ref) this.sessionMedia.register({ ...ref, path: ref.ref, name: ref.ref });
         for (const part of restored.content) {
           const source = mediaReferenceOf(part);
-          if (source) this.sessionMedia?.register({ ...source, path: source.ref, name: source.ref });
+          if (source) this.sessionMedia.register({ ...source, path: source.ref, name: source.ref });
         }
         append(m.id, restored);
       }
@@ -4397,9 +4383,9 @@ Delegation rules:
         };
         if (toolName === "Read" && result.ok && isRecord(rawContent) &&
             isRecord(rawContent.mediaFile) && typeof rawContent.mediaFile.path === "string") {
-          const mediaResult = await readMediaToolResult(rawContent.mediaFile.path, inputCapabilities, signal, this);
+          const mediaResult = await readMediaToolResult(rawContent.mediaFile.path, inputCapabilities, signal, this.mediaEnhancements);
           const ref = mediaReferenceOf(mediaResult.details);
-          if (ref) this.sessionMedia?.register({ ...ref, path: ref.ref, name: rawContent.mediaFile.path });
+          if (ref) this.sessionMedia.register({ ...ref, path: ref.ref, name: rawContent.mediaFile.path });
           if (mediaResult.isError) this.failedHostToolCalls.add(toolCallId);
           return mediaResult;
         }
@@ -4709,8 +4695,8 @@ Delegation rules:
       ...builtins,
       ...codemodeTools,
       ...jevTools,
-      ...(this.sessionMedia && this.audioEnhancement ? [this.sessionMedia.audioTool(this.audioEnhancement)] : []),
-      ...(this.sessionMedia && this.videoEnhancement ? [this.sessionMedia.videoTool(this.videoEnhancement)] : []),
+      ...(this.mediaEnhancements.audioEnhancement ? [this.sessionMedia.audioTool(this.mediaEnhancements.audioEnhancement)] : []),
+      ...(this.mediaEnhancements.videoEnhancement ? [this.sessionMedia.videoTool(this.mediaEnhancements.videoEnhancement)] : []),
       ...(googleSearchTool ? [googleSearchTool] : []),
       askTool,
       ...pluginTools.filter(ordinary),
@@ -5592,9 +5578,7 @@ Delegation rules:
               inheritedThinkingLevel,
               // The delegate re-checks any inherited summary provider against its own
               // window, and honours the session's automatic-compaction setting.
-              ...(this.compactionProvider || this.compactionCandidate
-                ? { compactionProvider: this.compactionProvider ?? this.compactionCandidate }
-                : {}),
+              compactionProvider: this.compactionCandidate,
               compactionEnabled: this.compactionEnabled,
               onModelChange: (next, level) => {
                 record.modelId = next.modelId;
@@ -6484,12 +6468,7 @@ Delegation rules:
               providerRetryCount: this.providerRetryCount,
               fallbackModels,
               inheritedThinkingLevel: this.thinkingLevel,
-              ...(this.compactionProvider || this.compactionCandidate
-                ? {
-                    compactionProvider:
-                      this.compactionProvider ?? this.compactionCandidate,
-                  }
-                : {}),
+              compactionProvider: this.compactionCandidate,
               compactionEnabled: this.compactionEnabled,
               onModelChange: (next, level) => {
                 record.modelId = next.modelId;
@@ -8390,8 +8369,7 @@ Delegation rules:
   private summaryInputLimit(budget: {
     hardLimit: number;
     requestHeadroom: number;
-  }, requestModel = this.model): number {
-    const model = this.compactionModel ?? requestModel;
+  }, model: Model<Api>): number {
     return compactionSummaryInputLimit({
       hardLimit: effectiveModelContextWindow(model) - budget.requestHeadroom,
       requestHeadroom: budget.requestHeadroom,
@@ -8451,7 +8429,7 @@ Delegation rules:
       previousSummary: preparation.previousSummary,
       outputBudget: compactionSummaryOutputBudget({
         requestHeadroom: budget.requestHeadroom,
-        modelMaxTokens: (this.compactionModel ?? model).maxTokens,
+        modelMaxTokens: model.maxTokens,
       }),
     });
     return planSummaryChunks(reduced, {
@@ -8569,28 +8547,14 @@ Delegation rules:
    * or incompatible leaves all three fields unset, which is the "follow the
    * session model" state.
    */
-  private applyCompactionBinding(): void {
-    const provider = resolveCompactionProvider(
-      this.provider,
-      this.compactionCandidate,
-    );
-    if (!provider) {
-      this.compactionProvider = undefined;
-      this.compactionModel = undefined;
-      this.compactionModels = undefined;
-      return;
-    }
+  // 整次摘要（含分块）按预览目标绑定，不能读上一次主请求的模型。
+  private compactionBindingFor(binding: RequestModelBinding): RequestModelBinding {
+    const provider = resolveCompactionProvider(binding.provider, this.compactionCandidate);
+    if (!provider) return binding;
     const model = buildProviderModel(provider);
-    this.compactionProvider = provider;
-    this.compactionModel = model;
-    this.compactionModels = createProviderModels(provider, model);
+    return { ...binding, provider, model, models: createProviderModels(provider, model) };
   }
 
-  /**
-   * The dedicated summary model only ever changes provider, model, registry
-   * and thinking level; the preparation — and with it the reserve, the
-   * retained tail and every budget decision — stays the session model's.
-   */
   private async generateCompaction(
     preparation: ShapedPreparation,
     signal: AbortSignal,
@@ -8600,10 +8564,9 @@ Delegation rules:
     const requestId = randomUUID();
     this.compactionRequestShape = undefined;
     this.compactionShapeLogged = false;
-    const model = this.compactionModel ?? binding.model;
-    const provider = this.compactionProvider ?? binding.provider;
+    const { model, provider } = binding;
     const models = withCompactionRequestHeaders(
-      this.compactionModels ?? binding.models,
+      binding.models,
       provider,
       this.sessionId,
       (usage) => this.emit({ type: "usage", usage }, usageTurnId),
@@ -8761,15 +8724,16 @@ Delegation rules:
       return this.buildRolloverCheckpoint(entries, budget, preparation.value, binding);
     }
 
-    const summaryInput = this.fitSummaryInputToBudget(preparation.value, budget, binding.model);
+    const summaryBinding = this.compactionBindingFor(binding);
+    const summaryInput = this.fitSummaryInputToBudget(preparation.value, budget, summaryBinding.model);
     const chunks = summaryInput
       ? undefined
-      : this.planSummaryRequests(preparation.value, budget, binding.model);
+      : this.planSummaryRequests(preparation.value, budget, summaryBinding.model);
     this.compactionDiagnosticBudget = {
       hardLimit: budget.hardLimit,
       outputBudget: compactionSummaryOutputBudget({
         requestHeadroom: budget.requestHeadroom,
-        modelMaxTokens: binding.model.maxTokens,
+        modelMaxTokens: summaryBinding.model.maxTokens,
       }),
       plannedChunks: chunks?.length ?? 1,
     };
@@ -8784,7 +8748,7 @@ Delegation rules:
           hardLimit: budget.hardLimit,
           outputBudget: compactionSummaryOutputBudget({
             requestHeadroom: budget.requestHeadroom,
-            modelMaxTokens: binding.model.maxTokens,
+            modelMaxTokens: summaryBinding.model.maxTokens,
           }),
           plannedChunks: 0,
         },
@@ -8802,12 +8766,12 @@ Delegation rules:
     let result: Awaited<ReturnType<typeof generateCompactionSummary>>;
     try {
       result = summaryInput
-        ? await this.generateCompaction(summaryInput, signal, binding)
+        ? await this.generateCompaction(summaryInput, signal, summaryBinding)
         : await this.generateChunkedCompaction(
             preparation.value,
             chunks!,
             signal,
-            binding,
+            summaryBinding,
           );
     } catch (error) {
       return {
@@ -9865,7 +9829,8 @@ Delegation rules:
     const turnId = durableTurnId?.trim() || randomUUID();
     this.invalidateCacheWarming();
     this.cacheWarmingTurnId = typeof input === "string" ||
-      (input.cacheWarmingEligible !== false && !input.backgroundCompletion && !input.sessionMessage && !input.pluginTaskReport &&
+      ((input.cacheWarmingEligible ?? !input.backgroundCompletion) &&
+        !input.sessionMessage && !input.pluginTaskReport &&
         !(userMessageId && input.pluginTurnReports?.length) &&
         (!input.modeTurn || input.modeTurn.origin === "user"))
       ? turnId : undefined;
@@ -9885,6 +9850,7 @@ Delegation rules:
         }
       });
       if (this.cacheWarmingTurnId === turnId && !this.runCancelled && !this.turnHadError) {
+        this.idleCacheWarming.setWaiting(this.cacheWarmingEnabled && this.subagentScheduler.activeCount(this.sessionId) > 0);
         this.idleCacheWarming.settle();
       }
       return result;
@@ -10244,8 +10210,8 @@ Delegation rules:
       });
     }
     return { projectPath: this.projectPath, ...(this.remoteWorkspace ? { remoteWorkspace: this.remoteWorkspace } : {}),
-      ...(this.audioEnhancement ? { enhanceAudio: true } : {}),
-      ...(this.videoEnhancement ? { enhanceVideo: true } : {}),
+      ...(this.mediaEnhancements.audioEnhancement ? { enhanceAudio: true } : {}),
+      ...(this.mediaEnhancements.videoEnhancement ? { enhanceVideo: true } : {}),
       supportsVision: this.model.input.includes("image"), ...mediaCapabilitiesForProvider(this.provider) };
   }
 

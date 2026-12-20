@@ -545,6 +545,18 @@ async function autoReveal() {
   newNote = true; hint(); await until(() => trigger()?.dataset.newContent === "true", "新增上下文显示提示");
   check(!surface() && document.activeElement === outside, "新增上下文不打开卡片或抢焦点");
   press(trigger()); await until(surface, "手动打开卡片");
+  await until(branch, "首次打开后 Git 信息就绪");
+  press(trigger());
+  const beforeFocus = reads().length;
+  const focusWindow = () => flushSync(() => window.dispatchEvent(new Event("focus")));
+  focusWindow(); focusWindow(); await tick();
+  check(!surface() && reads().length === beforeFocus, "收起期间多次聚焦不读取也不展开");
+  press(trigger());
+  await until(() => reads().length >= beforeFocus + 2, "重新展开补刷新 Git 和插件卡");
+  focusWindow(); await tick();
+  const refreshed = reads().slice(beforeFocus).map(call => call.channel);
+  check(refreshed.length === 2 && refreshed.includes(IPC.invoke.sessionGitContext) &&
+    refreshed.includes(IPC.invoke.pluginContextCardsRead), "聚焦合并为一次补刷新，展开后继续节流");
   press(trigger()); newNote = false; hint(); await tick(); await tick();
   newNote = true; hint(); await until(() => trigger()?.dataset.newContent === "true", "Manual collapse stays closed with new content");
   check(!surface(), "Manual collapse does not replay the popup");

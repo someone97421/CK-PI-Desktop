@@ -8,7 +8,7 @@ register(new URL("./helpers/ts-import-hooks.mjs", import.meta.url));
 const { registerSessionModelIpc } = await import("../electron/main/ipc/session-model-ipc.ts");
 const { DesktopAgentRuntime } = await import("@pi-desktop/agent-runtime");
 const { createSessionCoordination } = await import("../electron/main/runtime/session-coordination.ts");
-const { createSessionModelResolver } = await import("../electron/main/runtime/session-model-resolution.ts");
+const { createSessionLaunchRuntime } = await import("../electron/main/runtime/session-launch.ts");
 const { createProviderCatalogRuntime } = await import("../electron/main/runtime/provider-catalog.ts");
 const { ModelsDevCatalog } = await import("../electron/main/models-dev-catalog.ts");
 const { mergeModelSwitchStatus } = await import("../src/lib/model-switch-status.ts");
@@ -31,15 +31,22 @@ function harness(options = {}) {
   const providers = ["original", "target"].map(id => ({ id, name: id, authKind: "api-key",
     hasSecret: true, baseUrl: "https://fixture.invalid/v1", models: [
       { id: id === "original" ? "A" : "B", thinkingLevels: ["off"], defaultThinkingLevel: "off", fastModeAllowed: false },
-      ...(id === "target" ? [{ id: "C", thinkingLevels: ["off"], defaultThinkingLevel: "off" }] : []),
+      ...(id === "target" ? [{ id: "C", thinkingLevels: ["off"], defaultThinkingLevel: "off", supportsAudio: true }] : []),
     ] }));
+  if (options.media) {
+    for (const id of ["audio", "video"]) providers.push({ id, name: id, authKind: "oauth", hasOauth: true,
+      models: [{ id, thinkingLevels: ["off"], supportsAudio: id === "audio", supportsVideo: id === "video" }] });
+  }
   const calls = [], deliveries = [], events = [], grants = new Set(["original"]);
   const activeTurns = new Map(options.idle ? [] : [["session", "turn"]]);
   const coordination = createSessionCoordination({ activeTurns, getMainWindow: () => null, getViewingSessionId: () => null });
   const host = { async call(method, input) {
     calls.push({ method, input });
     if (method === "session.get") return { session: { ...saved } };
-    if (method === "settings.get") return {};
+    if (method === "settings.get") return options.media ? {
+      audioEnhancement: { enabled: true, providerId: "audio", modelId: "audio", prompt: " audio ", contextTurns: 0 },
+      videoEnhancement: { enabled: true, providerId: "video", modelId: "video", prompt: "video", contextTurns: 3 },
+    } : {};
     if (method === "providers.list") {
       if (saved.modelId === "B" && options.postSaveReadError) throw options.postSaveReadError;
       return { providers };
@@ -78,7 +85,7 @@ function harness(options = {}) {
     assert.fail(`Unexpected sidecar RPC ${method}`);
   }, stageVendorAuthBinding(_session, provider) {
     const added = !grants.has(provider); grants.add(provider);
-    return () => { if (added) grants.delete(provider); };
+    return () => { options.onRollback?.(provider); if (added) grants.delete(provider); };
   } };
   connectedSidecar = sidecar;
   const modelsDevCatalog = new ModelsDevCatalog({
@@ -86,10 +93,9 @@ function harness(options = {}) {
     fetchImpl: () => assert.fail("model selection must not contact a provider"),
   });
   const catalog = createProviderCatalogRuntime({ getHost: () => host, modelsDevCatalog });
-  const resolveSessionModel = createSessionModelResolver({ runtimeState: { host }, modelsDevCatalog,
-    vendorOAuth: { bindingFor: () => assert.fail("API-key fixture must not resolve OAuth") },
+  const { resolveSessionModel } = createSessionLaunchRuntime({ runtimeState: { host }, modelsDevCatalog,
+    vendorOAuth: { bindingFor: async () => ({ baseUrl: "https://fixture.invalid/v1", apiStyle: "chat_completions" }) },
     bindingForModel: catalog.bindingForModel, normalizeThinkingLevel: catalog.normalizeThinkingLevel,
-    discoveredContextWindow: async () => undefined,
   });
   const handlers = new Map();
   registerSessionModelIpc({ registrar: { handle: (key, handler) => handlers.set(key, handler) },
@@ -105,6 +111,26 @@ function harness(options = {}) {
     disconnect: () => { connectedSidecar = null; },
   };
 }
+
+test("热切换按目标原生能力分别绑定媒体增强和 OAuth 供应商", async () => {
+  const f = harness({ media: true });
+  await f.pick();
+  const { audioEnhancement: audio, videoEnhancement: video } = f.deliveries[0].input;
+  assert.deepEqual([audio.provider.id, audio.provider.authKind, audio.prompt, audio.contextTurns], ["audio", "oauth", "audio", 0]);
+  assert.deepEqual([video.provider.id, video.provider.authKind, video.prompt, video.contextTurns], ["video", "oauth", "video", 3]);
+  assert.deepEqual([...f.grants], ["original", "target", "audio", "video"]);
+  await f.pick(selection("C"));
+  assert.equal(f.deliveries[1].input.audioEnhancement, undefined);
+  assert.equal(f.deliveries[1].input.videoEnhancement.provider.id, "video");
+});
+
+test("明确拒绝热切换时逆序回滚全部新授权", async () => {
+  const rolledBack = [];
+  const f = harness({ media: true, onRollback: id => rolledBack.push(id), deliver: () => { throw new Error("rejected"); } });
+  assert.equal((await f.pick()).modelSwitch.state, "failed");
+  assert.deepEqual(rolledBack, ["video", "audio", "target"]);
+  assert.deepEqual([...f.grants], ["original"]);
+});
 
 test("lost configure ack reconciles the real wrapped status without replaying delivery", async () => {
   const f = harness({ deliver: () => { throw new Error("sidecar RPC timeout: agent.configureModel"); } });

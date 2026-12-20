@@ -38,6 +38,7 @@ function fixture(options: {
   readArchive?: (params: unknown) => unknown;
   settleWorktree?: () => Promise<void>;
   initial?: RuntimeProviderConfig;
+  compactionProvider?: RuntimeProviderConfig;
   subagents?: ConstructorParameters<typeof DesktopAgentRuntime>[0]["subagents"];
   pluginTools?: ConstructorParameters<typeof DesktopAgentRuntime>[0]["pluginTools"];
   trustedExtensions?: ConstructorParameters<typeof DesktopAgentRuntime>[0]["trustedExtensions"];
@@ -65,6 +66,7 @@ function fixture(options: {
     ...options.restored,
     ...(options.settleWorktree ? { workspaceRoot: tmpdir() } : {}),
     trustedExtensions: options.trustedExtensions, readPluginModelContext: options.readPluginModelContext,
+    compactionProvider: options.compactionProvider,
     compactionSettings: { enabled: options.compaction ?? false, reserveTokens: 0, keepRecentTokens: 0 },
     commandShell: { id: "bash", label: "Bash", dialect: "posix", available: true, isDefault: true },
     host: { call: async <T>(method: string, params?: unknown): Promise<T> => {
@@ -247,6 +249,18 @@ describe("active task model selection", () => {
     targetPermissionMode: "auto", state: "running",
   };
 
+  it("切到小窗口时首个检查点就使用兼容的独立摘要模型", async () => {
+    const f = fixture({ compaction: true, compactionProvider: small("summary"),
+      result: "Inventory record. ".repeat(3_400) });
+    try {
+      const running = f.prompt(); await f.entered.promise;
+      f.select("B", 1, small("B")); f.release.resolve(); await running;
+      expect(f.requests.map(request => request.body.model)).toEqual(["A", "summary", "B"]);
+      expect(f.requests[1].headers.get("authorization")).toBe("Bearer key-summary");
+      expect(f.checkpoints[0]).toMatchObject({ modelId: "B", summary: expect.stringContaining("Completed by summary") });
+    } finally { f.release.resolve(); await f.runtime.dispose(); }
+  });
+
   it("keeps the B summary and persisted checkpoint on B while C receives steering", async () => {
     const summary = barrier(); const releaseSummary = barrier();
     const saving = barrier(); const releaseSave = barrier();
@@ -392,6 +406,27 @@ describe("active task model selection", () => {
       expect(f.tools()).toBe(1);
       if (kind === "overflow") expect(f.checkpoints).toHaveLength(1);
     } finally { release.resolve(); f.release.resolve(); await f.runtime.dispose(); }
+  });
+
+  it("切换生效时一起更换媒体增强和保活请求，不预热旧模型", async () => {
+    const f = fixture({ next: body => sse(String(body.model), false, 2_048, 2_048) });
+    vi.useFakeTimers();
+    try {
+      f.runtime.setCacheWarmingEnabled(true);
+      f.runtime.setCacheWarmingForeground(true);
+      const running = f.prompt(); await f.entered.promise;
+      const helper = { provider: provider("media"), thinkingLevel: "off" as const, prompt: "理解媒体", contextTurns: 2 };
+      f.runtime.queueModelSelection({ turnId: "durable-turn", version: 1, provider: provider("B"),
+        thinkingLevel: "off", fastMode: false, audioEnhancement: helper, videoEnhancement: helper });
+      expect(f.runtime.mediaEnhancements.audioEnhancement).toBeUndefined();
+      expect(f.bindings.at(-1)).toContain("provider-media");
+      f.release.resolve(); await running;
+      expect(f.runtime.mediaEnhancements).toEqual({ audioEnhancement: helper, videoEnhancement: helper });
+      await vi.advanceTimersByTimeAsync(270_000);
+      expect(f.requests.map(request => request.body.model)).toEqual(["A", "B", "B"]);
+      expect(f.requests[2].headers.get("authorization")).toBe("Bearer key-B");
+      expect(f.requests[2].body.max_tokens ?? f.requests[2].body.max_completion_tokens).toBe(1);
+    } finally { f.release.resolve(); await f.runtime.dispose(); vi.useRealTimers(); }
   });
 
   it.each(["unchanged", "queued", "idle save"])("keeps cache warming scoped to the accepted model choice (%s)", async choice => {

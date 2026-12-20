@@ -84,6 +84,7 @@ async function waitFor(predicate, msg) {
 }
 const set = (patch) => flushSync(() => useAppStore.setState(patch));
 const click = (el) => { check(el, "Expected an actionable element"); flushSync(() => el.click()); };
+const modifiedClick = (el, modifier) => flushSync(() => el.dispatchEvent(new MouseEvent("click", { bubbles: true, [modifier]: true })));
 const opened = (id) => waitFor(() => selected() === id && useAppStore.getState().messages[0]?.content === ref(id).title,
   "Did not open the durable transcript for " + id);
 const marker = (r) => getComputedStyle(main(r), "::before");
@@ -103,6 +104,20 @@ async function flat() {
   </div></div>));
   await settle();
   checkOrdinary(parentRow()); checkOrdinary(row("waiting", projectList()));
+  const recentParent = row("parent", temporary());
+  const waiting = row("waiting", projectList());
+  modifiedClick(main(parentRow()), "ctrlKey");
+  modifiedClick(recentParent, "shiftKey");
+  check(waiting.classList.contains("selected"), "同一会话的项目行和最近行之间也应选中中间会话");
+  modifiedClick(main(recentParent), "ctrlKey");
+  check(!parentRow().classList.contains("selected"), "重复行按会话统一取消选择");
+  const foldRecent = $("[data-action=toggle-recent-sessions-collapse]");
+  click(foldRecent);
+  modifiedClick(main(waiting), "shiftKey");
+  check(waiting.classList.contains("selected") && !parentRow().classList.contains("selected"),
+    "最近行被折叠后不得改用同一会话的项目行作为锚点");
+  modifiedClick(main(waiting), "ctrlKey");
+  click(foldRecent);
   for (const plugin of [{ enabled: true }, { ...scoped, enabled: false }, { ...scoped, scope: { mode: "projects", projects: ["/elsewhere"] } }]) {
     set({ plugins: [plugin] }); await settle();
     check(reads === 0 && !creator("parent") && row("waiting", projectList()), "Absent, disabled or out-of-scope opt-in read or grouped rows");
@@ -130,7 +145,7 @@ async function grouped() {
   refresh();
   await waitFor(() => count("failed")?.textContent === "2", "Collaboration status without a session edit was lost");
   check(!creator("otherParent") && !creator("tempParent"), "Grouping leaked into another scope");
-  check(!row("parent", temporary()) && row("tempWorker", temporary()), "临时会话列表只展示独立会话");
+  check(row("parent", temporary()) && row("tempWorker", temporary()), "最近会话应同时显示项目与临时会话");
   const g = creator("parent", projectList()), parent = parentRow(), disclosure = toggle();
   check(!isExpanded() && !row("waiting", projectList()) && !row("idle", projectList()), "Workers not folded");
   check(more().nextElementSibling === disclosure && !disclosure.closest(".thread-item-main"), "More and disclosure must be sibling buttons inside the creator row");
@@ -232,12 +247,14 @@ async function interact() {
   set({ sessions: [...sessions, ...fillers] });
   const rooted = () => [...projectList().querySelectorAll('[data-sidebar-session-row]')]
     .filter(r => !r.closest('.sidebar-collaboration-workers'));
+  const recentRows = () => Array.from(temporary().querySelectorAll('[data-sidebar-session-row]'), row => row.dataset.sidebarSessionRow);
+  const beforePaging = recentRows();
   for (const expected of [3, 8, 13, 16]) {
     if (expected !== 3) click($(".sidebar-load-more", projectList()));
     check(rooted().length === expected, `项目列表应有 ${expected} 个根会话`);
     check(projectList().querySelectorAll('.sidebar-collaboration-workers [data-sidebar-session-row]').length === 23,
       "23 个协作子会话都能显示，且不占项目分页名额");
-    check(temporary().querySelectorAll('[data-sidebar-session-row]').length === 2, "项目分页不影响临时会话列表");
+    check(JSON.stringify(recentRows()) === JSON.stringify(beforePaging), "项目分页不影响最近会话列表");
   }
   check(!$(".sidebar-load-more", projectList()), "最后一页应隐藏加载按钮");
   set({ sessions });
@@ -248,17 +265,17 @@ async function interact() {
     click($("[data-action=toggle-session-pin]")); await settle();
   };
   await pin(projectList());
-  check(!creator("parent") && row("waiting", projectList()) && !row("waiting", temporary()), "Pinning the parent swallowed a worker");
+  check(!creator("parent") && row("waiting", projectList()) && row("waiting", temporary()), "置顶父会话后两处仍可访问子会话");
   check(document.querySelectorAll('[data-sidebar-session-row="parent"]').length === 1, "Pin is duplicated");
   await pin($('[data-sidebar-session-section="pinned"]'));
   await waitFor(() => creator("parent", projectList()), "Unpinned parent did not return");
 
   // 折叠的协作子会话不参与 Shift 连选。
   click(toggle());
-  const modifiedClick = (el, modifier) => flushSync(() => el.dispatchEvent(new MouseEvent("click", { bubbles: true, [modifier]: true })));
   modifiedClick($(".thread-item-main", row("parent", projectList())), "ctrlKey");
-  modifiedClick($(".thread-item-main", row("otherWorker")), "shiftKey");
-  check(row("otherWorker").classList.contains("selected"), "Range did not reach its visible end");
+  const otherWorker = row("otherWorker", $(`[data-sidebar-project-group="${other}"]`));
+  modifiedClick(main(otherWorker), "shiftKey");
+  check(otherWorker.classList.contains("selected"), "Range did not reach its visible end");
   click(toggle());
   check(!row("idle", projectList()).classList.contains("selected"), "Range selected a folded worker");
 

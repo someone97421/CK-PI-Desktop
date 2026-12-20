@@ -556,17 +556,17 @@ export function registerSessionIpc({
   });
   handle(
     IPC.invoke.sessionMoveProject,
-    async (input: { sessionId?: string; projectPath?: string } = {}) => {
+    async (input: { sessionId?: string; projectPath?: string | null } = {}) => {
       if (!host) throw new Error("host unavailable");
       const sessionId = String(input.sessionId ?? "").trim();
       rejectNativeMutation(sessionId, "project move");
-      const projectPath = String(input.projectPath ?? "").trim();
+      const projectPath = input.projectPath === null ? null : String(input.projectPath ?? "").trim();
       if (!sessionId) {
         throw Object.assign(new Error("sessionId required"), {
           errorCode: ErrorCodes.INVALID_ARGUMENT,
         });
       }
-      if (!projectPath) {
+      if (projectPath === "") {
         throw Object.assign(new Error("projectPath required"), {
           errorCode: ErrorCodes.INVALID_ARGUMENT,
         });

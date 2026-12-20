@@ -76,6 +76,7 @@ const runtimes: RuntimeMap = new Map();
 const subagentScheduler = new SubagentScheduler<DelegationRecord>({
   requestStop: (sessionId, ids) => runtimes.get(sessionId)?.stopSubagents(ids, { waitMs: 0 }),
   onStatusChanged: (sessionId, subagents) => {
+    runtimes.get(sessionId)?.onSubagentStatusChanged();
     notify("subagent.statusChanged", { sessionId, subagents });
   },
   onDeliveriesReady: (sessionId) => {
@@ -597,7 +598,7 @@ async function handle(method: string, params: any): Promise<unknown> {
       const { sessionId, requestId, clips, text, scratchDir, expectedTurnId } = params;
       const runtime = runtimes.get(sessionId);
       if (expectedTurnId) runtime?.steeringContext(expectedTurnId);
-      const config = expectedTurnId ? runtime : authenticatedEnhancements(sessionId, params);
+      const config = expectedTurnId ? runtime?.mediaEnhancements : authenticatedEnhancements(sessionId, params);
       if (!config) throw new Error("当前会话已结束");
       const inputs: Parameters<typeof prepareMedia>[1] = clips;
       const turns = inputs.reduce((max, clip) => Math.max(max, enhancementFor(config, clip.mediaRef.mimeType)?.contextTurns ?? 0), 0);
@@ -618,6 +619,7 @@ async function handle(method: string, params: any): Promise<unknown> {
       }
       return runtime.queueModelSelection({ turnId: params.turnId, version: params.version,
         provider: withVendorAuth(runtime.sessionId, params.provider),
+        ...authenticatedEnhancements(runtime.sessionId, params),
         thinkingLevel: normalizeThinkingLevel(params.thinkingLevel), fastMode: params.fastMode === true });
     }
     case "agent.prompt": {

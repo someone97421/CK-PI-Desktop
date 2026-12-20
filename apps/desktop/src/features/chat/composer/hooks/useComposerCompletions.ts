@@ -315,7 +315,7 @@ export function useComposerCompletions({
       const references = fileReferencesRef.current;
       const request = { path };
       pendingFolder.current = request;
-      void api.fsResolveRef(path, referenceSessionId || undefined, { allowDirectory: true })
+      void api.fsResolveRef(path, referenceSessionId || host.fileWorkspaceScope, { allowDirectory: true })
         .catch(() => ({ match: null }))
         .then(({ match }) => {
           if (pendingFolder.current !== request) return;

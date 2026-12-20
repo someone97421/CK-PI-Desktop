@@ -1901,12 +1901,12 @@ export const api = {
    */
   fsResolveRef: (
     ref: string,
-    sessionId?: string,
+    scope?: string | FileWorkspaceScope,
     options?: { allowDirectory?: boolean },
   ) =>
     invoke<FsChatRefResolveResult>(IPC.invoke.fsResolveRef, {
       ref,
-      ...(sessionId ? { sessionId } : {}),
+      ...fileWorkspaceScope(scope),
       ...(options?.allowDirectory ? { allowDirectory: true } : {}),
     }),
   composerCommands: (scope?: { mode?: string; sessionId?: string; temporaryWorkspacePath?: string | null }) =>

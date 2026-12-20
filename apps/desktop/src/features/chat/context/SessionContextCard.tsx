@@ -108,7 +108,7 @@ const OwnedToggle = memo(function OwnedToggle({
   const todos = useAppStore(state => state.sessionTodos[session.id]?.todos);
   const preliminaryVisible = mode !== "closed";
   const context = useSessionContext(session, messages, running, preliminaryVisible, ownerKey);
-  const { files, contributed, delegates, ready, failed, hints, reviewRevision } = context;
+  const { files, contributed, delegates, ready, failed, hints, reviewRevision, flushPendingFocus } = context;
   // Todos count as viewable content when the card is opened, but are deliberately
   // excluded from RevealSnapshot / hasNewContext so TodoWrite never auto-pops the card.
   const hasContent = !!(todos?.length || files?.files.length || delegates.length || contributed?.some(group => group.items.length));
@@ -162,10 +162,11 @@ const OwnedToggle = memo(function OwnedToggle({
       close(true);
     } else if (hasContent || failed) {
       cancelPendingFold();
+      flushPendingFocus();
       setUnread(false);
       setMode("manual");
     }
-  }, [visible, hasContent, failed, cancelPendingFold, close, session.id]);
+  }, [visible, hasContent, failed, cancelPendingFold, flushPendingFocus, close, session.id]);
 
   useEffect(() => registerContextToggleHandler(toggle), [toggle]);
 

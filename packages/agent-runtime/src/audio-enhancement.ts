@@ -114,7 +114,7 @@ export async function prepareMedia(config: Enhancements, clips: Clip[], text: st
 export class SessionMedia {
   private clips = new Map<string, Clip>();
 
-  constructor(readonly enhancements: Enhancements) {}
+  constructor(public enhancements: Enhancements) {}
 
   register(file: { path: string; name: string; mimeType?: string; size?: number }): string | undefined {
     const mediaRef = { ref: file.path, mimeType: file.mimeType, size: file.size };

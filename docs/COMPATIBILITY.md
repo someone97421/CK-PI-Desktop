@@ -55,6 +55,8 @@
 
 旧 `TaskWait` 只用于历史展示；新任务按会话调度，续跑按执行区分投递回执。旧子代理快照无 `writeScope` 时沿用角色权限；显式指定的写入范围随快照恢复。旧 `scheduledTasksEnabled` 不再暂停调度，仍启用的任务将恢复运行，需按任务暂停。最近会话改用设备本地高度和折叠状态，不沿用旧分页设置。保留迁移链和旧转录读取，直至不再支持相关数据库与历史记录。核查入口：[迁移调度](../crates/host-core/src/db/repositories.rs)、[任务调度](../packages/agent-runtime/src/subagent-scheduler.ts)。
 
+`session.moveProject` 沿用原有目录字符串，显式 `projectPath: null` 表示脱离项目；缺失或空白仍报错，旧 Host 不支持脱离。未首发的项目草稿切到临时空间时只转交输入与会话配置，不迁移原项目会话。`fsResolveRef` 可随临时草稿传入与文件索引相同的 `temporaryWorkspacePath`，已落库会话仍以 `sessionId` 为准。
+
 ### COMPAT-031：画布桥接与旧宿主、旧服务媒体返回
 
 [画布桥接](../plugins/canvas-bridge/main.cjs) 按连接发现的参数补传 `imageDetail`；旧服务缺少该字段时不发送，缺少 `canvas_view_images` 时标出未补取项。仅补取首批 6 个不同资产之后的缩略图，不改变显式原图请求。服务统一提供完整逐项预览结果后可删除补取逻辑。

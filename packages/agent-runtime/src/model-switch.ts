@@ -1,10 +1,11 @@
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import type { ModelSwitchStatus, SessionThinkingLevel } from "@pi-desktop/shared";
+import type { Enhancements } from "./audio-enhancement.js";
 import { buildProviderModel, createProviderModels, type RuntimeProviderConfig } from "./provider-binding.js";
 import { clampThinkingLevel } from "./thinking-level.js";
 
 /** One logical request owns this binding, including all transport/recovery retries. */
-export type RequestModelBinding = {
+export type RequestModelBinding = Enhancements & {
   provider: RuntimeProviderConfig;
   model: Model<Api>;
   models: Models;
@@ -34,8 +35,12 @@ export class ModelSwitchLifecycle {
 
   get status(): ModelSwitchStatus | undefined { return this.latest; }
   get active(): RequestModelBinding | undefined { return this.request; }
-  get providerIds(): string[] { return [this.pending?.provider.id, this.request?.provider.id, this.retry?.provider.id]
-    .filter((id): id is string => id !== undefined); }
+  get providerIds(): string[] {
+    return [this.pending, this.request, this.retry].flatMap(binding => binding
+      ? [binding.provider.id, binding.audioEnhancement?.provider.id, binding.videoEnhancement?.provider.id]
+          .filter((id): id is string => id !== undefined)
+      : []);
+  }
 
   stage(turnId: string, version: number, binding: RequestModelBinding): ModelSwitchStatus {
     if (!Number.isSafeInteger(version) || version < 1) throw new Error("Invalid model selection version");

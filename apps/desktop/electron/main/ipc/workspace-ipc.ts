@@ -1109,11 +1109,11 @@ export function registerWorkspaceIpc({
   handle(
     IPC.invoke.fsResolveRef,
     async (
-      input: { ref?: string; sessionId?: string; allowDirectory?: boolean } = {},
+      input: FileWorkspaceScope & { ref?: string; allowDirectory?: boolean } = {},
     ): Promise<FsChatRefResolveResult> => {
       const rawRef = String(input.ref ?? "").trim();
       if (!rawRef) return { match: null };
-      const remote = await remoteFileWorkspace(input.sessionId);
+      const remote = await remoteScope(input);
       if (remote && !(await isLocalStoredFile(rawRef))) return await readRemoteFiles(remote, "resolve", rawRef) as FsChatRefResolveResult;
       const workspace = await fileWorkspace(input);
       const workspaceRoot = workspace.path;

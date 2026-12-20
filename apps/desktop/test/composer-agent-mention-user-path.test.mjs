@@ -70,15 +70,16 @@ const noop = () => {};
 let draft;
 let sent;
 function Fixture({ agentsEnabled, agentMode = "agent" }) {
+  const activeSessionId = useAppStore(state => state.activeSessionId);
   draft = useComposerDraft({
-    variant: "docked", activeSessionId: "s1", workspacePath: "/repo",
+    variant: "docked", activeSessionId, workspacePath: activeSessionId ? "/repo" : "/temp",
     sessions: [{ id: "s1" }], composerPrefill: null, clearComposerPrefill: noop,
     t: (key) => key, invalidateComposerTransforms: noop, inputBlocked: false,
   });
   const completions = useComposerCompletions({
     value: draft.value, cursor: draft.cursor, composing: draft.composing, enabled: true,
     agentsEnabled, agentMode,
-    referenceSessionId: "s1", fileReferencesRef: draft.fileReferencesRef,
+    referenceSessionId: draft.referenceSessionId, fileReferencesRef: draft.fileReferencesRef,
     applyEditorDraft: draft.applyEditorDraft, handleInput: draft.handleInput,
     invalidateComposerTransforms: noop,
   });
@@ -306,6 +307,21 @@ window.agentMentionProbe = async () => {
   await until(() => sent && !draft.value, "the compact follow-up was not submitted");
   check(sent.content === followUp && sent.snapshot.text === followUp && sent.sessionId === "s1",
     "the follow-up did not send only the task to the compacted session");
+
+  let indexedScope;
+  const index = api.fsIndex;
+  api.fsIndex = async scope => { indexedScope = scope; return index(scope); };
+  api.fsResolveRef = async (path, scope, options) => ({
+    match: scope === indexedScope && scope?.temporaryWorkspacePath === "/temp" && !scope.sessionId && options.allowDirectory
+      ? { root: "workspace", relativePath: path, absolutePath: "/temp/app", matchedBy: "exact-relative", target: "directory" }
+      : null,
+  });
+  useAppStore.setState({ activeSessionId: undefined, workspace: null, draftSessionId: "temp", draftTemporaryWorkspacePath: "/temp" });
+  await settle();
+  await type("@app");
+  await until(() => options()[0] === "app", "临时草稿应能索引目录");
+  press("Enter");
+  await until(() => draft.activeFileReferences.some(ref => ref.path === "/temp/app"), "Enter 应在同一临时目录解析引用");
 
   flushSync(() => rootNode.unmount());
   return { passed: true, serialized };

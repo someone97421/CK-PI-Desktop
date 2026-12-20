@@ -12093,7 +12093,7 @@ describe("DesktopAgentRuntime subagents", () => {
     }
   });
 
-  it.each(["explicit", "automatic"] as const)("子代理运行时主轮结束后按前台状态预热缓存（%s）", async (kind) => {
+  it.each(["explicit", "automatic"] as const)("子代理运行时主轮结束后跨页保活，最后一个子代理结束后停止（%s）", async (kind) => {
     subagentRuns.calls.length = 0;
     subagentRuns.instances.length = 0;
     subagentRuns.deferred = true;
@@ -12122,12 +12122,14 @@ describe("DesktopAgentRuntime subagents", () => {
       return events;
     });
     vi.useFakeTimers();
+    runtime.setCacheWarmingEnabled(true);
     runtime.setCacheWarmingWaitAllowed(true);
     runtime.setCacheWarmingForeground(true);
     const running = runtime.prompt("Start the inspection.", "initial-user", "active-turn");
     try {
       await running;
       expect(runtime.getStatus()).toMatchObject({ isRunning: false, activeSubagentCount: 1 });
+      if (kind === "automatic") runtime.setCacheWarmingForeground(false);
       const lastRequest = stream.mock.calls.at(-1);
       const before = stream.mock.calls.length;
       onEvent.mockClear();

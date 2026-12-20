@@ -582,18 +582,13 @@ export function createSessionSlice({
       ))) throw new Error(i18n.t("remote:REMOTE_PROJECT_REQUIRED"));
       const requestedProjectPath = options?.projectPath ?? null;
       const stateAtStart = get();
-      const retainedDrafts = retainedTemporaryDrafts(stateAtStart);
       const explicitWorkspace = requestedProjectPath === null && !!options && "temporaryWorkspacePath" in options;
-      const draftId = options?.draftId ?? (explicitWorkspace
+      const requestedDraftId = options?.draftId ?? (explicitWorkspace
         ? crypto.randomUUID()
         : stateAtStart.lastTemporaryDraftId ?? crypto.randomUUID());
-      const savedDraft = retainedDrafts[draftId];
-      const requestedTemporaryWorkspacePath = explicitWorkspace
-        ? options?.temporaryWorkspacePath?.trim() || null
-        : savedDraft?.workspacePath ?? null;
       const isolated = options?.isolated === true;
       const scopeKey = `${runtime.newSessionScopeKey(
-        requestedProjectPath === null ? `draft:${draftId}` : requestedProjectPath,
+        requestedProjectPath === null ? `draft:${requestedDraftId}` : requestedProjectPath,
       )}${isolated ? "\u0000isolated" : ""}`;
       const pending = runtime.pendingNewSessionRequests.get(scopeKey);
       if (pending) {
@@ -627,6 +622,13 @@ export function createSessionSlice({
             if (carried && !carried.projectPath && reusable(carried)) return carried.id;
           }
           set((state) => {
+            const retainedDrafts = retainedTemporaryDrafts(state);
+            const draftId = state.draftSessionId && state.draftSessionId !== stateAtStart.draftSessionId
+              ? state.draftSessionId : requestedDraftId;
+            const savedDraft = retainedDrafts[draftId];
+            const requestedTemporaryWorkspacePath = explicitWorkspace
+              ? options?.temporaryWorkspacePath?.trim() || null
+              : savedDraft?.workspacePath ?? null;
             const stack = state.navStack.slice(0, state.navIndex + 1);
             const last = stack[stack.length - 1];
             const same = last?.page === "chat" && last.draftId === draftId;

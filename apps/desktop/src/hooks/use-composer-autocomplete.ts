@@ -575,6 +575,7 @@ export function useComposerAutocomplete({
 
   return {
     fileScope,
+    fileWorkspaceScope: scope,
     open,
     mode: open && trigger ? trigger.mode : null,
     query: open && trigger ? trigger.query : "",
