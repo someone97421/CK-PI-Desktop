@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import i18n from "i18next";
 import type {
   AppSettings,
   ModelInfo,
@@ -10,6 +11,7 @@ import {
   PROTOCOL_VERSION,
 } from "@pi-desktop/shared";
 import { api } from "../lib/api";
+import { migrateQuickPhrases } from "../lib/quick-phrases";
 import { rememberProject } from "../lib/recent-projects";
 import { temporaryDraftKey } from "../lib/composer-draft-cache";
 import {
@@ -296,7 +298,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!bootstrapResult.ok) {
         throw bootstrapResult.error;
       }
-      const settings = bootstrapResult.settings;
+      let settings = bootstrapResult.settings;
       const [
         version,
         health,
@@ -369,6 +371,13 @@ export const useAppStore = create<AppState>((set, get) => {
         planningStates[proposal.sessionId] = "awaiting_approval";
       }
       if (generation !== bootstrapGeneration) return;
+      if (settings && version.protocolVersion === PROTOCOL_VERSION && globalThis.document?.documentElement.dataset.webRemote !== "true") {
+        settings = await migrateQuickPhrases(settings, api.setSettings, key => {
+          get().showToast(i18n.t(key), { variant: "warning" });
+        });
+        if (generation !== bootstrapGeneration) return;
+        recoveredSettings = settings;
+      }
       set((state) => ({
         ready: true,
         version,

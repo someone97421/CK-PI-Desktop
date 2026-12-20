@@ -664,8 +664,8 @@ export function registerAgentIpc({
             ? req.content.slice(1, commandEnd === -1 ? undefined : commandEnd)
             : "";
           const commands = await composerCommandService.buildComposerCommands(
-            session.remoteWorkspace ? null : launch.projectPath ?? root,
-            { remote: Boolean(session.remoteWorkspace) },
+            session.remoteWorkspace ? null : launch.projectPath ?? session.temporaryWorkspacePath ?? root,
+            { remote: Boolean(session.remoteWorkspace), mode: modeDefinition?.id ?? promptMode, sessionId: req.sessionId },
           );
           const command = commands.find((item) => item.name === commandName);
           const activeSkills = new Map(

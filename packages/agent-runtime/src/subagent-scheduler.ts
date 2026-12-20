@@ -172,6 +172,8 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
     for (const record of entry.delegations.values()) {
       summaries.push({
         delegationId: record.delegationId,
+        ...(record.execution && record.execution > 1
+          ? { execution: record.execution, executionId: deliveryIdFor(record) } : {}),
         sessionId,
         agentName: record.agentName,
         status: record.status,

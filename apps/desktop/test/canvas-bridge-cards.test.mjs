@@ -97,6 +97,31 @@ test("只有明确的凭据失效才重新签发，网络失败保留原身份",
   }
 });
 
+test("NAS 升级移除旧票据路由，仅在旧缓存命中 404 时重新获取持久 Key", async () => {
+  const token = `mcp.member.${"a".repeat(43)}`;
+  for (const status of [404, 503]) {
+    const connection = new connectionApi.CanvasConnection({ address: "http://localhost", kind: "nas", username: "user", password: "mock" });
+    const paths = [];
+    connection.listen = async () => {};
+    connection.request = async path => {
+      paths.push(path);
+      if (path === "/__gateway/api/login") return { data: { role: "user" } };
+      if (path === "/api/agent/browser-session") return {};
+      if (path === "/__gateway/api/mcp-install-ticket") throw Object.assign(new Error(`HTTP ${status}`), { status });
+      if (path === "/api/agent/connections") return { data: { token } };
+      assert.equal(path, "/api/agent/tools");
+      assert.equal(connection.token, token);
+      assert.equal(connection.ticket, null);
+      return { data: { tools: [] } };
+    };
+    if (status === 404) await connection.connect("legacy");
+    else await assert.rejects(connection.connect("legacy"), /503/);
+    assert.equal(paths.filter(path => path.endsWith("/connections")).length, status === 404 ? 1 : 0);
+    assert.equal(paths.filter(path => path.endsWith("/mcp-install-ticket")).length, 1);
+    connection.close();
+  }
+});
+
 test("只允许原连接的待确认项，重复点击和面板重放不重复批准", async t => {
   const requests = [], connection = connect(), first = card("one");
   const posts = [];

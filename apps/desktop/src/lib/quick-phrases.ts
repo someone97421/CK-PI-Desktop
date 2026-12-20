@@ -1,49 +1,47 @@
-import { useMemo, useSyncExternalStore } from "react";
+import type { AppSettings, QuickPhrase } from "@pi-desktop/shared";
 
-export type QuickPhrase = { id: string; title: string; body: string };
+const LEGACY_KEY = "pi.desktop.quickPhrases";
+const EMPTY: readonly QuickPhrase[] = [];
 
-const KEY = "pi.desktop.quickPhrases";
-
-function read() {
-  try {
-    return localStorage.getItem(KEY);
-  } catch {
-    return null;
-  }
+export function selectQuickPhrases(state: { settings?: AppSettings }) {
+  return state.settings?.quickPhrases ?? EMPTY;
 }
 
-function parse(raw: string | null): QuickPhrase[] {
-  if (!raw) return [];
+function isQuickPhrase(entry: unknown): entry is QuickPhrase {
+  return !!entry && typeof entry === "object" &&
+    "id" in entry && typeof entry.id === "string" && !!entry.id &&
+    "title" in entry && typeof entry.title === "string" && !!entry.title.trim() &&
+    "body" in entry && typeof entry.body === "string" && !!entry.body.trim();
+}
+
+/** 仅在启动读取设置后迁移；数据库中的空列表也优先于旧缓存。 */
+export async function migrateQuickPhrases<T extends AppSettings>(
+  settings: T,
+  save: (patch: Partial<AppSettings>) => Promise<unknown>,
+  warn: (key: "settings.quickPhraseReadFailed" | "settings.quickPhraseMigrationFailed") => void,
+): Promise<T> {
+  if (settings.quickPhrases !== undefined) return settings;
+  let raw: string | null;
+  let phrases: QuickPhrase[];
   try {
+    raw = localStorage.getItem(LEGACY_KEY);
+    if (raw === null) return settings;
     const entries: unknown = JSON.parse(raw);
-    if (!Array.isArray(entries)) return [];
-    return entries.filter((entry): entry is QuickPhrase =>
-      entry !== null && typeof entry === "object" &&
-      typeof entry.id === "string" && !!entry.id &&
-      typeof entry.title === "string" && !!entry.title.trim() &&
-      typeof entry.body === "string" && !!entry.body.trim(),
-    );
+    if (!Array.isArray(entries)) throw new Error("快捷短语格式无效");
+    phrases = entries.filter(isQuickPhrase);
+    if (phrases.length !== entries.length) {
+      warn("settings.quickPhraseReadFailed");
+      return phrases.length ? { ...settings, quickPhrases: phrases } : settings;
+    }
   } catch {
-    return [];
+    warn("settings.quickPhraseReadFailed");
+    return settings;
   }
-}
-
-function subscribe(notify: () => void) {
-  window.addEventListener(KEY, notify);
-  window.addEventListener("storage", notify);
-  return () => {
-    window.removeEventListener(KEY, notify);
-    window.removeEventListener("storage", notify);
-  };
-}
-
-export function useQuickPhrases(): readonly QuickPhrase[] {
-  const raw = useSyncExternalStore(subscribe, read);
-  return useMemo(() => parse(raw), [raw]);
-}
-
-export function saveQuickPhrases(phrases: readonly QuickPhrase[]) {
-  localStorage.setItem(KEY, JSON.stringify(phrases));
-  // 原生 storage 事件只通知其他窗口。
-  window.dispatchEvent(new Event(KEY));
+  try {
+    await save({ quickPhrases: phrases });
+    if (localStorage.getItem(LEGACY_KEY) === raw) localStorage.removeItem(LEGACY_KEY);
+  } catch {
+    warn("settings.quickPhraseMigrationFailed");
+  }
+  return { ...settings, quickPhrases: phrases };
 }

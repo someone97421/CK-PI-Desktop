@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { SessionSummary } from "@pi-desktop/shared";
+import { sidebarModuleVisible, type SessionSummary } from "@pi-desktop/shared";
 import type {
   RemoteProjectEntry,
   RemoteProjectGroup,
@@ -29,6 +29,7 @@ export function RemoteProjectGroups({
   const { t } = useTranslation();
   const [busy, setBusy] = useState<string | null>(null);
   const runningSessions = useAppStore((state) => state.runningSessions);
+  const showNewTask = useAppStore((state) => sidebarModuleVisible(state.settings?.sidebarModules, "projectNewTask"));
   const pendingPermissions = useAppStore((state) => state.pendingPermissions);
   // The same collapse state and persistence as local project groups; the
   // `remote::` prefix keeps these keys out of the local path namespace, and the
@@ -99,7 +100,7 @@ export function RemoteProjectGroups({
                 </span>
                 {runIsLive ? <ProjectRunBadge summary={runSummary} /> : null}
               </TooltipButton>
-              <TooltipButton
+              {showNewTask && <TooltipButton
                 type="button"
                 className="sidebar-session-group-add"
                 tooltip={t("nav.newTask")}
@@ -108,7 +109,7 @@ export function RemoteProjectGroups({
                 onClick={() => void open(project)}
               >
                 <IconNewProject size={14} />
-              </TooltipButton>
+              </TooltipButton>}
             </div>
             <div
               id={`${project.key}-sessions`}

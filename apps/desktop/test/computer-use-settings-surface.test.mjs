@@ -5,12 +5,11 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 
 test("智能体行为页在权限与默认项后显示原生电脑操作", async () => {
-  const source = await readFile(
-    new URL("../src/features/settings/SettingsPage.tsx", import.meta.url),
+  const behavior = await readFile(
+    new URL("../src/features/settings/pages/AgentBehaviorSettings.tsx", import.meta.url),
     "utf8",
   );
-  const behavior = source.slice(source.indexOf('tab === "ai"'), source.indexOf('tab === "shortcuts"'));
-  assert.match(behavior, /settings\.permissions[\s\S]+settings\.defaultsTitle[\s\S]+<ComputerUseSettings/);
+  assert.match(behavior, /settings\.sessionDefaults[\s\S]+settings\.permissionMode[\s\S]+<ComputerUseSettings/);
   assert.match(behavior, /<ComputerUseSettings[^>]+\/>\s*<\/div>/);
 });
 

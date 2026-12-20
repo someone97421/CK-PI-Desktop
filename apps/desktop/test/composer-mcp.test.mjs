@@ -4,7 +4,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { register } from "node:module";
 register(new URL("./helpers/ts-import-hooks.mjs", import.meta.url));
-const { createComposerCommandService } = await import("../electron/main/ipc/composer-ipc.ts");
+const { createComposerCommandService, registerComposerIpc } = await import("../electron/main/ipc/composer-ipc.ts");
 
 const record = (id, extra = {}) => ({ id, label: "Documentation", transport: "http", enabled: true, createdAt: "", updatedAt: "", ...extra });
 const ready = (serverId) => ({ serverId, state: "ready", toolCount: 1, toolNames: ["search"], updatedAt: 0 });
@@ -30,6 +30,34 @@ test("slash source lists only ready MCP servers in the current project without c
 const { expandMcpInvocation } = await import("../electron/main/composer-mcp.ts");
 const { registerAgentIpc } = await import("../electron/main/ipc/agent-ipc.ts");
 const { findSkillMentions, formatCommandInsert, IPC } = await import("@pi-desktop/shared");
+
+test("模式技能与同名用户和插件技能共存，临时目录与旧 PTC 会话独立传递", async () => {
+  let query;
+  const roots = [];
+  const requests = [];
+  registerComposerIpc({
+    registrar: { handle: (_, handler) => { query = handler; } },
+    optionalWorkspaceRoot: async () => "/workspace",
+    sessionWorkspaceRoot: async id => `/${id}`,
+    plugins: { listLoaded: () => [], getSkills: () => [{ id: "plugin/check", name: "check", pluginId: "plugin" }], getCommands: () => [] },
+    agentExtensions: { allCommands: () => [] },
+    pluginActiveInProject: () => true,
+    activeUserSkills: async root => { roots.push(root); return [{ id: "check", name: "check" }]; },
+    modeSkills: async (mode, session) => {
+      requests.push([mode, session]);
+      if (mode === "missing") throw new Error("missing");
+      return [{ id: `mode:${mode}/check`, name: "check" }];
+    },
+    loadComposerTemplatesCached: async () => [],
+  });
+  const ids = async input => (await query(input)).commands.filter(c => c.title === "check").map(c => c.name);
+  const globals = ["skill:plugin/check", "skill:check"];
+  assert.deepEqual(await ids({ mode: "review", temporaryWorkspacePath: "/tmp/draft" }), [...globals, "skill:mode:review/check"]);
+  assert.deepEqual(await ids({ mode: "ptc", sessionId: "saved" }), [...globals, "skill:mode:ptc/check"]);
+  assert.deepEqual(await ids({ mode: "missing" }), globals);
+  assert.deepEqual(roots, ["/tmp/draft", "/saved", "/workspace"]);
+  assert.deepEqual(requests, [["review", undefined], ["ptc", "saved"], ["missing", undefined]]);
+});
 
 test("selection uses stable encoded IDs even when labels match", async () => {
   const records = [record("docs one"), record("docs/two")];

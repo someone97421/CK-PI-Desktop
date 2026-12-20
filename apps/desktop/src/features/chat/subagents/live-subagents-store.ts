@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import type { SubagentLiveSummary } from "@pi-desktop/shared";
 import { api } from "../../../lib/api";
@@ -198,6 +198,17 @@ export function useLiveSubagentsPassive(sessionId: string | null | undefined): S
   return useLiveSubagentsStore((state) =>
     sessionId ? (state.bySession[sessionId] ?? EMPTY_SUBAGENTS) : EMPTY_SUBAGENTS,
   );
+}
+
+export function useRunningSubagentKeys(sessionId: string | null | undefined) {
+  const subagents = useLiveSubagentsPassive(sessionId);
+  return useMemo(() => {
+    const keys = new Set<string>();
+    for (const item of subagents) {
+      if (item.status === "running") keys.add(item.executionId ?? item.delegationId);
+    }
+    return keys.size ? keys : undefined;
+  }, [subagents]);
 }
 
 /**

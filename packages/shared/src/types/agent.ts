@@ -346,6 +346,9 @@ export type AgentEventEnvelope = {
 /** Live status snapshot of a subagent owned by the sidecar scheduler. */
 export type SubagentLiveSummary = {
   delegationId: string;
+  /** 续跑的展示键；首次执行和旧快照使用 delegationId。 */
+  executionId?: string;
+  execution?: number;
   sessionId: string;
   agentName: string;
   status: "running" | "completed" | "failed" | "stopped" | "aborted" | "timed_out";

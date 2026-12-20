@@ -25,10 +25,14 @@ import { DirectoryReferenceCard } from "../DirectoryReferenceCard";
 import { useOpenChatFileRef } from "../../../hooks/use-preview-target";
 import { sessionWorkspacePath } from "../../../lib/session-workspace";
 import { sessionAllows } from "../../../lib/remote-session-safety";
-import { useSlotSessionId } from "../../../plugins/renderer-slots/use-slots";
+import { useHasMessageEntries, useSlotSessionId } from "../../../plugins/renderer-slots/use-slots";
+import { cachedSkillTitle } from "../../../lib/composer-command-source";
 import { useAppStore } from "../../../stores/app-store";
 import { Markdown } from "../../../components/Markdown";
 import {
+  IconBookOpen,
+  IconBot,
+  IconPlug,
   IconChevronLeft,
   IconChevronRight,
   IconCode,
@@ -66,7 +70,7 @@ import { TranscriptImageGallery } from "./transcript-image-gallery";
 
 type MessageReference = { kind: "browser"; reference: BrowserReference } | { kind: "plugin"; reference: PluginReference };
 type MessageReferenceSpan = MessageReference & { start: number; end: number };
-type InvocationPart = { text: string; skillId?: string; agentName?: string; reference?: MessageReference };
+type MentionSpan = { start: number; end: number; kind: "mention"; agent: boolean; title: string };
 
 function messageReferenceSpans(text: string): MessageReferenceSpan[] {
   const spans: MessageReferenceSpan[] = [
@@ -81,42 +85,24 @@ function messageReferenceSpans(text: string): MessageReferenceSpan[] {
   });
 }
 
-function skillInvocationParts(
-  message: Pick<UiMessage, "command" | "skillMentions" | "agentMentions">,
-  references: readonly MessageReferenceSpan[] = [],
-): InvocationPart[] {
+function invocationSpans(message: UiMessage, references: MessageReferenceSpan[]): (MessageReferenceSpan | MentionSpan)[] {
   const command = message.command ?? "";
-  const mentions = [
-    ...(message.skillMentions ?? []).map((mention) => ({ ...mention, sigil: "/", skillId: mention.id, agentName: undefined })),
-    ...(message.agentMentions ?? []).map((mention) => ({ ...mention, sigil: "@", skillId: undefined, agentName: mention.name })),
+  const mentions: MentionSpan[] = [
+    ...(message.skillMentions ?? []).map(({ start, end, id }) => ({ start, end, kind: "mention" as const, agent: false, title: id })),
+    ...(message.agentMentions ?? []).map(({ start, end, name }) => ({ start, end, kind: "mention" as const, agent: true, title: name })),
   ].filter((mention) => !references.some(({ start, end }) => mention.start < end && mention.end > start));
-  const spans = [...mentions, ...references.map((span) => ({ start: span.start, end: span.end, reference: span, sigil: "", skillId: undefined, agentName: undefined }))]
-    .sort((a, b) => a.start - b.start);
-  const parts: InvocationPart[] = [];
   let cursor = 0;
-  for (const mention of spans) {
+  for (const mention of mentions.sort((a, b) => a.start - b.start)) {
     if (
       !Number.isInteger(mention.start) ||
       !Number.isInteger(mention.end) ||
       mention.start < cursor ||
       mention.end > command.length ||
-      !command.slice(mention.start, mention.end).startsWith(mention.sigil)
-    ) {
-      return references.length ? skillInvocationParts({ command }, references) : [{ text: command }];
-    }
-    if (mention.start > cursor) {
-      parts.push({ text: command.slice(cursor, mention.start) });
-    }
-    parts.push({
-      text: command.slice(mention.start, mention.end), skillId: mention.skillId, agentName: mention.agentName,
-      ...("reference" in mention ? { reference: mention.reference } : {}),
-    });
+      !command.slice(mention.start, mention.end).startsWith(mention.agent ? "@" : "/")
+    ) return references;
     cursor = mention.end;
   }
-  if (cursor < command.length) {
-    parts.push({ text: command.slice(cursor) });
-  }
-  return parts;
+  return [...mentions, ...references].sort((a, b) => a.start - b.start);
 }
 
 function BrowserHistoryChip({ reference, ...position }: {
@@ -126,9 +112,9 @@ function BrowserHistoryChip({ reference, ...position }: {
 }) {
   const Icon = { page: IconGlobe, selection: IconTextSelect, element: IconCode }[reference.kind];
   return (
-    <span className="composer-chip" data-plugin-mark="mark" data-browser-reference={reference.kind}
+    <span className="composer-chip" data-kind="plugin" data-plugin-mark="mark" data-browser-reference={reference.kind}
       title={browserReferenceTooltip(reference)} {...position}>
-      <Icon className="composer-chip-icon" size={13} aria-hidden="true" />
+      <span className="composer-chip-icon" aria-hidden><Icon size={13} /></span>
       <span className="composer-chip-name" dir="auto">{browserReferenceLabel(reference)}</span>
     </span>
   );
@@ -157,25 +143,17 @@ function PluginHistoryChip({ reference, sessionId, ...position }: {
     return reference.viewId ? views.find((view) => view.viewId === reference.viewId)?.viewId
       : views.length === 1 ? views[0].viewId : undefined;
   });
-  const attributes = { className: "composer-chip", "data-plugin-mark": "mark", title: reference.description || reference.label, ...position };
-  const name = <span className="composer-chip-name" dir="auto">{reference.label}</span>;
+  const attributes = { className: "composer-chip", "data-kind": "plugin", "data-plugin-mark": "mark", title: reference.description || reference.label, ...position };
+  const name = <>
+    <span className="composer-chip-icon" aria-hidden><IconPlug size={13} /></span>
+    <span className="composer-chip-name" dir="auto">{reference.label}</span>
+  </>;
   if (!viewId) return <span {...attributes}>{name}</span>;
   return <button type="button" {...attributes} onClick={() => {
     const state = useAppStore.getState();
     if (state.activeSessionId !== sessionId || state.selectingSessionId) return;
     state.openWorkPanelTabForSession(sessionId, { ...pluginWorkPanelTab(reference.pluginId, viewId), location: reference.location });
   }}>{name}</button>;
-}
-
-function MentionInvocationText({ message, references, sessionId }: { message: UiMessage; references: readonly MessageReferenceSpan[]; sessionId: string }) {
-  return <>{skillInvocationParts(message, references).map((part, index) => part.reference ? (
-    <HistoryReferenceChip key={index} part={part.reference} sessionId={sessionId} />
-  ) : part.skillId !== undefined || part.agentName !== undefined ? (
-    <code key={index} className="chat-command-chip" title={part.agentName ? `@${part.agentName}` : part.skillId}
-      {...(part.agentName ? { "data-agent-mention": "" } : {})}>{part.text}</code>
-  ) : (
-    <LinkifiedText key={index} text={part.text} attachments={message.attachments} />
-  ))}</>;
 }
 
 export const MessageRow = memo(function MessageRow({
@@ -205,7 +183,8 @@ export const MessageRow = memo(function MessageRow({
   const workspaceRoot = useAppStore((s) => localToolsAllowed ? sessionWorkspacePath(session, s.workspace?.path) ?? undefined : undefined);
   const openFileRef = useOpenChatFileRef();
   // userAction belongs to user cards; other rows keep a plugin-free bar.
-  const slotUser = isUser ? slotMessage("user", message) : undefined;
+  const hasUserActions = useHasMessageEntries("userAction");
+  const slotUser = isUser && hasUserActions ? slotMessage("user", message) : undefined;
   // Slash prompts are stored expanded; editing works on the typed form so the
   // resent turn re-expands the template (D123).
   const editSeed = (editableUserMessage && message.command) || requestTextWithoutAnnotations(message.content || "");
@@ -238,15 +217,17 @@ export const MessageRow = memo(function MessageRow({
   const revisionCount = message.revisionCount ?? 0;
   const activeRevision = message.activeRevision ?? revisionCount;
   const showRevisionPager = editableUserMessage && revisionCount > 1;
-  const visibleUserText = requestTextWithoutAnnotations(String(message.content || ""));
-  // 批注前缀不显示，但选区的源位置仍指向持久化正文。
-  const userSourceOffset = (message.content || "").length - visibleUserText.length;
   const commandReferences = useMemo(
-    () => isUser && message.command ? messageReferenceSpans(message.command) : [],
-    [isUser, message.command],
+    () => editableUserMessage && message.command ? messageReferenceSpans(message.command) : [],
+    [editableUserMessage, message.command],
   );
+  const invocation = editableUserMessage && (message.skillMentions?.length || message.agentMentions?.length || commandReferences.length)
+    ? message.command : undefined;
+  const visibleUserText = invocation || requestTextWithoutAnnotations(displayed);
+  // 展开后的命令可能不再包含原文，不能将命令偏移直接当作正文偏移。
+  const userSourceOffset = invocation ? displayed.lastIndexOf(invocation) : displayed.length - visibleUserText.length;
   const { parts: userContentParts, paragraphText } = useMemo(() => {
-    const references = isUser ? messageReferenceSpans(visibleUserText) : [];
+    const references = invocation ? invocationSpans(message, commandReferences) : isUser ? messageReferenceSpans(visibleUserText) : [];
     let paragraphText = visibleUserText;
     if (references.length) {
       // 等长遮罩保留正文偏移，同时避免把引用里的换行或路径当作段落或附件。
@@ -260,7 +241,7 @@ export const MessageRow = memo(function MessageRow({
     }
     const { parts } = splitInlineContent(paragraphText, message.attachments ?? []);
     if (!references.length) return { parts, paragraphText };
-    const displayParts: (typeof parts[number] | MessageReferenceSpan)[] = [];
+    const displayParts: (typeof parts[number] | MessageReferenceSpan | MentionSpan)[] = [];
     let referenceIndex = 0;
     for (const part of parts) {
       if (part.kind !== "text") {
@@ -279,34 +260,40 @@ export const MessageRow = memo(function MessageRow({
       if (start < part.end) displayParts.push({ ...part, start, text: visibleUserText.slice(start, part.end) });
     }
     return { parts: displayParts, paragraphText };
-  }, [isUser, message.attachments, visibleUserText]);
+  }, [isUser, message, visibleUserText, invocation, commandReferences]);
   const extraAttachments = useMemo(() => {
     return getExtraMessageAttachments(
-      editableUserMessage && message.command
-        ? (message.skillMentions?.length
-          ? skillInvocationParts(message, commandReferences).map((part) =>
-            part.skillId === undefined && !part.reference ? part.text : "",
-          ).join("\n")
-          : "")
-        : paragraphText,
+      editableUserMessage && message.command && !invocation ? "" : paragraphText,
       message.attachments,
       workspaceRoot,
     ).filter((attachment) => !userContentParts.some(
       (part) => part.kind === "attachment" && part.attachment === attachment,
     ));
-  }, [message.attachments, message.command, message.skillMentions, message.agentMentions, editableUserMessage, commandReferences, paragraphText, workspaceRoot, userContentParts]);
+  }, [message.attachments, message.command, editableUserMessage, invocation, paragraphText, workspaceRoot, userContentParts]);
   const userTextDirection = directionAttr(editableUserMessage && message.command ? message.command : paragraphText);
   const renderContentPart = (
     part: (typeof userContentParts)[number],
     index: number,
     keyPrefix: string,
   ) => {
-    const position = {
+    const position = userSourceOffset < 0 ? {} : {
       "data-source-start": userSourceOffset + part.start,
       "data-source-end": userSourceOffset + part.end,
     };
     if (part.kind === "browser" || part.kind === "plugin") {
       return <HistoryReferenceChip key={`${keyPrefix}-${index}`} part={part} sessionId={paneSessionId} {...position} />;
+    }
+    if (part.kind === "mention") {
+      const { agent, title } = part;
+      return (
+        <span key={`${keyPrefix}-${index}`} className="composer-chip" data-kind={agent ? "agent" : "skill"}
+          title={agent ? `@${title}` : title} {...position}>
+          <span className="composer-chip-icon" aria-hidden>
+            {agent ? <IconBot size={13} /> : <IconBookOpen size={13} />}
+          </span>
+          <span className="composer-chip-name">{agent ? title : cachedSkillTitle(workspaceRoot ?? "", session?.mode ?? "agent", title, paneSessionId) || title}</span>
+        </span>
+      );
     }
     if (part.kind === "text") {
       const pieces = [];
@@ -317,14 +304,14 @@ export const MessageRow = memo(function MessageRow({
         const start = match.index;
         if (start > cursor) pieces.push(
           <LinkifiedText key={`text-${cursor}`} text={part.text.slice(cursor, start)}
-            attachments={message.attachments} sourceOffset={userSourceOffset + part.start + cursor} />,
+            attachments={message.attachments} sourceOffset={userSourceOffset < 0 ? undefined : userSourceOffset + part.start + cursor} />,
         );
         pieces.push(<DirectoryReferenceCard key={`directory-${start}`} path={path} sessionId={folderSessionId} />);
         cursor = start + match[0].length;
       }
       if (cursor < part.text.length) pieces.push(
         <LinkifiedText key={`text-${cursor}`} text={part.text.slice(cursor)}
-          attachments={message.attachments} sourceOffset={userSourceOffset + part.start + cursor} />,
+          attachments={message.attachments} sourceOffset={userSourceOffset < 0 ? undefined : userSourceOffset + part.start + cursor} />,
       );
       return <span key={`${keyPrefix}-${index}`}>{pieces}</span>;
     }
@@ -346,6 +333,8 @@ export const MessageRow = memo(function MessageRow({
     ) : (
       <FileRefChip
         key={`${keyPrefix}-${index}`}
+        attachment={part.attachment}
+        line={part.attachment.lineRange?.start}
         name={part.attachment.name}
         path={part.attachment.ref}
         kind={part.attachment.kind}
@@ -379,6 +368,8 @@ export const MessageRow = memo(function MessageRow({
         ) : (
           <span key={`${attachment.ref}:${attachment.name}`} role="listitem">
             <FileRefChip
+              attachment={attachment}
+              line={attachment.lineRange?.start}
               name={attachment.name}
               path={attachment.ref}
               kind={attachment.kind}
@@ -562,21 +553,16 @@ export const MessageRow = memo(function MessageRow({
               <TranscriptImageGallery>
                 {visibleUserText || message.command ? (
                   <CollapsibleUserText messageId={message.id} dir={userTextDirection}>
-                    {editableUserMessage && message.command ? (
+                    {editableUserMessage && message.command && !invocation ? (
                       <>
-                        {message.skillMentions?.length || message.agentMentions?.length || commandReferences.length ? (
-                          <MentionInvocationText message={message} references={commandReferences} sessionId={paneSessionId} />
-                        ) : (
-                          // Templates retain the existing whole-invocation chip.
-                          <code
-                            className="chat-command-chip"
-                            data-source-start={0}
-                            data-source-end={message.content.length}
-                            title={directories.text}
-                          >
-                            {message.command}
-                          </code>
-                        )}
+                        <code
+                          className="chat-command-chip"
+                          data-source-start={0}
+                          data-source-end={message.content.length}
+                          title={directories.text}
+                        >
+                          {message.command}
+                        </code>
                         {userContentParts
                           .filter((part) => part.kind === "attachment")
                           .map((part, index) => renderContentPart(part, index, "inline"))}
@@ -600,7 +586,7 @@ export const MessageRow = memo(function MessageRow({
         {!editing && !transcriptReadOnly && (hasAnswer || showRevisionPager) ? (
           <div className="message-actions">
             <MessageTimestamp createdAt={message.createdAt} />
-            <ActionSlotSide slot="userAction" side="left" message={slotUser} />
+            {slotUser && <ActionSlotSide slot="userAction" side="left" message={slotUser} hasAttachments={Boolean(message.attachments?.length)} />}
             {showRevisionPager ? (
               <div className="message-revision-pager" role="group" aria-label={t("chat.revisions")}>
                 <TooltipButton
@@ -686,7 +672,7 @@ export const MessageRow = memo(function MessageRow({
             >
               <IconChat size={13} />
             </TooltipButton> : null}
-            <ActionSlotSide slot="userAction" side="right" message={slotUser} />
+            {slotUser && <ActionSlotSide slot="userAction" side="right" message={slotUser} hasAttachments={Boolean(message.attachments?.length)} />}
           </div>
         ) : null}
       </div>

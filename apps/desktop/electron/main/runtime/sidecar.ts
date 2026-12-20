@@ -79,6 +79,7 @@ export type SidecarRuntimeDependencies = {
     projectPath: string | null,
   ) => Promise<LoadedSkillDocument | null>;
   activeUserSkills: (projectPath: string | undefined) => Promise<any[]>;
+  loadModeSkillBody?: (id: string, sessionId: string) => Promise<LoadedSkillDocument | null>;
   disabledBuiltinSkills: () => Promise<string[]>;
   pluginActiveInProject: (pluginId: string, projectPath: string | null | undefined) => boolean;
   currentNetworkProxy: () => any;
@@ -117,6 +118,7 @@ export function createSidecarRuntime({
   sessionProjects,
   loadUserSkillBody,
   activeUserSkills,
+  loadModeSkillBody,
   disabledBuiltinSkills,
   pluginActiveInProject,
   currentNetworkProxy,
@@ -743,6 +745,7 @@ export function createSidecarRuntime({
       // skill is looked up next, and only then a plugin's — the ids cannot
       // collide, since a plugin skill id always carries a `<pluginId>/` prefix.
       const skill: LoadedSkillDocument =
+        (await loadModeSkillBody?.(id, sessionId)) ??
         loadBuiltinSkillBody(id) ??
         (await loadUserSkillBody(id, projectPath)) ??
         plugins.loadSkillBody(id);

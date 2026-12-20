@@ -148,7 +148,8 @@ test("system appearance changes update overrides and native background; cleanup 
 test("settings page delegates saving and error subscriptions to renderer-owned state", async () => {
   const source = await readFile(new URL("../src/features/settings/SettingsPage.tsx", import.meta.url), "utf8");
   assert.match(source, /await saveSettingsPatch\(patch\)/);
-  assert.match(source, /useSyncExternalStore\(subscribeSettingsSaveError, getSettingsSaveError\)/);
+  const appearance = await readFile(new URL("../src/features/settings/pages/AppearanceSettings.tsx", import.meta.url), "utf8");
+  assert.match(appearance, /useSyncExternalStore\(subscribeSettingsSaveError, getSettingsSaveError\)/);
   assert.doesNotMatch(source, /persistedSettings|saveQueue|saveRevision/);
 });
 

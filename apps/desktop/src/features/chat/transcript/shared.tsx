@@ -495,6 +495,9 @@ export function FileRefChip({
   const media = kind === "file" ? mediaMimeType(mimeType, name, path) : undefined;
   const audio = media?.startsWith("audio/") ? media : undefined;
   const duration = audio ? voiceDuration(name, audio) : null;
+  const label = attachment?.localReference && attachment.size !== undefined
+    ? localFileLabel(name, attachment.size) : name;
+  const suffix = attachment?.lineRange ? fileLineLabel(name, attachment.lineRange).slice(name.length) : "";
   const summary = audio ? audioUnderstanding : media?.startsWith("video/") ? videoUnderstanding : undefined;
   const summaryLabel = t(audio ? "chat.audioSummary" : "chat.videoSummary");
   const openFile = () => onOpen(path, undefined, mimeType, { line, column });
@@ -512,7 +515,7 @@ export function FileRefChip({
         {...position}
         data-kind={family}
         title={audio || summary ? `${summary ? summaryLabel : t("chat.previewFile")} — ${name}` : `${html ? t("chat.previewUrl") : t("chat.openFile")} — ${path}`}
-        aria-label={`${name} — ${duration ?? path}${summary ? ` — ${summaryLabel}` : ""}`}
+        aria-label={`${label}${suffix} — ${duration ?? path}${summary ? ` — ${summaryLabel}` : ""}`}
         onClick={audio || summary ? () => setPlaying(true) : openFile}
         onContextMenu={(event) => openFileMenu(event, { path })}
       >
@@ -523,7 +526,7 @@ export function FileRefChip({
         >
           {monogram ? null : <Icon size={13} />}
         </span>
-        <span className="composer-chip-name">{duration ?? name}</span>
+        <span className="composer-chip-name">{duration ?? label}{suffix && <span className="composer-chip-extra">{suffix}</span>}</span>
         {summary && <span className="chat-audio-enhanced" aria-hidden><IconSparkles size={13} /></span>}
       </button>
       {playing && media && (

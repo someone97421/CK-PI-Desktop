@@ -92,7 +92,7 @@ test("settings routes, global search, and composer use build visibility", () => 
   assert.match(settingsPage, /const includeDevelopmentOnly = import\.meta\.env\.DEV/);
   assert.match(settingsPage, /visibleSettingsNav\(developerMode, includeDevelopmentOnly\)/);
   assert.match(settingsPage, /isSettingsDestinationHidden\([\s\S]*includeDevelopmentOnly/);
-  assert.match(settingsPage, /setSettingsTab\("general"\)/);
+  assert.match(settingsPage, /setSettingsTab\("appearance"\)/);
   assert.match(settingsPage, /tab === "sync" && !tabHidden && <ConfigSyncPage \/>/);
   assert.match(settingsPage, /tab === "remoteHosts" && !tabHidden && <RemoteHostsPage \/>/);
   assert.match(searchDialog, /includeDevelopmentOnly: import\.meta\.env\.DEV/);

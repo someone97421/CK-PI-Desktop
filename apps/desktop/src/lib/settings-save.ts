@@ -1,4 +1,4 @@
-import type { AppSettings } from "@pi-desktop/shared";
+import type { AppSettings, QuickPhrase } from "@pi-desktop/shared";
 import { api } from "./api";
 import { useAppStore } from "../stores/app-store";
 
@@ -28,6 +28,16 @@ function reportError(value: boolean) {
   if (saveError === value) return;
   saveError = value;
   for (const listener of listeners) listener();
+}
+
+/** 短语编辑器等写入确认后才关闭，不合并或提前确认用户的手动保存。 */
+export function saveQuickPhrases(quickPhrases: QuickPhrase[]): Promise<void> {
+  const write = queue.then(async () => {
+    await api.setSettings({ quickPhrases });
+    useAppStore.setState(({ settings }) => settings ? { settings: { ...settings, quickPhrases } } : {});
+  });
+  queue = write.catch(() => undefined);
+  return write;
 }
 
 export function saveSettingsPatch(patch: Partial<AppSettings>): Promise<void> {

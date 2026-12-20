@@ -9,10 +9,12 @@ export {
   builtinModeSource,
   loadModeDefinitions,
   MAX_USER_MODES,
+  parseUserModeDocument,
   parseStrictModeYaml,
   splitModeDocument,
 } from "./mode-definitions.js";
-export type { LoadedModeDefinitions, UserModeDocument } from "./mode-definitions.js";
+export type { LoadedModeDefinitions, UserModeBundle, UserModeBundleFile, UserModeDocument } from "./mode-definitions.js";
+export { readModeBundleReferences } from "./mode-definitions-bundle.js";
 export { COMPLETE_STAGE_TOOL_NAME } from "./modes/complete-stage-tool.js";
 export { modePolicyLevel } from "./modes/mode-policy.js";
 export * from "./runtime.js";

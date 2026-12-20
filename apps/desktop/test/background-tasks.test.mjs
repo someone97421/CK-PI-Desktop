@@ -224,7 +224,7 @@ test("deleting a session signals its tasks from the shared cleanup path only", (
 test("TaskDock stops subagents through the shared coordinator and uses labeled regions without tabs", () => {
   assert.match(bar, /import \{ requestSubagentStop, useStops \} from "\.\.\/lib\/subagent-stops"/);
   assert.doesNotMatch(bar, /api\.stopSubagents/);
-  assert.match(bar, /onStop=\{\(id\) => void requestSubagentStop\(sessionId, \[id\]\)\}/);
+  assert.match(bar, /requestSubagentStop\(sessionId, \{ \[item\.delegationId\]: item\.execution \?\? 1 \}\)/);
   assert.match(bar, /const stoppingSubagentIds = useMemo/);
   assert.match(bar, /tabbed=\{showTabs\}/);
   assert.match(bar, /role=\{tabbed \? "tabpanel" : "region"\}/);

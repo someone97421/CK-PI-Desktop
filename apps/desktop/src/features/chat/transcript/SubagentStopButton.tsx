@@ -1,21 +1,10 @@
 import { useChatSessionCapability } from "../../../hooks/use-chat-session-capability";
 import { useEffect } from "react";
-import { create } from "zustand";
 import { useTranslation } from "react-i18next";
 import { TooltipButton } from "../../../components/ui";
 import { IconStop } from "../../../components/icons";
-import { api } from "../../../lib/api";
+import { requestSubagentStop, stopExecutionKey, useStops } from "../../../lib/subagent-stops";
 import { useAppStore } from "../../../stores/app-store";
-
-// 各入口共享请求状态；等待回执属于具体会话中的具体执行。
-const useStops = create<{
-  busy: Record<string, string[] | undefined>;
-  pending: Record<string, boolean | undefined>;
-}>(() => ({ busy: {}, pending: {} }));
-
-function executionKey(sessionId: string, delegationId: string, execution: number) {
-  return JSON.stringify([sessionId, delegationId, execution]);
-}
 
 export function SubagentStopButton({
   sessionId,
@@ -41,49 +30,22 @@ export function SubagentStopButton({
     ? { [delegationId]: execution }
     : delegationId ? {} : expectedExecutions ?? {};
   const ids = Object.keys(executions).filter(id => Number.isSafeInteger(executions[id]) && executions[id] > 0);
-  const keys = sessionId ? ids.map(id => executionKey(sessionId, id, executions[id])) : [];
+  const keys = ids.map(id => stopExecutionKey(id, executions[id]));
   const busy = useStops(state => sessionId ? state.busy[sessionId] : undefined);
-  const stopping = useStops(state => keys.some(key => state.pending[key]));
-  const stoppingRequest = busy?.some(key => keys.includes(key));
+  const stopping = useStops(state => !!sessionId && keys.some(key => state.pending[sessionId]?.includes(key)));
+  const stoppingRequest = busy?.ids?.some(key => keys.includes(key));
   const keysIdentity = JSON.stringify(keys);
   useEffect(() => {
-    if (running || !stopping) return;
-    const settledKeys = JSON.parse(keysIdentity) as string[];
-    useStops.setState(state => {
-      const pending = { ...state.pending };
-      for (const key of settledKeys) delete pending[key];
-      return { pending };
-    });
-  }, [running, stopping, keysIdentity]);
+    if (!sessionId || running || !stopping) return;
+    const settledKeys = new Set<string>(JSON.parse(keysIdentity));
+    useStops.setState(state => ({ pending: {
+      ...state.pending,
+      [sessionId]: (state.pending[sessionId] ?? []).filter(key => !settledKeys.has(key)),
+    } }));
+  }, [sessionId, running, stopping, keysIdentity]);
   if (!running || !localToolsAllowed || !sessionId || ids.length === 0 || source === "remote" || source === "pi-native") return null;
 
-  const stop = async () => {
-    const state = useStops.getState();
-    if (state.busy[sessionId] || keys.some(key => state.pending[key])) return;
-    useStops.setState(state => ({ busy: { ...state.busy, [sessionId]: keys } }));
-    try {
-      const result = await api.stopSubagents({
-        sessionId,
-        delegationIds: ids,
-        expectedExecutions: Object.fromEntries(ids.map(id => [id, executions[id]])),
-      });
-      useStops.setState(state => {
-        const pending = { ...state.pending };
-        for (const id of result.pending) {
-          if (ids.includes(id)) pending[executionKey(sessionId, id, executions[id])] = true;
-        }
-        return { pending };
-      });
-    } catch (error) {
-      useAppStore.getState().showToast(error instanceof Error ? error.message : String(error), { variant: "error" });
-    } finally {
-      useStops.setState(state => {
-        const busy = { ...state.busy };
-        delete busy[sessionId];
-        return { busy };
-      });
-    }
-  };
+  const stop = () => requestSubagentStop(sessionId, Object.fromEntries(ids.map(id => [id, executions[id]])));
   const label = stoppingRequest || stopping
     ? t("chat.stoppingSubagents")
     : delegationId

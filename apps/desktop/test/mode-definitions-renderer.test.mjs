@@ -353,12 +353,12 @@ test("a custom mode id survives the session list and detail reads; the default m
   assert.equal(normalizeSettings({ defaultMode: "chat" }).defaultMode, "plan");
 });
 
-test("Goal 默认预算接入现有 AI 设置与搜索", () => {
+test("Goal 默认预算接入智能体行为设置与搜索", () => {
   const page = fs.readFileSync(new URL("../src/features/settings/SettingsPage.tsx", import.meta.url), "utf8");
   const search = fs.readFileSync(new URL("../src/lib/settings-search.ts", import.meta.url), "utf8");
-  const aiPage = page.slice(page.indexOf('tab === "ai"'), page.indexOf('tab === "instructions"'));
+  const aiPage = fs.readFileSync(new URL("../src/features/settings/pages/AgentBehaviorSettings.tsx", import.meta.url), "utf8");
   assert.match(aiPage, /<GoalBudgetSettingsRow settings=\{settings\} saveSettings=\{saveSettings\}/);
-  assert.doesNotMatch(page, /AgentBehaviorSettings/);
-  const aiSearch = search.slice(search.indexOf('id: "ai"'), search.indexOf('id: "shortcuts"'));
+  assert.match(page, /tab === "behavior"[\s\S]*?<AgentBehaviorSettings/);
+  const aiSearch = search.slice(search.indexOf('id: "behavior"'), search.indexOf('id: "instructions"'));
   assert.match(aiSearch, /"settings.goalBudget"/);
 });

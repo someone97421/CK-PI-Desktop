@@ -10,7 +10,7 @@ import {
 import { isRemoteSession, sessionAllows } from "../../../lib/remote-session-safety";
 import { readContextCards } from "../../../plugins/context-cards/api";
 import { useAppStore } from "../../../stores/app-store";
-import { useLiveSubagentsPassive } from "../subagents/live-subagents-store";
+import { useRunningSubagentKeys } from "../subagents/live-subagents-store";
 import { useWorktreeUi } from "../../worktree/worktree-ui-store";
 import { readCachedContext, writeCachedContext } from "./context-cache";
 import { cardGroupKey } from "./context-visibility";
@@ -149,14 +149,7 @@ export function useSessionContext(
     [messages],
   );
   const pluginsKey = useMemo(() => contextCardPluginsKey(plugins), [plugins]);
-  const liveSubagents = useLiveSubagentsPassive(id);
-  const liveDelegationIds = useMemo(() => {
-    const runningIds = new Set<string>();
-    for (const item of liveSubagents) {
-      if (item.status === "running") runningIds.add(item.delegationId);
-    }
-    return runningIds.size > 0 ? runningIds : undefined;
-  }, [liveSubagents]);
+  const liveDelegationIds = useRunningSubagentKeys(id);
   const delegates = useMemo(
     () => contextDelegates(messages, running, liveDelegationIds),
     [messages, running, liveDelegationIds],

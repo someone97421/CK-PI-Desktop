@@ -5,10 +5,13 @@
  * like "主题" or "theme" can surface the tab that owns the row.
  */
 
-export type SettingsTabId =
-  | "general"
+export type SettingsTabId = SettingsDestinationId | "general" | "ai";
+
+export type SettingsDestinationId =
   | "appearance"
-  | "ai"
+  | "chat"
+  | "behavior"
+  | "system"
   | "shortcuts"
   | "instructions"
   | "agent"
@@ -37,11 +40,12 @@ export const SETTINGS_NAV_GROUP_LABELS: Record<SettingsNavGroupId, string> = {
 };
 
 export type SettingsNavEntry = {
-  id: SettingsTabId;
+  id: SettingsDestinationId;
   /** Short label used by the rail and settings search results. */
   labelKey: string;
   /** Descriptive title used at the top of the selected settings page. */
   titleKey: string;
+  subtitleKey?: string;
   /** Visual-only rail grouping; search remains a flat destination index. */
   group: SettingsNavGroupId;
   /** i18n keys of the rows inside the tab; search matches their translations. */
@@ -59,64 +63,36 @@ export type SettingsNavEntry = {
 
 export const SETTINGS_NAV: SettingsNavEntry[] = [
   {
-    id: "general",
-    labelKey: "settings.nav.general",
-    titleKey: "settings.general",
+    id: "appearance",
+    labelKey: "settings.nav.appearance",
+    titleKey: "settings.appearance",
+    subtitleKey: "settings.appearanceSubtitle",
     group: "preferences",
     keywordKeys: [
+      "settings.interface",
       "settings.appDisplayName",
       "settings.appDisplayNameDesc",
-      "settings.configTransfer",
-      "settings.appearance",
       "settings.theme",
       "settings.language",
       "settings.languageAuto",
-      "settings.closeBehaviorTitle",
-      "settings.closeBehaviorTray",
-      "settings.closeBehaviorQuit",
-      "settings.power",
-      "settings.autoLaunch",
-      "settings.autoLaunchDesc",
-      "settings.silentStartup",
-      "settings.silentStartupDesc",
-      "settings.keepAwakeWhileRunning",
-      "settings.keepAwakeWhileRunningDesc",
-      "settings.network",
-      "settings.proxy",
-      "settings.proxySystem",
-      "settings.proxyDirect",
-      "settings.proxyCustom",
-      "settings.proxyUrl",
-      "settings.networkRelaxedModeDesc",
-      "settings.networkRelaxedModeStrictDesc",
-      "settings.preventScreenSleep",
-      "settings.preventScreenSleepDesc",
-      "settings.temporaryWorkspaceContextMenu",
-      "settings.temporaryWorkspaceContextMenuDesc",
-      "settings.temporaryWorkspaceContextMenuMac",
-      "settings.temporaryWorkspaceContextMenuMacDesc",
-      "settings.storage.title",
-      "settings.storage.dataPath",
-      "settings.storage.cache",
-      "settings.storage.clearCache",
-      "settings.storage.backup",
-      "settings.storage.removeBackup",
-      "settings.storage.environmentManaged",
       "settings.windowTranslucency",
       "settings.windowTranslucencyDesc",
+      "settings.sidebarModules",
+      "settings.sidebarModule.newTask",
+      "settings.sidebarModule.scheduled",
+      "settings.sidebarModule.pluginMarket",
+      "settings.sidebarModule.pinnedSessions",
+      "settings.sidebarModule.sessions",
+      "settings.sidebarModule.sessionSort",
+      "settings.sidebarModule.newSession",
+      "settings.sidebarModule.projects",
+      "settings.sidebarModule.newProject",
+      "settings.sidebarModule.projectNewTask",
+      "settings.startup",
       "settings.startupAnimation",
       "settings.startupAnimationDesc",
       "settings.startupAnimationSkipWhenReady",
       "settings.startupAnimationSkipWhenReadyDesc",
-    ],
-  },
-  {
-    id: "appearance",
-    labelKey: "settings.nav.appearance",
-    titleKey: "settings.appearance",
-    group: "preferences",
-    keywordKeys: [
-      "settings.theme",
       "settings.fontSize",
       "settings.appearanceLight",
       "settings.appearanceDark",
@@ -133,32 +109,17 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
     ],
   },
   {
-    id: "ai",
-    labelKey: "settings.nav.ai",
-    titleKey: "settings.ai",
+    id: "chat",
+    labelKey: "settings.nav.chat",
+    titleKey: "settings.conversation",
+    subtitleKey: "settings.conversationSubtitle",
     group: "preferences",
     keywordKeys: [
-      "settings.permissions",
-      "settings.permissionMode",
-      "settings.permissionModeAsk",
-      "settings.permissionModeAcceptEdits",
-      "settings.permissionModeAuto",
-      "settings.defaultsTitle",
-      "settings.imageModel",
-      "settings.mode",
-      "settings.goalBudget",
-      "settings.goalBudgetDesc",
-      "settings.goalBudgetTurns",
-      "settings.goalBudgetTokens",
-      "settings.commandShell",
+      "settings.chatDisplay",
+      "settings.chatInput",
       "settings.linkOpenTarget",
       "settings.enterToSend",
-      "settings.providerRetryCount",
-      "settings.providerRetryCountDesc",
-      "settings.runStatusReminder",
-      "settings.runStatusReminderDesc",
-      "settings.askToolTimeout",
-      "settings.askToolTimeoutDesc",
+      "settings.largePasteThreshold",
       "settings.preSendCompactIdleMinutes",
       "settings.preSendCompactIdleMinutesDesc",
       "settings.preSendCompactOnModelChange",
@@ -173,16 +134,6 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
       "settings.contextStrategyDesc",
       "settings.contextPi",
       "settings.contextCodex",
-      "settings.modePtc",
-      "settings.sessionAutoArchive",
-      "settings.sessionAutoArchiveDesc",
-      "settings.backgroundJobContinuation",
-      "settings.foregroundCacheWarming",
-      "settings.foregroundCacheWarmingDesc",
-      "settings.largePasteThreshold",
-      "computerUse.title",
-      "computerUse.model",
-      "computerUse.requestPermission",
     ],
   },
   {
@@ -219,6 +170,43 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
     ],
   },
   {
+    id: "behavior",
+    labelKey: "settings.nav.behavior",
+    titleKey: "settings.agentBehavior",
+    subtitleKey: "settings.agentBehaviorSubtitle",
+    group: "agent",
+    keywordKeys: [
+      "settings.sessionDefaults",
+      "settings.permissionMode",
+      "settings.permissionModeAsk",
+      "settings.permissionModeAcceptEdits",
+      "settings.permissionModeAuto",
+      "settings.mode",
+      "settings.modePtc",
+      "settings.goalBudget",
+      "settings.goalBudgetDesc",
+      "settings.goalBudgetTurns",
+      "settings.goalBudgetTokens",
+      "settings.commandShell",
+      "settings.sessions",
+      "settings.sessionAutoArchive",
+      "settings.sessionAutoArchiveDesc",
+      "settings.execution",
+      "settings.backgroundJobContinuation",
+      "settings.foregroundCacheWarming",
+      "settings.foregroundCacheWarmingDesc",
+      "settings.providerRetryCount",
+      "settings.providerRetryCountDesc",
+      "settings.runStatusReminder",
+      "settings.runStatusReminderDesc",
+      "settings.askToolTimeout",
+      "settings.askToolTimeoutDesc",
+      "computerUse.title",
+      "computerUse.model",
+      "computerUse.requestPermission",
+    ],
+  },
+  {
     id: "instructions",
     labelKey: "settings.nav.instructions",
     titleKey: "settings.instructions",
@@ -238,6 +226,7 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
     keywordKeys: [
       "settings.providers",
       "settings.defaultModel",
+      "settings.imageModel",
       "settings.models",
       "settings.apiKey",
       "settings.baseUrl",
@@ -393,6 +382,47 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
     ],
   },
   {
+    id: "system",
+    labelKey: "settings.nav.system",
+    titleKey: "settings.system",
+    subtitleKey: "settings.systemSubtitle",
+    group: "system",
+    keywordKeys: [
+      "settings.configTransfer",
+      "settings.closeBehaviorTitle",
+      "settings.closeBehaviorTray",
+      "settings.closeBehaviorQuit",
+      "settings.power",
+      "settings.autoLaunch",
+      "settings.autoLaunchDesc",
+      "settings.silentStartup",
+      "settings.silentStartupDesc",
+      "settings.keepAwakeWhileRunning",
+      "settings.keepAwakeWhileRunningDesc",
+      "settings.network",
+      "settings.proxy",
+      "settings.proxySystem",
+      "settings.proxyDirect",
+      "settings.proxyCustom",
+      "settings.proxyUrl",
+      "settings.networkRelaxedModeDesc",
+      "settings.networkRelaxedModeStrictDesc",
+      "settings.preventScreenSleep",
+      "settings.preventScreenSleepDesc",
+      "settings.temporaryWorkspaceContextMenu",
+      "settings.temporaryWorkspaceContextMenuDesc",
+      "settings.temporaryWorkspaceContextMenuMac",
+      "settings.temporaryWorkspaceContextMenuMacDesc",
+      "settings.storage.title",
+      "settings.storage.dataPath",
+      "settings.storage.cache",
+      "settings.storage.clearCache",
+      "settings.storage.backup",
+      "settings.storage.removeBackup",
+      "settings.storage.environmentManaged",
+    ],
+  },
+  {
     id: "sync",
     labelKey: "settings.nav.sync",
     titleKey: "settings.configSync.title",
@@ -452,6 +482,16 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
   },
 ];
 
+// 旧入口仍可带搜索锚点，优先落到该行拆分后的页面。
+export function resolveSettingsTab(tab: SettingsTabId, anchor?: string | null): SettingsDestinationId {
+  if (tab !== "general" && tab !== "ai") return tab;
+  if (anchor) {
+    const owner = SETTINGS_NAV.find((entry) => entry.keywordKeys.includes(anchor));
+    if (owner) return owner.id;
+  }
+  return tab === "general" ? "appearance" : "behavior";
+}
+
 /**
  * Destinations the current mode offers. Unavailable destinations are omitted
  * from navigation and search rather than disabled.
@@ -474,7 +514,7 @@ export function isSettingsDestinationHidden(
   includeDevelopmentOnly = true,
 ): boolean {
   return !visibleSettingsNav(developerMode, includeDevelopmentOnly).some(
-    (entry) => entry.id === tab,
+    (entry) => entry.id === resolveSettingsTab(tab),
   );
 }
 
@@ -506,7 +546,7 @@ export function searchSettings(
   if (!q) return [];
   const hits: SettingsSearchHit[] = [];
   for (const entry of visibleSettingsNav(developerMode, includeDevelopmentOnly)) {
-    if (t(entry.labelKey).toLowerCase().includes(q)) {
+    if ([entry.labelKey, entry.titleKey].some((key) => t(key).toLowerCase().includes(q))) {
       hits.push({ tab: entry.id, tabLabelKey: entry.labelKey, rowKey: null });
     }
     for (const key of entry.keywordKeys) {

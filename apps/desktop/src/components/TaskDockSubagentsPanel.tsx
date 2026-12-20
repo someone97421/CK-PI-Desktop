@@ -23,7 +23,7 @@ export function SubagentsPanel({
   activeWorkPanelTabId: string | null;
   stoppingIds: ReadonlySet<string>;
   onOpen: (item: SubagentLiveSummary) => void;
-  onStop: (delegationId: string) => void;
+  onStop: (item: SubagentLiveSummary) => void;
   formatElapsed: (ms: number) => string;
   tabbed?: boolean;
   label?: string;
@@ -51,8 +51,9 @@ export function SubagentsPanel({
       <div className="task-list" role="list">
         {subagents.map((item) => {
           const running = item.status === "running";
-          const stopping = stoppingIds.has(item.delegationId);
-          const isSelected = activeWorkPanelTabId === `subagent:${item.delegationId}`;
+          const executionKey = item.executionId ?? item.delegationId;
+          const stopping = item.stopRequested || stoppingIds.has(executionKey);
+          const isSelected = activeWorkPanelTabId === `subagent:${executionKey}`;
           const elapsed = Math.max(0, (item.completedAt ?? now) - item.startedAt);
           const meta = [
             item.modelId || null,
@@ -64,7 +65,7 @@ export function SubagentsPanel({
 
           return (
             <div
-              key={item.delegationId}
+              key={executionKey}
               className={`task-row dock-subagent-row${isSelected ? " is-selected" : ""}`}
               data-state={item.status}
               role="listitem"
@@ -95,7 +96,7 @@ export function SubagentsPanel({
                     variant="ghost"
                     size="sm"
                     className="task-action is-stop"
-                    onClick={() => onStop(item.delegationId)}
+                    onClick={() => onStop(item)}
                     disabled={stopping}
                   >
                     {stopping ? t("backgroundTasks.stopping") : t("backgroundTasks.stop")}

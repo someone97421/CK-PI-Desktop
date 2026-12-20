@@ -98,36 +98,35 @@ const voiceSettingsSource = await readFile(
   "utf8",
 );
 
-test("基础、外观和 AI 设置各自显示对应控件", () => {
-  const generalStart = settingsPageSource.indexOf('{tab === "general" && settings && (');
-  const appearanceStart = settingsPageSource.indexOf('{tab === "appearance" && settings && (');
-  const aiStart = settingsPageSource.indexOf('{tab === "ai" && settings && (');
-  const voiceStart = settingsPageSource.indexOf(
-    '{tab === "voice" && !tabHidden && settings && (',
+test("外观、会话、智能体和系统设置各自显示对应控件", async () => {
+  const [appearanceSource, chatSource, aiSource, systemSource] = await Promise.all(
+    ["Appearance", "Conversation", "AgentBehavior", "System"].map((page) =>
+      readFile(new URL(`../src/features/settings/pages/${page}Settings.tsx`, import.meta.url), "utf8"),
+    ),
   );
-  assert.ok(generalStart >= 0 && appearanceStart > generalStart && aiStart > appearanceStart && voiceStart > aiStart);
-  const generalSource = settingsPageSource.slice(generalStart, appearanceStart);
-  const appearanceSource = settingsPageSource.slice(appearanceStart, aiStart);
-  const aiSource = settingsPageSource.slice(aiStart, voiceStart);
 
   assert.match(appearanceSource, /<ThemeRow /);
-  assert.match(generalSource, /<LanguageRow /);
+  assert.match(appearanceSource, /<LanguageRow /);
   assert.match(appearanceSource, /<AppearancePanels /);
   assert.match(appearanceSource, /<FontSizeRow /);
-  assert.doesNotMatch(generalSource, /<ThemeRow |<AppearancePanels |<FontSizeRow /);
-  assert.match(generalSource, /<NetworkProxySection /);
-  assert.doesNotMatch(generalSource, /\(\["auto", "zh-CN", "en"\] as const\)/);
-  assert.doesNotMatch(generalSource, /defaultMode: value/);
-  assert.doesNotMatch(generalSource, /enterToSend: !settings\.enterToSend/);
-  assert.doesNotMatch(generalSource, /settings\.defaultsTitle/);
+  assert.match(appearanceSource, /<SidebarModulesSettings /);
+  assert.doesNotMatch(appearanceSource, /sidebarRunningIndicators|sidebarRunningBadge|sidebarSessionTime/);
+  assert.doesNotMatch(systemSource, /<ThemeRow |<AppearancePanels |<FontSizeRow |<LanWebUiSection/);
+  assert.match(systemSource, /<NetworkProxySection /);
+  assert.match(systemSource, /<ConfigTransferSection /);
+  assert.match(systemSource, /temporaryWorkspaceContextMenu/);
+  assert.doesNotMatch(systemSource, /defaultMode: value|enterToSend: !settings\.enterToSend/);
   assert.match(aiSource, /defaultMode: value/);
-  assert.match(aiSource, /settings\.defaultsTitle/);
+  assert.match(aiSource, /settings\.sessionDefaults/);
   assert.match(aiSource, /CommandShellRow/);
-  assert.match(aiSource, /enterToSend: !settings\.enterToSend/);
+  assert.match(chatSource, /enterToSend: !settings\.enterToSend/);
   assert.match(aiSource, /<ProviderRetryCountRow /);
   assert.match(settingsPageSource, /saveSettings\(\{ providerRetryCount: count \}\)/);
-  assert.match(aiSource, /LargePasteThresholdRow/);
-  assert.match(aiSource, /ContextUsageDisplayRow/);
+  assert.match(chatSource, /LargePasteThresholdRow/);
+  assert.match(chatSource, /ContextUsageDisplayRow/);
+  assert.match(chatSource, /<PreSendCompactRows /);
+  assert.match(aiSource, /<RunStatusReminderRow /);
+  assert.match(aiSource, /foregroundCacheWarmingEnabled/);
   assert.doesNotMatch(aiSource, /PromptEnhancementCard|promptEnhancement/);
   assert.doesNotMatch(aiSource, /EnhancementModelCard/);
   assert.match(
@@ -375,13 +374,14 @@ test("OAuth account identity is provider-scoped across IPC and pi-ai", () => {
 
 
 test("settings nav icons map each destination to a semantic lucide glyph", () => {
-  assert.match(settingsPageSource, /general: <IconSliders/);
-  assert.match(settingsPageSource, /ai: <IconSparkles/);
+  assert.match(settingsPageSource, /system: <IconSliders/);
+  assert.match(settingsPageSource, /behavior: <IconSparkles/);
+  assert.match(settingsPageSource, /chat: <IconChat/);
   assert.doesNotMatch(settingsPageSource, /usage: <IconActivity/);
   assert.match(settingsPageSource, /shortcuts: <IconKeyboard/);
   assert.match(settingsPageSource, /instructions: <IconFileText/);
   assert.match(settingsPageSource, /agent: <IconBot/);
-  assert.doesNotMatch(settingsPageSource, /import: <IconDownload/);
+  assert.match(settingsPageSource, /import: <IconDownload/);
   assert.match(settingsPageSource, /projects: <IconArchive/);
   assert.match(settingsPageSource, /about: <IconInfo/);
   assert.doesNotMatch(settingsPageSource, /general: <IconSettings/);
@@ -410,27 +410,27 @@ test("settings nav keeps a flat searchable index with titled visual groups", () 
   }
   assert.doesNotMatch(settingsSearchSource, /id: "extensions"/);
   const navOrder = [
-    "general",
-    "ai",
+    "appearance",
+    "chat",
     "shortcuts",
+    "behavior",
     "instructions",
     "agent",
     "skills",
     "mcp",
     "subagents",
     "projects",
+    "system",
     "about",
   ].map((id) => settingsSearchSource.indexOf(`id: "${id}"`));
   assert.ok(navOrder.every((index) => index >= 0));
   assert.deepEqual(navOrder, [...navOrder].sort((a, b) => a - b));
-  const generalStart = settingsSearchSource.indexOf('id: "general"');
-  const aiStart = settingsSearchSource.indexOf('id: "ai"');
-  const shortcutsStart = settingsSearchSource.indexOf('id: "shortcuts"');
-  const generalEntry = settingsSearchSource.slice(generalStart, aiStart);
-  const aiEntry = settingsSearchSource.slice(aiStart, shortcutsStart);
+  const chatEntry = settingsSearchSource.slice(settingsSearchSource.indexOf('id: "chat"'), settingsSearchSource.indexOf('id: "voice"'));
+  const aiEntry = settingsSearchSource.slice(settingsSearchSource.indexOf('id: "behavior"'), settingsSearchSource.indexOf('id: "instructions"'));
   assert.equal(settingsSearchSource.indexOf('id: "usage"'), -1);
-  assert.doesNotMatch(generalEntry, /settings\.defaultsTitle/);
-  assert.match(aiEntry, /settings\.defaultsTitle/);
+  assert.match(chatEntry, /settings\.chatDisplay/);
+  assert.doesNotMatch(chatEntry, /settings\.sessionDefaults/);
+  assert.match(aiEntry, /settings\.sessionDefaults/);
   assert.match(aiEntry, /settings\.commandShell/);
   assert.doesNotMatch(aiEntry, /settings\.promptEnhancementModelTitle/);
   assert.match(settingsSearchSource, /keywordKeys/);
@@ -448,8 +448,10 @@ test("settings nav keeps a flat searchable index with titled visual groups", () 
 
 test("settings rail uses short parallel labels and descriptive page titles", () => {
   const navKeys = [
-    "settings.nav.general",
-    "settings.nav.ai",
+    "settings.nav.appearance",
+    "settings.nav.chat",
+    "settings.nav.behavior",
+    "settings.nav.system",
     "settings.nav.shortcuts",
     "settings.nav.instructions",
     "settings.nav.models",

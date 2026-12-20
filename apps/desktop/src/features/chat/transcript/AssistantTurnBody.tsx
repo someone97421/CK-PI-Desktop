@@ -1,4 +1,5 @@
-import { useLiveSubagentsPassive } from "../subagents/live-subagents-store";
+import { useSlotSessionId } from "../../../plugins/renderer-slots/use-slots";
+import { useRunningSubagentKeys } from "../subagents/live-subagents-store";
 import { memo, useMemo, useRef } from "react";
 import type { AgentActivity } from "@pi-desktop/shared";
 import { ReviewChangeCard } from "../../../components/ReviewChangeCard";
@@ -34,15 +35,9 @@ export const AssistantTurnBody = memo(function AssistantTurnBody({
   const delegationItems = reuseReferences(delegationItemsRef.current, summary.toolItems);
   delegationItemsRef.current = delegationItems;
   const turnLive = turnProcessActive || (!settledTask && delegationsLive === true);
-  const activeSessionId = useAppStore((state) => state.activeSessionId);
-  const liveSubagents = useLiveSubagentsPassive(activeSessionId);
-  const liveDelegationIds = useMemo(() => {
-    const runningIds = new Set<string>();
-    for (const item of liveSubagents) {
-      if (item.status === "running") runningIds.add(item.delegationId);
-    }
-    return runningIds.size > 0 ? runningIds : undefined;
-  }, [liveSubagents]);
+  const paneSessionId = useSlotSessionId();
+  const sessionId = useAppStore((state) => paneSessionId || state.activeSessionId);
+  const liveDelegationIds = useRunningSubagentKeys(sessionId);
   const rawStatuses = useMemo(() => collectDelegationStatuses(delegationItems, { turnLive, liveDelegationIds }), [delegationItems, turnLive, liveDelegationIds]);
   const rawTimings = useMemo(() => collectDelegationTimings(delegationItems), [delegationItems]);
   const statusesRef = useRef(rawStatuses);

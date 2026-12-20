@@ -1,6 +1,6 @@
 import { PLUGIN_REFERENCE_OFFER, PLUGIN_REFERENCE_RESULT } from "@pi-desktop/shared";
 import type { FileHostingTestInput, FileHostingTestResult } from "@pi-desktop/shared";
-import { fileHostingWriteError, isAppearanceSettings, isProviderRetryCount, normalizeAppearance, normalizeFileHostingSettings, readProviderRetryCount, withoutRetiredSettings } from "@pi-desktop/shared";
+import { fileHostingWriteError, isAppearanceSettings, isProviderRetryCount, normalizeAppearance, normalizeFileHostingSettings, normalizeSidebarModulePreferences, readProviderRetryCount, sidebarModulesWriteError, withoutRetiredSettings } from "@pi-desktop/shared";
 import { resolveLocale } from "@pi-desktop/i18n";
 import type { ReviewContextLines, ReviewContextResult, ReviewTurnsPage, ReviewChangesPage } from "@pi-desktop/shared";
 type ClipboardDirectoryPaste = {
@@ -503,6 +503,7 @@ export function normalizeSettings(settings: AppSettings): AppSettings & { provid
       (window.piDesktop?.platform === "win32" || window.piDesktop?.platform === "darwin"),
     jevEnabled: (settings as { jevEnabled?: unknown }).jevEnabled === true,
     fileHosting: normalizeFileHostingSettings(settings.fileHosting),
+    sidebarModules: normalizeSidebarModulePreferences(settings.sidebarModules),
     defaultCommandShell: isCommandShellId(
       (settings as { defaultCommandShell?: unknown }).defaultCommandShell,
     )
@@ -525,6 +526,10 @@ export function normalizeSettings(settings: AppSettings): AppSettings & { provid
 
 export function validateSettingsWrite<T extends Partial<AppSettings>>(input: T): T {
   const settings = withoutRetiredSettings(input);
+  const sidebarModulesProblem = sidebarModulesWriteError(settings.sidebarModules);
+  if (sidebarModulesProblem) {
+    throw Object.assign(new Error(sidebarModulesProblem), { errorCode: "INVALID_PARAMS" });
+  }
   const fileHostingProblem = fileHostingWriteError(settings.fileHosting);
   if (fileHostingProblem) {
     throw Object.assign(new Error(fileHostingProblem), { errorCode: "INVALID_PARAMS" });

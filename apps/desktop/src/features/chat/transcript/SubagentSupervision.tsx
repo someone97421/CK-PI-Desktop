@@ -4,6 +4,8 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { PluginInlineSupervisionContext, SubagentCollaborationSnapshot, UiMessage } from "@pi-desktop/shared";
 import { toolResultPayload } from "../../../lib/tool-presentation";
+import { delegationExecutionKey } from "../../../lib/tool-display";
+import { useLiveSubagentsStore } from "../subagents/live-subagents-store";
 import { useAppStore } from "../../../stores/app-store";
 import { PluginInlineSlot } from "../../../components/PluginInlineSlot";
 
@@ -24,6 +26,7 @@ export function subagentExecutionIdentity(message?: UiMessage) {
   return {
     sessionId: details.sessionId,
     delegationId: details.delegationId,
+    executionKey: delegationExecutionKey(details),
     execution: typeof version === "number" && Number.isSafeInteger(version) && version > 0 ? version : undefined,
     status: details.status,
     phase: details.collaboration?.phase,
@@ -37,21 +40,29 @@ export function useSubagentExecution(message?: UiMessage) {
   const activeSessionId = useAppStore((state) => paneSessionId || state.activeSessionId);
   const sessionId = identity.sessionId ?? activeSessionId;
   const status = useAppStore((state) => sessionId ? state.agentStatuses?.[sessionId] : undefined);
+  const current = useLiveSubagentsStore((state) => sessionId && identity.delegationId
+    ? state.bySession[sessionId]?.find((item) => item.delegationId === identity.delegationId)
+    : undefined);
+  const summary = current && (current.executionId ?? current.delegationId) === identity.executionKey
+    ? current : undefined;
+  const execution = identity.execution ?? (summary && !summary.executionId ? 1 : undefined);
   const historical = useAppStore((state) => {
     if (!sessionId || state.activeSessionId !== sessionId || !identity.delegationId) return false;
     return (state.messages ?? []).some(candidate => {
       const current = subagentExecutionIdentity(candidate);
       if (current.delegationId !== identity.delegationId || (current.sessionId && current.sessionId !== sessionId)) return false;
-      return current.execution !== undefined && identity.execution !== undefined && (
-        current.execution > identity.execution ||
-        (current.execution === identity.execution && (current.phase === "finished" || (current.status !== undefined && current.status !== "running")))
+      return current.execution !== undefined && execution !== undefined && (
+        current.execution > execution ||
+        (current.execution === execution && (current.phase === "finished" || (current.status !== undefined && current.status !== "running")))
       );
     });
   });
   const collaboration = message ? subagentCollaboration(message) : undefined;
-  const live = Boolean(sessionId && identity.delegationId && identity.execution !== undefined && !historical &&
-    identity.phase !== "finished" && (identity.status === "running" || identity.phase !== undefined));
-  return { ...identity, sessionId, live, parentTurnId: status?.currentTurnId, collaboration };
+  const live = Boolean(sessionId && identity.delegationId && execution !== undefined && !historical &&
+    identity.phase !== "finished" && (!identity.status || identity.status === "running") &&
+    (current ? summary?.status === "running" : identity.status === "running" || identity.phase !== undefined));
+  const phase = live && summary?.stopRequested ? "stopping" as const : identity.phase;
+  return { ...identity, execution, phase, sessionId, live, summary, parentTurnId: status?.currentTurnId, collaboration };
 }
 
 /** 原位置的宿主适配器：只提供执行上下文，内容和召回操作由插件贡献。 */

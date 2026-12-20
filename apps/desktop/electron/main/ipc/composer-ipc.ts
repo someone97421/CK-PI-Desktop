@@ -22,6 +22,11 @@ export type ComposerIpcDependencies = {
     name: string;
     description?: string;
   }>>;
+  modeSkills?: (mode: string, sessionId?: string) => Promise<Array<{
+    id: string;
+    name: string;
+    description?: string;
+  }>>;
   disabledBuiltinSkills?: () => Promise<string[]>;
   pluginActiveInProject: (pluginId: string, projectPath: string | null | undefined) => boolean;
   loadComposerTemplatesCached: (root: string | null) => Promise<Array<{
@@ -35,6 +40,8 @@ export type ComposerIpcDependencies = {
 export type ComposerCommandOptions = {
   /** The session runs on a remote host, so local-only builtin skills are left out. */
   remote?: boolean;
+  mode?: string;
+  sessionId?: string;
 };
 
 export type ComposerCommandService = {
@@ -50,13 +57,14 @@ export function createComposerCommandService({
   refreshUserMcp,
   agentExtensions,
   activeUserSkills,
+  modeSkills,
   disabledBuiltinSkills = async () => [],
   pluginActiveInProject,
   loadComposerTemplatesCached,
 }: Omit<ComposerIpcDependencies, "registrar" | "optionalWorkspaceRoot">): ComposerCommandService {
   const loadComposerSkillCommands = async (
     root: string | null,
-    remote: boolean,
+    { remote = false, mode, sessionId }: ComposerCommandOptions,
   ): Promise<ComposerCommand[]> => {
     const builtins = builtinSkills({
       workspacePath: root,
@@ -77,8 +85,9 @@ export function createComposerCommandService({
       name: skill.name,
       description: skill.description,
     }));
+    const privateSkills = mode ? await modeSkills?.(mode, sessionId).catch(() => []) : undefined;
     const seen = new Set<string>();
-    return [...builtins, ...pluginSkills, ...userSkills].flatMap((skill) => {
+    return [...builtins, ...pluginSkills, ...userSkills, ...(privateSkills ?? [])].flatMap((skill) => {
       if (!skill.id || seen.has(skill.id)) return [];
       seen.add(skill.id);
       return [
@@ -125,7 +134,7 @@ export function createComposerCommandService({
       description: command.description ?? command.extensionLabel,
       id: trustedExtensionCommandId(command.name),
     }));
-    const skillCommands = await loadComposerSkillCommands(root, options.remote === true).catch(() => []);
+    const skillCommands = await loadComposerSkillCommands(root, options).catch(() => []);
     const statuses = userMcp?.listStatuses(root) ?? [];
     const ready = new Set(statuses
       .filter((status) => status.state === "ready" && status.toolCount > 0)
@@ -171,6 +180,7 @@ export function registerComposerIpc({
 }: ComposerIpcDependencies): ComposerCommandService {
   const service = createComposerCommandService(serviceDependencies);
   registrar.handle(IPC.invoke.composerCommands, async (input?: {
+    mode?: string;
     sessionId?: string;
     temporaryWorkspacePath?: string | null;
   }) => {
@@ -180,7 +190,10 @@ export function registerComposerIpc({
         ? input.temporaryWorkspacePath?.trim() || null
         : await optionalWorkspaceRoot();
     if (input?.sessionId && root === undefined) throw new Error("session command scope unavailable");
-    return { commands: await service.buildComposerCommands(root ?? null) };
+    const mode = typeof input?.mode === "string" ? input.mode : undefined;
+    return { commands: await service.buildComposerCommands(root ?? null, {
+      mode, sessionId: mode === "ptc" ? input?.sessionId : undefined,
+    }) };
   });
   return service;
 }

@@ -93,7 +93,7 @@ function TaskDockPanel({ sessionId }: { sessionId: string }) {
       for (const id of stopBusy.ids) ids.add(id);
     } else if (stopBusy) {
       for (const item of subagents) {
-        if (item.status === "running") ids.add(item.delegationId);
+        if (item.status === "running") ids.add(item.executionId ?? item.delegationId);
       }
     }
     return ids;
@@ -102,7 +102,7 @@ function TaskDockPanel({ sessionId }: { sessionId: string }) {
   useEffect(() => {
     if (!stopPending?.length) return;
     const live = new Set(
-      subagents.filter((item) => item.status === "running").map((item) => item.delegationId),
+      subagents.filter((item) => item.status === "running").map((item) => item.executionId ?? item.delegationId),
     );
     const settled = stopPending.filter((id) => !live.has(id));
     if (settled.length === 0) return;
@@ -328,8 +328,8 @@ function TaskDockPanel({ sessionId }: { sessionId: string }) {
               subagents={subagents}
               activeWorkPanelTabId={activeWorkPanelTabId}
               stoppingIds={stoppingSubagentIds}
-              onOpen={(item) => openSubagentTab(item.delegationId, item.agentName)}
-              onStop={(id) => void requestSubagentStop(sessionId, [id])}
+              onOpen={(item) => openSubagentTab(item.executionId ?? item.delegationId, item.agentName)}
+              onStop={(item) => void requestSubagentStop(sessionId, { [item.delegationId]: item.execution ?? 1 })}
               tabbed={showTabs}
               label={t("taskDock.tabSubagents")}
               formatElapsed={formatElapsed}

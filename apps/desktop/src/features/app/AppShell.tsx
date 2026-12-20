@@ -30,6 +30,7 @@ import { useCopyTex } from "../../hooks/use-copy-tex";
 import { api } from "../../lib/api";
 import { PortalVisibilityProvider } from "../../lib/portal-visibility";
 import { useAppStore } from "../../stores/app-store";
+import { sidebarModuleVisible } from "@pi-desktop/shared";
 import { CollapsedTitlebarActions, RoutePending } from "./chrome";
 import { useAppShellRuntime } from "./useAppShellRuntime";
 
@@ -107,6 +108,8 @@ export function AppShell() {
     workPanelToggleTooltip,
   } = useAppShellRuntime();
   const pluginViewRef = useAppStore((s) => s.pluginViewRef);
+  const showNewTask = useAppStore((s) => sidebarModuleVisible(s.settings?.sidebarModules, "newTask"));
+  const onNewTask = showNewTask ? () => void runMenuCommand("newTask") : undefined;
   const [toastAnchor, setToastAnchor] = useState<HTMLElement | null>(null);
   const chatVisible = page !== "settings" && (compact ? compactLayer === "chat" : !workPanelMaximized);
   const panelVisible = page !== "settings" && (compact ? compactLayer === "workpanel" : presentedWorkPanelOpen || workPanelExiting);
@@ -166,18 +169,18 @@ export function AppShell() {
                 {sidebarCollapsed && (
                   <CollapsedTitlebarActions
                     onToggleSidebar={toggleSidebar}
-                    onNewTask={() => void runMenuCommand("newTask")}
+                    onNewTask={onNewTask}
                     sidebarToggleShortcut={sidebarToggleShortcut}
                   />
                 )}
-                {!sidebarCollapsed && (
+                {!sidebarCollapsed && onNewTask && (
                   <TooltipButton
                     type="button"
                     className="title-nav-btn"
                     tooltip={t("nav.newTask")}
                     ariaLabel={t("nav.newTask")}
                     data-nav="new-task"
-                    onClick={() => void runMenuCommand("newTask")}
+                    onClick={onNewTask}
                   >
                     <IconNewSession size={15} />
                   </TooltipButton>
@@ -200,7 +203,7 @@ export function AppShell() {
                     compact={compact}
                     sidebarCollapsed={compact || sidebarCollapsed}
                     onToggleSidebar={toggleSidebar}
-                    onNewTask={() => void runMenuCommand("newTask")}
+                    onNewTask={onNewTask}
                     onOpenSearch={() => setSearchOpen(true)}
                   />
                 ) : (
@@ -214,7 +217,7 @@ export function AppShell() {
                       <div className="main-titlebar-left no-drag">
                         <CollapsedTitlebarActions
                           onToggleSidebar={reopenSidebar}
-                          onNewTask={() => void runMenuCommand("newTask")}
+                          onNewTask={onNewTask}
                           sidebarToggleShortcut={sidebarToggleShortcut}
                         />
                       </div>

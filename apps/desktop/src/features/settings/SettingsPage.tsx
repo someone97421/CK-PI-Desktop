@@ -12,15 +12,16 @@ import { useTranslation } from "react-i18next";
 import { displayAppVersion } from "@pi-desktop/shared";
 import type {
   AppSettings,
-  GlobalPermissionMode,
   PluginScenicThemesDestinationMeta,
   ShortcutPlatform,
 } from "@pi-desktop/shared";
 import { useAppStore } from "../../stores/app-store";
 import { api } from "../../lib/api";
-import { getSettingsSaveError, saveSettingsPatch, subscribeSettingsSaveError } from "../../lib/settings-save";
+import { saveSettingsPatch } from "../../lib/settings-save";
 import {
   isSettingsDestinationHidden,
+  resolveSettingsTab,
+  type SettingsDestinationId,
   SETTINGS_NAV_GROUP_LABELS,
   visibleSettingsNav,
   type SettingsNavGroupId,
@@ -30,6 +31,7 @@ import {
   IconArchive,
   IconBookOpen,
   IconBot,
+  IconChat,
   IconChevronLeft,
   IconDownload,
   IconFileText,
@@ -45,54 +47,30 @@ import {
   IconMic,
   IconWorkflow,
 } from "../../components/icons";
-import { Badge, Button, cx, SegmentedControl, SettingsToggle } from "../../components/ui";
+import { Badge, Button, cx } from "../../components/ui";
 import { ModelConfigPage } from "../../components/settings/ModelConfigPage";
 import { KeyboardShortcutsSection } from "../../components/settings/KeyboardShortcutsSection";
 import { VoiceSettingsSection } from "./voice/VoiceSettingsSection";
-import { ConfigTransferSection } from "../../components/settings/ConfigTransferSection";
-import { AppearancePanels } from "../../components/settings/AppearancePanels";
-import { AppearanceMediaSection } from "../../components/settings/AppearanceMediaSection";
-import { TranscriptDisplayModeRow } from "../../components/settings/TranscriptDisplayModeRow";
-import { ContextStrategySettings } from "./pages/ContextStrategySettings";
-import { resolveSessionAutoArchiveDays, SESSION_AUTO_ARCHIVE_DAYS } from "../../lib/session-auto-archive";
-import { FontSizeRow } from "../../components/settings/FontSizeRow";
-import { LanguageRow } from "../../components/settings/LanguageRow";
-import { SettingsMenuSelect } from "../../components/settings/SettingsMenuSelect";
-import { ThemeRow } from "../../components/settings/ThemeRow";
-import { MacosWindowTranslucencyRow } from "../../components/settings/MacosWindowTranslucencyRow";
-import { StartupAnimationRows } from "../../components/settings/StartupAnimationRows";
-import { NetworkProxySection } from "../../components/settings/NetworkProxySection";
+import { AppearanceSettings } from "./pages/AppearanceSettings";
+import { ConversationSettings } from "./pages/ConversationSettings";
+import { AgentBehaviorSettings } from "./pages/AgentBehaviorSettings";
+import { SystemSettings } from "./pages/SystemSettings";
 import { ProjectsPage } from "../../pages/ProjectsPage";
 import { AgentSkillsPage } from "../../components/settings/AgentSkillsPage";
 import { AgentMcpPage } from "../../components/settings/AgentMcpPage";
 import { AgentSubagentsPage } from "../../components/settings/AgentSubagentsPage";
 import { RemoteHostsPage } from "../../components/settings/RemoteHostsPage";
-import {
-  AppDisplayNameRow,
-  AskToolTimeoutRow,
-  CommandShellRow,
-  ContextUsageDisplayRow,
-  LargePasteThresholdRow,
-  PreSendCompactRows,
-  ProviderRetryCountRow,
-  RunStatusReminderRow,
-  LinkOpenTargetRow,
-  SettingsCard,
-  SettingsRow,
-} from "./primitives";
+import { SettingsCard, SettingsRow } from "./primitives";
 import {
   AgentInstructionsSection,
   PiConfigSyncPanel,
   UpdatesRow,
 } from "./agent-sections";
 import { SessionImportPanel } from "./imports/SessionImportPanel";
-import { CloseBehaviorSection, DeveloperSection } from "./developer-sections";
+import { DeveloperSection } from "./developer-sections";
 import { PluginScenicThemesDestination } from "../../components/settings/PluginScenicThemesDestination";
 import { ConfigSyncPage } from "../../components/settings/ConfigSyncPage";
-import { StorageSettingsSection } from "./StorageSettingsSection";
-import { ComputerUseSettings } from "./computer-use/ComputerUseSettings";
 import { ModesSettingsPage } from "../modes/ModesSettingsPage";
-import { GoalBudgetSettingsRow } from "../modes/GoalBudgetSettingsRow";
 import {
   getCompactSettingsNavigation,
   parseCompactSettingsTarget,
@@ -100,12 +78,11 @@ import {
   subscribeCompactSettingsNavigation,
 } from "./compact-settings-navigation";
 
-type SettingsTab = ReturnType<typeof useAppStore.getState>["settingsTab"];
-
 type NavItem = {
-  id: SettingsTab;
+  id: SettingsDestinationId;
   labelKey: string;
   titleKey: string;
+  subtitleKey?: string;
   icon: ReactNode;
   group: SettingsNavGroupId;
   experimentalBadgeKey?: string;
@@ -145,14 +122,13 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
     () => visibleSettingsNav(developerMode, includeDevelopmentOnly),
     [developerMode, includeDevelopmentOnly],
   );
-  const builtinTarget = compactTarget?.kind === "builtin" ? compactTarget : undefined;
-  const requestedTab = builtinTarget?.tab ?? storeTab;
+  const builtinTarget = compact && compactTarget?.kind === "builtin" ? compactTarget : undefined;
+  const requestedTab = builtinTarget?.tab ?? resolveSettingsTab(storeTab, storeAnchor);
   const tabHidden = isSettingsDestinationHidden(requestedTab, developerMode, includeDevelopmentOnly);
-  const tab = compact && tabHidden ? "general" : requestedTab;
+  const tab = compact && tabHidden ? "appearance" : requestedTab;
   const settingsAnchor = !tabHidden && compactDetail ? builtinTarget?.anchor ?? storeAnchor : undefined;
 
   const [query, setQuery] = useState("");
-  const saveError = useSyncExternalStore(subscribeSettingsSaveError, getSettingsSaveError);
   const [recoveringSettings, setRecoveringSettings] = useState(!settings);
   const [settingsRecoveryFailed, setSettingsRecoveryFailed] = useState(false);
   const [extensions, setExtensions] = useState<PluginScenicThemesDestinationMeta[] | null>(null);
@@ -200,13 +176,13 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
 
   useEffect(() => {
     if (extensionRef && extensions && !extensions.some((entry) => entry.ref === extensionRef)) {
-      setSettingsTab("general");
+      setSettingsTab("appearance");
     }
   }, [extensionRef, extensions, setSettingsTab]);
 
   useEffect(() => {
     if (compact || !settings || !tabHidden) return;
-    setSettingsTab("general");
+    setSettingsTab("appearance");
   }, [compact, settings, tabHidden, setSettingsTab]);
 
   const recoverSettings = useCallback(async () => {
@@ -236,7 +212,9 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
   useLayoutEffect(() => {
     if (!settingsAnchor) return;
     const clearStoreAnchor = () => {
-      if (useAppStore.getState().settingsAnchor === settingsAnchor) setSettingsAnchor(null);
+      if (useAppStore.getState().settingsAnchor !== settingsAnchor) return;
+      if (!builtinTarget && storeTab !== requestedTab) useAppStore.setState({ settingsTab: requestedTab });
+      setSettingsAnchor(null);
     };
     const target = t(settingsAnchor).trim();
     let cancelled = false;
@@ -271,7 +249,7 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [settingsAnchor, tab, t, setSettingsAnchor, settingsTabNonce]);
+  }, [settingsAnchor, tab, t, setSettingsAnchor, settingsTabNonce, builtinTarget, storeTab, requestedTab]);
 
   const saveSettings = async (patch: Partial<AppSettings>) => {
     await saveSettingsPatch(patch);
@@ -286,11 +264,12 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
   // so the global search dialog and this page stay in sync; only the icons
   // are view-level.
   const navItems: NavItem[] = useMemo(() => {
-    const iconFor: Record<SettingsTab, ReactNode> = {
+    const iconFor: Record<SettingsDestinationId, ReactNode> = {
       // Semantic Lucide glyphs for the settings destinations.
       appearance: <IconPalette size={14} />,
-      general: <IconSliders size={14} />,
-      ai: <IconSparkles size={14} />,
+      chat: <IconChat size={14} />,
+      behavior: <IconSparkles size={14} />,
+      system: <IconSliders size={14} />,
       voice: <IconMic size={14} />,
       shortcuts: <IconKeyboard size={14} />,
       instructions: <IconFileText size={14} />,
@@ -309,6 +288,7 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
       id: entry.id,
       labelKey: entry.labelKey,
       titleKey: entry.titleKey,
+      subtitleKey: entry.subtitleKey,
       icon: iconFor[entry.id],
       group: entry.group,
       experimentalBadgeKey: entry.experimentalBadgeKey,
@@ -316,14 +296,11 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
     }));
   }, [navEntries]);
 
-  // Search matches the tab label and the titles of the rows inside it, so
-  // typing e.g. "theme" or "主题" surfaces Basics even though the tab is
-  // named differently.
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return navItems;
     return navItems.filter((item) =>
-      [t(item.labelKey), ...item.keywordKeys.map((key) => t(key))].some((text) =>
+      [t(item.labelKey), t(item.titleKey), ...item.keywordKeys.map((key) => t(key))].some((text) =>
         text.toLowerCase().includes(q),
       ),
     );
@@ -343,7 +320,7 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
 
   const activeNavItem = navItems.find((item) => item.id === tab);
   const activeTitleKey = activeNavItem?.titleKey ?? "settings.title";
-  const tabNeedsSettings = ["general", "appearance", "ai", "voice", "shortcuts", "agent"].includes(tab);
+  const tabNeedsSettings = ["appearance", "chat", "behavior", "system", "voice", "shortcuts", "agent", "instructions"].includes(tab);
 
   return (
     <div
@@ -481,6 +458,9 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
               <Badge tone="warning">{t(activeNavItem.experimentalBadgeKey)}</Badge>
             ) : null}
           </h1>
+          {!extensionRef && activeNavItem?.subtitleKey ? (
+            <p className="settings-page-subtitle">{t(activeNavItem.subtitleKey)}</p>
+          ) : null}
 
           {loadingExtension ? (
             <div className="settings-recovery" role="status">{t("common.loading")}</div>
@@ -506,211 +486,22 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
             </div>
           ) : null}
 
-          {tab === "general" && settings && (
-            <div className="settings-stack">
-              <SettingsCard>
-                <AppDisplayNameRow settings={settings} saveSettings={saveSettings} />
-                <LanguageRow settings={settings} saveSettings={saveSettings} />
-                {platform === "darwin" && (
-                  <MacosWindowTranslucencyRow settings={settings} saveSettings={saveSettings} />
-                )}
-                <StartupAnimationRows settings={settings} saveSettings={saveSettings} />
-              </SettingsCard>
-
-              <NetworkProxySection settings={settings} saveSettings={saveSettings} />
-
-
-              <SettingsCard title={t("settings.power")}>
-                <SettingsRow
-                  title={t("settings.autoLaunch")}
-                  description={t("settings.autoLaunchDesc")}
-                >
-                  <SettingsToggle
-                    checked={settings.autoLaunch === true}
-                    label={t("settings.autoLaunch")}
-                    onChange={() => void saveSettings({ autoLaunch: !settings.autoLaunch })}
-                  />
-                </SettingsRow>
-                <SettingsRow
-                  title={t("settings.silentStartup")}
-                  description={t("settings.silentStartupDesc")}
-                >
-                  <SettingsToggle
-                    checked={settings.silentStartup === true}
-                    label={t("settings.silentStartup")}
-                    onChange={() => void saveSettings({ silentStartup: !settings.silentStartup })}
-                  />
-                </SettingsRow>
-                <SettingsRow
-                  title={t("settings.keepAwakeWhileRunning")}
-                  description={t("settings.keepAwakeWhileRunningDesc")}
-                >
-                  <SettingsToggle
-                    checked={settings.keepAwakeWhileRunning !== false}
-                    label={t("settings.keepAwakeWhileRunning")}
-                    onChange={() => void saveSettings({
-                      keepAwakeWhileRunning: settings.keepAwakeWhileRunning === false,
-                    })}
-                  />
-                </SettingsRow>
-                <SettingsRow
-                  title={t("settings.preventScreenSleep")}
-                  description={t("settings.preventScreenSleepDesc")}
-                >
-                  <SettingsToggle
-                    checked={settings.preventScreenSleep === true}
-                    label={t("settings.preventScreenSleep")}
-                    onChange={() => void saveSettings({ preventScreenSleep: !settings.preventScreenSleep })}
-                  />
-                </SettingsRow>
-                {(platform === "win32" || platform === "darwin") && (
-                  <SettingsRow
-                    title={t(platform === "darwin"
-                      ? "settings.temporaryWorkspaceContextMenuMac"
-                      : "settings.temporaryWorkspaceContextMenu")}
-                    description={t(platform === "darwin"
-                      ? "settings.temporaryWorkspaceContextMenuMacDesc"
-                      : "settings.temporaryWorkspaceContextMenuDesc")}
-                  >
-                    <SettingsToggle
-                      checked={settings.temporaryWorkspaceContextMenu !== false}
-                      label={t(platform === "darwin"
-                        ? "settings.temporaryWorkspaceContextMenuMac"
-                        : "settings.temporaryWorkspaceContextMenu")}
-                      onChange={() => void saveSettings({
-                        temporaryWorkspaceContextMenu: settings.temporaryWorkspaceContextMenu === false,
-                      })}
-                    />
-                  </SettingsRow>
-                )}
-
-              </SettingsCard>
-              {platform !== "darwin" && <CloseBehaviorSection />}
-              <ConfigTransferSection />
-              <StorageSettingsSection />
-            </div>
-          )}
-
           {tab === "appearance" && settings && (
-            <div className="appearance-settings">
-              <div className="appearance-basics">
-                <ThemeRow settings={settings} saveSettings={saveSettings} />
-                <FontSizeRow settings={settings} saveSettings={saveSettings} />
-              </div>
-              {saveError && <p className="appearance-error" role="alert">{t("settings.appearanceSaveError")}</p>}
-              <AppearancePanels key={settings.theme} settings={settings} saveSettings={saveSettings} />
-              <AppearanceMediaSection settings={settings} saveSettings={saveSettings} />
-            </div>
+            <AppearanceSettings settings={settings} saveSettings={saveSettings} platform={platform} />
           )}
 
-          {tab === "ai" && settings && (
-            <div className="settings-stack">
-              <SettingsCard title={t("settings.permissions")}>
-                <SettingsRow
-                  title={t("settings.permissionMode")}
-                  description={t("settings.permissionModeDesc")}
-                >
-                  <SettingsMenuSelect
-                    className="settings-permission-select"
-                    label={t("settings.permissionMode")}
-                    value={settings.defaultPermissionMode ?? "auto"}
-                    onChange={(mode) =>
-                      void saveSettings({
-                        defaultPermissionMode: mode as GlobalPermissionMode,
-                      })
-                    }
-                    options={[
-                      { id: "ask", label: t("settings.permissionModeAsk") },
-                      {
-                        id: "accept-edits",
-                        label: t("settings.permissionModeAcceptEdits"),
-                      },
-                      { id: "auto", label: t("settings.permissionModeAuto") },
-                    ]}
-                  />
-                </SettingsRow>
-              </SettingsCard>
-
-              <SettingsCard title={t("settings.defaultsTitle")}>
-                <SettingsRow title={t("settings.mode")} description={t("settings.modeDesc")}>
-                  <SegmentedControl
-                    value={settings.defaultMode ?? "agent"}
-                    onChange={(value) => void saveSettings({ defaultMode: value })}
-                    options={[
-                      { value: "agent", label: t("settings.modeAgent") },
-                      { value: "ptc", label: t("settings.modePtc") },
-                      { value: "plan", label: t("settings.modePlan") },
-                      { value: "goal", label: t("settings.modeGoal") },
-                    ]}
-                    label={t("settings.mode")}
-                    role="group"
-                  />
-                </SettingsRow>
-                <GoalBudgetSettingsRow settings={settings} saveSettings={saveSettings} />
-                <CommandShellRow settings={settings} saveSettings={saveSettings} />
-                <LinkOpenTargetRow settings={settings} saveSettings={saveSettings} />
-                <TranscriptDisplayModeRow settings={settings} saveSettings={saveSettings} />
-                <ContextUsageDisplayRow
-                  settings={settings}
-                  saveSettings={saveSettings}
-                />
-                <SettingsRow title={t("settings.backgroundJobContinuation")} description={t("settings.backgroundJobContinuationDesc")}>
-                  <SettingsToggle
-                    checked={settings.backgroundJobContinuationEnabled !== false}
-                    label={t("settings.backgroundJobContinuation")}
-                    onChange={() => void saveSettings({ backgroundJobContinuationEnabled: settings.backgroundJobContinuationEnabled === false })}
-                  />
-                </SettingsRow>
-                <SettingsRow title={t("settings.foregroundCacheWarming")} description={t("settings.foregroundCacheWarmingDesc")}>
-                  <SettingsToggle checked={settings.foregroundCacheWarmingEnabled === true} label={t("settings.foregroundCacheWarming")}
-                    onChange={() => void saveSettings({ foregroundCacheWarmingEnabled: settings.foregroundCacheWarmingEnabled !== true })} />
-                </SettingsRow>
-                <SettingsRow
-                  title={t("settings.enterToSend")}
-                  description={t("settings.enterToSendDesc")}
-                >
-                  <SettingsToggle
-                    checked={settings.enterToSend}
-                    label={t("settings.enterToSend")}
-                    onChange={() => void saveSettings({ enterToSend: !settings.enterToSend })}
-                  />
-                </SettingsRow>
-                <ProviderRetryCountRow settings={settings} saveSettings={saveSettings} />
-                <RunStatusReminderRow
-                  settings={settings}
-                  saveSettings={saveSettings}
-                />
-                <AskToolTimeoutRow
-                  settings={settings}
-                  saveSettings={saveSettings}
-                />
-                <PreSendCompactRows settings={settings} saveSettings={saveSettings} />
-                <LargePasteThresholdRow
-                  settings={settings}
-                  saveSettings={saveSettings}
-                />
-              </SettingsCard>
-
-              <SettingsCard title={t("settings.sessions")}>
-                <SettingsRow title={t("settings.sessionAutoArchive")} description={t("settings.sessionAutoArchiveDesc")}>
-                  <SettingsMenuSelect
-                    label={t("settings.sessionAutoArchive")}
-                    value={String(resolveSessionAutoArchiveDays(settings.sessionAutoArchiveDays) ?? "off")}
-                    options={[
-                      { id: "off", label: t("settings.sessionAutoArchiveOff") },
-                      ...SESSION_AUTO_ARCHIVE_DAYS.map(days => ({ id: String(days), label: t("settings.sessionAutoArchiveDays", { days }) })),
-                    ]}
-                    onChange={(id) => {
-                      const days = resolveSessionAutoArchiveDays(Number(id));
-                      if (id === "off" || days) void saveSettings({ sessionAutoArchiveDays: days ?? null });
-                    }}
-                  />
-                </SettingsRow>
-              </SettingsCard>
-              <ContextStrategySettings settings={settings} saveSettings={saveSettings} />
-              <ComputerUseSettings t={t} settings={settings} providers={providers} saveSettings={saveSettings} />
-            </div>
+          {tab === "chat" && settings && (
+            <ConversationSettings settings={settings} saveSettings={saveSettings} />
           )}
+
+          {tab === "behavior" && settings && (
+            <AgentBehaviorSettings settings={settings} saveSettings={saveSettings} providers={providers} />
+          )}
+
+          {tab === "system" && settings && (
+            <SystemSettings settings={settings} saveSettings={saveSettings} platform={platform} />
+          )}
+
           {tab === "voice" && !tabHidden && settings && (
             compactDetail && <VoiceSettingsSection settings={settings} providers={providers} saveSettings={saveSettings} />
           )}

@@ -46,6 +46,7 @@ import { registerWindowIpc } from "./window-ipc";
 import { registerWorktreeIpc } from "./worktree-ipc";
 import { createComposerTemplateLoader, registerWorkspaceIpc } from "./workspace-ipc";
 import { registerComposerIpc } from "./composer-ipc";
+import { createModeSkillRuntime } from "../runtime/mode-skills";
 import { registerBrowserReferenceIpc } from "./browser-reference-ipc";
 import { registerSpeechIpc } from "./speech-ipc";
 import { registerLiveVoiceIpc } from "./live-voice-ipc";
@@ -452,6 +453,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     agentExtensions,
     optionalWorkspaceRoot,
     activeUserSkills,
+    modeSkills: createModeSkillRuntime({ catalog: dependencies.modeServices.catalog, getHost }).catalog,
     disabledBuiltinSkills,
     pluginActiveInProject,
     loadComposerTemplatesCached,

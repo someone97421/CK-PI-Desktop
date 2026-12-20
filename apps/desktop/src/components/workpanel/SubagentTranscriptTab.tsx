@@ -60,7 +60,8 @@ function SubagentTranscriptSurface({ sessionId, delegationId, selection }: Props
       timings: collectDelegationTimings(items),
     };
   }, [messages, result]);
-  const outcome = selected ? subagentOutcome(selected.call, statuses) : undefined;
+  const recorded = selected ? subagentOutcome(selected.call, statuses) : undefined;
+  const outcome = recorded === "running" ? execution.summary?.status ?? recorded : recorded;
   const running = outcome === "running" && execution.live;
   const { scrollRef, contentRef, showJump, handleScroll, jumpToLatest, scheduleFollowScroll, releaseFollow, disclosureAnchorNotifier } = useFollowScroll();
   const initialPositionSet = useRef(false);
@@ -126,9 +127,9 @@ function SubagentTranscriptSurface({ sessionId, delegationId, selection }: Props
                     {transcript.historyError ? <button type="button" onClick={transcript.retryHistory}>{t("panel.subagentRetry")}</button> : null}
                   </div>
                 ) : null}
-                {selected ? <SubagentSupervision message={selected.call} running={outcome === "running"} /> : null}
+                {selected ? <SubagentSupervision message={selected.call} running={running} /> : null}
                 {result ? result.turns.map((turn) => {
-                  const turnOutcome = subagentOutcome(turn.call, statuses);
+                  const turnOutcome = turn === selected && outcome ? outcome : subagentOutcome(turn.call, statuses);
                   const lastReply = turn.timeline.findLast((item) => item.kind === "reply");
                   const turnActive = turnOutcome === "running" && (turn.call === selected?.call
                     ? running : turn.messages.some((message) => message.status === "streaming"));

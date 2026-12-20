@@ -964,10 +964,24 @@ describe("SubagentTranscriptTab cross-turn running & ComposerToolbar StopAllButt
     assert.match(runningHtml, /Audit background worker/);
     assert.match(
       runningHtml,
-      /<button[^>]*class="stop-btn"[^>]*aria-label="Stop explorer"[^>]*>/,
+      /<button[^>]*class="stop-btn subagent-stop-button"[^>]*aria-label="Stop explorer"[^>]*>/,
       "Stop button remains rendered while live store reports running even when parentRunning=false",
     );
-    assert.doesNotMatch(runningHtml, /<button[^>]*class="stop-btn"[^>]*disabled/);
+    assert.doesNotMatch(runningHtml, /<button[^>]*class="stop-btn subagent-stop-button"[^>]*disabled/);
+
+    // 同一任务续跑后，首次执行的详情不能控制新执行。
+    modules.useLiveSubagentsStore.getInitialState().bySession[SESSION_ID] = [
+      makeSubagent("del-cross", "running", { executionId: "del-cross:2" }),
+    ];
+    const previous = renderWithLocale(createElement(modules.SubagentTranscriptTab, { delegationId: "del-cross" }));
+    assert.doesNotMatch(previous, /subagent-stop-button/);
+    const resumed = { ...taskCall, toolResult: { details: {
+      ...taskCall.toolResult.details, execution: 2, executionId: "del-cross:2",
+    } } };
+    modules.useAppStore.getInitialState().messages = [resumed, childReply];
+    const latest = renderWithLocale(createElement(modules.SubagentTranscriptTab, { delegationId: "del-cross:2" }));
+    assert.match(latest, /subagent-stop-button/);
+    modules.useAppStore.getInitialState().messages = [taskCall, childReply];
 
     // Once the live store reports completed (still parentRunning=false), Stop button disappears
     Object.assign(modules.useLiveSubagentsStore.getInitialState(), {
@@ -979,7 +993,7 @@ describe("SubagentTranscriptTab cross-turn running & ComposerToolbar StopAllButt
     const completedHtml = renderWithLocale(
       createElement(modules.SubagentTranscriptTab, { delegationId: "del-cross" }),
     );
-    assert.doesNotMatch(completedHtml, /class="stop-btn"/);
+    assert.doesNotMatch(completedHtml, /subagent-stop-button/);
   });
 
   test("ComposerToolbar renders StopAllButton strictly when running subagents or background Bash > 0", () => {
@@ -1578,7 +1592,7 @@ window.runProbe = async () => {
   );
   const dockSubagentStopCall = ipcCalls.filter((c) => c.channel === IPC.invoke.agentStopSubagents).at(-1);
   check(
-    JSON.stringify(dockSubagentStopCall.args) === JSON.stringify({ sessionId: SESSION_ID, delegationIds: ["del-cross-1"] }),
+    JSON.stringify(dockSubagentStopCall.args) === JSON.stringify({ sessionId: SESSION_ID, delegationIds: ["del-cross-1"], expectedExecutions: { "del-cross-1": 1 } }),
     "TaskDock subagent Stop targets del-cross-1",
   );
 
@@ -1622,7 +1636,7 @@ window.runProbe = async () => {
   );
   const stopCall = ipcCalls.filter((c) => c.channel === IPC.invoke.agentStopSubagents).at(-1);
   check(
-    JSON.stringify(stopCall.args) === JSON.stringify({ sessionId: SESSION_ID, delegationIds: ["del-cross-1"] }),
+    JSON.stringify(stopCall.args) === JSON.stringify({ sessionId: SESSION_ID, delegationIds: ["del-cross-1"], expectedExecutions: { "del-cross-1": 1 } }),
     "SubagentTranscriptTab Stop targets del-cross-1",
   );
 

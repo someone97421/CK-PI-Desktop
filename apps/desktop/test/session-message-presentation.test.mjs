@@ -69,7 +69,7 @@ function loadComponent(name, extras = {}) {
       useChatTextActions: () => ({ copyText: () => {}, selectText: () => {} }),
     },
     "./ActionBarSlots": { ActionSlotSide: () => null },
-    "../../../plugins/renderer-slots/slot-message": { slotMessage: () => undefined },
+    "../../../plugins/renderer-slots/slot-message": { slotMessage: () => assert.fail("未注册插槽不应创建消息快照") },
     "@pi-desktop/shared": { browserReferenceSpans, splitComposerDirectoryPrompt, splitInlineContent },
     "@pi-desktop/plugin-sdk": { pluginReferenceSpans },
     "../../../lib/assistant-citations": { EMPTY_ASSISTANT_CITATIONS: [] },
@@ -90,11 +90,12 @@ function loadComponent(name, extras = {}) {
 }
 
 const origin = loadComponent("SessionMessageOrigin");
-const { MessageRow } = loadComponent("MessageRow", {
+const rowImports = {
   "./SessionMessageOrigin": origin,
   "./extra-attachments": { getExtraMessageAttachments },
   "./transcript-image-gallery": { TranscriptImageGallery: ({ children }) => children },
-});
+};
+const { MessageRow } = loadComponent("MessageRow", rowImports);
 const userMessage = {
   id: "incoming-row",
   role: "user",
@@ -112,6 +113,30 @@ const provenance = {
   kind: "task",
 };
 const render = (message) => renderToStaticMarkup(React.createElement(MessageRow, { message, isRunning: false }));
+
+test("用户操作插槽按需创建同一份快照并收到附件状态", () => {
+  const sides = [];
+  const snapshot = {};
+  let reads = 0;
+  const { MessageRow } = loadComponent("MessageRow", {
+    ...rowImports,
+    "../../../plugins/renderer-slots/use-slots": {
+      useSlotSessionId: () => "local-session",
+      useHasMessageEntries: slot => slot === "userAction",
+    },
+    "../../../plugins/renderer-slots/slot-message": { slotMessage: () => { reads++; return snapshot; } },
+    "./ActionBarSlots": { ActionSlotSide: ({ side, message, hasAttachments }) => {
+      assert.equal(message, snapshot);
+      assert.equal(hasAttachments, true);
+      sides.push(side);
+      return null;
+    } },
+  });
+  const message = { ...userMessage, attachments: [{ kind: "image", name: "a.png", ref: "a.png" }] };
+  renderToStaticMarkup(React.createElement(MessageRow, { message, isRunning: false }));
+  assert.equal(reads, 1);
+  assert.deepEqual(sides, ["left", "right"]);
+});
 
 test("a human message keeps editing, deletion and regenerate navigation", () => {
   const html = render(userMessage);
@@ -224,7 +249,9 @@ test("a selected Skill keeps its label and the inline image position among argum
     skillMentions: [{ start: 7, end: 27, id: "plugin/review" }],
     attachments: [{ kind: "image", name: "a.png", ref: "a.png", inlinePath: "@a.png" }],
   });
-  assert.match(html, /please .*?class="composer-chip-name">Review<.*? before <span data-image="a.png"><\/span> after/);
+  assert.match(html, /please .*?data-kind="skill".*?class="composer-chip-name">Review<.*? before .*?data-image="a\.png".*? after/);
+  const start = `expanded instructions\n${command}`.indexOf("@a.png");
+  assert.ok(html.includes(`data-image="a.png" data-source-start="${start}" data-source-end="${start + 6}"`));
   assert.doesNotMatch(html, /expanded instructions|@a.png/);
   assert.equal(html.match(/data-image=/g)?.length, 1);
 });
@@ -237,7 +264,8 @@ test("an @agent turn shows the typed text with the named delegate chipped (ADR 0
     agentMentions: [{ start: 5, end: 14, name: "explorer" }],
     skillMentions: [{ start: 21, end: 34, id: "review" }],
   });
-  assert.match(html, /look <span class="composer-chip" data-kind="agent"[^>]*>.*?class="composer-chip-name">explorer<\/span><\/span> where <span class="composer-chip" data-kind="skill"[^>]*>.*?class="composer-chip-name">review<\/span><\/span> runs/);
+  assert.match(html, /look .*?data-kind="agent".*?class="composer-chip-name">explorer<.*? where .*?data-kind="skill".*?class="composer-chip-name">review<.*? runs/);
+  assert.equal(html.match(/class="composer-chip-icon" aria-hidden="true"/g)?.length, 2);
   assert.doesNotMatch(html, /Call the `Task` tool/);
 
   // Offsets that do not point at an @token fall back to plain text.

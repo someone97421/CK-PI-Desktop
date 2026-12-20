@@ -442,6 +442,7 @@ function buildChipElement(
 
   const icon = document.createElement("span");
   icon.className = "composer-chip-icon";
+  icon.setAttribute("aria-hidden", "true");
   const monogram = chipMonogram(reference);
   if (monogram) icon.dataset.mono = monogram;
   else icon.innerHTML = chipSvg(iconKey, directory ? 26 : 13);

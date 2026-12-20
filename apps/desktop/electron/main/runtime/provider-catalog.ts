@@ -9,6 +9,8 @@ import {
   fileHostingWriteError,
   isProviderRetryCount,
   normalizeFileHostingSettings,
+  normalizeSidebarModulePreferences,
+  sidebarModulesWriteError,
   normalizeRunStatusReminderMinutes,
   MAX_RUN_STATUS_REMINDER_MINUTES,
   normalizeAskToolTimeoutMinutes,
@@ -212,6 +214,9 @@ export function createProviderCatalogRuntime({
       codemodeEnabled: (value as T & { codemodeEnabled?: unknown }).codemodeEnabled === true,
       jevEnabled: (value as T & { jevEnabled?: unknown }).jevEnabled === true,
       fileHosting: normalizeFileHostingSettings((value as T & { fileHosting?: unknown }).fileHosting),
+      ...(Object.prototype.hasOwnProperty.call(value, "sidebarModules")
+        ? { sidebarModules: normalizeSidebarModulePreferences((value as T & { sidebarModules?: unknown }).sidebarModules) }
+        : {}),
       transcriptDisplayMode: isTranscriptDisplayMode(value.transcriptDisplayMode) ? value.transcriptDisplayMode : "fully-folded",
       sessionContextDefaultOpen: (value as T & { sessionContextDefaultOpen?: unknown }).sessionContextDefaultOpen !== false,
       sessionAutoArchiveDays: resolveSessionAutoArchiveDays((value as T & { sessionAutoArchiveDays?: unknown }).sessionAutoArchiveDays),
@@ -235,6 +240,7 @@ export function createProviderCatalogRuntime({
       backgroundJobContinuationEnabled?: unknown;
       codemodeEnabled?: unknown;
       fileHosting?: unknown;
+      sidebarModules?: unknown;
       updatePreference?: unknown;
       lastNotifiedUpdateVersion?: unknown;
       networkProxy?: unknown;
@@ -250,6 +256,10 @@ export function createProviderCatalogRuntime({
       if (Object.prototype.hasOwnProperty.call(value, key) && typeof value[key] !== "boolean") {
         throw Object.assign(new Error(`${key} is invalid`), { errorCode: ErrorCodes.INVALID_PARAMS });
       }
+    }
+    const sidebarModulesProblem = sidebarModulesWriteError(value.sidebarModules);
+    if (sidebarModulesProblem) {
+      throw Object.assign(new Error(sidebarModulesProblem), { errorCode: ErrorCodes.INVALID_PARAMS });
     }
     const fileHostingProblem = fileHostingWriteError(value.fileHosting);
     if (fileHostingProblem) {

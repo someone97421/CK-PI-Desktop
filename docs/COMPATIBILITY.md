@@ -55,13 +55,17 @@
 
 旧 `TaskWait` 只用于历史展示；新任务按会话调度，续跑按执行区分投递回执。旧子代理快照无 `writeScope` 时沿用角色权限；显式指定的写入范围随快照恢复。旧 `scheduledTasksEnabled` 不再暂停调度，仍启用的任务将恢复运行，需按任务暂停。最近会话改用设备本地高度和折叠状态，不沿用旧分页设置。保留迁移链和旧转录读取，直至不再支持相关数据库与历史记录。核查入口：[迁移调度](../crates/host-core/src/db/repositories.rs)、[任务调度](../packages/agent-runtime/src/subagent-scheduler.ts)。
 
+模式目录优先读取 `mode.yaml`，没有清单时仍读写 `mode.md`。旧自定义 PTC 会话只从与快照唯一匹配的模式包加载技能，历史或当前任一停用项均不加载。旧子代理实时摘要缺少 `executionId` 时用 `delegationId` 匹配首次执行。旧设置入口 `general`、`ai` 分别落到外观、智能体行为；带搜索锚点时按设置项归属跳转。未配置 `sidebarModules` 的模块默认显示，关闭定时任务入口不影响调度。
+
 `session.moveProject` 沿用原有目录字符串，显式 `projectPath: null` 表示脱离项目；缺失或空白仍报错，旧 Host 不支持脱离。未首发的项目草稿切到临时空间时只转交输入与会话配置，不迁移原项目会话。`fsResolveRef` 可随临时草稿传入与文件索引相同的 `temporaryWorkspacePath`，已落库会话仍以 `sessionId` 为准。
+
+快捷短语改存应用设置 `quickPhrases`，无需变更数据库结构。仅桌面端在字段缺失时读取旧 `localStorage` 键 `pi.desktop.quickPhrases`，保留原 ID 和顺序，保存成功且旧值未变化后才清除旧键；空数组不重新导入。旧版不读取数据库中的短语，回退前需另行备份。核查入口：[快捷短语迁移](../apps/desktop/src/lib/quick-phrases.ts)。
 
 ### COMPAT-031：画布桥接与旧宿主、旧服务媒体返回
 
 [画布桥接](../plugins/canvas-bridge/main.cjs) 按连接发现的参数补传 `imageDetail`；旧服务缺少该字段时不发送，缺少 `canvas_view_images` 时标出未补取项。仅补取首批 6 个不同资产之后的缩略图，不改变显式原图请求。服务统一提供完整逐项预览结果后可删除补取逻辑。
 
-[画布连接](../plugins/canvas-bridge/connection.cjs) 的 NAS 持久 Key 已含成员路由；旧凭据仍通过网关申请 `X-Canvas-Mcp-Ticket`，不转换或覆盖原 PI 配置。停止支持旧网关后可移除申请和转发票据的分支。双端插件独立保存连接，不读取 PI 的会话和审批索引。
+[画布连接](../plugins/canvas-bridge/connection.cjs) 的 NAS 持久 Key 已含成员路由；旧凭据仍通过网关申请 `X-Canvas-Mcp-Ticket`。旧缓存申请票据返回 404 时，通过已登录页面重新获取一次当前 Key，不轮换密钥。停止支持旧网关后可移除申请和转发票据的分支。双端插件独立保存连接，不读取 PI 的会话和审批索引。
 
 [宿主能力](PLUGIN-EMBEDDING.md#工具媒体与后台续行) 均为可选。旧宿主保留单图、MP3 导出及最长 85 秒同步等待；新宿主按能力提供编号拼图、单条音轨与任务续行。`plugin-tasks-v1.json` 独立存储任务归属和工作键，旧版不读取，无需迁移现有连接或转录。降级前应停止待办，避免升级回来后补查。覆盖：[画布工作流](../apps/desktop/test/canvas-bridge-workflow.test.mjs)、[队列恢复与撤销](../apps/desktop/test/plugin-tasks.test.mjs)。
 

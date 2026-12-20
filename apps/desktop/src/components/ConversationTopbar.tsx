@@ -51,7 +51,7 @@ export function ConversationTopbar({
 }: {
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
-  onNewTask: () => void;
+  onNewTask?: () => void;
   onOpenSearch: () => void;
   compact?: boolean;
 }) {
@@ -324,7 +324,7 @@ export function ConversationTopbar({
 
       <div className="ct-right">
         <div className="ct-actions">
-          <TooltipButton
+          {onNewTask && <TooltipButton
             type="button"
             className="ct-icon-btn"
             tooltip={newTaskTooltip}
@@ -332,7 +332,7 @@ export function ConversationTopbar({
             onClick={onNewTask}
           >
             <IconNewSession size={15} />
-          </TooltipButton>
+          </TooltipButton>}
           <TooltipButton
             type="button"
             className="ct-icon-btn"

@@ -13,7 +13,9 @@ function fixture(normalize = () => {}) {
   let state = { settings: initial };
   const writes = [];
   const starts = new Map();
-  const store = { getState: () => state, setState: (patch) => { state = { ...state, ...patch }; } };
+  const store = { getState: () => state, setState: (patch) => {
+    state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) };
+  } };
   const api = { setSettings: (settings) => new Promise((resolve, reject) => {
     normalize(settings);
     const index = writes.length;
@@ -132,4 +134,55 @@ test("API normalization cannot mutate optimistic settings or defeat rollback", a
   write.reject(new Error("offline"));
   await rejected;
   assert.equal(f.store.getState().settings.networkProxy, undefined);
+});
+
+const phrases = [
+  { id: "b", title: "第二条", body: "  保留空格\n与换行  " },
+  { id: "a", title: "第一条", body: "正文" },
+];
+
+test("短语只写自身字段，写入确认后再更新，失败不算保存成功", async () => {
+  const f = fixture();
+  const saving = f.saveQuickPhrases(phrases);
+  const write = await f.started(0);
+  assert.deepEqual(write.settings, { quickPhrases: phrases });
+  assert.equal(f.store.getState().settings.quickPhrases, undefined);
+  const other = f.saveSettingsPatch({ theme: "light" });
+  write.resolve({ ok: true });
+  await saving;
+  const next = await f.started(1);
+  assert.deepEqual(next.settings.quickPhrases, phrases);
+  assert.equal(next.settings.theme, "light");
+  next.resolve({ ok: true });
+  await other;
+  const failed = assert.rejects(f.saveQuickPhrases([]), /offline/);
+  (await f.started(2)).reject(new Error("offline"));
+  await failed;
+  assert.deepEqual(f.store.getState().settings.quickPhrases, phrases);
+});
+
+test("快捷短语按序迁移，失败保留旧值，数据库已有空列表时不导回", async () => {
+  const source = await readFile(new URL("../src/lib/quick-phrases.ts", import.meta.url), "utf8");
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const exports = {};
+  const storage = new Map([["pi.desktop.quickPhrases", JSON.stringify(phrases)]]);
+  new Function("exports", "localStorage", code)(exports, { getItem: key => storage.get(key) ?? null, removeItem: key => storage.delete(key) });
+  const warnings = [], writes = [];
+  const migrate = (settings, save = async patch => writes.push(patch)) => exports.migrateQuickPhrases(settings, save, key => warnings.push(key));
+  await migrate({ quickPhrases: [] });
+  assert.equal(writes.length, 0);
+  assert.equal(storage.size, 1);
+  const fallback = await migrate({}, async () => { throw new Error("offline"); });
+  assert.deepEqual(fallback.quickPhrases, phrases);
+  assert.equal(storage.size, 1);
+  assert.deepEqual(warnings, ["settings.quickPhraseMigrationFailed"]);
+  const restored = await migrate({ theme: "light" });
+  assert.deepEqual(writes, [{ quickPhrases: phrases }]);
+  assert.deepEqual(restored, { theme: "light", quickPhrases: phrases });
+  assert.equal(storage.size, 0);
+  storage.set("pi.desktop.quickPhrases", "not-json");
+  await migrate({});
+  assert.equal(writes.length, 1);
+  assert.equal(storage.size, 1);
+  assert.equal(warnings.at(-1), "settings.quickPhraseReadFailed");
 });

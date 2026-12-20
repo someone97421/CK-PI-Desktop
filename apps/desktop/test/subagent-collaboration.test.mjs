@@ -21,10 +21,18 @@ async function loadSource(relative, modules = {}, globals = {}, extra = "") {
   return sandbox.module.exports;
 }
 
+const supervisionModules = {
+  "../../../hooks/use-chat-session-capability": { useChatSessionCapability: () => true },
+  "../../../plugins/renderer-slots/use-slots": { useSlotSessionId: () => "" },
+  "../../../lib/tool-display": { delegationExecutionKey: details => details.executionId ?? details.delegationId },
+  "../subagents/live-subagents-store": { useLiveSubagentsStore: select => select({ bySession: {} }) },
+};
+
 test("子代理运行上下文按任务会话和执行版本隔离，不依赖主轮运行", async () => {
   const jsx = (type, props) => ({ type, props });
   const state = { activeSessionId: "other-session", runningSessions: {}, messages: [], agentStatuses: {} };
   const component = await loadSource("../src/features/chat/transcript/SubagentSupervision.tsx", {
+    ...supervisionModules,
     react: { useMemo: (factory) => factory() },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "react-i18next": { useTranslation: () => ({ i18n: { resolvedLanguage: "zh-CN" } }) },
@@ -56,6 +64,7 @@ test("保存回执更新任务消息时，协作进度不变也刷新观测条�
   let previousContext;
   const jsx = (type, props) => ({ type, props });
   const component = await loadSource("../src/features/chat/transcript/SubagentSupervision.tsx", {
+    ...supervisionModules,
     react: { useMemo: (factory, deps) => {
       if (!previousDeps || deps.some((value, index) => value !== previousDeps[index])) {
         previousContext = factory();
@@ -170,10 +179,7 @@ test("停止入口共享 busy，pending 按会话、任务和执行隔离", asyn
   const effects = [];
   let finish;
   const response = new Promise(resolve => { finish = resolve; });
-  const component = await loadSource("../src/features/chat/transcript/SubagentStopButton.tsx", {
-    react: { useEffect: (effect) => effects.push(effect) },
-    "react/jsx-runtime": { jsx, jsxs: jsx },
-    "react-i18next": { useTranslation: () => ({ t: (key) => key }) },
+  const stops = await loadSource("../src/lib/subagent-stops.ts", {
     zustand: { create: (init) => {
       let state = init();
       const useStore = (select) => select(state);
@@ -181,11 +187,18 @@ test("停止入口共享 busy，pending 按会话、任务和执行隔离", asyn
       useStore.setState = (update) => { state = { ...state, ...update(state) }; };
       return useStore;
     } },
-    "../../../lib/api": { api: { stopSubagents: async (request) => {
+    "./api": { api: { stopSubagents: async (request) => {
       requests.push(request);
       await response;
       return { pending: ["child"] };
     } } },
+  });
+  const component = await loadSource("../src/features/chat/transcript/SubagentStopButton.tsx", {
+    react: { useEffect: (effect) => effects.push(effect) },
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "react-i18next": { useTranslation: () => ({ t: (key) => key }) },
+    "../../../hooks/use-chat-session-capability": { useChatSessionCapability: () => true },
+    "../../../lib/subagent-stops": stops,
     "../../../stores/app-store": { useAppStore: (select) => select({ sessions: [{ id: "owner" }] }) },
     "../../../components/ui": { Button: "button", TooltipButton: "button" },
   });

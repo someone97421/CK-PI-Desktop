@@ -70,6 +70,7 @@ import {
 } from "./temporary-workspace";
 import { createHostRuntime } from "./runtime/host";
 import { createSidecarRuntime } from "./runtime/sidecar";
+import { createModeSkillRuntime } from "./runtime/mode-skills";
 import { createComputerCursorOverlay } from "./computer-use/cursor-overlay";
 import { createForegroundCacheWarming } from "./runtime/foreground-cache-warming";
 import { createEventPersistence } from "./runtime/event-persistence";
@@ -454,6 +455,7 @@ const createdSessionLaunchRuntime = createSessionLaunchRuntime({
   modelsDevCatalog,
   getWorkspacePath: currentWorkspacePath,
   resolveModeDefinition: (mode) => modeServices.catalog.definition(mode),
+  getModeCatalog: () => modeServices.catalog,
   pluginActiveInProject,
   bindingForModel,
   effectiveSubagentModelConfig,
@@ -987,6 +989,7 @@ const sidecarRuntime = createSidecarRuntime({
   plugins,
   sessionProjects,
   loadUserSkillBody,
+  loadModeSkillBody: createModeSkillRuntime({ catalog: modeServices.catalog, getHost }).loadForSession,
   activeUserSkills,
   disabledBuiltinSkills,
   pluginActiveInProject,

@@ -1,4 +1,4 @@
-import { SETTINGS_NAV, type SettingsTabId } from "../../lib/settings-search";
+import { resolveSettingsTab, SETTINGS_NAV, type SettingsDestinationId } from "../../lib/settings-search";
 
 export type CompactSettingsLayer = "settings-directory" | "settings-detail";
 
@@ -8,7 +8,7 @@ type CompactSettingsNavigation = Readonly<{
 }>;
 
 type SettingsDestination =
-  | { kind: "builtin"; tab: SettingsTabId; anchor?: string }
+  | { kind: "builtin"; tab: SettingsDestinationId; anchor?: string }
   | { kind: "extension"; ref: string };
 
 export function parseCompactSettingsTarget(target?: string): SettingsDestination | undefined {
@@ -18,7 +18,9 @@ export function parseCompactSettingsTarget(target?: string): SettingsDestination
   }
   if (!target?.startsWith("builtin:")) return;
   const [id, anchor] = target.slice("builtin:".length).split("#", 2);
-  const tab = SETTINGS_NAV.find((entry) => entry.id === id)?.id;
+  const tab = id === "general" || id === "ai"
+    ? resolveSettingsTab(id, anchor)
+    : SETTINGS_NAV.find((entry) => entry.id === id)?.id;
   if (tab) return { kind: "builtin", tab, anchor: anchor || undefined };
 }
 

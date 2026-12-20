@@ -90,7 +90,11 @@ export type AudioEnhancementSettings = {
   prompt: string;
 };
 
+export type QuickPhrase = { id: string; title: string; body: string };
+
 export type AppSettings = {
+  /** 缺省表示尚未迁移；空数组表示用户已清空。 */
+  quickPhrases?: QuickPhrase[];
   audioEnhancement?: AudioEnhancementSettings;
   videoEnhancement?: AudioEnhancementSettings;
   fileHosting?: FileHostingSettings;

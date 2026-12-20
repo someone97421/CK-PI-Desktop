@@ -101,14 +101,20 @@ class CanvasConnection {
       if (typeof this.token !== "string" || !this.token) throw fail("INVALID_CONNECTION", "画布没有返回 Agent 连接凭据");
       // 新版 NAS 的持久 Key 自带成员路由；旧网关仍需单独申请票据。
       if (nas && !/^mcp\.[\w-]+\.[\w-]{43}$/.test(this.token)) {
-        const response = await this.request("/__gateway/api/mcp-install-ticket", { method: "POST", body: { token: this.token } });
+        const response = await this.request("/__gateway/api/mcp-install-ticket", {
+          method: "POST", body: { token: this.token },
+        }).catch(error => {
+          // 网关升级后旧票据路由已移除，只允许用已登录的页面重新取一次现有 Key。
+          if (token && error.status === 404) throw fail("LEGACY_TICKET_REMOVED", "画布已升级到持久 Key");
+          throw error;
+        });
         this.ticket = response.data?.ticket;
         if (typeof this.ticket !== "string") throw fail("INVALID_CONNECTION", "NAS 没有返回账号路由票据");
       }
       return this.request("/api/agent/tools", { agent: true });
     };
     const definitions = await loadTools(savedToken).catch(error => {
-      if (!savedToken || error.code !== "INVALID_AGENT_CREDENTIAL") throw error;
+      if (!savedToken || (error.code !== "INVALID_AGENT_CREDENTIAL" && error.code !== "LEGACY_TICKET_REMOVED")) throw error;
       return loadTools();
     });
     this.tools = definitions.data?.tools ?? definitions.tools;

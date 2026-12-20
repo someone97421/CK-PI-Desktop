@@ -94,6 +94,20 @@ test("sidebar renders global pins once, outside project folding and history limi
       html.match(/<section[^>]*data-sidebar-session-section="pinned"[\s\S]*?<\/section>/)?.[0] ??
       "";
     const html = render();
+    const withModules = (sidebarModules) => render({ settings: { ...seed.settings, sidebarModules } });
+    const noPins = withModules({ pinnedSessions: false });
+    assert.equal(pinnedSection(noPins), "");
+    assert.ok(rows(noPins).includes("open-pin"));
+    const noProjects = withModules({ projects: false });
+    assert.match(noProjects, /sidebar-standalone-sessions is-fill/);
+    assert.doesNotMatch(noProjects, /data-sidebar-project-group=|data-action="new-project"/);
+    assert.ok(rows(noProjects).includes("normal-00"));
+    const noRecent = withModules({ sessions: false });
+    assert.doesNotMatch(noRecent, /data-sidebar-session-section="temporary"|data-action="session-sort"|data-action="new-standalone-session"/);
+    assert.ok(rows(noRecent).includes("normal-00"));
+    const hidden = withModules({ scheduled: false, pluginMarket: false, projectNewTask: false, newProject: false });
+    assert.doesNotMatch(hidden, /data-nav="(?:scheduled|plugins)"|class="sidebar-session-group-add"|data-action="new-project"/);
+    assert.match(hidden, /data-nav="settings"/);
     const expectedPins = [
       "blank-path-pin",
       "closed-pin",

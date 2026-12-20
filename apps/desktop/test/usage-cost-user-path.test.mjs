@@ -28,6 +28,7 @@ import { api } from "../../apps/desktop/src/lib/api";
 import { useAppStore } from "../../apps/desktop/src/stores/app-store";
 
 const calls = [];
+api.getSessionCompactionModel = async () => null;
 api.getSessionUsageCost = (sessionId) => new Promise((resolve, reject) => {
   calls.push({ sessionId, resolve, reject });
 });

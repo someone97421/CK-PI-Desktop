@@ -1,5 +1,6 @@
-import { acceptsCodemodePreference, isAgentLikeMode, type ModeRunResult, type SessionSummary } from "@pi-desktop/shared";
-import { hasSavedPtcMode } from "./legacy-ptc";
+import { acceptsCodemodePreference, isAgentLikeMode, type SessionSummary } from "@pi-desktop/shared";
+import { legacyPtcResources } from "./legacy-ptc";
+import { enabledModeSkillsOrNone, type ModeSkillCatalog } from "./mode-skills";
 import { runtimeToolDefinitions } from "./tool-binding";
 import { sessionSubagentsEnabled } from "./session-subagents";
 import { join } from "node:path";
@@ -83,6 +84,7 @@ export type SessionLaunchRuntimeDependencies = {
   modelsDevCatalog: ModelsDevCatalog;
   getWorkspacePath: () => string | null;
   resolveModeDefinition?: (mode: Mode) => Promise<ModeDefinition | undefined>;
+  getModeCatalog?: () => ModeSkillCatalog;
   pluginActiveInProject: (
     pluginId: string,
     projectPath: string | null | undefined,
@@ -113,6 +115,7 @@ export function createSessionLaunchRuntime({
   modelsDevCatalog,
   getWorkspacePath,
   resolveModeDefinition,
+  getModeCatalog,
   pluginActiveInProject,
   bindingForModel,
   effectiveSubagentModelConfig,
@@ -688,12 +691,12 @@ export function createSessionLaunchRuntime({
     await refreshUserMcp(projectPath);
     const mcpWorkingDirectory = projectPath ?? (await resolveSessionWorkspace(runtimeState.host!, sessionId)).path;
     const userMcpTools = await userMcp.toolsForProject(projectPath ?? null, mcpWorkingDirectory);
-    // Skill catalog (D174): only id/name/description cross to the sidecar; the
-    // document body is fetched on demand through the local `Skill` tool. Host
-    // skills come first so a plugin's entry reads as a refinement of them, and
-    // the user's own skills come last so they win a name clash in the model's
-    // reading order.
+    // 启动只传技能摘要，调用时再按会话模式加载正文。
     const disabledSkillIds = await disabledBuiltinSkills();
+    const mode = normalizeMode(overrides.mode ?? session.mode ?? settings.defaultMode ?? "agent");
+    const catalog = getModeCatalog?.();
+    const legacy = await legacyPtcResources(runtimeState.host, catalog, mode, sessionId);
+    const modeSkills = await enabledModeSkillsOrNone(legacy ? legacy.skills : catalog, mode);
     const pluginSkills = [
       ...builtinSkills({
         workspacePath: projectPath,
@@ -714,6 +717,7 @@ export function createSessionLaunchRuntime({
         name: skill.name,
         description: skill.description,
       })),
+      ...modeSkills,
     ];
     // Subagents (ADR 0062): definitions are re-read per launch so editing
     // `~/.agents/subagents` or the registry takes effect on the next prompt, and every
@@ -893,15 +897,11 @@ export function createSessionLaunchRuntime({
             : [],
         ),
     );
-    const mode = normalizeMode(
-      overrides.mode ?? session.mode ?? settings.defaultMode ?? "agent",
-    );
-    const modeDefinition = await resolveModeDefinition?.(mode);
+    const modeDefinition = legacy ? legacy.state.ptcSnapshot : await resolveModeDefinition?.(mode);
     if (remoteWorkspace && modeDefinition?.stages.length) {
       throw Object.assign(new Error("远程工作区不支持阶段模式"), { errorCode: "MODE_REMOTE_UNSUPPORTED" });
     }
     let jevApiKey: string | undefined;
-    const legacy = mode === "ptc" && hasSavedPtcMode(await runtimeState.host.call<ModeRunResult>("modes.get", { sessionId, includePtcSnapshot: true }));
     const codemodeEnabled = !legacy && (mode === "ptc" || (acceptsCodemodePreference(mode) && settings.codemodeEnabled === true));
     if (!legacy && isAgentLikeMode(mode) && settings.jevEnabled === true) {
       try {

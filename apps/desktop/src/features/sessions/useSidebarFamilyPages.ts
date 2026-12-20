@@ -15,21 +15,25 @@ type SidebarFamilyPagesInput<T extends Entry> = {
   initialLimit: number;
   limit: number;
   recentCollapsed: boolean;
+  showRecent: boolean;
+  showProjects: boolean;
 };
 
 export function useSidebarFamilyPages<T extends Entry>({
   recent, entries, pins, collapsed, limits, initialLimit, limit, recentCollapsed,
+  showRecent, showProjects,
 }: SidebarFamilyPagesInput<T>) {
-  const projects = useMemo(() => entries.map(entry => ({
+  const projects = useMemo(() => !showProjects ? [] : entries.map(entry => ({
     entry,
     collapsedProject: entry.meta.collapsed ?? collapsed[entry.key] ?? false,
     candidates: entry.sessions.filter(session => !pins.has(session.id)),
-  })), [entries, pins, collapsed]);
-  const collaboration = useSidebarCollaborations(recentCollapsed ? null : recent, projects);
-  const recentPage = useMemo(() => recentCollapsed
+  })), [entries, pins, collapsed, showProjects]);
+  const hideRecent = !showRecent || recentCollapsed;
+  const collaboration = useSidebarCollaborations(hideRecent ? null : recent, showProjects ? projects : null);
+  const recentPage = useMemo(() => hideRecent
     ? { visibleSessions: [] as ReturnType<typeof projectSessionCollaborationSidebarRows>, nextPageCount: 0 }
     : getVisibleRecentSessions(projectSessionCollaborationSidebarRows(recent, collaboration), limit),
-    [recent, collaboration, limit, recentCollapsed]);
+    [recent, collaboration, limit, hideRecent]);
   const projectPages = useMemo(() => projects.map(({ entry, collapsedProject, candidates }) => {
     const families = projectSessionCollaborationSidebarRows(candidates, collaboration);
     const visibleSessions = families.slice(0, limits[entry.key] ?? initialLimit);

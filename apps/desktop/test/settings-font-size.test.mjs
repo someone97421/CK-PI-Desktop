@@ -1,4 +1,4 @@
-import { readAppSource, readSettingsSource } from "./helpers/source-contracts.mjs";
+import { readAppSource } from "./helpers/source-contracts.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -9,21 +9,16 @@ const rowSource = await readFile(
   "utf8",
 );
 const appSource = await readAppSource();
-const settingsPageSource = await readSettingsSource();
 const tokensSource = await readFile(
   new URL("../src/styles/tokens.css", import.meta.url),
   "utf8",
 );
 const styles = await loadStyles();
 
-test("Appearance retains global font scale alongside per-mode font panels", () => {
-  const generalStart = settingsPageSource.indexOf(
-    '{tab === "general" && settings && (',
-  );
-  const aiStart = settingsPageSource.indexOf('{tab === "ai" && settings && (');
-  const generalSource = settingsPageSource.slice(generalStart, aiStart);
-  const panels = generalSource.indexOf("<AppearancePanels ");
-  const fontSize = generalSource.indexOf("<FontSizeRow ");
+test("外观保留全局字号和分区字体面板", async () => {
+  const source = await readFile(new URL("../src/features/settings/pages/AppearanceSettings.tsx", import.meta.url), "utf8");
+  const panels = source.indexOf("<AppearancePanels ");
+  const fontSize = source.indexOf("<FontSizeRow ");
   assert.ok(fontSize >= 0);
   assert.ok(panels > fontSize);
 });

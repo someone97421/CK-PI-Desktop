@@ -21,7 +21,8 @@ import {
   type RefObject,
 } from "react";
 import { applyCompletion, detectTrigger, fuzzyMatchCommand, type BrowserReferenceTab, type ComposerCommand, type FuzzyMatch } from "@pi-desktop/shared";
-import { useQuickPhrases, type QuickPhrase } from "../../../../lib/quick-phrases";
+import type { QuickPhrase } from "@pi-desktop/shared";
+import { selectQuickPhrases } from "../../../../lib/quick-phrases";
 import { useTranslation } from "react-i18next";
 import { api } from "../../../../lib/api";
 import {
@@ -196,7 +197,7 @@ export function useComposerCompletions({
   useEffect(() => {
     if (!composing) frozenBrowserItemsRef.current = browserItems;
   }, [composing, browserItems]);
-  const phrases = useQuickPhrases();
+  const phrases = useAppStore(selectQuickPhrases);
   const [group, selectGroup] = useState<CompletionGroup | null>(null);
   useEffect(() => { selectGroup(null); }, [host.triggerKey, host.open, referenceSessionId]);
   const allItems = useMemo<CompletionItem[]>(() => {

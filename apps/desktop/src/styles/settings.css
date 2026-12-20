@@ -331,6 +331,17 @@
   line-height: var(--leading-heading);
 }
 
+.settings-section-title:has(+ .settings-page-subtitle) {
+  margin-bottom: 6px;
+}
+
+.settings-page-subtitle {
+  margin: 0 0 20px;
+  color: var(--ds-text-secondary);
+  font-size: var(--text-md);
+  line-height: var(--leading-body);
+}
+
 .settings-nav-experimental {
   flex: 0 0 auto;
   padding: 1px 6px;

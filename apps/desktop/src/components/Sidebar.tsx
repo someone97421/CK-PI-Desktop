@@ -70,7 +70,7 @@ import {
   ProjectRunBadge,
   ProjectRunRail,
 } from "./ProjectRunIndicator";
-import { formatSessionLink } from "@pi-desktop/shared";
+import { formatSessionLink, sidebarModuleVisible } from "@pi-desktop/shared";
 import type { ProjectRecord, SessionSummary } from "@pi-desktop/shared";
 import type {
   ProjectMeta,
@@ -253,6 +253,11 @@ export function Sidebar({
   const canNavBack = useAppStore((s) => s.canNavBack);
   const page = useAppStore((s) => s.page);
   const settings = useAppStore((s) => s.settings);
+  const moduleVisible = (id: Parameters<typeof sidebarModuleVisible>[1]) =>
+    sidebarModuleVisible(settings?.sidebarModules, id);
+  const showPinnedSection = moduleVisible("pinnedSessions");
+  const showSessionsSection = moduleVisible("sessions");
+  const showProjectsSection = moduleVisible("projects");
   // Project headers must answer "is anything running under here?" while the
   // group is collapsed, so both affordances are resolved once per render
   // rather than re-derived per row.
@@ -643,9 +648,10 @@ export function Sidebar({
   }, [composingSlotId, displaySessionSort, sessionMeta, taskTitle]);
 
   const pinnedSessions = useMemo(
-    () => getGlobalPinnedSessions(filtered, sessionMeta, projectMeta, showArchived)
-      .sort(compareSessions),
-    [filtered, sessionMeta, projectMeta, showArchived, compareSessions],
+    () => showPinnedSection
+      ? getGlobalPinnedSessions(filtered, sessionMeta, projectMeta, showArchived).sort(compareSessions)
+      : [],
+    [filtered, sessionMeta, projectMeta, showArchived, compareSessions, showPinnedSection],
   );
   const pinnedSessionIds = useMemo(
     () => new Set(pinnedSessions.map((session) => session.id)),
@@ -948,6 +954,7 @@ export function Sidebar({
   const { collaboration, visibleRecentSessions, recentNextPageCount, projectPages } = useSidebarFamilyPages({
     recent: recentSessions, entries: projectEntries, pins: pinnedSessionIds, collapsed: projectCollapsed,
     limits: projectSessionLimits, initialLimit: MAX_VISIBLE_SESSIONS,
+    showRecent: showSessionsSection, showProjects: showProjectsSection,
     limit: recentLayout.limit, recentCollapsed: recentLayout.collapsed,
   });
 
@@ -2434,7 +2441,7 @@ export function Sidebar({
               <IconMore size={14} />
             </TooltipButton>
           </div>
-          <TooltipButton
+          {moduleVisible("projectNewTask") && <TooltipButton
             type="button"
             className="sidebar-session-group-add"
             tooltip={entry.active ? t("project.newTask") : t("project.openAndNewTask", { defaultValue: "Open project and create task" })}
@@ -2442,7 +2449,7 @@ export function Sidebar({
             onClick={() => void createProjectSession(entry.path)}
           >
             <IconNewSession size={13} />
-          </TooltipButton>
+          </TooltipButton>}
         </div>
         <div
           id={`${projectId}-sessions`}
@@ -2608,7 +2615,8 @@ export function Sidebar({
           </section>
         ) : null}
 
-        <SidebarRecentSessionsSection
+        {showSessionsSection && <SidebarRecentSessionsSection
+          fill={!showProjectsSection}
           label={t("nav.recentSessions")} emptyLabel={t("nav.noRecentSessions")}
           collapsed={recentLayout.collapsed} onToggleCollapsed={recentLayout.toggleCollapsed}
           rows={visibleRecentSessions.length ? renderFamilyRows(visibleRecentSessions, { global: true, recent: true }) : null}
@@ -2618,7 +2626,7 @@ export function Sidebar({
           onOpenSectionMenu={(event) => openSectionMenu("sessions", event.clientX, event.clientY)}
           onBodyScroll={() => closeMenus(false)}
           actions={<div className="sidebar-toolbar-actions">
-              <div className="sidebar-menu-wrap">
+              {moduleVisible("sessionSort") && <div className="sidebar-menu-wrap">
                 <TooltipButton
                   type="button"
                   className={`sidebar-toolbar-button ${sortOpen === "sessions" ? "active" : ""}`}
@@ -2639,8 +2647,8 @@ export function Sidebar({
                 >
                   <IconArrowUpDown size={14} />
                 </TooltipButton>
-              </div>
-              <TooltipButton
+              </div>}
+              {moduleVisible("newSession") && <TooltipButton
                 type="button"
                 className="sidebar-toolbar-button"
                 data-action="new-standalone-session"
@@ -2649,10 +2657,11 @@ export function Sidebar({
                 onClick={() => void createSession({ projectPath: null })}
               >
                 <IconNewSession size={14} />
-              </TooltipButton>
+              </TooltipButton>}
           </div>}
-        />
+        />}
 
+        {showProjectsSection && <>
         <div
           className="sidebar-list-toolbar"
           data-sidebar-section="projects"
@@ -2687,7 +2696,7 @@ export function Sidebar({
             >
               <IconArrowUpDown size={14} />
             </TooltipButton>
-            <TooltipButton
+            {moduleVisible("newProject") && <TooltipButton
               type="button"
               className="sidebar-toolbar-button"
               data-action="new-project"
@@ -2696,7 +2705,7 @@ export function Sidebar({
               onClick={() => void openProjectPicker()}
             >
               <IconNewProject size={14} />
-            </TooltipButton>
+            </TooltipButton>}
           </div>
         </div>
 
@@ -2749,6 +2758,7 @@ export function Sidebar({
             </>
           ) : null}
         </div>
+        </>}
 
         <div className="sidebar-footer no-drag">
           <div className="footer-actions">
@@ -2763,7 +2773,7 @@ export function Sidebar({
             >
               <IconSettings size={14} aria-hidden />
             </TooltipButton>
-            <TooltipButton
+            {moduleVisible("pluginMarket") && <TooltipButton
               type="button"
               className={`footer-action ${page === "plugins" ? "active" : ""}`}
               data-nav="plugins"
@@ -2779,8 +2789,8 @@ export function Sidebar({
               aria-pressed={page === "plugins"}
             >
               <IconPlug size={14} aria-hidden />
-            </TooltipButton>
-              <TooltipButton
+            </TooltipButton>}
+            {moduleVisible("scheduled") && <TooltipButton
                 type="button"
                 className={`footer-action ${page === "scheduled" ? "active" : ""}`}
                 data-nav="scheduled"
@@ -2790,7 +2800,7 @@ export function Sidebar({
                 aria-pressed={page === "scheduled"}
               >
                 <IconClock size={14} aria-hidden />
-              </TooltipButton>
+            </TooltipButton>}
             <NotificationCenter onBeforeOpen={() => closeMenus(false)} />
             <RemoteAccessButton />
             <RemoteAccessButton kind="computer" />

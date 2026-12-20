@@ -15,7 +15,7 @@ import {
   type TranscriptEntry,
 } from "../../../lib/assistant-turns";
 import { sessionAllows } from "../../../lib/remote-session-safety";
-import { useSlotSessionId } from "../../../plugins/renderer-slots/use-slots";
+import { useHasMessageEntries, useSlotSessionId } from "../../../plugins/renderer-slots/use-slots";
 import { useAppStore } from "../../../stores/app-store";
 import { TranscriptReadOnlyContext } from "./context";
 import { selectionMarkdownWithinRow } from "../../../lib/selection-quote";
@@ -272,9 +272,12 @@ export const AssistantTurn = memo(function AssistantTurn({
     () => complete ? getAssistantTurnContent(entry) : "",
     [complete, entry],
   );
-  const slotReply = useMemo(() => complete && actionMessage
+  const hasActions = useHasMessageEntries("assistantAction");
+  const hasExtras = useHasMessageEntries("entryExtra");
+  const hasAttachments = Boolean(actionMessage?.attachments?.length);
+  const slotReply = useMemo(() => complete && actionMessage && (hasActions || hasExtras)
     ? slotMessage("assistant", { ...actionMessage, content }) : undefined,
-  [complete, actionMessage, content]);
+  [complete, actionMessage, content, hasActions, hasExtras]);
   const streaming = !settledTask && isActive && summary.streaming;
   /*
     The turn owns the menu for its whole subtree, the answer rows it renders
@@ -327,12 +330,12 @@ export const AssistantTurn = memo(function AssistantTurn({
         <AssistantTurnBody entry={entry} isActive={isActive} delegationsLive={delegationsLive} runtimeActivity={runtimeActivity} />
         {/* Mounted with the reply slots, so a streaming turn never grows it;
             plugin entry extras stay beneath it. */}
-        {slotReply ? <TurnChangesCard tools={changeTools} /> : null}
-        {!task && !isActive && metaMessage ? (
+        {complete && actionMessage ? <TurnChangesCard tools={changeTools} /> : null}
+        {!isActive && (!task || settledTask) && metaMessage ? (
           <MessageMeta
             modelId={modelId}
             responseModelId={responseModelId}
-            usage={usage}
+            usage={settledTask?.usage ?? usage}
             responseDurationMs={responseDurationMs}
             responseOutputTokens={responseOutputTokens}
             responseOutputEstimated={summary.responseOutputEstimated}
@@ -341,7 +344,7 @@ export const AssistantTurn = memo(function AssistantTurn({
         {(content || hasError) && actionMessage && !transcriptReadOnly ? (
           <div className="message-actions">
             <MessageTimestamp createdAt={actionMessage.createdAt} />
-            <ActionSlotSide slot="assistantAction" side="left" message={slotReply} />
+            {hasActions && slotReply && <ActionSlotSide slot="assistantAction" side="left" message={slotReply} hasAttachments={hasAttachments} />}
             {complete ? (
               <CopyButton text={content} label={t("chat.copy")} />
             ) : null}
@@ -400,11 +403,11 @@ export const AssistantTurn = memo(function AssistantTurn({
                 <IconChat size={13} />
               </TooltipButton>
             ) : null}
-            <ActionSlotSide slot="assistantAction" side="right" message={slotReply} />
+            {hasActions && slotReply && <ActionSlotSide slot="assistantAction" side="right" message={slotReply} hasAttachments={hasAttachments} />}
           </div>
         ) : null}
-        {slotReply ? (
-          <EntryExtraStack message={slotReply} task={{
+        {hasExtras && slotReply ? (
+          <EntryExtraStack message={slotReply} hasAttachments={hasAttachments} task={{
             messageIds: (entry.sourceMessages ?? messages).map((message) => message.id),
             settled: Boolean(settledTask),
           }} />

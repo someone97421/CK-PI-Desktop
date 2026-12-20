@@ -38,7 +38,7 @@ export function CollapsedTitlebarActions({
   sidebarToggleShortcut,
 }: {
   onToggleSidebar: () => void;
-  onNewTask: () => void;
+  onNewTask?: () => void;
   sidebarToggleShortcut: string;
 }) {
   const { t } = useTranslation();
@@ -59,7 +59,7 @@ export function CollapsedTitlebarActions({
       >
         <IconSidebar size={15} />
       </TooltipButton>
-      <TooltipButton
+      {onNewTask && <TooltipButton
         className="title-nav-btn"
         tooltip={t("nav.newTask")}
         ariaLabel={t("nav.newTask")}
@@ -67,7 +67,7 @@ export function CollapsedTitlebarActions({
         onClick={onNewTask}
       >
         <IconNewSession size={15} />
-      </TooltipButton>
+      </TooltipButton>}
     </div>
   );
 }
