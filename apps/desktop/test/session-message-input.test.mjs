@@ -67,7 +67,7 @@ function promptFixture({ beginTurn = () => ({ turnId: "turn-1" }), dispatch = ()
     getAgentHostBridge: () => pushQueued ? { queue: { push: pushQueued } } : null,
     modeRuns: { ...builtinModeRuns, prepareTurn(input) { modeInputs.push(input.content); return builtinModeRuns.prepareTurn(input); } },
     logger: { app() {} }, agentExtensions: { cancelPrompts() {} }, cancelSessionTools() {},
-    persistenceOutbox: { async flush() {} }, dataDir: "/unused-no-attachments",
+    persistenceOutbox: { prepareSessionReplacement: (_id, _host, replace) => replace() }, dataDir: "/unused-no-attachments",
     ...coordination, activeTurns, completionNoticeTurns, approvedExecutionIdsBySession: new Map(), claimedExecutionSessions: new Map(),
     resolveAgentRuntimeLaunch: async (sessionId) => ({ providerId: "provider", modelId: "model",
       sidecarParams: { sessionId, provider: { modelConfig: { input: ["text"] } } } }),

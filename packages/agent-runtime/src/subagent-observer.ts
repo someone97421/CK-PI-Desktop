@@ -30,8 +30,19 @@ export function redactSubagentData(value: unknown, secrets: readonly string[] = 
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
 }
 
+/** 保留 UTF-16 偏移量约定，切口落在代理对中间时将整个字符留给下一段。 */
+export function reportBoundary(text: string, offset: number): number {
+  return (text.codePointAt(offset - 1) ?? 0) > 0xffff ? offset - 1 : offset;
+}
+
+export function reportPage(text: string, offset: number, size: number) {
+  const start = reportBoundary(text, offset);
+  const end = reportBoundary(text, start + size);
+  return { text: text.slice(start, end), nextOffset: end < text.length ? end : null };
+}
+
 function clip(text: string, size: number): string {
-  return text.length <= size ? text : `${text.slice(0, size)}\n[truncated; inspect transcript by toolCallId]`;
+  return text.length <= size ? text : `${text.slice(0, reportBoundary(text, size))}\n[truncated; inspect transcript by toolCallId]`;
 }
 
 function isPendingGuide(guide: SubagentGuideReceipt): boolean {
@@ -342,9 +353,10 @@ export class SubagentObserver {
       earliestRetainedStep: this.steps[0]?.seq ?? 1,
       historyTruncated: fromStep < (this.steps[0]?.seq ?? 1),
       recordReference: "Full tool records are retained in the session transcript under toolCallId.",
-      steps: selected.map((step) => ({ ...step, args: clip(step.args, 800),
-        result: step.result?.slice(offset, offset + 3000),
-        nextOffset: (step.result?.length ?? 0) > offset + 3000 ? offset + 3000 : null })),
+      steps: selected.map((step) => {
+        const page = step.result === undefined ? undefined : reportPage(step.result, offset, 3000);
+        return { ...step, args: clip(step.args, 800), result: page?.text, nextOffset: page?.nextOffset ?? null };
+      }),
       nextStep: selected.at(-1)?.seq !== undefined && selected.at(-1)!.seq < this.started ? selected.at(-1)!.seq + 1 : null,
       guides: this.guides.slice(-4).map((guide) => ({ ...guide })),
     };

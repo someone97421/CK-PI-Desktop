@@ -836,10 +836,8 @@ const sessionCollaboration = createSessionCollaborationService({
   getSidecar,
   getBridge: () => mainState.agentHostBridge,
   getActiveTurn: (sessionId) => activeTurns.get(sessionId),
-  flushTranscript: async () => {
-    await persistenceOutbox.flush(getHost);
-    return persistenceOutbox.size() === 0;
-  },
+  flushTranscript: async (sessionId) =>
+    await persistenceOutbox.flushWithin(getHost, 2_000, sessionId) && persistenceOutbox.size(sessionId) === 0,
   isPluginLoaded: (pluginId) => plugins.listLoaded().some((plugin) => plugin.manifest.id === pluginId),
   isQuitting: () => mainState.quitting,
   onChanged: () => sendToRenderer(IPC.event.sessionsChanged, { reason: "session.collaboration" }),
@@ -1299,10 +1297,7 @@ registerShutdownHandlers({
   activeTurns,
   persistenceOutbox,
   closeSubagentSnapshots: () => subagentSnapshots.closeOwner(),
-  flushTaskSummaries: async () => {
-    await sessionCoordination.taskTranscript.flush();
-    await persistenceOutbox.flush(getHost);
-  },
+  flushTaskSummaries: () => sessionCoordination.taskTranscript.flush(),
   inflightCheckpointer,
   flushEventPersistence: eventPersistence.flush,
   pluginPanels,

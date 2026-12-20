@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { PersistenceOutbox } from "../electron/main/persistence-outbox.ts";
-import { readMainSource } from "./helpers/main-source.mjs";
+import { HostProcess } from "@pi-desktop/host-runtime";
+import { readMainModule, readMainSource } from "./helpers/main-source.mjs";
 
 const silent = () => undefined;
 
@@ -31,10 +32,52 @@ test("session delete drops the outbox for that session (D318)", async () => {
 });
 
 test("handshake drains the outbox before the renderer can hydrate (D327)", async () => {
-  const main = await readMainSource();
-  assert.match(main, /await persistenceOutbox\.flush\(\(\) => host\)/);
-  assert.doesNotMatch(main, /void persistenceOutbox\.flush\(\(\) => host\)/);
-  assert.match(main, /session\.recoverInflightMessages/);
+  const host = await readMainModule("runtime/host.ts");
+  assert.match(host, /await persistenceOutbox\.flush\(\(\) => runtimeState\.host, STARTUP_APPEND_TIMEOUT_MS\);[\s\S]*?await h\.call\("session\.recoverInflightMessages"\)/);
+});
+
+test("旧队列等待超时不移除消息，重启按序回放，只有发送给 Host 的孤立代理项被替换", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-outbox-replay-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "session-message-outbox.json");
+  const literal = String.raw`\ud83e`;
+  const entries = [
+    { key: "a", sessionId: "s", message: { id: "a", report: { statement: "中\ud83e\n[truncated]" } } },
+    { key: "b", sessionId: "other", message: { id: "b", content: `🦖${literal}\\\udc00` } },
+    { key: "c", sessionId: "s", message: { id: "c", content: "原文🦖" } },
+  ];
+  await writeFile(path, JSON.stringify(entries));
+  const pending = new PersistenceOutbox(dir, silent);
+  const timeouts = [];
+  const noReply = { isAvailable: () => true, async call(_method, _params, timeout) {
+    timeouts.push(timeout);
+    throw new Error("host RPC timeout: session.appendMessage");
+  } };
+  await pending.flush(() => noReply, 5000);
+  assert.deepEqual(timeouts, [5000]);
+  const stalled = { isAvailable: () => true, call: () => new Promise(() => {}) };
+  assert.equal(await pending.flushWithin(() => stalled, 5), false);
+  assert.equal(pending.size(), entries.length);
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), entries);
+
+  // 使用真实的请求编码与回执路径，不启动 Host、不打开数据库。
+  const sent = [];
+  const host = Object.assign(Object.create(HostProcess.prototype), {
+    available: true, pending: new Map(),
+    child: { exitCode: null, killed: false, stdin: { write(line) {
+      const { id, params } = JSON.parse(line);
+      sent.push(params);
+      host.onLine(JSON.stringify({ id, result: {} }));
+    } } },
+  });
+  const restored = new PersistenceOutbox(dir, silent);
+  await restored.flush(() => host);
+  assert.deepEqual(sent, [
+    { sessionId: "s", message: { id: "a", report: { statement: "中\uFFFD\n[truncated]" } } },
+    { sessionId: "other", message: { id: "b", content: `🦖${literal}\\\uFFFD` } },
+    { sessionId: "s", message: entries[2].message },
+  ]);
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), []);
 });
 
 test("message_end checkpoints the finished snapshot before settling (D327)", async () => {
@@ -195,6 +238,57 @@ test("a full outbox rejects an entry instead of reporting it enqueued", async ()
   );
 });
 
+test("慢会话不拦截其他会话的回执或历史修改，同会话仍按序单写", { timeout: 5000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-outbox-lanes-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const outbox = new PersistenceOutbox(dir, silent);
+  const gate = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const calls = [];
+  const host = mockHost(async (_method, { message }) => {
+    calls.push(message.id);
+    if (message.id === "first") { started.resolve(); await gate.promise; }
+  });
+  const append = (sessionId, id) => outbox.enqueue({ key: id, sessionId, message: { id } }, () => host);
+  await append("slow", "first");
+  await started.promise;
+  await append("slow", "second");
+  const replacing = outbox.prepareSessionMutation("slow", () => host);
+  try {
+    await append("ok", "third");
+    await outbox.prepareSessionMutation("ok", () => host);
+    assert.deepEqual(calls, ["first", "third"]);
+    assert.equal(outbox.size("ok"), 0);
+    assert.equal(outbox.size("slow"), 2);
+  } finally {
+    gate.resolve();
+    await replacing;
+  }
+  assert.deepEqual(calls, ["first", "third", "second"]);
+  assert.equal(outbox.size(), 0);
+});
+
+test("重启读取待写快照按会话过滤，展示裁剪不改变原始消息", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-outbox-overlay-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "session-message-outbox.json");
+  const entries = [
+    { key: "usage", sessionId: "s", turnId: "t", usage: {} },
+    { key: "other", sessionId: "other", message: { id: "m", content: "other" } },
+    { key: "answer", sessionId: "s", message: { id: "m", role: "assistant", content: "🦖".repeat(60), providerReplay: {} } },
+    { key: "tool", sessionId: "s", message: { id: "tool", role: "tool", content: "结果", toolResult: { data: "x".repeat(100) } } },
+  ];
+  await writeFile(path, JSON.stringify(entries));
+  const outbox = new PersistenceOutbox(dir, silent);
+  const rows = await outbox.pendingMessages("s", 41);
+  assert.deepEqual(rows.map((row) => row.id), ["m", "tool"]);
+  assert.equal(rows[0].providerReplay, undefined);
+  assert.ok(rows[0].content.length <= 41);
+  assert.doesNotMatch(rows[0].content, /[\ud800-\udfff]/u);
+  assert.deepEqual(rows[1].toolResult, { _truncated: true });
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), entries);
+});
+
 test("non-unique flush errors still pause the outbox", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pi-outbox-"));
   const outbox = new PersistenceOutbox(dir, silent);
@@ -342,8 +436,8 @@ for (const mutation of ["delete", "replace"]) {
         receipt.resolve();
         await flushing;
         assert.equal(outbox.size(), 0);
-        assert.deepEqual(delivered, mutation === "delete" ? ["tail"] : ["new", "tail"]);
-        assert.deepEqual(acknowledged, mutation === "delete" ? ["s2"] : ["s1", "s2"]);
+        assert.deepEqual(delivered, mutation === "delete" ? ["tail"] : ["tail", "new"]);
+        assert.deepEqual(acknowledged, mutation === "delete" ? ["s2"] : ["s2", "s1"]);
         assert.deepEqual(JSON.parse(await readFile(join(dir, "session-message-outbox.json"), "utf8")), []);
       } finally {
         receipt.resolve();

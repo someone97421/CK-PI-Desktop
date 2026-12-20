@@ -500,6 +500,7 @@ export function createSessionSlice({
         );
         if (
           currentState.runningSessions[id] !== true &&
+          !detail.pendingMessages?.length &&
           durableCoversLiveSessionMessages(detail.session?.messages ?? [], liveMessages)
         ) {
           runtime.liveSessionTranscripts.delete(id);

@@ -420,6 +420,7 @@ export function registerSessionIpc({
             messageAround?: string;
             messageLimit?: number;
             contentLimit?: number;
+            includePending?: boolean;
           },
     ) => {
       if (!host) throw new Error("host unavailable");
@@ -430,6 +431,10 @@ export function registerSessionIpc({
         if (!sidecar) throw new Error("sidecar unavailable");
         return sidecar.call("native.session.get", { id, ...request });
       }
+      // 先取快照，避免 Host 读到旧窗口、随后回执又将同一条待写消息移除。
+      const pendingMessages = request.includePending === true && request.messageBefore === undefined && !request.messageAround
+        ? await persistenceOutbox.pendingMessages(id, request.contentLimit && request.contentLimit > 0 ? request.contentLimit : undefined)
+        : undefined;
       const [result, { providers, defaults }] = await Promise.all([
         host.call<{ session?: RuntimeSession | null }>("session.get", {
           id,
@@ -456,6 +461,7 @@ export function registerSessionIpc({
       return {
         ...result,
         session: enriched(result.session, providers, defaults),
+        ...(pendingMessages?.length ? { pendingMessages } : {}),
         ...(pendingAsks !== undefined ? { pendingAsks } : {}),
       };
     },

@@ -50,7 +50,7 @@ import {
   type SubagentCollaborationSnapshot,
   type SubagentGuideReceipt,
 } from "@pi-desktop/shared";
-import { SubagentObserver, type SubagentObservation } from "./subagent-observer.js";
+import { reportBoundary, SubagentObserver, type SubagentObservation } from "./subagent-observer.js";
 import {
   SUBAGENT_CHECKPOINT_FORMAT_VERSION,
   SUBAGENT_CONTEXT_CODEC_VERSION,
@@ -304,9 +304,10 @@ export function boundedReport(value: string): string {
   if (text.length <= MAX_SUBAGENT_REPORT_CHARS) return text;
   const marker = "\n\n[subagent report truncated]\n\n";
   const available = MAX_SUBAGENT_REPORT_CHARS - marker.length;
-  const head = Math.ceil(available / 2);
-  const tail = Math.floor(available / 2);
-  return `${text.slice(0, head)}${marker}${text.slice(-tail)}`;
+  const head = reportBoundary(text, Math.ceil(available / 2));
+  const tail = text.length - (available - head);
+  const start = reportBoundary(text, tail) === tail ? tail : tail + 1;
+  return `${text.slice(0, head)}${marker}${text.slice(start)}`;
 }
 
 /** Keep opaque provider/tool-call ids inside the session scratch directory. */

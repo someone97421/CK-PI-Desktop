@@ -124,6 +124,14 @@ test("a settlement arriving during an in-flight drain is settled by that same dr
   );
 });
 
+test("协作结算只检查所属会话的待写回执", async () => {
+  const host = createHost("host", () => ({ messages: [] }));
+  const { service } = createService({ getHost: () => host, flushTranscript: async id => id === "ready" });
+  await service.settle("blocked", "t1");
+  await service.settle("ready", "t2");
+  assert.deepEqual(methodCalls(host, "session.collaboration.settle").map(row => row.params), [{ turnId: "t2" }]);
+});
+
 test("a settlement recorded against a previous host is settled on the current host", async () => {
   const previous = createHost("host-1", () => ({ messages: [] }));
   const current = createHost("host-2", () => ({ messages: [] }));

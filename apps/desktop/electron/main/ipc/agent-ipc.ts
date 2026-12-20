@@ -506,18 +506,19 @@ export function registerAgentIpc({
       }
 
       try {
-        await persistenceOutbox.flush(() => host);
-        const truncated = await host.call<{
-          revision?: {
-            rootUserId?: string;
-            revisionCount?: number;
-            activeRevision?: number;
-          } | null;
-        }>("session.truncateFrom", {
-          sessionId: req.sessionId,
-          ...(truncateFromMessageId ? { fromMessageId: truncateFromMessageId } : {}),
-          ...(truncateBefore !== undefined ? { truncateBefore } : {}),
-        });
+        const currentHost = host;
+        const truncated = await persistenceOutbox.prepareSessionReplacement(req.sessionId, () => currentHost, () =>
+          currentHost.call<{
+            revision?: {
+              rootUserId?: string;
+              revisionCount?: number;
+              activeRevision?: number;
+            } | null;
+          }>("session.truncateFrom", {
+            sessionId: req.sessionId,
+            ...(truncateFromMessageId ? { fromMessageId: truncateFromMessageId } : {}),
+            ...(truncateBefore !== undefined ? { truncateBefore } : {}),
+          }));
         const revision = truncated.revision;
         if (
           revision?.rootUserId &&

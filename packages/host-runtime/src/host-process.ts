@@ -52,6 +52,14 @@ export type HostProcessOptions = {
   diagnoseFailure?: (context: { lastStderr: string; message: string }) => DiagnosedHostFailure | null;
 };
 
+function serializeHostRequest(request: object): string {
+  const json = JSON.stringify(request);
+  // stringify 原样保留完整字符，只把孤立代理项写成 \udxxx。serde_json 会拒绝
+  // 这些转义且无法回传请求 ID。先跳过成对反斜杠，保留代码和嵌套 JSON 中的字面量。
+  if (!json.includes("\\ud")) return json;
+  return json.replace(/\\\\|\\ud[89a-f][0-9a-f]{2}/g, (escape) => escape.length === 2 ? escape : "\uFFFD");
+}
+
 function isHostOverloaded(error: unknown): boolean {
   const candidate = error as {
     errorCode?: unknown;
@@ -342,7 +350,7 @@ export class HostProcess {
     }
     const id = randomUUID();
     const timeoutMs = timeoutOverrideMs ?? rpcTimeoutMs(method, params);
-    const payload = JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
+    const payload = serializeHostRequest({ jsonrpc: "2.0", id, method, params }) + "\n";
     const requestBytes = Buffer.byteLength(payload, "utf8");
     if (requestBytes > MAX_HOST_STDIN_LINE_BYTES) {
       throw Object.assign(new Error(

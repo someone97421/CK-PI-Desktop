@@ -55,6 +55,10 @@
 
 旧 `TaskWait` 只用于历史展示；新任务按会话调度，续跑按执行区分投递回执。旧子代理快照无 `writeScope` 时沿用角色权限；显式指定的写入范围随快照恢复。旧 `scheduledTasksEnabled` 不再暂停调度，仍启用的任务将恢复运行，需按任务暂停。最近会话改用设备本地高度和折叠状态，不沿用旧分页设置。保留迁移链和旧转录读取，直至不再支持相关数据库与历史记录。核查入口：[迁移调度](../crates/host-core/src/db/repositories.rs)、[任务调度](../packages/agent-runtime/src/subagent-scheduler.ts)。
 
+旧 `session-message-outbox.json` 可能含子代理摘要截断留下的孤立 UTF-16 代理项。[Host 发送端](../packages/host-runtime/src/host-process.ts) 在回放时仅将残缺字符替换为 `U+FFFD`，保留完整字符与字面转义。无需删队列或迁移数据库；等待超时不是写入回执，未确认项保留供后续回放。核查入口：[队列恢复](../apps/desktop/test/persistence-outbox.test.mjs)。
+
+待写文件仍为同一数组，按会话独立回放，保留同会话顺序、失败退避与让行。桌面和局域网远控打开最新对话时可随 `sessionGet` 请求 `includePending`；可选 `pendingMessages` 仅用于按消息 ID 合并显示，不计入 Host 分页坐标或持久化凭证。旧客户端忽略该字段，旧主程序仍只返回正式历史。
+
 模式目录优先读取 `mode.yaml`，没有清单时仍读写 `mode.md`。旧自定义 PTC 会话只从与快照唯一匹配的模式包加载技能，历史或当前任一停用项均不加载。旧子代理实时摘要缺少 `executionId` 时用 `delegationId` 匹配首次执行。旧设置入口 `general`、`ai` 分别落到外观、智能体行为；带搜索锚点时按设置项归属跳转。未配置 `sidebarModules` 的模块默认显示，关闭定时任务入口不影响调度。
 
 `session.moveProject` 沿用原有目录字符串，显式 `projectPath: null` 表示脱离项目；缺失或空白仍报错，旧 Host 不支持脱离。未首发的项目草稿切到临时空间时只转交输入与会话配置，不迁移原项目会话。`fsResolveRef` 可随临时草稿传入与文件索引相同的 `temporaryWorkspacePath`，已落库会话仍以 `sessionId` 为准。

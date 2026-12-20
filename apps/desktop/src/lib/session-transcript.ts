@@ -225,6 +225,32 @@ export function removeLiveSessionMessage(
   ]);
 }
 
+/** 待写行已有正式 ID，不参与乐观发送的文本匹配。保留磁盘行顺序及原始分页坐标。 */
+export function mergePendingSessionMessages(durable: UiMessage[], pending: UiMessage[], hasMoreBefore: boolean): UiMessage[] {
+  const byId = new Map(pending.map((row) => [row.id, row]));
+  const stored = durable.map((row) => {
+    const next = byId.get(row.id);
+    if (!next) return row;
+    byId.delete(row.id);
+    if (isInFlightMessage(row) && !isInFlightMessage(next)) return next;
+    if (hasTerminalTaskResult(next) && !durableTaskCovers(row, next)) return next;
+    return row;
+  });
+  const start = hasMoreBefore && durable.length ? Date.parse(durable[0].createdAt) : -Infinity;
+  const missing = [...byId.values()]
+    .filter((row) => !(Date.parse(row.createdAt) < start))
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  const merged: UiMessage[] = [];
+  let i = 0;
+  for (const row of stored) {
+    while (i < missing.length && Date.parse(missing[i].createdAt) < Date.parse(row.createdAt)) {
+      merged.push(missing[i++]);
+    }
+    merged.push(row);
+  }
+  return merged.concat(missing.slice(i));
+}
+
 /**
  * Treat a durable session read as a lower-water mark while live rows exist.
  *

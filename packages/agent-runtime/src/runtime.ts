@@ -294,7 +294,7 @@ import type {
   SubagentPersistenceState,
   SubagentRecallStatus,
 } from "./subagent-persistence.js";
-import { redactSubagentData, type SubagentObservation } from "./subagent-observer.js";
+import { redactSubagentData, reportPage, type SubagentObservation } from "./subagent-observer.js";
 import {
   EXTERNAL_SUBAGENT_NO_RESUME,
   ExternalSubagentRun,
@@ -5936,7 +5936,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       savedState = this.persistenceClient.isMemoryOnly(record.delegationId) ? "memory-only" : "persistence-error";
       const code = (error as { code?: unknown } | null)?.code;
       const label = typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : "UNKNOWN";
-      const detail = error instanceof Error ? `：${error.message.replace(/^\[[A-Z_]+\]\s*/, "").replace(/\s+/g, " ").slice(0, 500)}` : "";
+      const detail = error instanceof Error
+        ? `：${reportPage(error.message.replace(/^\[[A-Z_]+\]\s*/, "").replace(/\s+/g, " "), 0, 500).text}` : "";
       savedReason = savedState === "memory-only" ? undefined : `${phase}失败（${label}）${detail}`;
       if (!record.stopRequested && record.execution === execution && ["completed", "failed"].includes(record.status)) {
         record.persistenceState = savedState;
@@ -6639,7 +6640,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     if (!run || refusal) {
       const receipt: SubagentGuideReceipt = {
         execution: options.expectedExecution ?? record?.execution ?? 1, delegationId, commandId,
-        instruction: run?.observation.safe(instruction, 12_000) ?? redactSubagentData(instruction).slice(0, 12_000),
+        instruction: run?.observation.safe(instruction, 12_000) ?? reportPage(redactSubagentData(instruction), 0, 12_000).text,
         ...(options.source ? { source: options.source } : {}),
         status: "rejected", receivedAt: Date.now(), reason: `${refusal ?? "That subagent has no active run."} Guidance was not applied.`,
       };
@@ -6731,8 +6732,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
           details.history = rows.map((message) => {
             const safe = observation.safe(message.toolResult ?? message.content, 256 * 1024);
             return { id: message.id, toolCallId: message.toolCallId, toolName: message.toolName,
-              args: observation.safe(message.toolArgs, 800), text: safe.slice(offset, offset + (around ? 8000 : 1000)),
-              nextOffset: safe.length > offset + (around ? 8000 : 1000) ? offset + (around ? 8000 : 1000) : null };
+              args: observation.safe(message.toolArgs, 800), ...reportPage(safe, offset, around ? 8000 : 1000) };
           });
           details.nextMessageBefore = response.session?.hasMoreBefore ? response.session.messageStart : null;
         }
@@ -6764,7 +6764,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     const text = event.kind === "stop"
       ? `Delegation ${record.delegationId}: cancellation requested by ${event.source}. Existing effects remain; in-flight cancellation may still be pending.${event.source === "user" ? " The user explicitly stopped this work. Do not recreate it or treat this as a retryable failure." : ""}`
       : event.kind === "guide" ? guideStatusLine(record.delegationId, event.guide)
-      : content.length > 5000 ? `${content.slice(0, 4800)}\n[truncated; query TaskInspect for delegation ${record.delegationId}]` : content;
+      : content.length > 5000 ? `${reportPage(content, 0, 4800).text}\n[truncated; query TaskInspect for delegation ${record.delegationId}]` : content;
     this.supervisionInbox.set(id, { delegationId: record.delegationId, epoch: record.startedEpoch, text, priority: event.kind === "stop" ? 0 : event.kind === "guide" ? 1 : 2,
       passive: event.kind === "guide",
       ...(event.kind === "report" ? { reportRange: { first: event.report.reportSeq, last: event.report.reportSeq, fromStep: event.report.fromStep, toStep: event.report.toStep } } : {}),

@@ -175,7 +175,7 @@ test("a repeated before-quit cannot bypass the pending renderer confirmation", a
     getSidecar: () => null,
     getMcpControl: () => null,
     activeTurns: new Map(),
-    persistenceOutbox: { flush: async () => {}, size: () => 0 },
+    persistenceOutbox: { flushWithin: async () => true, size: () => 0 },
     closeSubagentSnapshots: async () => {},
     inflightCheckpointer: { flushAll: async () => {}, dispose },
     flushEventPersistence: async () => {},

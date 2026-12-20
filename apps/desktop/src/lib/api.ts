@@ -475,6 +475,8 @@ function normalizeSessionDetail(detail: SessionDetail | null): SessionDetail | n
 }
 
 export type SessionHistoryReadOptions = {
+  /** 仅最新会话视图附带未确认消息；持久化核对与历史分页不使用。 */
+  includePending?: boolean;
   /** Center a bounded read on this stable ID and retain its original text. */
   messageAround?: string;
   /** Return the newest page ending before this zero-based message offset. */
@@ -850,7 +852,7 @@ export const api = {
   getSearchContext: (request: SessionSearchContextRequest) =>
     invoke<SessionSearchContext>(IPC.invoke.sessionSearchContext, request),
   getSession: (id: string, options?: SessionHistoryReadOptions) =>
-    invoke<{ session: SessionDetail | null; pendingAsks?: AskToolRequest[] }>(IPC.invoke.sessionGet, {
+    invoke<{ session: SessionDetail | null; pendingAsks?: AskToolRequest[]; pendingMessages?: UiMessage[] }>(IPC.invoke.sessionGet, {
       id,
       ...(options ?? {}),
     }).then((result) => ({

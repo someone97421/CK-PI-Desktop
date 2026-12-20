@@ -1,13 +1,13 @@
 import { link, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { decodeBinaryStorage, encodeBinaryStorage } from "@pi-desktop/host-runtime";
-import { ErrorCodes } from "@pi-desktop/shared";
+import { ErrorCodes, type UiMessage } from "@pi-desktop/shared";
 import type { HostProcess } from "./host-process";
 
 type MessageAppend = {
   key: string;
   sessionId: string;
-  message?: unknown;
+  message?: UiMessage;
   usage?: unknown;
   turnId?: string;
 };
@@ -21,6 +21,13 @@ const MAX_TRANSIENT_ATTEMPTS = 5;
 const RETRY_BACKOFF_MS = 5_000;
 const MAX_RETRY_BACKOFF_MS = 60_000;
 
+function displayText(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const marker = "\n[truncated for display]".slice(0, limit);
+  const end = limit - marker.length;
+  return text.slice(0, (text.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end) + marker;
+}
+
 /**
  * Keeps transcript appends away from a dead host pipe. The file is an
  * application-owned outbox, while SQLite remains exclusively host-owned.
@@ -33,10 +40,10 @@ export class PersistenceOutbox {
   private readonly now: () => number;
   private readonly retries = new WeakMap<MessageAppend, AppendRetry>();
   private entries: MessageAppend[] = [];
-  private flushing: Promise<void> | null = null;
+  private readonly flushing = new Map<string, Promise<void>>();
   private readonly mutationDrains = new Map<string, number>();
   private persistChain = Promise.resolve();
-  private mutationChain = Promise.resolve();
+  private readonly mutations = new Map<string, Promise<void>>();
   private readonly loaded: Promise<void>;
   private onMessagePersisted?: (sessionId: string, entry: MessageAppend) => Promise<void> | void;
 
@@ -56,13 +63,17 @@ export class PersistenceOutbox {
     this.onMessagePersisted = callback;
   }
   enqueue(entry: MessageAppend, getHost: () => HostProcess | null): Promise<void> {
-    return this.queueMutation(() => this.enqueueEntry(entry, getHost));
+    return this.queueMutation(entry.sessionId, () => this.enqueueEntry(entry, getHost));
   }
 
-  // 入队等待刷新时仍按调用顺序执行，防止旧快照晚于新快照写入。
-  private queueMutation(action: () => Promise<void>): Promise<void> {
-    const mutation = this.mutationChain.then(action);
-    this.mutationChain = mutation.catch(() => undefined);
+  // 同一会话的入队、删除与历史修改串行。跨会话只共享磁盘原子写，不互等 Host 回执。
+  private queueMutation(sessionId: string, action: () => Promise<void>): Promise<void> {
+    const mutation = (this.mutations.get(sessionId) ?? this.loaded).then(action);
+    const settled = mutation.catch(() => undefined);
+    this.mutations.set(sessionId, settled);
+    void settled.then(() => {
+      if (this.mutations.get(sessionId) === settled) this.mutations.delete(sessionId);
+    });
     return mutation;
   }
 
@@ -71,10 +82,10 @@ export class PersistenceOutbox {
     getHost: () => HostProcess | null,
   ): Promise<void> {
     await this.loaded;
-    const existing = this.entries.findIndex((item) => item.key === entry.key);
+    const existing = this.entries.findIndex((item) => item.sessionId === entry.sessionId && item.key === entry.key);
     if (existing >= 0) this.entries[existing] = entry;
     else {
-      if (this.entries.length >= MAX_ENTRIES) await this.flush(getHost);
+      if (this.entries.length >= MAX_ENTRIES) await this.flushWithin(getHost, RETRY_BACKOFF_MS);
       if (this.entries.length >= MAX_ENTRIES) {
         this.logger("error", "session persistence outbox is full", {
           key: entry.key,
@@ -87,16 +98,42 @@ export class PersistenceOutbox {
       this.entries.push(entry);
     }
     await this.persist();
-    void this.flush(getHost);
+    void this.flushSession(entry.sessionId, getHost).catch((error) => {
+      this.logger("error", "session persistence flush failed", { sessionId: entry.sessionId, data: String(error) });
+    });
   }
 
-  async flush(getHost: () => HostProcess | null): Promise<void> {
+  async flush(getHost: () => HostProcess | null, requestTimeoutMs?: number): Promise<void> {
     await this.loaded;
-    if (this.flushing) return this.flushing;
-    this.flushing = this.flushLoop(getHost).finally(() => {
-      this.flushing = null;
+    const sessions = new Set([...this.flushing.keys(), ...this.entries.map((entry) => entry.sessionId)]);
+    await Promise.all([...sessions].map((id) => this.flushSession(id, getHost, requestTimeoutMs)));
+  }
+
+  async flushSession(sessionId: string, getHost: () => HostProcess | null, requestTimeoutMs?: number): Promise<void> {
+    await this.loaded;
+    const active = this.flushing.get(sessionId);
+    if (active) return active;
+    const flush = this.flushLoop(sessionId, getHost, requestTimeoutMs).finally(() => {
+      this.flushing.delete(sessionId);
     });
-    return this.flushing;
+    this.flushing.set(sessionId, flush);
+    return flush;
+  }
+
+  /** 只限制等待，不取消在途写入，也不把超时当作成功回执。 */
+  async flushWithin(getHost: () => HostProcess | null, budgetMs: number, sessionId?: string): Promise<boolean> {
+    const flush = sessionId === undefined ? this.flush(getHost) : this.flushSession(sessionId, getHost);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        flush.then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), budgetMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -104,7 +141,7 @@ export class PersistenceOutbox {
    * host-side stub recreate cannot resurrect it (D318).
    */
   dropSession(sessionId: string): Promise<void> {
-    return this.queueMutation(async () => {
+    return this.queueMutation(sessionId, async () => {
       await this.loaded;
       const next = this.entries.filter((entry) => entry.sessionId !== sessionId);
       if (next.length === this.entries.length) return;
@@ -121,8 +158,8 @@ export class PersistenceOutbox {
   ): Promise<T> {
     let result: T;
     this.mutationDrains.set(sessionId, (this.mutationDrains.get(sessionId) ?? 0) + 1);
-    return this.queueMutation(async () => {
-      await this.flush(getHost);
+    return this.queueMutation(sessionId, async () => {
+      await this.flushSession(sessionId, getHost);
       if (this.entries.some((entry) => entry.sessionId === sessionId)) {
         throw Object.assign(new Error("会话仍有未成功保存的消息，暂时无法修改历史，请稍后重试"), {
           errorCode: ErrorCodes.HOST_UNAVAILABLE,
@@ -140,24 +177,42 @@ export class PersistenceOutbox {
     return this.prepareSessionReplacement(sessionId, getHost, async () => undefined);
   }
 
-  size(): number {
-    return this.entries.length;
+  size(sessionId?: string): number {
+    return sessionId === undefined ? this.entries.length : this.entries.filter((entry) => entry.sessionId === sessionId).length;
   }
 
-  private async flushLoop(getHost: () => HostProcess | null): Promise<void> {
-    // 失败消息继续保存在原队列；只有 host 成功回执才能触发持久化通知。
-    // 已知坏消息和反复失败的消息延后重试，让其他消息继续落盘。
-    let deferred = 0;
-    while (this.entries.length > 0) {
-      if (deferred >= this.entries.length) return;
-      const current = this.entries[0];
+  /** 仅用于最新对话窗口，不能用这份投影作为持久化回执或历史修改依据。 */
+  async pendingMessages(sessionId: string, contentLimit = 64 * 1024): Promise<UiMessage[]> {
+    await this.mutations.get(sessionId);
+    await this.loaded;
+    const rows: UiMessage[] = [];
+    for (const { sessionId: id, message } of this.entries) {
+      if (id !== sessionId || !message?.id || message.modelSystem || typeof message.content !== "string") continue;
+      const { providerReplay: _replay, ...row } = message;
+      row.content = displayText(row.content, contentLimit);
+      if (row.thinking) row.thinking = displayText(row.thinking, contentLimit);
+      for (const field of ["toolArgs", "toolResult"] as const) {
+        const value = row[field];
+        if (typeof value === "string") row[field] = displayText(value, contentLimit);
+        else if (value && JSON.stringify(value).length > contentLimit) row[field] = { _truncated: true };
+      }
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  private async flushLoop(sessionId: string, getHost: () => HostProcess | null, requestTimeoutMs?: number): Promise<void> {
+    // 让行仅影响本次回放，不改动磁盘队列顺序。替换后的新快照可立即尝试。
+    const deferred = new Set<MessageAppend>();
+    for (;;) {
+      const current = this.entries.find((item) => item.sessionId === sessionId && !deferred.has(item));
+      if (!current) return;
       const currentHost = getHost();
       if (!currentHost || !currentHost.isAvailable()) return;
       const retry = this.retries.get(current);
       if (retry?.host === currentHost && retry.nextAttemptAt > this.now()) {
         if (retry.attempts < MAX_TRANSIENT_ATTEMPTS) return;
-        if (this.deferHead(current)) deferred += 1;
-        await this.persist();
+        deferred.add(current);
         continue;
       }
       try {
@@ -165,10 +220,10 @@ export class PersistenceOutbox {
           sessionId: current.sessionId,
           ...(current.usage ? { usage: current.usage } : { message: current.message }),
           turnId: current.turnId,
-        });
+        }, requestTimeoutMs);
       } catch (error) {
         // 旧请求的失败不暂停并发替换或删除后留下的消息。
-        if (this.entries[0] !== current) continue;
+        if (!this.entries.includes(current)) continue;
         if (this.mutationDrains.has(current.sessionId)) {
           this.logger("warn", "session persistence mutation drain paused", {
             key: current.key,
@@ -182,8 +237,7 @@ export class PersistenceOutbox {
             key: current.key,
             data: String(error),
           });
-          if (this.deferHead(current)) deferred += 1;
-          await this.persist();
+          deferred.add(current);
           continue;
         }
         if (isPoisonMessageError(error)) {
@@ -191,8 +245,7 @@ export class PersistenceOutbox {
             key: current.key,
             data: String(error),
           });
-          if (this.deferHead(current)) deferred += 1;
-          await this.persist();
+          deferred.add(current);
           continue;
         }
         if (isForeignKeyError(error)) {
@@ -200,8 +253,7 @@ export class PersistenceOutbox {
             key: current.key,
             data: String(error),
           });
-          if (this.entries[0] === current) this.entries.shift();
-          await this.persist();
+          await this.removeEntry(current);
           continue;
         }
         const retry = this.noteTransientFailure(current, currentHost);
@@ -214,11 +266,9 @@ export class PersistenceOutbox {
           data: String(error),
         });
         if (retry.attempts < MAX_TRANSIENT_ATTEMPTS) return;
-        if (this.deferHead(current)) deferred += 1;
-        await this.persist();
+        deferred.add(current);
         continue;
       }
-      deferred = 0;
       this.retries.delete(current);
       try {
         await this.onMessagePersisted?.(current.sessionId, current);
@@ -228,10 +278,7 @@ export class PersistenceOutbox {
           data: String(callbackError),
         });
       }
-      // A newer snapshot may have replaced this key while the host wrote it.
-      // Only remove the exact entry acknowledged by that write.
-      if (this.entries[0] === current) this.entries.shift();
-      await this.persist();
+      await this.removeEntry(current);
     }
   }
 
@@ -251,12 +298,12 @@ export class PersistenceOutbox {
     return retry;
   }
 
-  /** 仅延后收到失败回执的原快照，已删除或替换的消息不影响当前队头。 */
-  private deferHead(current: MessageAppend): boolean {
-    if (this.entries[0] !== current) return false;
-    this.entries.shift();
-    this.entries.push(current);
-    return true;
+  /** 只移除已确认的那一版；其他会话出队可能已改变数组下标。 */
+  private async removeEntry(current: MessageAppend): Promise<void> {
+    const index = this.entries.indexOf(current);
+    if (index === -1) return;
+    this.entries.splice(index, 1);
+    await this.persist();
   }
 
   private async quarantineCorruptFile(path: string, error: unknown): Promise<void> {

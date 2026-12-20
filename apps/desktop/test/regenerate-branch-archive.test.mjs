@@ -34,8 +34,8 @@ test("turn completion archives the regenerate branch in one host call", () => {
 test("the outbox is drained before a branch is archived", () => {
   const block = agentEndBlock();
 
-  assert.match(block, /persistenceOutbox\.size\(\) > 0/);
-  assert.match(block, /await persistenceOutbox\.flush\(\(\) => runtimeState\.host\)/);
+  assert.match(block, /persistenceOutbox\.size\(envelope\.sessionId\) > 0/);
+  assert.match(block, /await persistenceOutbox\.flushSession\(envelope\.sessionId, \(\) => runtimeState\.host\)/);
   // An archive that misses the final message is wrong forever once the pager
   // restores it, so a still-pending outbox skips the archive instead.
   assert.match(block, /skipped regenerate branch archive/);

@@ -39,7 +39,7 @@ const { createScheduledRunner } = await import("../electron/main/runtime/schedul
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-function installQuitHandler(answers) {
+function installQuitHandler(answers, persistenceOutbox = { flushWithin: async () => true }) {
   const state = {
     shutdownComplete: false, shutdownPromise: null, quitting: false,
     quitConfirmed: false, closeBehavior: "tray", tray: null,
@@ -51,7 +51,7 @@ function installQuitHandler(answers) {
     hasSingleInstanceLock: true, state,
     getHost: () => null, getSidecar: () => null, getMcpControl: () => null,
     activeTurns: new Map(),
-    persistenceOutbox: { flush: async () => {} },
+    persistenceOutbox,
     closeSubagentSnapshots: async () => {},
     inflightCheckpointer: { flushAll: async () => {}, dispose },
     flushEventPersistence: async () => {},
@@ -65,6 +65,22 @@ function installQuitHandler(answers) {
   });
   return { state, warnings };
 }
+
+test("退出时待写队列超过预算，记录积压并继续关闭", async (t) => {
+  resetConfirmedQuitForTests();
+  t.after(() => { app.removeAllListeners(); resetConfirmedQuitForTests(); });
+  const budgets = [];
+  const { state, warnings } = installQuitHandler([true], {
+    flushWithin: async (_getHost, budget) => { budgets.push(budget); return false; },
+    size: () => 3,
+  });
+  app.quit();
+  await settle();
+  await state.shutdownPromise;
+  assert.deepEqual(budgets, [2000]);
+  assert.ok(warnings.includes("quit before outbox replay settled"));
+  assert.equal(state.shutdownComplete, true);
+});
 
 test("a cancelled quit keeps scheduled tasks dispatching; a confirmed quit stops them", async (t) => {
   resetConfirmedQuitForTests();

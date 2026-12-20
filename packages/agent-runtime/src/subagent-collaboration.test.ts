@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import type { Agent, AgentTool } from "@earendil-works/pi-agent-core";
 import type { AgentEventEnvelope, SubagentDefinition } from "@pi-desktop/shared";
 import { SubagentObserver, type SubagentObservation } from "./subagent-observer.js";
-import { SubagentRun } from "./subagent.js";
+import { boundedReport, MAX_SUBAGENT_REPORT_CHARS, SubagentRun } from "./subagent.js";
 import { DesktopAgentRuntime, type RuntimeProviderConfig } from "./runtime.js";
 import type { RuntimeHost } from "./host-client.js";
 
@@ -65,6 +65,34 @@ function parent(interval?: number) {
 }
 
 describe("subagent continuous collaboration", () => {
+  it("摘要和工具分页不截断代理对，按返回偏移可拼回完整结果", () => {
+    const observer = new SubagentObserver("d", 1, "dispatch", () => {});
+    const prefix = "中".repeat(499);
+    const result = `${"a".repeat(2999)}🦖尾`;
+    observer.noteStatement(`${prefix}🦖尾`);
+    observer.begin("call", "Read", `${"a".repeat(239)}🦖尾`);
+    observer.end("call", result, false);
+    observer.completeTurn();
+    const report = observer.snapshot().latestReport!;
+    expect(report.statement).toBe(`${prefix}\n[truncated; inspect transcript by toolCallId]`);
+    expect(report.steps[0].args).not.toMatch(/[\ud800-\udfff]/u);
+    const read = (offset: number) => (observer.inspect(1, 1, offset).steps as { result: string; nextOffset: number | null }[])[0];
+    const first = read(0);
+    expect(first.nextOffset).toBe(2999);
+    const last = read(first.nextOffset!);
+    expect(last.nextOffset).toBeNull();
+    expect(first.result + last.result).toBe(result);
+    expect(read(3000).result).toBe("🦖尾");
+  });
+
+  it("长报告首尾均在完整字符处截断", () => {
+    const marker = "\n\n[subagent report truncated]\n\n";
+    const available = MAX_SUBAGENT_REPORT_CHARS - marker.length;
+    const head = "甲".repeat(Math.ceil(available / 2) - 1);
+    const tail = "乙".repeat(Math.floor(available / 2));
+    expect(boundedReport(`${head}🦖${"中".repeat(100)}🦖${tail}`)).toBe(`${head}${marker}${tail}`);
+  });
+
   it("recalls the same context for review fixes and separates new usage from lifetime usage", async () => {
     const calls: string[] = [];
     const fixture = child(async (_id, args: any) => { calls.push(args.path); return result; }, 3);

@@ -40,7 +40,7 @@ export type SessionCollaborationDependencies = {
   getSidecar: () => Sidecar | null;
   getBridge: () => AgentHostBridge | null;
   getActiveTurn: (sessionId: string) => string | undefined;
-  flushTranscript: () => Promise<boolean>;
+  flushTranscript: (sessionId: string) => Promise<boolean>;
   isPluginLoaded: (pluginId: string) => boolean;
   isQuitting: () => boolean;
   onChanged: () => void;
@@ -102,7 +102,7 @@ export function createSessionCollaborationService(deps: SessionCollaborationDepe
   const dispatching = new Map<string, Promise<SessionCollaborationDelivery>>();
   // Turn IDs awaiting settlement. The host keys the receipt by the turn row in
   // its own database, so an entry orphaned by a host restart is replayed there.
-  const settlements = new Set<string>();
+  const settlements = new Map<string, string>();
   let draining: Promise<void> | undefined;
   let dirty = false;
 
@@ -245,16 +245,14 @@ export function createSessionCollaborationService(deps: SessionCollaborationDepe
           // Cleared first so a throwing pass cannot keep re-running the loop.
           dirty = false;
           const host = requireHost();
-          if (settlements.size && await deps.flushTranscript()) {
+          // 一个会话的尾行尚未确认时，其余会话仍可独立结算。
+          const results = await Promise.allSettled([...settlements].map(async ([turnId, sessionId]) => {
+            if (!await deps.flushTranscript(sessionId)) return;
             checkCurrent(host);
-            for (const turnId of settlements) {
-              // Settling is idempotent host-side, so entries recorded against a
-              // previous host are replayed rather than dropped. A failing call
-              // keeps its entry for a later drain.
-              await host.call("session.collaboration.settle", { turnId });
-              settlements.delete(turnId);
-            }
-          }
+            await host.call("session.collaboration.settle", { turnId });
+            settlements.delete(turnId);
+          }));
+          checkCurrent(host);
           const pending = await host.call<{ messages: SessionCollaborationMessage[] }>("session.collaboration.pending", {});
           checkCurrent(host);
           await Promise.all(pending.messages.map(async (message) => {
@@ -263,6 +261,8 @@ export function createSessionCollaborationService(deps: SessionCollaborationDepe
               deps.log("Session completion delivery is pending or failed", { messageId: message.id, error: String(error) });
             }
           }));
+          const failed = results.find((result) => result.status === "rejected");
+          if (failed) throw failed.reason;
         } while (dirty);
       })();
       try { await draining; }
@@ -374,12 +374,10 @@ export function createSessionCollaborationService(deps: SessionCollaborationDepe
         default: fail("NOT_FOUND", "Unknown session collaboration operation");
       }
     },
-    // The session ID stays part of the runtime callback contract; the host
-    // resolves the receipt from the turn ID alone.
-    async settle(_sessionId: string, turnId: string): Promise<void> {
+    async settle(sessionId: string, turnId: string): Promise<void> {
       const host = deps.getHost();
       if (!host || deps.isQuitting()) return;
-      settlements.add(turnId);
+      settlements.set(turnId, sessionId);
       // Let final message_end enqueues from this event-loop turn reach the outbox.
       await new Promise<void>((resolve) => setImmediate(resolve));
       await drain();

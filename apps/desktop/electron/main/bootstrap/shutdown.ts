@@ -225,7 +225,11 @@ export function registerShutdownHandlers({
       } finally {
         if (persistenceTimer) clearTimeout(persistenceTimer);
       }
-      await persistenceOutbox.flush(getHost);
+      if (!await persistenceOutbox.flushWithin(getHost, QUIT_TURN_SETTLE_BUDGET_MS)) {
+        logger.app("lifecycle", "warn", "quit before outbox replay settled", {
+          data: { pendingAppends: persistenceOutbox.size() },
+        });
+      }
       const hostShutdown = getHost()?.dispose();
       const mcpShutdown = getMcpControl()?.stop();
       updater.dispose();
@@ -287,10 +291,7 @@ async function settleRunningTurnsForQuit({
   // The newest snapshot of every streaming reply lands first: it is the
   // fallback if the abort below does not produce a final row in time.
   await inflightCheckpointer.flushAll();
-  if (sessions.length === 0) {
-    await persistenceOutbox.flush(getHost);
-    return;
-  }
+  if (sessions.length === 0) return;
   const sidecar = getSidecar();
   if (sidecar) {
     await Promise.allSettled(
@@ -305,11 +306,10 @@ async function settleRunningTurnsForQuit({
   // The abort surfaces as message_end + error/agent_end, which finishTurn
   // turns into a settled turn and an outbox append. Wait for that, bounded.
   while (Date.now() < deadline) {
-    await persistenceOutbox.flush(getHost);
+    if (!await persistenceOutbox.flushWithin(getHost, deadline - Date.now())) break;
     if (activeTurns.size === 0 && persistenceOutbox.size() === 0) break;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  await persistenceOutbox.flush(getHost);
   if (activeTurns.size > 0 || persistenceOutbox.size() > 0) {
     logger.app("lifecycle", "warn", "quit before streaming replies settled", {
       data: { running: activeTurns.size, pendingAppends: persistenceOutbox.size() },

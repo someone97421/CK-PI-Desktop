@@ -13,6 +13,8 @@ import { resolveSessionWorkspace } from "./session-workspace";
 import { getActiveRemoteHostsBoot } from "../bootstrap/remote-hosts";
 import { createRemoteWorkspaceToolRelay, type RemoteWorkspaceToolRequest } from "../remote/remote-workspace-tools";
 
+const STARTUP_APPEND_TIMEOUT_MS = 5_000;
+
 export type HostRuntimeDependencies = {
   runtimeState: RuntimeState;
   dataDir: string;
@@ -460,7 +462,8 @@ export function createHostRuntime({
     // flush showed only user prompts (issue #42 / D327). Boot leaves
     // completed checkpoints in place so this drain can land the finished
     // row first; leftovers are then promoted as complete.
-    await persistenceOutbox.flush(() => runtimeState.host);
+    // 限制单条无回执的等待，不让正常的大队列被总时限打断、与快照恢复并发。
+    await persistenceOutbox.flush(() => runtimeState.host, STARTUP_APPEND_TIMEOUT_MS);
     try {
       await h.call("session.recoverInflightMessages");
     } catch (error) {

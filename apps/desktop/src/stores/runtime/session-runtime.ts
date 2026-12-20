@@ -12,6 +12,7 @@ import {
   durableCoversLiveSessionMessages,
   isTaskMessage,
   mergeLiveSessionMessages,
+  mergePendingSessionMessages,
   projectMessageEnd,
   projectMessageUpdate,
   removeLiveSessionMessage,
@@ -300,8 +301,13 @@ export function createSessionRuntime({ get, set }: StoreAccess): SessionRuntime 
     const askSnapshot = options?.messageBefore === undefined && globalThis.document?.documentElement.dataset.webRemote === "true"
       ? trackAskSnapshot(id) : undefined;
     const stopTrackingAsks = askSnapshot && api.onAgentEvent(askSnapshot.observe);
-    const request = api.getSession(id, options).then((detail) => {
+    const request = api.getSession(id, { ...options, includePending: options?.messageBefore === undefined }).then((detail) => {
       if (detail.session && options?.messageBefore === undefined) {
+        if (detail.pendingMessages?.length && !sessionReadLooksEmpty(detail.session)) {
+          detail.session.messages = mergePendingSessionMessages(
+            detail.session.messages ?? [], detail.pendingMessages, detail.session.hasMoreBefore === true,
+          );
+        }
         if (askSnapshot && detail.pendingAsks) {
           const asks = detail.pendingAsks;
           set((state) => askSnapshot.reconcile(asks, state.pendingAsks, state.askDrafts));

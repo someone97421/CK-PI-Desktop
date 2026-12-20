@@ -292,13 +292,13 @@ function persistAgentEvent(envelope: AgentEventEnvelope): UiMessage | undefined 
         // take the writes right now. The yield lets a message_end enqueued in
         // this same event-loop turn reach the queue before it is measured.
         await new Promise<void>((resolve) => setImmediate(resolve));
-        for (let attempt = 0; attempt < 3 && persistenceOutbox.size() > 0; attempt += 1) {
-          await persistenceOutbox.flush(() => runtimeState.host);
+        for (let attempt = 0; attempt < 3 && persistenceOutbox.size(envelope.sessionId) > 0; attempt += 1) {
+          await persistenceOutbox.flushSession(envelope.sessionId, () => runtimeState.host);
         }
-        if (persistenceOutbox.size() > 0) {
+        if (persistenceOutbox.size(envelope.sessionId) > 0) {
           logger.app("persistence", "warn", "skipped regenerate branch archive", {
             sessionId: envelope.sessionId,
-            data: { pending: persistenceOutbox.size() },
+            data: { pending: persistenceOutbox.size(envelope.sessionId) },
           });
           return;
         }
