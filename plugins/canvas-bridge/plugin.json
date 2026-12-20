@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "canvas-bridge",
+  "version": "0.1.1",
+  "description": "连接 ThisIsACanvas，查看选中节点、编辑画布、导入和下载素材、送审及验收作品。"
+}

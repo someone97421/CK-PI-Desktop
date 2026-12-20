@@ -2,7 +2,26 @@
 
 在助手对话右侧连接 ThisIsACanvas。助手提供[通用视图、媒体与任务续行接口](../../docs/PLUGIN-EMBEDDING.md)，画布协议、连接、账号、确认单和产物验收由本插件与画布项目负责。
 
-## 使用
+## Antigravity 和 Codex
+
+两端使用同一份源码插件（`plugin.json`），无需安装或运行 PI，无第三方依赖。客户端需要能在 PATH 找到 Node.js 22 或更高版本。从仓库根目录按需安装：
+
+```sh
+# Antigravity
+agy plugin install ./plugins/canvas-bridge
+
+# Codex
+codex plugin marketplace add .
+codex plugin add canvas-bridge@this-is-a-canvas
+```
+
+重载客户端后说「打开画布」。Codex 只用浏览器打开 `canvas_open` 返回的当前进程链接，不在对话中内嵌画布。Antigravity 可使用侧栏，也可用浏览器打开该链接。不要直接打开 HTML 文件。填画布地址，NAS 展开账号栏登录。连接后动态加载画布工具；若客户端未刷新工具列表，保留记住连接并重载插件。画布规则由 `canvas_read_skill` 实时提供。
+
+- 单个项目页可自动带入项目和页面，多个项目页请明确指定 ID。「复制选中」可粘贴到对话；宿主声明支持更新模型上下文时另有「引用选中」。不自动跨对话复用工作会话。
+- 生成送审后在画布内确认。当前进程订阅整卡事件，在对应项目页提示进度和结算。可通过 `canvas_work_state` 或 `canvas_wait_for_work` 跟进，再用 `canvas_quick_review` 验收。不会自动向对话发消息或替人批准。PI 原生输入框标签、视口截图、审批卡及自动点评不随便携版提供。
+- 「记住连接」按 MCP 客户端名在 `~/.canvas-bridge/` 明文保存最近的地址、账号、密码和 Agent 凭据，不读取 PI 数据。断开会移除记住的连接；退出客户端会关闭该进程的面板和转发端口。勿分享凭据文件和运行中的面板链接。
+
+## PI-Desktop 使用
 
 1. 画布随桌面应用内置，首次默认关闭。在「插件 → 已安装」中启用「画布」，再执行「打开画布」。升级时保留已有的启用状态。画布服务需包含 `/api/agent/tools` 与嵌入桥。
 2. 输入主机地址和端口。普通 Web 免账号连接；NAS 使用有个人画布空间的账号。成功后保存历史地址、账号与密码，下次打开自动恢复。
@@ -14,7 +33,7 @@
 
 ## 连接与数据
 
-`connections.json` 位于 `pi.plugin.getDataPath()` 返回的插件私有数据目录，保存历史主机、账号密码、各助手会话的恢复开关、工具定义及卡片索引。首次连接创建 Agent Bearer，按助手会话和连接配置保存在同一文件，重连复用，NAS 路由票据每次重新申请。凭据不传给面板、工具结果、消息引用或卡片索引。文件为本地明文 JSON，不依赖操作系统钥匙串，请勿分享。
+`connections.json` 位于 `pi.plugin.getDataPath()` 返回的插件私有数据目录，保存历史主机、账号密码、各助手会话的恢复开关、工具定义及卡片索引。首次连接取得 Agent Bearer，按助手会话和连接配置保存在同一文件，重连复用。凭据不传给面板、工具结果、消息引用或卡片索引。文件为本地明文 JSON，不依赖操作系统钥匙串，请勿分享。
 
 每个助手会话拥有独立的本机回环 HTTP 转发端口。页面、素材和 WebSocket 通过同一转发层访问原主机，页面 Cookie 由该连接保管，从而兼容局域网 HTTP 在跨站 iframe 中无法发送 Strict/Lax Cookie 的情况。Agent 工具只使用 Bearer 与 NAS 票据，不使用页面身份执行业务工具。断开、禁用或卸载插件都会关闭转发端口和 WebSocket。
 
@@ -24,7 +43,7 @@
 
 - 工具清单：`GET /api/agent/tools` → `{success:true,data:{tools:[{name,description,inputSchema}]}}`。
 - 工具调用：`POST /api/agent/tools/call`，正文 `{name,arguments}` → MCP `CallToolResult`。直接复用服务器工具名、说明及参数；图片转换为宿主原生图片工具结果。
-- NAS 工具请求同时携带 `Authorization: Bearer …` 和 `X-Canvas-Mcp-Ticket`。
+- NAS 工具请求使用成员的 `Authorization: Bearer …`，旧网关每次连接另取 `X-Canvas-Mcp-Ticket`。
 - iframe 地址附加 `canvasEmbed=1&embedChannel=<随机频道>`。握手严格匹配 iframe 窗口、实际来源与频道，通过 `MessageChannel` 传递 RPC 和上下文，导航不借用助手内置浏览器。
 - `context.get`、`selection.grab`、`node.grabAt`、`node.focus`、`project.open`、`disconnect` 的定义由画布 `docs/agent-canvas.md` 维护。
 - 页面上下文附带 `pageId`。面板截图坐标由 iframe 相对坐标转换为插件顶层 CSS 坐标；节点引用包含连接、项目及节点 ID，不按名称猜测目标。

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "canvas": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/portable/server.cjs"]
+    }
+  }
+}

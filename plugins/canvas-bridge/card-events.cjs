@@ -19,7 +19,7 @@ function awaitingResult(card, tasks) {
   });
 }
 
-exports.subscribe = function subscribe(connection, sessionId, projectId, workSessionId, keys) {
+exports.subscribe = function subscribe(connection, sessionId, projectId, workSessionId, keys, onEvent) {
   const streams = connection.streams ??= new Map();
   const scope = scopeOf(projectId, workSessionId);
   if (connection.deniedStreams?.has(scope)) return;
@@ -54,8 +54,11 @@ exports.subscribe = function subscribe(connection, sessionId, projectId, workSes
             // 404 交给已登记的任务检查处理，不能在重建流时循环自唤醒。
             if (!signal.aborted && response.status !== 404) {
               (connection.deniedStreams ??= new Set()).add(scope);
-              await pi.ui.showToast(`画布订阅已失效（HTTP ${response.status}），请重新连接`, "warn");
+              const message = `画布订阅已失效（HTTP ${response.status}），请重新连接`;
+              if (onEvent) onEvent({ error: message });
+              else await pi.ui.showToast(message, "warn");
             }
+            if (onEvent && response.status === 404) onEvent({ error: "画布工作会话不存在" });
             return;
           }
           throw new Error(`画布事件流不可用（HTTP ${response.status}）`);
@@ -76,6 +79,16 @@ exports.subscribe = function subscribe(connection, sessionId, projectId, workSes
             const { confirmationId } = JSON.parse(line.slice(5));
             const key = generationKey(connection, projectId, workSessionId, confirmationId);
             if (!tracked.has(key)) continue;
+            if (onEvent) {
+              if (terminal) tracked.delete(key);
+              onEvent({ confirmationId, name });
+              if (!tracked.size) {
+                if (streams.get(scope)?.controller === controller) streams.delete(scope);
+                controller.abort();
+                return;
+              }
+              continue;
+            }
             const turnId = connection.turnForKey(key);
             if (turnId) turns.add(turnId);
             settled ||= terminal;

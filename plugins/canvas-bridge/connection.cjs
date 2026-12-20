@@ -94,11 +94,13 @@ class CanvasConnection {
     }
     await this.request("/api/agent/browser-session", { method: "POST", body: {} });
     const loadTools = async token => {
+      this.ticket = null;
       this.token = token ?? (await this.request("/api/agent/connections", {
         method: "POST", body: { name: "这是一个助手 · 画布插件" },
       })).data?.token;
       if (typeof this.token !== "string" || !this.token) throw fail("INVALID_CONNECTION", "画布没有返回 Agent 连接凭据");
-      if (nas) {
+      // 新版 NAS 的持久 Key 自带成员路由；旧网关仍需单独申请票据。
+      if (nas && !/^mcp\.[\w-]+\.[\w-]{43}$/.test(this.token)) {
         const response = await this.request("/__gateway/api/mcp-install-ticket", { method: "POST", body: { token: this.token } });
         this.ticket = response.data?.ticket;
         if (typeof this.ticket !== "string") throw fail("INVALID_CONNECTION", "NAS 没有返回账号路由票据");
@@ -157,7 +159,9 @@ class CanvasConnection {
     if (req.headers.host !== new URL(this.localOrigin).host || !req.url?.startsWith("/") || req.url.startsWith("//")) {
       throw fail("INVALID_REQUEST", "无效的画布页面请求");
     }
-    return new URL(req.url, this.origin);
+    const url = new URL(req.url, this.origin);
+    if (url.origin !== this.origin.origin) throw fail("INVALID_REQUEST", "无效的画布页面请求");
+    return url;
   }
   proxy(req, res) {
     let url;

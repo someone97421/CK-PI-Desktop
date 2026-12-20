@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>画布 · ThisIsACanvas</title>
+<style>
+  :root { color-scheme: light dark; --paper: light-dark(#fff,#212327); --line: light-dark(#dce0e5,#42464e); --hint: light-dark(#606b78,#adb6c3); --accent: light-dark(#225ad6,#88acff); }
+  * { box-sizing:border-box }
+  body { margin:0; font:14px/1.5 system-ui,sans-serif; background:var(--paper); color:light-dark(#1e2631,#f1f3f5) }
+  main { display:grid; place-items:center; min-height:100dvh; background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px; padding:16px }
+  form { width:min(100%,390px); padding:clamp(18px,5vw,30px); border:1px solid var(--line); border-radius:18px; background:var(--paper); box-shadow:0 8px 36px #1018280c }
+  h1 { margin:8px 0 24px; font-size:22px; letter-spacing:-.03em }
+  small { color:var(--accent); font-weight:650; letter-spacing:.06em }
+  label { display:block; font-weight:550; margin-bottom:14px }
+  input,button { font:inherit; border:1px solid var(--line); background:var(--paper); border-radius:8px; padding:9px 12px; color:inherit }
+  input { width:100%; margin-top:6px; font-weight:400 }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+  button,summary { cursor:pointer }
+  button:hover { border-color:var(--accent) }
+  button:disabled { opacity:.6; cursor:default }
+  details { margin:16px 0; color:var(--hint) }
+  details[open] summary { margin-bottom:12px }
+  form button { width:100%; background:#225ad6; border-color:transparent; color:#fff; font-weight:600; margin-top:8px }
+  .remember { display:flex; gap:8px; align-items:center; color:var(--hint); font-size:13px; font-weight:400 }
+  .remember input { width:auto; margin:0 }
+  output { color:light-dark(#b73725,#ff9787); overflow-wrap:anywhere }
+  output:not(:empty) { display:block; margin-bottom:10px }
+  section { display:flex; flex-direction:column; height:100dvh }
+  header { display:flex; align-items:center; gap:8px; padding:7px 10px; border-bottom:1px solid var(--line); font-size:13px }
+  header button { padding:4px 8px; white-space:nowrap }
+  #status { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--hint) }
+  iframe { flex:1; width:100%; border:0 }
+  [hidden] { display:none }
+</style>
+</head>
+<body>
+<main>
+  <form>
+    <small>ThisIsACanvas</small>
+    <h1>连接画布</h1>
+    <label>画布地址<input name="address" placeholder="主机地址和端口" autocomplete="url" required></label>
+    <details><summary>NAS 账号</summary>
+      <label>用户名<input name="username" autocomplete="username"></label>
+      <label>密码<input name="password" type="password" autocomplete="current-password"></label>
+    </details>
+    <label class="remember"><input type="checkbox" name="remember" checked>在此设备记住连接（本地明文保存）</label>
+    <output role="alert"></output>
+    <button>连接</button>
+  </form>
+</main>
+<section hidden>
+  <header><span id="status" role="status"></span><button id="attach" hidden>引用选中</button><button id="grab" disabled>复制选中</button><button id="disconnect">断开</button></header>
+  <iframe title="ThisIsACanvas" allow="clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>
+</section>
+<script src="../panel/embed.js"></script>
+<script src="panel.js"></script>
+</body>
+</html>

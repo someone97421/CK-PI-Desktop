@@ -61,6 +61,8 @@
 
 [画布桥接](../plugins/canvas-bridge/main.cjs) 按连接发现的参数补传 `imageDetail`；旧服务缺少该字段时不发送，缺少 `canvas_view_images` 时标出未补取项。仅补取首批 6 个不同资产之后的缩略图，不改变显式原图请求。服务统一提供完整逐项预览结果后可删除补取逻辑。
 
+[画布连接](../plugins/canvas-bridge/connection.cjs) 的 NAS 持久 Key 已含成员路由；旧凭据仍通过网关申请 `X-Canvas-Mcp-Ticket`，不转换或覆盖原 PI 配置。停止支持旧网关后可移除申请和转发票据的分支。双端插件独立保存连接，不读取 PI 的会话和审批索引。
+
 [宿主能力](PLUGIN-EMBEDDING.md#工具媒体与后台续行) 均为可选。旧宿主保留单图、MP3 导出及最长 85 秒同步等待；新宿主按能力提供编号拼图、单条音轨与任务续行。`plugin-tasks-v1.json` 独立存储任务归属和工作键，旧版不读取，无需迁移现有连接或转录。降级前应停止待办，避免升级回来后补查。覆盖：[画布工作流](../apps/desktop/test/canvas-bridge-workflow.test.mjs)、[队列恢复与撤销](../apps/desktop/test/plugin-tasks.test.mjs)。
 
 ### COMPAT-030：长期 Goal 与 schema 36/37→38
