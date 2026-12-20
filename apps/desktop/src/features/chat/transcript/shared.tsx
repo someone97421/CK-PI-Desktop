@@ -11,6 +11,7 @@ import { useTranslation } from "react-i18next";
 import type {
   MessageAttachment,
   MessageUsage,
+  TaskModelUsage,
   UiMessage,
 } from "@pi-desktop/shared";
 import {
@@ -167,6 +168,7 @@ export function MessageMeta({
   modelId,
   responseModelId,
   usage,
+  usageByModel,
   responseDurationMs,
   responseOutputTokens,
   responseOutputEstimated,
@@ -175,6 +177,7 @@ export function MessageMeta({
   /** Concrete model the provider reported serving the turn, when it differs. */
   responseModelId?: string;
   usage?: MessageUsage;
+  usageByModel?: readonly TaskModelUsage[];
   responseDurationMs?: number;
   responseOutputTokens?: number;
   responseOutputEstimated?: boolean;
@@ -213,6 +216,7 @@ export function MessageMeta({
       {usage && showTurnUsage ? (
         <TurnUsageCapsule
           usage={usage}
+          usageByModel={usageByModel}
           throughput={throughput}
           estimated={responseOutputEstimated}
         />

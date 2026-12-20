@@ -38,7 +38,8 @@ test("the capsule opens shared usage details in a pane-bound dialog", () => {
   assert.match(capsule, /aria-controls=\{open \? panelId : undefined\}/);
   assert.match(capsule, /chat\.usageTurnAria/);
   assert.match(capsule, /role="dialog"/);
-  assert.match(capsule, /<UsageDetails usage=\{usage\} cost=\{cost\}/);
+  assert.match(shared, /<TurnUsageCapsule[^>]*usageByModel=\{usageByModel\}/);
+  assert.match(capsule, /<UsageDetails usage=\{usage\} cost=\{cost\} usageByModel=\{usageByModel\}/);
   assert.match(capsule, /filter\(\(segment\) => segment\.tokens > 0\)/);
   assert.match(details, /usage\.cacheWriteTokens !== undefined/);
 });
@@ -56,6 +57,8 @@ test("every locale adds the turn aria label and total label exactly once", () =>
     const source = catalogs[index];
     assert.equal((source.match(/"?usageTurnAria"?\s*:/g) ?? []).length, 1, `${locale} defines usageTurnAria once`);
     assert.equal((source.match(/"?usageTotal"?\s*:/g) ?? []).length, 1, `${locale} defines usageTotal once`);
+    assert.match(source, /usageByModel:\s*"[^"]+"/);
+    assert.match(source, /usageModelCount:\s*"[^"]*\{\{amount\}\}/);
     assert.match(source, /"?usageTurnAria"?\s*:\s*"[^"]*\{\{speed\}\}[^"]*\{\{count\}\}[^"]*"/,
       `${locale} keeps speed and count placeholders`);
   }

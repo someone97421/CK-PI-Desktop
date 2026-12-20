@@ -331,11 +331,12 @@ export const AssistantTurn = memo(function AssistantTurn({
         {/* Mounted with the reply slots, so a streaming turn never grows it;
             plugin entry extras stay beneath it. */}
         {complete && actionMessage ? <TurnChangesCard tools={changeTools} /> : null}
-        {!isActive && (!task || settledTask) && metaMessage ? (
+        {!isActive && (!task || settledTask) && (metaMessage || usage) ? (
           <MessageMeta
             modelId={modelId}
             responseModelId={responseModelId}
-            usage={settledTask?.usage ?? usage}
+            usage={usage}
+            usageByModel={summary.usageByModel}
             responseDurationMs={responseDurationMs}
             responseOutputTokens={responseOutputTokens}
             responseOutputEstimated={summary.responseOutputEstimated}

@@ -238,7 +238,8 @@ window.usageCostProbe = async () => {
   // The capsule carries a billed turn's price inline; subscription turns stay quiet.
   flushSync(() => rootNode.render(<>
     <div id="billed"><TurnUsageCapsule usage={{ ...first, cacheReadTokens: 30, cacheWriteTokens: 0,
-      modelCall: { durationMs: 1000, firstTokenMs: 250, stopReason: "toolUse" } }} throughput={50} /></div>
+      modelCall: { durationMs: 1000, firstTokenMs: 250, stopReason: "toolUse" } }} throughput={50}
+      usageByModel={[{ ...first, modelId: "solo", cacheReadTokens: 30 }]} /></div>
     <div id="sub"><TurnUsageCapsule usage={usage("max", "estimated", 0.5)} throughput={50} /></div>
   </>));
   await settle();
@@ -251,6 +252,35 @@ window.usageCostProbe = async () => {
   await until(() => document.querySelector(".turn-usage-cost strong")?.textContent === "≈$0.042", "popover cost row");
   const note = document.querySelector(".turn-usage-cost-help")?.textContent;
   check(note === "Estimated from the model's list prices.", "popover explanation: " + note);
+  check(!document.querySelector(".usage-models"), "单模型不应增加分组");
+
+  // 故意让供应商总量不含缓存，验证排序、占比和展开后的明细沿用同一口径。
+  const models = [
+    { modelId: "small", inputTokens: 4, outputTokens: 1, totalTokens: 5 },
+    { modelId: "large", inputTokens: 2, cacheReadTokens: 10, cacheWriteTokens: 1,
+      outputTokens: 2, reasoningTokens: 1, totalTokens: 4 },
+  ];
+  const renderModels = (inputTokens) => flushSync(() => rootNode.render(<TurnUsageCapsule
+    usage={{ inputTokens, cacheReadTokens: 10, cacheWriteTokens: 1, outputTokens: 3, totalTokens: 9 }}
+    usageByModel={models} />));
+  renderModels(6);
+  flushSync(() => document.querySelector(".turn-usage-capsule").click());
+  const [large, small] = document.querySelectorAll(".usage-model-toggle");
+  check(large.querySelector(".usage-model-name").textContent === "large" &&
+    large.textContent.includes("75%") && small.textContent.includes("25%"), "分模型顺序或占比错误");
+  flushSync(() => large.click());
+  const breakdown = document.getElementById(large.getAttribute("aria-controls"));
+  check(breakdown.getAttribute("aria-hidden") === "false" && large.children[1].textContent === "15",
+    "展开时应显示含缓存的精确总量");
+  const metrics = [...breakdown.querySelectorAll(".usage-metric")].map(row => row.textContent);
+  check(["Input13", "Cache read10", "Cache miss2", "Cache write1", "Output2", "Reasoning1", "Response1"]
+    .every(value => metrics.includes(value)), "展开明细错误：" + metrics);
+  flushSync(() => small.click());
+  check(large.getAttribute("aria-expanded") === "false" && small.getAttribute("aria-expanded") === "true",
+    "切换模型没有收起上一行");
+  renderModels(5);
+  check(document.querySelector(".usage-models").textContent.includes("Incomplete usage") &&
+    !document.querySelector(".usage-model-share"), "分项超出总量时不能展示误导性占比");
 
   // A settled session with a real elapsed span closes its timing split: four
   // rows whose shares add up to 100% and a 100% total. While earlier history is

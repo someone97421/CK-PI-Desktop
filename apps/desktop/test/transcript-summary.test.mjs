@@ -121,6 +121,61 @@ test("tail text updates do not read historical assistant content", () => {
   assert.equal(reads, 0, "copy uses cached per-message text");
 });
 
+test("任务优先使用已保存的分模型用量和总量，不用当前窗口的部分消息覆盖", () => {
+  const usageByModel = [
+    { modelId: "main", inputTokens: 12, outputTokens: 3, totalTokens: 15 },
+    { modelId: "worker", inputTokens: 4, outputTokens: 1, totalTokens: 5 },
+  ];
+  const usage = { inputTokens: 16, outputTokens: 4, totalTokens: 20 };
+  const task = { id: "t", status: "completed", usage, usageByModel };
+  const partial = message("tail", "回答", { modelId: "other", usage: usageByModel[1] });
+  const turn = { ...entry([partial]), sourceMessages: [partial], task };
+  const summary = getAssistantTurnSummary(turn);
+  assert.equal(summary.usage, usage);
+  assert.equal(summary.usageByModel, usageByModel);
+  const modelsOnly = getAssistantTurnSummary({ ...turn, task: { ...task, usage: undefined } });
+  assert.deepEqual(modelsOnly.usage, usage);
+  const operations = usageByModel.map(row => ({ ...row, operationId: row.modelId }));
+  const ledgerOnly = getAssistantTurnSummary({ ...turn, task: {
+    ...task, usageByModel: undefined, usage: { ...usage, aggregation: "aggregate", operations },
+  } });
+  assert.deepEqual(ledgerOnly.usageByModel, usageByModel);
+});
+
+test("旧任务仅回退汇总本轮已加载的主模型和子代理，同一请求只计一次", () => {
+  const task = { id: "t", status: "completed" };
+  const usage = { inputTokens: 5, outputTokens: 2, totalTokens: 7 };
+  const main = message("main", "回答", { taskId: "t", usage, modelId: "alias", responseModelId: "actual" });
+  const child = message("child", "子代理", { taskId: "t", parentToolCallId: "call", modelId: "child",
+    providerId: "mcp:example", usage: { ...usage, operationId: "worker-request" } });
+  const sourceMessages = [main, child, { ...child, id: "echo" }, { ...main, id: "live", status: "streaming" }];
+  const turn = { ...entry([main]), task, sourceMessages };
+  const summary = getAssistantTurnSummary(turn);
+  assert.equal(summary.usage.totalTokens, 14);
+  assert.deepEqual(summary.usageByModel.map(row => row.modelId), ["actual", "mcp:example/child"]);
+  const saved = { inputTokens: 10, outputTokens: 8, totalTokens: 18 };
+  const historical = getAssistantTurnSummary({ ...turn, task: { ...task, usage: saved } });
+  assert.equal(historical.usage, saved);
+  assert.deepEqual(historical.usageByModel, summary.usageByModel);
+});
+
+test("非任务轮保留新旧模型混合用量，无用户消息分隔的后台续跑单独统计", () => {
+  const usage = { inputTokens: 3, outputTokens: 1, totalTokens: 4 };
+  const { entries } = buildTranscriptEntries([
+    message("old", "第一步", { turnId: "one", modelId: "old", usage }),
+    message("new", "第二步", { turnId: "one", usage: { ...usage, operationId: "b", modelId: "new" } }),
+    message("report", "回报", { turnId: "two", role: "tool", toolName: "TaskReport", toolCallId: "report",
+      toolResult: { automaticSubagentCompletion: true } }),
+    message("next", "续跑", { turnId: "two", usage: { ...usage, operationId: "c", modelId: "next" } }),
+  ]);
+  assert.equal(entries.length, 2);
+  const [first, next] = entries.map(getAssistantTurnSummary);
+  assert.equal(first.usage.totalTokens, 8);
+  assert.deepEqual(first.usageByModel.map(row => row.modelId).sort(), ["new", "old"]);
+  assert.equal(next.usage.totalTokens, 4);
+  assert.deepEqual(next.usageByModel.map(row => row.modelId), ["next"]);
+});
+
 test("thinking-only intermediate replies keep their usage in the turn totals", () => {
   const call = (reason, outputTokens) => ({
     operationId: `op-${outputTokens}`,

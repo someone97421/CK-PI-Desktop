@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { formatCompactTokenCount, type MessageUsage } from "@pi-desktop/shared";
+import { formatCompactTokenCount, type MessageUsage, type TaskModelUsage } from "@pi-desktop/shared";
 import { placeTurnUsage } from "../../../lib/context-inspector-position";
 import { Button } from "../../../components/ui";
 import { IconChevronDown } from "../../../components/icons";
@@ -77,10 +77,12 @@ function CompositionBar({ breakdown }: { breakdown: TurnUsageBreakdown }) {
  */
 export function TurnUsageCapsule({
   usage,
+  usageByModel,
   throughput,
   estimated = false,
 }: {
   usage: MessageUsage;
+  usageByModel?: readonly TaskModelUsage[];
   throughput?: number;
   /** Output tokens came from the interrupted-response estimate, not provider usage. */
   estimated?: boolean;
@@ -215,7 +217,7 @@ export function TurnUsageCapsule({
       onFocus={(event) => { keyboardFocus.current = event.target.matches(":focus-visible"); show(); }}
       onBlur={blur}
     >
-      <UsageDetails usage={usage} cost={cost} />
+      <UsageDetails usage={usage} cost={cost} usageByModel={usageByModel} />
     </div>
   ) : null;
 

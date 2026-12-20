@@ -37,15 +37,8 @@ export type TurnUsageBreakdown = {
 };
 
 /**
- * Token composition of one visual turn, built from the `usage` that
- * `getAssistantTurnSummary` already aggregated across the turn's assistant
- * messages.
- *
- * `totalTokens` is deliberately the sum of the four buckets and never the
- * provider-reported `usage.totalTokens`, which can be rounded or omit cache
- * buckets. Reasoning tokens are already part of `outputTokens`, so they are
- * never added again. Subagent spend stays out: only the parent messages'
- * usage is aggregated here, consistent with ADR 0171.
+ * 只计算传入用量的四个分项，不猜测供应商总量是否含缓存，也不重复累加输出中的推理。
+ * 统计范围由轮次摘要决定：普通轮只计主模型消息，任务轮沿用任务账本（可含子代理）。
  */
 export function turnUsageBreakdown(usage?: MessageUsage): TurnUsageBreakdown {
   const inputTokens = positiveTokenCount(usage?.inputTokens);

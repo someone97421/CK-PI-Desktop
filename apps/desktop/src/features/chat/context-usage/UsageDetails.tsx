@@ -1,6 +1,6 @@
 import { memo, useId, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { summarizeModelCalls, type MessageUsage } from "@pi-desktop/shared";
+import { formatCompactTokenCount, summarizeModelCalls, type MessageUsage, type TaskModelUsage } from "@pi-desktop/shared";
 import { IconChevronRight, IconZap } from "../../../components/icons";
 import { Button } from "../../../components/ui";
 import { calculateCacheRate, turnUsageBreakdown } from "../../../lib/context-usage";
@@ -74,25 +74,14 @@ function ModelCallDetails({ usage }: { usage: MessageUsage }) {
   );
 }
 
-export const UsageDetails = memo(function UsageDetails({ usage, cost }: { usage: MessageUsage; cost?: UsageCostText }) {
+function TokenMetrics({ usage }: { usage: MessageUsage }) {
   const { t, i18n } = useTranslation();
   const number = new Intl.NumberFormat(i18n.language).format;
-  const percent = new Intl.NumberFormat(i18n.language, { style: "percent", maximumFractionDigits: 1 }).format;
-  const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens } = turnUsageBreakdown(usage);
+  const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = turnUsageBreakdown(usage);
   const input = inputTokens + cacheReadTokens + cacheWriteTokens;
-  const cacheRate = calculateCacheRate(inputTokens, usage.cacheReadTokens, cacheWriteTokens);
   const reasoning = usage.reasoningTokens;
-  const cache = [
-    { tone: "hit", label: t("chat.usageHit"), tokens: usage.cacheReadTokens },
-    { tone: "write", label: t("chat.usageWrite"), tokens: usage.cacheWriteTokens },
-    { tone: "miss", label: t("chat.usageMiss"), tokens: inputTokens },
-  ] as const;
   return (
-    <section className="usage-details">
-      <div className="usage-details-heading">
-        <span>{t("chat.usageDetails")}</span>
-        <span><small>{t("chat.usageTotal")}</small><strong>{number(totalTokens)}</strong></span>
-      </div>
+    <>
       <div className="usage-group">
         <Metric tone="input" label={t("chat.usageInput")}>{number(input)}</Metric>
         {usage.cacheReadTokens !== undefined && <>
@@ -108,6 +97,78 @@ export const UsageDetails = memo(function UsageDetails({ usage, cost }: { usage:
           <Metric sub label={t("chat.usageReply")}>{number(outputTokens - reasoning)}</Metric>
         </>}
       </div>
+    </>
+  );
+}
+
+function ModelUsageDetails({ models, total }: { models: readonly TaskModelUsage[]; total: number }) {
+  const { t, i18n } = useTranslation();
+  const id = useId();
+  const [expanded, setExpanded] = useState<string>();
+  const rows = models.map((usage) => ({ usage, tokens: turnUsageBreakdown(usage).totalTokens }))
+    .filter(({ tokens }) => tokens > 0)
+    .sort((a, b) => b.tokens - a.tokens);
+  if (rows.length < 2) return null;
+  const attributed = rows.reduce((sum, row) => sum + row.tokens, 0);
+  const percent = new Intl.NumberFormat(i18n.language, { style: "percent", maximumFractionDigits: 1 }).format;
+  return (
+    <div className="usage-models">
+      <Metric label={t("chat.usageByModel")}>
+        {attributed !== total && `${t("chat.taskDelivery.incomplete")} · `}
+        {t("chat.usageModelCount", { amount: rows.length })}
+      </Metric>
+      {rows.map(({ usage, tokens }, index) => {
+        const open = expanded === usage.modelId;
+        const panel = `${id}-${index}`;
+        const exact = tokens.toLocaleString(i18n.language);
+        return (
+          <div key={usage.modelId}>
+            <Button type="button" variant="ghost" className="usage-call-toggle usage-model-toggle"
+              aria-expanded={open} aria-controls={panel}
+              onClick={() => setExpanded(open ? undefined : usage.modelId)}
+            >
+              <span className="usage-model-name" title={usage.modelId}>{usage.modelId}</span>
+              <span title={exact}>{open ? exact : formatCompactTokenCount(tokens)}<IconChevronRight size={13} /></span>
+              {attributed <= total && <span className="usage-model-share">
+                <span className="usage-cache-bar" aria-hidden="true">
+                  <span data-tone="input" style={{ width: `${tokens / total * 100}%` }} />
+                </span>
+                {percent(tokens / total)}
+              </span>}
+            </Button>
+            <div id={panel} className="usage-call-body" aria-hidden={!open}>
+              <div><TokenMetrics usage={usage} /></div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export const UsageDetails = memo(function UsageDetails({ usage, cost, usageByModel }: {
+  usage: MessageUsage;
+  cost?: UsageCostText;
+  usageByModel?: readonly TaskModelUsage[];
+}) {
+  const { t, i18n } = useTranslation();
+  const number = new Intl.NumberFormat(i18n.language).format;
+  const percent = new Intl.NumberFormat(i18n.language, { style: "percent", maximumFractionDigits: 1 }).format;
+  const { inputTokens, cacheReadTokens, cacheWriteTokens, totalTokens } = turnUsageBreakdown(usage);
+  const input = inputTokens + cacheReadTokens + cacheWriteTokens;
+  const cacheRate = calculateCacheRate(inputTokens, usage.cacheReadTokens, cacheWriteTokens);
+  const cache = [
+    { tone: "hit", label: t("chat.usageHit"), tokens: usage.cacheReadTokens },
+    { tone: "write", label: t("chat.usageWrite"), tokens: usage.cacheWriteTokens },
+    { tone: "miss", label: t("chat.usageMiss"), tokens: inputTokens },
+  ] as const;
+  return (
+    <section className="usage-details">
+      <div className="usage-details-heading">
+        <span>{t("chat.usageDetails")}</span>
+        <span><small>{t("chat.usageTotal")}</small><strong>{number(totalTokens)}</strong></span>
+      </div>
+      <TokenMetrics usage={usage} />
       {cacheRate !== undefined && <div className="usage-group">
         <div className="usage-metric usage-cache-rate">
           <span><IconZap size={14} />{t("chat.usageCacheRate")}</span>
@@ -124,6 +185,7 @@ export const UsageDetails = memo(function UsageDetails({ usage, cost }: { usage:
           ))}
         </div>
       </div>}
+      {usageByModel && usageByModel.length > 1 && <ModelUsageDetails models={usageByModel} total={totalTokens} />}
       {cost && <div className="usage-group turn-usage-cost">
         <Metric label={t("chat.usageCost")}><strong>{cost.text}</strong></Metric>
         <p className="turn-usage-cost-help">{cost.help}</p>

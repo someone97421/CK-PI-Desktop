@@ -1,7 +1,10 @@
-import { summarizeMessageUsage, type MessageUsage, type UiMessage } from "@pi-desktop/shared";
-import { assistantTurnResponseDuration } from "./assistant-turns";
+import {
+  summarizeMessageUsage, summarizeUsageByModel, summarizeUsageRows, withUsageIdentity,
+  type MessageUsage, type TaskModelUsage, type UiMessage,
+} from "@pi-desktop/shared";
 import {
   assistantTurnModelMessages,
+  assistantTurnResponseDuration,
   type AssistantActivityItem,
   type AssistantTurnEntry,
   type AssistantTurnPart,
@@ -32,6 +35,7 @@ export type AssistantTurnSummary = {
   metaMessage?: UiMessage;
   latestUsageMessage?: UiMessage;
   usage?: MessageUsage;
+  usageByModel?: TaskModelUsage[];
   responseDurationMs?: number;
   responseOutputTokens?: number;
   responseOutputEstimated: boolean;
@@ -44,6 +48,26 @@ export type AssistantTurnSummary = {
 };
 
 const summaries = new WeakMap<AssistantTurnEntry, AssistantTurnSummary>();
+
+/** 旧转录缺少模型账本时，只还原当前轮次已加载的请求；任务来源也包含子代理。 */
+function legacyTurnUsage(messages: readonly UiMessage[]) {
+  const rows: MessageUsage[] = [];
+  for (const message of messages) {
+    if (message.role !== "assistant" || message.status === "streaming" || !message.usage) continue;
+    const { usage } = message;
+    if (usage.operations?.length || (usage.operationId && usage.modelId)) {
+      rows.push(usage);
+      continue;
+    }
+    const modelId = usage.modelId ?? message.responseModelId ?? message.modelId;
+    const providerId = usage.providerId ?? message.providerId;
+    const attributed = usage.operationId ? { ...usage, modelId, providerId } : withUsageIdentity(usage, {
+      operationId: `message:${message.id}`, usageOrigin: "legacy", providerId, modelId,
+    });
+    if (attributed) rows.push(attributed);
+  }
+  return summarizeUsageRows(rows);
+}
 
 function taskResponseParts(entry: AssistantTurnEntry): Set<AssistantTurnPart> {
   const responses = new Set<AssistantTurnPart>();
@@ -153,10 +177,25 @@ export function getAssistantTurnSummary(entry: AssistantTurnEntry): AssistantTur
   }
   const modelMessages = assistantTurnModelMessages(entry);
   for (const message of modelMessages) noteAssistantMetrics(message);
-  result.usage = summarizeMessageUsage(modelMessages);
-  if (entry.task) {
-    result.usage = entry.task.usage;
-    result.responseDurationMs = assistantTurnResponseDuration(entry);
+  result.usage = entry.task ? entry.task.usage : summarizeMessageUsage(modelMessages);
+  if (entry.task) result.responseDurationMs = assistantTurnResponseDuration(entry);
+  if (entry.task ? entry.task.status !== "running" : !result.streaming) {
+    const saved = entry.task?.usageByModel;
+    if (saved?.length) {
+      result.usageByModel = saved;
+      result.usage ??= summarizeUsageRows(saved);
+    } else {
+      // 混合新旧消息时，直接汇总后的 operations 不含缺少请求 ID 的旧行。
+      const mixed = !entry.task && modelMessages.length > 1 && modelMessages.some(({ usage }) =>
+        usage && !usage.operations?.length && (!usage.operationId || !usage.modelId));
+      const ledger = mixed ? legacyTurnUsage(modelMessages) : result.usage;
+      result.usageByModel = summarizeUsageByModel(ledger);
+      if (entry.task && !result.usageByModel) {
+        const legacy = legacyTurnUsage(entry.sourceMessages ?? modelMessages);
+        result.usageByModel = summarizeUsageByModel(legacy);
+        result.usage ??= legacy;
+      }
+    }
   }
   summaries.set(entry, result);
   return result;

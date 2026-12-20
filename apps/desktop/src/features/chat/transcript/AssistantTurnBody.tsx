@@ -78,7 +78,7 @@ export const AssistantTurnBody = memo(function AssistantTurnBody({
   return <>
     {settledTask ? (
       <>
-        <TaskProcessDrawer key={settledTask.id} task={settledTask} processParts={process} sourceMessages={entry.sourceMessages}>
+        <TaskProcessDrawer key={settledTask.id} task={settledTask} processParts={process} usage={summary.usage}>
           <AssistantTurnParts parts={process} {...partContext} />
         </TaskProcessDrawer>
         <AssistantTurnParts parts={responses} {...partContext} />

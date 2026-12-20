@@ -37,6 +37,15 @@ test("command-first and fully-folded use distinct process segmentation", () => {
   assert.match(assistantTurnBodySource, /<TaskProcessDrawer[\s\S]*?<AssistantTurnParts parts=\{process\}/);
 });
 
+test("过程区与浮层使用同一轮用量，分模型明细仅传给浮层", async () => {
+  const drawer = await readTranscriptModule("TaskProcessDrawer.tsx");
+  assert.match(assistantTurnBodySource, /<TaskProcessDrawer[^>]*usage=\{summary\.usage\}/);
+  assert.match(assistantTurnSource, /<MessageMeta[^>]*usageByModel=\{summary\.usageByModel\}/);
+  assert.match(drawer, /turnUsageBreakdown\(usage\)\.totalTokens/);
+  assert.match(drawer, /task\.usageIncomplete/);
+  assert.doesNotMatch(drawer, /usageByModel|sourceMessages|task-process-usage|summarizeUsageByModel/);
+});
+
 test("reasoning rows start open only while they are still streaming", () => {
   assert.doesNotMatch(activityGroupSource, /thinkingDefaultOpen/);
   assert.match(activityItemsSource, /<ThinkingRow[\s\S]*?\n\s*autoOpen=\{streaming\}/);
