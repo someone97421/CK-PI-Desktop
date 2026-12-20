@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Input } from "../../components/ui";
+import { useCardReorder } from "../../hooks/use-card-reorder";
+import { reorderItem } from "../../lib/list-reorder";
 import { saveQuickPhrases, useQuickPhrases, type QuickPhrase } from "../../lib/quick-phrases";
 import { useAppStore } from "../../stores/app-store";
 import { SettingsCard } from "./primitives";
@@ -20,6 +22,10 @@ export function QuickPhraseSettings() {
       return false;
     }
   }
+
+  const reorder = useCardReorder(phrases, false, (id, target, placement) => {
+    persist(reorderItem([...phrases], id, target, placement));
+  });
 
   return (
     <SettingsCard
@@ -41,14 +47,25 @@ export function QuickPhraseSettings() {
           }}
         />
       )}
-      {phrases.map((phrase) => (
-        <PhraseCard
-          key={phrase.id}
-          phrase={phrase}
-          onSave={(next) => persist(phrases.map((item) => item.id === phrase.id ? next : item))}
-          onDelete={() => persist(phrases.filter((item) => item.id !== phrase.id))}
-        />
-      ))}
+      {phrases.length > 0 && (
+        <ul className="settings-quick-phrase-list">
+          {phrases.map((phrase) => (
+            <li
+              key={phrase.id}
+              ref={reorder.rowRef(phrase.id)}
+              {...(phrases.length > 1 && reorder.rowEvents(phrase.id))}
+              className={reorder.draggingId === phrase.id ? "is-dragging" : undefined}
+              aria-label={phrase.title}
+            >
+              <PhraseCard
+                phrase={phrase}
+                onSave={(next) => persist(phrases.map((item) => item.id === phrase.id ? next : item))}
+                onDelete={() => persist(phrases.filter((item) => item.id !== phrase.id))}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
     </SettingsCard>
   );
 }
@@ -73,14 +90,16 @@ function PhraseCard({ phrase, onSave, onCancel, onDelete }: {
 
   return (
     <div className="settings-form-grid settings-quick-phrase">
-      <Input
-        autoFocus={!phrase}
-        value={title}
-        readOnly={deleting}
-        placeholder={t("settings.quickPhraseTitle")}
-        aria-label={t("settings.quickPhraseTitle")}
-        onChange={(event) => setDraft({ title: event.target.value, body })}
-      />
+      <label>
+        <Input
+          autoFocus={!phrase}
+          value={title}
+          readOnly={deleting}
+          placeholder={t("settings.quickPhraseTitle")}
+          aria-label={t("settings.quickPhraseTitle")}
+          onChange={(event) => setDraft({ title: event.target.value, body })}
+        />
+      </label>
       <div className="settings-quick-phrase-actions">
         {deleting ? (
           <>
@@ -100,15 +119,17 @@ function PhraseCard({ phrase, onSave, onCancel, onDelete }: {
           <Button variant="secondary" onClick={() => setDeleting(true)}>{t("settings.delete")}</Button>
         )}
       </div>
-      <textarea
-        className="field-textarea"
-        rows={3}
-        value={body}
-        readOnly={deleting}
-        placeholder={t("settings.quickPhraseBody")}
-        aria-label={t("settings.quickPhraseBody")}
-        onChange={(event) => setDraft({ title, body: event.target.value })}
-      />
+      <label className="settings-quick-phrase-body">
+        <textarea
+          className="field-textarea"
+          rows={3}
+          value={body}
+          readOnly={deleting}
+          placeholder={t("settings.quickPhraseBody")}
+          aria-label={t("settings.quickPhraseBody")}
+          onChange={(event) => setDraft({ title, body: event.target.value })}
+        />
+      </label>
     </div>
   );
 }

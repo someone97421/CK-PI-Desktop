@@ -447,7 +447,7 @@
   content (editors, form grids) stay one tile.
 */
 .settings-panel:has(> .settings-row),
-.settings-panel:has(> .settings-quick-phrase),
+.settings-panel:has(> .settings-quick-phrase, > .settings-quick-phrase-list),
 .settings-panel.shortcut-map,
 .settings-panel.agent-capability-panel,
 .settings-panel.model-provider-panel:has(> .model-provider-list) {
@@ -477,6 +477,36 @@
   line-height: var(--leading-body);
 }
 
+.settings-quick-phrase-list {
+  display: grid;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.settings-quick-phrase-list > li:not(:only-child) {
+  cursor: grab;
+  touch-action: none;
+  border-radius: var(--radius-lg);
+}
+
+/* 未聚焦时由 label 接收拖动，单击仍会聚焦对应的输入框。 */
+.settings-quick-phrase-list > li:not(:only-child) :is(input, textarea):not(:focus) {
+  pointer-events: none;
+}
+
+.settings-quick-phrase-list > li.is-dragging {
+  cursor: grabbing;
+  box-shadow: var(--ds-shadow-dialog);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .settings-quick-phrase-list > li:not(.is-dragging) {
+    transition: transform 160ms ease;
+  }
+}
+
 .settings-quick-phrase {
   background: var(--ds-tile);
   border-radius: var(--radius-lg);
@@ -484,8 +514,17 @@
   align-items: center;
 }
 
-.settings-quick-phrase textarea {
+.settings-quick-phrase > label {
+  display: grid;
+  min-width: 0;
+  cursor: inherit;
+}
+
+.settings-quick-phrase-body {
   grid-column: 1 / -1;
+}
+
+.settings-quick-phrase textarea {
   resize: vertical;
   line-height: var(--leading-body);
 }
