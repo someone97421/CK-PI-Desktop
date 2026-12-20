@@ -4,7 +4,7 @@ fn capture_application(st: &AppState) -> Result<PortableEntity> {
     let mut settings = st.db.get_setting("app")?.unwrap_or_else(|| json!({}));
     if let Some(object) = settings.as_object_mut() {
         migrate_provider_retry_count(object);
-        object.retain(|key, _| PORTABLE_APPLICATION_FIELDS.contains(&key.as_str()));
+        crate::config_sync::application::capture(object);
     }
     Ok(entity(
         DOMAIN_APPLICATION,
@@ -521,6 +521,7 @@ fn capture_automation(
     let mut result = Vec::new();
     for task in crate::scheduled::list_tasks(&st.db)? {
         let mut payload = serde_json::to_value(&task)?;
+        crate::config_sync::portable_mode::encode(payload.get_mut("mode"));
         strip_keys(
             &mut payload,
             &[

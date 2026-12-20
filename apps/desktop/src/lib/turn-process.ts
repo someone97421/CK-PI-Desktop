@@ -31,9 +31,13 @@ export function processContainsMessage(parts: readonly AssistantTurnPart[], mess
   return parts.some((part) => {
     if (part.kind === "compaction") return false;
     if (part.kind === "message") return part.message.id === messageId || part.sourceMessageId === messageId;
-    return part.items.some((item) => item.message.id === messageId || (
-      item.kind === "tool" && Boolean(item.delegate?.items.some((row) => row.message.id === messageId))
-    ));
+    return part.items.some((item) => {
+      if (item.message.id === messageId) return true;
+      return (
+        item.kind === "tool" &&
+        Boolean(item.nested?.some(row => row.id === messageId) || item.delegate?.items.some((row) => row.message.id === messageId))
+      );
+    });
   });
 }
 
@@ -186,7 +190,10 @@ export function liveHistoryTurnId(
     const entry = index === entries.length ? (tailEntry ?? undefined) : entries[index];
     if (!entry) continue;
     if (entry.kind === "assistant-turn") {
-      return turnHasStreamingRows(entry.parts) ? entry.id : undefined;
+      return turnHasStreamingRows(entry.parts) ||
+        Boolean(entry.modelMessages?.some((message) => message.status === "streaming"))
+        ? entry.id
+        : undefined;
     }
     if (entry.kind === "message") {
       const { message } = entry;

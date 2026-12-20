@@ -8,7 +8,7 @@ export type ConfigScope = typeof CONFIG_SCOPES[number];
 export const APPEARANCE_KEYS = [
   "theme", "language", "fontFamily", "fontScale", "appearance", "homeMediaSize", "appDisplayName",
   "macosWindowTranslucency", "transcriptDisplayMode", "linkOpenTarget", "contextUsageDisplay",
-  "chatContentMaxWidth", "radialMenu",
+  "chatContentMaxWidth",
 ] as const;
 export const CONFIG_SCOPE_LABELS: Record<ConfigScope, string> = {
   general: "通用", appearance: "外观与聊天", shortcuts: "快捷键", instructions: "全局指令",

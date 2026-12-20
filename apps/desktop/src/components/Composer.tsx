@@ -302,6 +302,7 @@ export function Composer({
     dropTargetActive,
     droppedDirectories,
     pickAndAttach,
+    copySelection,
     pasteClipboardFiles,
     onComposerDragEnter,
     onComposerDragOver,
@@ -578,7 +579,8 @@ export function Composer({
     cursor,
     composing,
     enabled: !inputBlocked && !approvalPending && localToolsAllowed,
-    agentsEnabled: mode === "agent" && (!subagentSessionId || subagentsEnabled === true),
+    agentsEnabled: (mode === "agent" || mode === "ptc") && (!subagentSessionId || subagentsEnabled === true),
+    agentMode: mode,
     referenceSessionId,
     fileReferencesRef,
     applyEditorDraft,
@@ -684,6 +686,7 @@ export function Composer({
             runActive={runActive}
             composerAc={completions.ac}
             suggestion={suggestion}
+            onCopy={copySelection}
             onPaste={pasteClipboardFiles}
             onAcceptCompletion={completions.acceptCompletion}
             onInsertFromMenu={localToolsAllowed && !approvalPending ? (kind, selection) => {
@@ -713,7 +716,7 @@ export function Composer({
           {localToolsAllowed && (
             <ComputerUseIndicator
               sessionId={activeSessionId}
-              abort={() => abort({ preserveDraft: hasDraftContent })}
+              abort={() => abort("turn", { preserveDraft: hasDraftContent })}
             />
           )}
           <ComposerToolbar
@@ -736,6 +739,7 @@ export function Composer({
               toggle: toggleSubagents,
             }}
             attachmentsAllowed={attachmentsAllowed}
+            workSessionId={activeSessionId}
             stopAllowed={sessionAllows(capabilitySession, "canStop")}
             pasting={pasting}
             pickAndAttach={pickAndAttach}

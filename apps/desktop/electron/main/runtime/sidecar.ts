@@ -42,6 +42,8 @@ export type SidecarRuntimeDependencies = {
   runtimeState: RuntimeState;
   taskTranscript: TaskTranscript;
   subagentSnapshots: SubagentSnapshotStore;
+  observeBackgroundResult?: (event: AgentEventEnvelope) => void;
+  onSubagentDeliveriesReady?: (sessionId: string) => void;
   steeringReplies: Set<string>;
   logger: Logger;
   sendToRenderer: (channel: string, payload: unknown) => void;
@@ -86,6 +88,8 @@ export function createSidecarRuntime({
   runtimeState,
   taskTranscript,
   subagentSnapshots,
+  observeBackgroundResult,
+  onSubagentDeliveriesReady,
   steeringReplies,
   logger,
   sendToRenderer,
@@ -240,8 +244,39 @@ export function createSidecarRuntime({
       });
       return;
     }
+    if (method === "subagent.statusChanged") {
+      if (runtimeState.sidecar !== s) return;
+      sendToRenderer(IPC.event.subagentsChanged, params);
+      return;
+    }
+    if (method === "subagent.deliveriesReady") {
+      if (runtimeState.sidecar !== s) return;
+      const sid = (params as { sessionId?: unknown } | null)?.sessionId;
+      if (typeof sid === "string" && sid.trim()) {
+        onSubagentDeliveriesReady?.(sid);
+      }
+      return;
+    }
+    if (method === "agent.diagnostic") {
+      if (runtimeState.sidecar !== s) return;
+      const diagnostic = params as { kind?: unknown; sessionId?: unknown; turnId?: unknown; requestId?: unknown; data?: unknown };
+      const failure = diagnostic.kind === "compaction_failure";
+      if ((failure || diagnostic.kind === "compaction_shape") && typeof diagnostic.sessionId === "string" &&
+          typeof diagnostic.requestId === "string" && diagnostic.data && typeof diagnostic.data === "object") {
+        logger.app("session", failure ? "warn" : "info", failure ? "context compaction failed" : "context compaction request shape", {
+          sessionId: diagnostic.sessionId,
+          ...(typeof diagnostic.turnId === "string" ? { turnId: diagnostic.turnId } : {}),
+          requestId: diagnostic.requestId,
+          event: failure ? "session.compaction.failed" : "session.compaction.request_shape",
+          data: diagnostic.data,
+        });
+      }
+      return;
+    }
     if (method === "agent.event") {
+      if (runtimeState.sidecar !== s) return;
       const envelope = params as AgentEventEnvelope;
+      observeBackgroundResult?.(envelope);
       const event = envelope.event;
       if (event.type === "tool_start") {
         activeToolCalls.set(toolKey(envelope.sessionId, event.toolCallId), {

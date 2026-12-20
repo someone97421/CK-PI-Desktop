@@ -1,6 +1,11 @@
-import type { MessageUsage, UiMessage } from "@pi-desktop/shared";
-import type { AssistantActivityItem, AssistantTurnEntry, AssistantTurnPart } from "./assistant-turns";
+import { summarizeMessageUsage, type MessageUsage, type UiMessage } from "@pi-desktop/shared";
 import { assistantTurnResponseDuration } from "./assistant-turns";
+import {
+  assistantTurnModelMessages,
+  type AssistantActivityItem,
+  type AssistantTurnEntry,
+  type AssistantTurnPart,
+} from "./assistant-turns";
 import { projectAssistantCommentary } from "./assistant-commentary";
 
 const contentFacts = new WeakMap<UiMessage, { trimmedContent: string; hasContent: boolean }>();
@@ -70,6 +75,35 @@ export function getAssistantTurnSummary(entry: AssistantTurnEntry): AssistantTur
     hasContent: false, process: [], responses: [],
   };
   const finalTaskParts = entry.task ? taskResponseParts(entry) : undefined;
+  // Usage and timing belong to every non-nested assistant reply the turn
+  // issued, not only the ones that render a message part: a provider ends the
+  // reply before each tool call, so the reasoning-only steps live in activity
+  // items. `assistantTurnModelMessages` is the single rule for that set;
+  // reading only `result.messages` dropped their model calls from the totals.
+  const noteAssistantMetrics = (message: UiMessage) => {
+    // Activity items carry the same per-message state as message parts: a
+    // reasoning-only reply can be streaming or errored on its own.
+    result.hasError ||= Boolean(message.error);
+    result.streaming ||= message.status === "streaming";
+    if (message.modelId || message.usage || message.responseDurationMs || message.responseOutputTokens) {
+      result.metaMessage = message;
+    }
+    // Settled replies only, like the usage aggregate: a streaming row's
+    // partial timing or output must not open a second accounting basis.
+    if (message.status !== "streaming") {
+      const duration = message.responseDurationMs;
+      if (typeof duration === "number" && Number.isFinite(duration) && duration > 0) {
+        result.responseDurationMs = (result.responseDurationMs ?? 0) + duration;
+      }
+      const output = message.usage?.outputTokens ?? message.responseOutputTokens;
+      if (typeof output === "number" && Number.isFinite(output) && output > 0) {
+        result.responseOutputTokens = (result.responseOutputTokens ?? 0) + output;
+      }
+      result.responseOutputEstimated ||= (!message.usage || message.usage.outputTokens <= 0) &&
+        typeof message.responseOutputTokens === "number" && message.responseOutputTokens > 0;
+    }
+    if (message.usage) result.latestUsageMessage = message;
+  };
   const last = entry.parts.at(-1);
   const answer = last?.kind === "message" && last.message.role === "assistant" && messageContentFacts(last.message).hasContent
     ? last : undefined;
@@ -84,6 +118,11 @@ export function getAssistantTurnSummary(entry: AssistantTurnEntry): AssistantTur
       for (const item of part.items) {
         result.activityItems.push(item);
         if (item.kind !== "tool") continue;
+        for (const nested of item.nested ?? []) {
+          result.tools.push(nested);
+          result.changeTools.push(nested);
+          if (nested.toolName === "GenerateImages") result.generatedImages.push(nested);
+        }
         result.toolItems.push(item);
         result.tools.push(item.message);
         result.changeTools.push(item.message);
@@ -111,32 +150,10 @@ export function getAssistantTurnSummary(entry: AssistantTurnEntry): AssistantTur
       result.actionMessage = reply.message;
       result.hasContent = true;
     }
-    if (message.modelId || message.usage || message.responseDurationMs || message.responseOutputTokens) {
-      result.metaMessage = message;
-    }
-    result.hasError ||= Boolean(message.error);
-    result.streaming ||= message.status === "streaming";
-    const duration = message.responseDurationMs;
-    if (typeof duration === "number" && Number.isFinite(duration) && duration > 0) {
-      result.responseDurationMs = (result.responseDurationMs ?? 0) + duration;
-    }
-    const output = message.usage?.outputTokens ?? message.responseOutputTokens;
-    if (typeof output === "number" && Number.isFinite(output) && output > 0) {
-      result.responseOutputTokens = (result.responseOutputTokens ?? 0) + output;
-    }
-    result.responseOutputEstimated ||= (!message.usage || message.usage.outputTokens <= 0) &&
-      typeof message.responseOutputTokens === "number" && message.responseOutputTokens > 0;
-    if (message.usage) {
-      result.latestUsageMessage = message;
-      const usage = result.usage ??= { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-      usage.inputTokens += message.usage.inputTokens ?? 0;
-      usage.outputTokens += message.usage.outputTokens ?? 0;
-      usage.totalTokens += message.usage.totalTokens ?? 0;
-      for (const key of ["cacheReadTokens", "cacheWriteTokens", "reasoningTokens"] as const) {
-        if (message.usage[key] !== undefined) usage[key] = (usage[key] ?? 0) + (message.usage[key] ?? 0);
-      }
-    }
   }
+  const modelMessages = assistantTurnModelMessages(entry);
+  for (const message of modelMessages) noteAssistantMetrics(message);
+  result.usage = summarizeMessageUsage(modelMessages);
   if (entry.task) {
     result.usage = entry.task.usage;
     result.responseDurationMs = assistantTurnResponseDuration(entry);

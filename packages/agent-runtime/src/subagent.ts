@@ -11,11 +11,7 @@
  * - The parent receives bounded progress snapshots and the final report.
  *   Full child messages/tool rows remain in the transcript; they are not
  *   replayed wholesale into the parent's model context.
- * - A delegate's lifecycle never reaches Electron main's turn handling. It
- *   runs in the background under the session runtime (ADR 0089 / D328):
- *   `Task` starts it and returns, `TaskWait` may converge early, and when it
- *   finishes the runtime delivers the report to the parent even if the parent
- *   already stopped calling tools. Only user Stop or `TaskStop` aborts it.
+ * - 子代理由会话调度器持有，终态经主进程跨轮投递；停止当前轮不影响后台执行。
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -136,8 +132,6 @@ import {
 } from "./provider-retry.js";
 
 export const SUBAGENT_TOOL_NAME = "Task";
-/** Converge on running delegations and read their reports (ADR 0089). */
-export const SUBAGENT_WAIT_TOOL_NAME = "TaskWait";
 /** Report on the session's delegations without waiting (ADR 0089). */
 export const SUBAGENT_LIST_TOOL_NAME = "TaskList";
 /** Stop running delegations (ADR 0089). */

@@ -35,6 +35,7 @@ pub(crate) async fn snapshot(task: &BackgroundTask, output: bool) -> serde_json:
     let command = &task.command[..end];
     let mut result = serde_json::json!({
         "job": { "kind": "bash", "id": task.id },
+        "kind": task.kind,
         "command": command,
         "commandTruncated": command.len() < task.command.len(),
         "state": shared.state,
@@ -86,6 +87,7 @@ mod tests {
                 command: "fixture".into(),
                 command_shell_id: "bash".into(),
                 workspace: std::path::PathBuf::from("/fixture"),
+                kind: BackgroundTaskKind::Yielded,
                 started_at: Instant::now(),
                 shared: Arc::new(Mutex::new(TaskShared {
                     state: BackgroundTaskState::Running,
@@ -94,6 +96,8 @@ mod tests {
                     stderr: VecDeque::new(),
                     stdout_bytes: 0,
                     stderr_bytes: 0,
+                    stdout_total: 0,
+                    stderr_total: 0,
                     truncated: false,
                 })),
                 stop,

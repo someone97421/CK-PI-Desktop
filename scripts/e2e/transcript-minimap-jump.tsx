@@ -219,7 +219,6 @@ export async function transcriptMinimapJumpProbe() {
         theme: "dark",
         enterToSend: true,
         onboardingDismissed: true,
-        smoothStreaming: false,
       },
       activeSessionId: SESSION_ID,
       messages,

@@ -1,3 +1,6 @@
+import { acceptsCodemodePreference, isAgentLikeMode, type ModeRunResult, type SessionSummary } from "@pi-desktop/shared";
+import { hasSavedPtcMode } from "./legacy-ptc";
+import { runtimeToolDefinitions } from "./tool-binding";
 import { sessionSubagentsEnabled } from "./session-subagents";
 import { join } from "node:path";
 import {
@@ -23,7 +26,6 @@ import {
   type ModelInfo,
   type Mode,
   type ModeDefinition,
-  type Risk,
   type SessionThinkingLevel,
   type UserSkillRecord,
   type UserSubagentRecord,
@@ -893,7 +895,9 @@ export function createSessionLaunchRuntime({
       throw Object.assign(new Error("远程工作区不支持阶段模式"), { errorCode: "MODE_REMOTE_UNSUPPORTED" });
     }
     let jevApiKey: string | undefined;
-    if (mode === "agent" && settings.jevEnabled === true) {
+    const legacy = mode === "ptc" && hasSavedPtcMode(await runtimeState.host.call<ModeRunResult>("modes.get", { sessionId, includePtcSnapshot: true }));
+    const codemodeEnabled = !legacy && (mode === "ptc" || (acceptsCodemodePreference(mode) && settings.codemodeEnabled === true));
+    if (!legacy && isAgentLikeMode(mode) && settings.jevEnabled === true) {
       try {
         const saved = await runtimeState.host!.call<{ value?: string | null }>(
           "secrets.getForRuntime",
@@ -945,7 +949,10 @@ export function createSessionLaunchRuntime({
         // The session `/fast` switch only reaches a model the user allowed it
         // for in model settings (ADR 0334).
         fastMode: session.fastMode === true && storedModel?.fastModeAllowed === true,
-        ...(mode === "agent" && settings.computerUse?.enabled === true ? { computerUseEnabled: true } : {}),
+        ...(!legacy && isAgentLikeMode(mode) && settings.computerUse?.enabled === true ? { computerUseEnabled: true } : {}),
+        backgroundJobContinuationEnabled: settings.backgroundJobContinuationEnabled !== false && mode === "agent",
+        ...(codemodeEnabled ? { codemodeEnabled } : {}),
+        contextStrategy: settings.contextStrategy,
         ...(jevApiKey ? { jevApiKey } : {}),
         commandShell,
         scratchDir,
@@ -966,32 +973,10 @@ export function createSessionLaunchRuntime({
         audioEnhancement,
         videoEnhancement,
         provider: runtimeProvider,
-        pluginTools: [
-          ...plugins
-            .getTools()
-            .filter((tool) => pluginActiveInProject(tool.pluginId, projectPath))
-            .map((tool) => ({
-              name: tool.fullName,
-              pluginId: tool.pluginId,
-              ...(tool.activateOnReference === true ? { activateOnReference: true } : {}),
-              description: tool.description,
-              parameters: tool.schema ?? { type: "object", properties: {} },
-              ...(tool.risk === "low" || tool.risk === "medium" || tool.risk === "high"
-                ? { risk: tool.risk as Risk }
-                : {}),
-              // Plan-safe action list is forwarded to host-core so it can
-              // admit the tool in Plan/Goal modes (ADR 0211).
-              ...(tool.planSafeActions && tool.planSafeActions.length > 0
-                ? { planSafeActions: tool.planSafeActions }
-                : {}),
-            })),
-          ...userMcpTools.map((tool) => ({
-            name: tool.fullName,
-            mcpServerId: tool.serverId,
-            description: tool.description,
-            parameters: tool.schema ?? { type: "object", properties: {} },
-          })),
-        ],
+        pluginTools: runtimeToolDefinitions(
+          plugins.getTools().filter(tool => pluginActiveInProject(tool.pluginId, projectPath)),
+          userMcpTools, projectPath, codemodeEnabled || mode === "ptc",
+        ),
         // Plugin skills (D174): only the catalog crosses to the sidecar; the
         // document body is fetched on demand through the local `Skill` tool.
         pluginSkills,
@@ -1003,6 +988,9 @@ export function createSessionLaunchRuntime({
           .map((extension) => ({
             id: extension.id,
             entry: extension.entry,
+            pluginId: extension.pluginId,
+            pluginRuntimeId: plugins.getLoaded(extension.pluginId)?.runtimeId,
+            contextStrategies: plugins.getLoaded(extension.pluginId)?.manifest.contributes?.contextStrategies,
             label: extension.pluginName,
             source: "plugin" as const,
             root: extension.root,
@@ -1025,6 +1013,12 @@ export function createSessionLaunchRuntime({
     loadUserSkillBody,
     resolveEffectiveCommandShell,
     resolveAgentModel,
+    async resolveSessionModel(_sessionId: string, session: Pick<SessionSummary, "providerId" | "modelId" | "thinkingLevel" | "fastMode">,
+      settings: AppSettings, overrides?: Parameters<typeof resolveAgentModel>[2]) {
+      const target = await resolveAgentModel(session, settings, overrides);
+      return { provider: target.account, providers: target.providers, binding: target.provider, modelId: target.modelId, thinkingLevel: target.thinkingLevel,
+        fastMode: session.fastMode === true && target.storedModel?.fastModeAllowed === true };
+    },
     resolveAgentRuntimeLaunch,
   };
 }

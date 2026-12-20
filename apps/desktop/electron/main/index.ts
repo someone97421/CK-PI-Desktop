@@ -1,3 +1,4 @@
+import { createAsyncContinuationServices } from "./runtime/subagent-continuations";
 import {
   app,
   BrowserWindow,
@@ -843,6 +844,26 @@ const sessionCollaboration = createSessionCollaborationService({
   log: (message, data) => logger.app("runtime", "warn", message, { data }),
 });
 
+const onBackgroundWorkDrained = (sessionId: string) => {
+  void planRuntime.reconcileScheduledRun(sessionId);
+  void modeServices.runs.resumeIfDeferred(sessionId);
+};
+const continuationServices = createAsyncContinuationServices({
+  getHost,
+  getSidecar,
+  start: async (sessionId, origin) => {
+    if (!mainState.agentHostBridge) throw new Error("Agent Host unavailable");
+    return mainState.agentHostBridge.startBackgroundContinuation(sessionId, origin);
+  },
+  isQuitting: () => mainState.quitting,
+  log: (message, error) => logger.app("session", "warn", message, { data: String(error) }),
+  shouldNotifySession: (sessionId) => sessionCoordination.shouldCreateTaskNotification(sessionId),
+  sendToast: (message) => sendToRenderer(IPC.event.toast, { message }),
+  getLocale: () => mainState.updaterLocale,
+  onSessionDrained: onBackgroundWorkDrained,
+});
+const { circuitBreaker: continuationCircuitBreaker, hasPendingBackgroundWork, backgroundContinuations, subagentContinuations } = continuationServices;
+
 const modeServices = createModeServices({
   getHost,
   getAgentHostBridge: () => mainState.agentHostBridge,
@@ -850,6 +871,7 @@ const modeServices = createModeServices({
   sendToRenderer,
   logger,
   isQuitting: () => mainState.quitting,
+  hasPendingBackgroundWork,
 });
 
 const planRuntime = createPlanRuntime({
@@ -876,9 +898,17 @@ const planRuntime = createPlanRuntime({
   acquireSessionOperation,
   resolveAgentRuntimeLaunch,
   isQuitting: () => mainState.quitting,
-  onTurnSettled: sessionCollaboration.settle,
   sessionConfiguration,
+  onTurnSettled: async (sessionId, turnId) => {
+    try {
+      await sessionCollaboration.settle(sessionId, turnId);
+    } finally {
+      backgroundContinuations.wake();
+      subagentContinuations.wake();
+    }
+  },
   onTurnEnded: (sessionId, turnId, end) => modeServices.runs.settleTurn(sessionId, turnId, end),
+  hasPendingBackgroundWork,
 });
 const {
   finishTurn,
@@ -928,6 +958,8 @@ function publishComputerGrant(grant: ComputerGrantView | null): void {
 const sidecarRuntime = createSidecarRuntime({
   computerCursorOverlay,
   publishComputerGrant,
+  observeBackgroundResult: backgroundContinuations.observe,
+  onSubagentDeliveriesReady: () => subagentContinuations.wake(),
   runtimeState,
   taskTranscript: sessionCoordination.taskTranscript,
   subagentSnapshots,
@@ -973,6 +1005,7 @@ sessionCoordination.taskTranscript.setPublisher(async (sessionId, turnId, messag
 });
 
 const { startHost } = createHostRuntime({
+  onBackgroundTasksChanged: backgroundContinuations.wake,
   runtimeState,
   dataDir,
   logger,
@@ -1071,6 +1104,7 @@ function registerIpc() {
     activeTurns,
     isSessionBusy: (sessionId: string) => isSessionBusy(sessionId) || sessionConfiguration.hasPending(sessionId),
     completionNoticeTurns,
+    getTurnFinalization: (id: string, turn: string) => sessionCoordination.turnFinalizations.get(sessionCoordination.planSubmissionTurnKey(id, turn)),
     isTurnDispatchable,
     sessionProjects,
     persistenceOutbox,
@@ -1128,6 +1162,8 @@ function registerIpc() {
     respondLifecycleDialog,
     executeNativeMenuAction,
     scheduledRunsBySession,
+    continuationCircuitBreaker,
+    onBackgroundWorkDrained,
     isQuitting: () => mainState.quitting,
     isDevelopmentBuild,
     browserHost,
@@ -1140,6 +1176,7 @@ function registerIpc() {
     approvedExecutionIdsBySession,
     claimedExecutionSessions,
     resolveAgentRuntimeLaunch,
+    resolveSessionModel: createdSessionLaunchRuntime.resolveSessionModel,
     finishTurn,
     lockAbortReason,
     finishApprovedExecution,
@@ -1277,6 +1314,7 @@ registerShutdownHandlers({
   confirmQuitDialog,
   disposePowerSaveBlockers,
   disposeSystemProxyRelay,
+  disposeContinuations: () => continuationServices.dispose(),
 });
 
 registerApplicationActivation({

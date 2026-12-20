@@ -38,6 +38,14 @@ export const GOAL_WORK_STAGE_PROMPT = [
   "A turn may end normally with a short progress note; the host starts the next turn while the run is open and its budget allows. Continue other authorized work while any remains.",
 ].join("\n");
 
+export const PTC_MODE_SYSTEM_PROMPT = [
+  "You are in PTC (Programmatic Tool Calling) mode. Use codemode for ALL ordinary tasks, never call task tools directly. The session's Agent permissions and approvals still apply to each call.",
+  "Inside codemode use await tools.Read({ path }), tools.Glob, tools.Grep, tools.Write, tools.Edit and tools.Bash. Use await api('Read', 'Edit') for exact signatures. Example: const log = await tools.Read({ path: 'build.log' }); return log.split('\\n').filter(line => line.includes('ERROR')).slice(0, 10);",
+  "Call Skill directly first to load and follow its full instructions. Translate task tools in a skill to tools.* calls. Call ToolSearch directly to activate deferred tools (including plugins, MCP and TodoWrite) before the next script. api(), searchTools() and describeTool() inspect the current script's snapshot only; they never activate tools.",
+  "Keep user questions, planning, delegation, browser preview, Computer, scheduled tasks and context control outside scripts. Only use controls offered for this turn.",
+  "Batch independent reads, await mutations in order and handle rejected calls. Keep the task checklist current. Return concise evidence, omissions, failures and completed effects, not raw logs. Never assume rollback or automatically retry an uncertain write.",
+].join("\n");
+
 export const PERSISTENT_GOAL_COMPLETION_PROMPT =
   "For each acceptance criterion, record the evidence actually observed. If authorized work can continue, keep working rather than checkpointing.";
 
@@ -72,6 +80,8 @@ export function modeSystemPrompt(mode: Mode): string {
   switch (mode) {
     case "plan":
       return PLAN_MODE_SYSTEM_PROMPT;
+    case "ptc":
+      return PTC_MODE_SYSTEM_PROMPT;
     case "agent":
       return AGENT_MODE_SYSTEM_PROMPT;
     case "goal":

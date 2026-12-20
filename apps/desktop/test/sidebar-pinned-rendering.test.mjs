@@ -46,7 +46,7 @@ test("sidebar renders global pins once, outside project folding and history limi
     const meta = Object.fromEntries(pins.map(({ id }) => [id, { pinned: true }]));
     meta["archived-pin"].archived = true;
     const seed = {
-      sessions: [...pins, ...normal, session("date-row", "/dated"), session("temporary-normal", null)],
+      sessions: [...pins, ...normal, session("date-row", "/dated"), session("temporary-normal", null, new Date(now + 1000).toISOString())],
       sessionMeta: meta,
       projectMeta: {
         "/closed": { name: "Closed project" },
@@ -115,15 +115,15 @@ test("sidebar renders global pins once, outside project folding and history limi
       html.indexOf('data-sidebar-session-section="pinned"') <
         html.indexOf('data-sidebar-session-section="temporary"'),
     );
-    assert.equal(rows(html).length, new Set(rows(html)).size, "pins have no duplicate rows");
-    assert.equal(rows(html).filter((id) => id.startsWith("normal-")).length, 3);
+    for (const pin of expectedPins) assert.equal(rows(html).filter(id => id === pin).length, 1);
+    assert.equal(rows(html).filter(id => id === "normal-00").length, 2, "项目会话同时出现在最近列表与项目组");
     assert.ok(rows(html).includes("temporary-normal"));
     assert.ok(!rows(html).includes("archived-pin"));
     assert.ok(!rows(html).includes("archived-project-pin"));
 
     const unpinned = render({ sessionMeta: {} });
     assert.equal(pinnedSection(unpinned), "");
-    assert.ok(rows(unpinned).includes("temporary-pin"));
+    assert.ok(rows(unpinned).includes("temporary-normal"));
     assert.ok(!rows(unpinned).includes("closed-pin"), "unpin respects closed project tabs");
     const collapsedGroup =
       unpinned.match(/data-sidebar-project-group="\/collapsed"[\s\S]*?<\/section>/)?.[0] ?? "";
@@ -156,7 +156,7 @@ test("sidebar renders global pins once, outside project folding and history limi
       openGroup,
       /<div class="sidebar-session-group-clip"><div class="sidebar-session-group-list">/,
     );
-    assert.ok(rows(openGroup).length > 0, "an expanded group renders its rows");
+    assert.equal(rows(openGroup).length, 3, "项目组首屏仅显示三条未置顶会话");
     assert.doesNotMatch(openGroup, /sidebar-time-group-header/);
     assert.match(openGroup, /class="sidebar-load-more"/);
 
@@ -179,11 +179,11 @@ test("sidebar renders global pins once, outside project folding and history limi
     assert.deepEqual(rows(emptyGroup), [], "an empty project renders no session rows");
     const restored = render({ sessionView: { sort: "recent", archived: true } });
     assert.equal(rows(pinnedSection(restored)).length, pins.length);
-    assert.equal(rows(restored).length, new Set(rows(restored)).size);
+    for (const pin of pins) assert.equal(rows(restored).filter(id => id === pin.id).length, 1);
 
-    const selectedRows = (markup) => [...markup.matchAll(
+    const selectedRows = (markup) => [...new Set([...markup.matchAll(
       /class="thread-item active[^"]*" data-sidebar-session-row="([^"]+)"/g,
-    )].map((match) => match[1]);
+    )].map((match) => match[1]))];
     for (const id of ["normal-00", "open-pin", "temporary-normal", "temporary-pin"]) {
       const selected = render({ activeProjectPath: "/open", activeSessionId: id });
       assert.deepEqual(selectedRows(selected), [id]);

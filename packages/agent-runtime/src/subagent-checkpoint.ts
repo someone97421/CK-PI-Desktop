@@ -290,6 +290,8 @@ export interface SubagentConfigSnapshot {
   systemPrompt: string;
   systemPromptFingerprint: string;
   toolNames: string[];
+  /** 仅显式限定的委派随快照保存；缺省沿用角色自身权限。 */
+  writeScope?: string[];
   toolsFingerprint: string;
   permissions: {
     subagentCanMutate: boolean;

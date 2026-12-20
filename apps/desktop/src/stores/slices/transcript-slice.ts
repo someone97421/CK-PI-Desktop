@@ -483,14 +483,15 @@ export function createTranscriptSlice({
       }
     },
 
-    abort: async (options) => {
+    abort: async (scope, options) => {
+      const abortScope = scope === "all" ? "all" : "turn";
       const stateBeforeAbort = get();
       const sessionId = stateBeforeAbort.activeSessionId;
       if (!sessionId) return;
       const target = stateBeforeAbort.sessions.find((session) => session.id === sessionId);
       if (!sessionAllows(target, "canStop")) return;
       if (target?.source === "pi-native" || isRemoteSession(target)) {
-        await api.abort(sessionId);
+        await api.abort(sessionId, { scope: abortScope });
         runtime.submittedComposerDrafts.delete(sessionId);
         set((current) => ({
           runningSessions: { ...current.runningSessions, [sessionId]: false },
@@ -553,9 +554,9 @@ export function createTranscriptSlice({
       const pendingForSession = sessionPermissions(
         stateBeforeAbort.pendingPermissions,
         sessionId,
-      );
+      ).filter((permission) => abortScope === "all" || !permission.parentToolCallId);
       const [abortResult, ...denials] = await Promise.allSettled([
-        api.abort(sessionId),
+        api.abort(sessionId, { scope: abortScope }),
         ...pendingForSession.map((permission) =>
           api.resolvePermission({
             requestId: permission.requestId,
@@ -592,10 +593,14 @@ export function createTranscriptSlice({
       }
       if (discardSupersededStop()) return;
       set((current) => ({
-        pendingPermissions: clearSessionPermissions(
-          current.pendingPermissions,
-          sessionId,
-        ),
+        pendingPermissions:
+          abortScope === "all"
+            ? clearSessionPermissions(current.pendingPermissions, sessionId)
+            : pendingForSession.reduce(
+                (permissions, permission) =>
+                  removePermission(permissions, sessionId, permission.requestId),
+                current.pendingPermissions,
+              ),
       }));
       const state = get();
       if (state.activeSessionId !== sessionId) {

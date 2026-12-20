@@ -1,3 +1,4 @@
+import { ModelSwitchIndicator } from "./ModelSwitchIndicator";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import type { TFunction } from "i18next";
@@ -29,6 +30,7 @@ import {
 } from "../../../components/icons";
 import { ComposerModelPicker } from "./ComposerModelPicker";
 import type { useComposerModelMenu } from "./hooks/useComposerModelMenu";
+import { useLiveSubagentsPassive, useLiveSubagentsStore } from "../subagents/live-subagents-store";
 
 type ModelMenuController = ReturnType<typeof useComposerModelMenu>;
 type ContextUsage = Parameters<typeof ContextUsageInspector>[0];
@@ -90,6 +92,7 @@ export type ComposerToolbarProps = {
   localToolsAllowed?: boolean;
   subagentToggle?: { enabled: boolean; saving: boolean; toggle: () => Promise<void> };
   attachmentsAllowed?: boolean;
+  workSessionId?: string;
   stopAllowed?: boolean;
   pasting: boolean;
   pickAndAttach: () => Promise<void>;
@@ -185,6 +188,7 @@ export function ComposerToolbar({
   localToolsAllowed = true,
   subagentToggle,
   attachmentsAllowed = true,
+  workSessionId,
   stopAllowed = true,
   pasting,
   pickAndAttach,
@@ -318,6 +322,7 @@ export function ComposerToolbar({
       <div className="composer-right">
         {localToolsAllowed ? <ComposerControlSlots side="right" /> : null}
         {contextUsage ? <ContextUsageInspector {...contextUsage} /> : null}
+        <ModelSwitchIndicator sessionId={workSessionId} />
         <ComposerModelPicker
           t={t}
           controller={modelMenu}
@@ -379,9 +384,10 @@ export function ComposerToolbar({
     <div className="composer-toolbar composer-toolbar-chat">
       {controls}
       <div className="composer-toolbar-actions">
+        <StopAllButton t={t} sessionId={workSessionId} stopAllowed={stopAllowed} abort={abort} showToast={showToast} />
         {runActive && (
           <StopRunPill t={t} abort={() => {
-            if (stopAllowed) void abort({ preserveDraft: hasDraftContent }).catch((error) => {
+            if (stopAllowed) void abort("turn", { preserveDraft: hasDraftContent }).catch((error) => {
               showToast(error instanceof Error ? error.message : String(error), { variant: "error" });
             });
           }} startedAt={runStartedAt} timing={runTiming} />
@@ -424,5 +430,45 @@ export function ComposerToolbar({
         )}
       </div>
     </div>
+  );
+}
+
+function StopAllButton({
+  t,
+  sessionId,
+  stopAllowed,
+  abort,
+  showToast,
+}: {
+  t: TFunction;
+  sessionId?: string;
+  stopAllowed?: boolean;
+  abort: AppState["abort"];
+  showToast: AppState["showToast"];
+}) {
+  const liveSubagents = useLiveSubagentsPassive(sessionId);
+  const runningSubagents = liveSubagents.filter((item) => item.status === "running").length;
+  const runningBash = useLiveSubagentsStore((state) =>
+    sessionId ? (state.runningBashBySession[sessionId] ?? 0) : 0,
+  );
+  const backgroundCount = runningSubagents + runningBash;
+  if (backgroundCount === 0) return null;
+
+  return (
+    <TooltipButton
+      type="button"
+      className="composer-stop-all-btn"
+      tooltip={t("chat.stopAllTooltip")}
+      ariaLabel={t("chat.stopAll")}
+      disabled={!stopAllowed}
+      onClick={() =>
+        void abort("all").catch((error) => {
+          showToast(error instanceof Error ? error.message : String(error), { variant: "error" });
+        })
+      }
+    >
+      <IconStop size={12} aria-hidden="true" />
+      <span>{t("chat.stopAll")}</span>
+    </TooltipButton>
   );
 }

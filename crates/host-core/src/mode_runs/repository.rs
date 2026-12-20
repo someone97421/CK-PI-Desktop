@@ -16,7 +16,7 @@ const COLUMNS: &str = "id, session_id, mode_id, snapshot_hash, input, stage_id, 
     max_tokens, artifact_paths, settled_turns, created_at, updated_at, finished_at, \
     elapsed_ms, active_since_ms, completion_report_json";
 
-const OPEN_STATES: &str = "('running', 'waiting', 'paused', 'budget_exhausted')";
+pub(super) const OPEN_STATES: &str = "('running', 'waiting', 'paused', 'budget_exhausted')";
 
 fn conversion(
     index: usize,
@@ -109,6 +109,12 @@ pub fn retained_artifact_paths(conn: &Connection, session_id: &str) -> Result<Ve
         paths.extend(row?.into_values());
     }
     Ok(paths.into_iter().collect())
+}
+
+pub(crate) fn by_id(conn: &Connection, id: &str) -> Result<ModeRun> {
+    Ok(conn
+        .prepare_cached(&format!("SELECT {COLUMNS} FROM mode_runs WHERE id = ?1"))?
+        .query_row([id], from_row)?)
 }
 
 /// A run that belongs to `session_id`, in any state.

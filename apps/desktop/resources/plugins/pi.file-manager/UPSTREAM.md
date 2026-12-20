@@ -1,35 +1,84 @@
-# 内置文件管理器来源
+# Vendored File Manager
 
-| 项目 | 值 |
+Desktop ships the ordinary runtime for `pi.file-manager` with the same ID,
+view entry and workspace scope as upstream; the permission set is recorded in
+ADR 0348. Build and QA files are not shipped.
+
+| Field | Value |
 | --- | --- |
-| 插件仓库 | https://github.com/Tioit-Wang/pi-desktop-plugin-file-manager |
-| 插件源码提交 | `f60a62b04e43223ad6cf99141205c0e0df1d9fee` |
-| Desktop 来源 | `70f474535`（#2863）的原始预构建视图；不是市场包 |
-| 内置版本 | `0.14.0-pi.3` |
-| 许可 | MIT，PDF.js 附带独立许可 |
+| Repository | https://github.com/Tioit-Wang/pi-desktop-plugin-file-manager |
+| Source tag | None; pinned upstream main commit |
+| Source commit | `ffabf503ebcde305da8c89a5dee89d15edceddeb` |
+| Bundled version | `0.14.0-pi.4` |
+| Distribution | Desktop build from the pinned commit; not a marketplace artifact |
+| License | MIT; preserve Desktop's `LICENSE` and bundled PDF.js notices |
 
-## 本地适配与重建
+This snapshot tracks upstream main through PR #23, adding host interface
+type-scale tiers (#19), context-card workspace event sync and history caching
+(#22), left/right sidebar docking with a compact bottom activity bar (#23,
+superseding #20), and upstream `react-markdown` + `remark-gfm` Markdown
+previews (#23, superseding #21). The existing 0.14.0 behavior is preserved:
+CommonMark 0–3 space block indentation, `shell.openExternal` links, editable
+`.env` / `.env.*`, session commit-history context card, Composer drag
+references, Git changes/history surfaces, and read-only SSH workspaces.
+Desktop preserves an already-installed copy at the same or a newer version.
 
-- `patches/file-manager-position-location.patch` 已包含目录定位、打开请求标识、行列位置、附件 MIME、草稿保留及拖拽适配；重建时用它替代旧的 `file-manager-directory-location.patch` 和 `file-manager-open-request.patch`，不要重复应用。保留两种主题的查找／跳行样式与 `composer.addFileLines` 文件行引用桥。
-- 在位置补丁后叠加 `patches/file-manager-markdown-gfm.patch`。保留文件树菜单的「插入到对话」适配（当前预构建视图的 `originalTreeMenu`，重建时在源菜单调用 `fm.composerFile` 并移植 `main.js` 同名处理器）；拖动仍由 `plugin-panel.ts` 与 `file-manager-composer-drag.ts` 处理。
-- `main.js` 保留按请求注入的 `AsyncLocalStorage` 作用域。普通项目、独立临时目录和 worktree 按有效目录解析；各根分别维护文件监听、搜索游标、SQLite 句柄与自写抑制。SSH 只读走宿主接口，不调用本地 Git；局域网远控沿用 `FilesTab`。
-- 重建时导出固定源码为 LF 文件，应用 `patches/file-manager-runtime.patch` 保留文件名校验与 Git 超时语义，再应用位置补丁并移植上述运行时作用域；使用 `views-src` 的锁文件执行 `pnpm typecheck`、`pnpm build`、`pnpm verify`。运行插件的 `node scripts/prepare-package.mjs`，同步生成的 `views/`、运行时文件及三份 Git 模块，保留 Desktop 的许可证、CommonJS 标志、清单版本及更新记录，更新下表校验值。
-- 位置、草稿与 MIME 适配不新增权限；保留 0.14.0 的 `ui.contextCards`、`shell.openExternal` 权限及凭据排除项，普通 `.env` 文件仍可编辑。
+## 本地适配
 
-## 文件校验值
+Desktop 来源为 `9314ae932`。原样保留 pi.4 的 `views/assets/index.js`，包括行引用、拖拽、侧栏停靠和 GFM 预览。重建同步后保留以下差异：
 
-| 文件 | 字节数 | SHA-256 |
+- `views/index.html` 在上游脚本后加载 `views/composer-file.js`。文件树「插入到对话」复用原菜单和 `fm.composerFile` 宿主桥。升级时核对 `treeitem`、`data-path`、`data-menu-surface`、`data-item` 以及中英「在文件夹中显示」标签；上游支持整文件插入后移除此适配。
+- `main.js` 保留整文件路径解析和按请求注入的 `AsyncLocalStorage` 作用域。项目、独立临时目录和 worktree 按有效根区分监听、自写抑制、搜索游标及 SQLite 句柄；切根刷新对应会话的历史卡片。SSH 仍通过宿主只读访问，不调用本地 Git。
+
+## Desktop differences and rebuild
+
+1. Export the pinned commit as LF files.
+2. Replay `patches/file-manager-runtime.patch` on `main.js` for trailing-dot
+   rejection (#2184) and immediate Git deadlines (#1731). Then replay
+   `patches/file-manager-position-location.patch`, the cumulative source patch
+   for directory locations, pi.1 request identity, source positions, MIME hints,
+   receiver regression checks and draft-preserving document activation. It
+   replaces the directory-location and open-request patches; do not replay those
+   older patches as well. When replaying on top of upstream #19, keep
+   `verify-type-scale.mjs` in `views-src/package.json`'s `verify` chain
+   alongside `verify-host-open.mjs` and `verify-position-location.mjs`.
+   Do **not** replay `patches/file-manager-markdown-gfm.patch`; the
+   CommonMark/GFM renderer and lockfile are now upstreamed in PR #23.
+   Set the manifest version to `0.14.0-pi.4`, prepend the Desktop changelog
+   entries and keep the English README file-location section.
+3. Install from the upstream lockfile and run `pnpm typecheck`, `pnpm build`
+   and `pnpm verify` in `views-src`; the chain starts with `verify:host-open`
+   and `verify:position`. Copy `views/` from the build, never edit generated
+   JavaScript by hand.
+4. Run upstream's `node scripts/prepare-package.mjs`. Copy the runtime files,
+   including all three Git modules. Keep Desktop's MIT license and CommonJS
+   marker; add the license field and Desktop changelog prefix to the manifest.
+5. Update the checksums and run the bundled plugin, Git deadline, file mutation,
+   directory location, positioned-file Electron, host-open, theme, and remote
+   regressions against the shipped copy.
+
+The manifest's `safetyNotes` describe the two permissions added in 0.14.0
+(`ui.contextCards` and `shell.openExternal`) and the credential exclusions that
+remain, so the permission prompt matches the shipped behavior.
+
+The position envelope, MIME hints, type-scale tiers, context-card sync,
+sidebar docking, and upstream GFM Markdown changes add no permissions.
+
+## Runtime checksums
+
+| File | Bytes | SHA-256 |
 | --- | --- | --- |
-| `CHANGELOG.md` | 39696 | `6595da143c002245954e74f2c97a09e102ff0f0a499926e4ce114f1c10044794` |
+| `CHANGELOG.md` | 41335 | `439c0bcb1423c5d6ee0323ee9fca512519e5b04f2f49a6a990e17c0f8a460c97` |
 | `LICENSE` | 1067 | `ebaec3ae096498a39f6b86e3ac8017e39818fb5aaff80b452349f94bc275ec0d` |
-| `README.md` | 47376 | `c07ff42845bee7ba9ca5973e2487811dc4660878f9a1811b98e9d6c98922522a` |
+| `README.md` | 50923 | `a5d707441e6b82d8cb0187d29d72e29be8f4d59a8e0187697a6382c338e36594` |
 | `git-batch.js` | 2229 | `6fa41b09313a2e7c2140ad6c2dabfc356b5ba8a6392069a410fbb9268e5f4107` |
-| `git-history.js` | 8916 | `02e51c58144dde8152b26737421fcb1d7124dbe71dfa4d0b40a7a8906f1f0f4d` |
-| `git-sync.js` | 21840 | `af4a43da4fe9cb9636d4c0739e27c401f15a9bbba8ea552b6e13bf20767c30cf` |
-| `main.js` | 158983 | `891a80ed118614f0503363bc896cc02fefe352579115ff7b06e398977c2375ff` |
-| `manifest.json` | 5073 | `02e8d0303077845a452378a62db6f1cc3f0f7248e834ca3cc761bb82d1a3d06c` |
+| `git-history.js` | 13044 | `cbd9973c43861b29a86ee9e8f41f3459bcf39c9fb3320cc18a632685cb617c54` |
+| `git-sync.js` | 22038 | `7d77d52cd75c52c6b5820c01227dd86e4b77c481eaa85988f359aeb91b7fb256` |
+| `main.js` | 162099 | `13730c82aeeb69c981cb9277a1c9b0f8c45d55defe2d7962b6309defb27ac1a3` |
+| `manifest.json` | 5363 | `bff6c0a8d441a1ea6505a2e96e2c05158cb4d8f46206ff032eb57740056dfe62` |
 | `package.json` | 25 | `8005a3491db7d92f36ac66369861589f9c47123d3a7c71e643fc2c06168cd45a` |
 | `remote-workspace.js` | 4150 | `aa8526fcf30220f58f21b278fc2736de9a1d2abedab9d320462a936add77b79c` |
-| `views/assets/index.js` | 6869610 | `0bc8d782e763c51a7d4018244e39202faf8f59bf4cad1a40795a6714c9cf1040` |
+| `views/assets/index.js` | 6874491 | `5afae1c19ea6f61aaf91c9102b058c5139727f15ecf30a7f5f8c569ae2780f22` |
 | `views/assets/pdfjs-LICENSES.txt` | 61789 | `a8b04e2e9022721482079ee5c85b9f05ae129e6a2cfd59ea67f2629a3fc23640` |
-| `views/index.html` | 345 | `771fd3d8afdea7fca75ed1f1918c1ce93ad1c87babdb321cfb85e910465cd2c1` |
+| `views/composer-file.js` | 1676 | `a6dd7ab8aa5394219a60f9f0a91a626c160c9a9595ab766b4baa91d3554c3866` |
+| `views/index.html` | 398 | `9bb4d6ef1b81b7895268dc85e719a808b9eb1c304441ec5885acf362d816ec33` |

@@ -2,6 +2,8 @@ import type { UiMessage } from "@pi-desktop/shared";
 import type { TranscriptCompactionMark } from "./transcript-compaction";
 import {
   buildTranscriptEntries,
+  isHiddenMetricsAssistantMessage,
+  isVisibleMessage,
   messageThinking,
   reuseTranscriptEntries,
   type AssistantActivityItem,
@@ -28,10 +30,13 @@ type Location = {
   source?: number;
   item?: number;
   delegateItem?: number;
+  scriptCall?: number;
+  modelMessage?: number;
 };
 
 type MessageShape = {
   visible: boolean;
+  hiddenMetrics: boolean;
   thinking: boolean;
   content: boolean;
   answer: boolean;
@@ -56,11 +61,12 @@ function shape(message: UiMessage): MessageShape {
   if (cached) return cached;
   const content = messageContentFacts(message).hasContent;
   const thinking = Boolean(messageThinking(message));
+  const visible = isVisibleMessage(message);
   const value = {
     content,
     thinking,
-    visible: !(message.role === "system" && message.modelSystem) &&
-      (message.role !== "assistant" || content || thinking || Boolean(message.hostedSearch || message.error)),
+    visible,
+    hiddenMetrics: !visible && isHiddenMetricsAssistantMessage(message),
     answer: message.parentToolCallId
       ? content || Boolean(message.error)
       : content || !thinking || Boolean(message.error),
@@ -73,9 +79,10 @@ function canReplace(previous: UiMessage, next: UiMessage): boolean {
   if (
     previous.id !== next.id || previous.role !== next.role ||
     previous.parentToolCallId !== next.parentToolCallId ||
+    previous.nestedParentToolCallId !== next.nestedParentToolCallId || previous.turnId !== next.turnId ||
+    previous.steering !== next.steering ||
     previous.agentName !== next.agentName || previous.createdAt !== next.createdAt ||
     previous.task !== next.task || previous.taskId !== next.taskId ||
-    previous.steering !== next.steering ||
     (Boolean(previous.taskId ?? previous.task?.id) && (previous.status !== next.status || previous.error !== next.error)) ||
     previous.toolCallId !== next.toolCallId || previous.toolName !== next.toolName ||
     previous.hostedSearch !== next.hostedSearch || Boolean(previous.modelSystem) !== Boolean(next.modelSystem)
@@ -89,8 +96,11 @@ function canReplace(previous: UiMessage, next: UiMessage): boolean {
     (previous.role === "user" || previous.role === "system"))) return true;
   const before = shape(previous);
   const after = shape(next);
-  return before.visible === after.visible && before.thinking === after.thinking &&
-    before.content === after.content && before.answer === after.answer;
+  return before.visible === after.visible &&
+    before.hiddenMetrics === after.hiddenMetrics &&
+    before.thinking === after.thinking &&
+    before.content === after.content &&
+    before.answer === after.answer;
 }
 
 function indexProjection(projection: TranscriptProjection) {
@@ -106,6 +116,9 @@ function indexProjection(projection: TranscriptProjection) {
     entry.sourceMessages?.forEach((message, sourceIndex) => {
       add(message, { entry: entryIndex, source: sourceIndex });
     });
+    entry.modelMessages?.forEach((message, modelMessage) => {
+      add(message, { entry: entryIndex, modelMessage });
+    });
     entry.parts.forEach((part, partIndex) => {
       if (part.kind === "message") {
         add(part.message, { entry: entryIndex, part: partIndex });
@@ -115,9 +128,9 @@ function indexProjection(projection: TranscriptProjection) {
       part.items.forEach((item, itemIndex) => {
         const location = { entry: entryIndex, part: partIndex, item: itemIndex };
         add(item.message, location);
-        if (item.kind === "tool") item.delegate?.items.forEach((child, delegateItem) => {
-          add(child.message, { ...location, delegateItem });
-        });
+        if (item.kind !== "tool") return;
+        item.delegate?.items.forEach((child, delegateItem) => add(child.message, { ...location, delegateItem }));
+        item.nested?.forEach((child, scriptCall) => add(child, { ...location, scriptCall }));
       });
     });
   });
@@ -148,11 +161,28 @@ function replaceMessages(state: ProjectionState, changes: UiMessage[]): Transcri
         continue;
       }
       if (original.kind !== "assistant-turn") continue;
+      if (location.modelMessage !== undefined) {
+        if (!original.modelMessages) continue;
+        let turn = turns.get(location.entry);
+        if (!turn) {
+          turn = { ...original };
+          turns.set(location.entry, turn);
+          entries[location.entry] = turn;
+        }
+        if (turn.modelMessages === original.modelMessages) {
+          turn.modelMessages = original.modelMessages.slice();
+        }
+        turn.modelMessages![location.modelMessage] = message;
+        continue;
+      }
+      if (location.part === undefined) continue;
       let turn = turns.get(location.entry);
       if (!turn) {
         turn = { ...original, parts: original.parts.slice() };
         turns.set(location.entry, turn);
         entries[location.entry] = turn;
+      } else if (turn.parts === original.parts) {
+        turn.parts = original.parts.slice();
       }
       if (location.source !== undefined && turn.sourceMessages) {
         if (turn.sourceMessages === original.sourceMessages) {
@@ -183,7 +213,10 @@ function replaceMessages(state: ProjectionState, changes: UiMessage[]): Transcri
         items.set(originalItem, item);
         part.items[location.item] = item;
       }
-      if (location.delegateItem !== undefined) {
+      if (location.scriptCall !== undefined && item.kind === "tool" && item.nested && originalItem.kind === "tool") {
+        if (item.nested === originalItem.nested) item.nested = item.nested.slice();
+        item.nested[location.scriptCall] = message;
+      } else if (location.delegateItem !== undefined) {
         if (item.kind === "tool" && item.delegate) {
           item.delegate.items[location.delegateItem] = {
             ...item.delegate.items[location.delegateItem], message,

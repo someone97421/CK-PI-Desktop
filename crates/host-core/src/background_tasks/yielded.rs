@@ -2,10 +2,11 @@ use std::{path::Path, time::Instant};
 use tokio::sync::watch;
 
 use super::{
-    bump_change_counter, jobs, new_task, register_task, BackgroundTask, BackgroundTaskState,
+    bump_change_counter, continuations, jobs, new_task, register_task, BackgroundTask, BackgroundTaskKind, BackgroundTaskState,
     TaskShared, MAX_RUNNING_TASKS_PER_SESSION, MAX_RUNNING_TASKS_TOTAL,
 };
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn register_yielded_task(
     st: &mut crate::state::AppState,
     session_id: &str,
@@ -15,6 +16,7 @@ pub(crate) async fn register_yielded_task(
     started_at: Instant,
     cancellation: Option<&watch::Receiver<bool>>,
     initial_output: TaskShared,
+    source_turn: Option<&str>,
 ) -> Result<Option<(BackgroundTask, watch::Receiver<bool>, serde_json::Value)>, String> {
     if st.shutting_down
         || cancellation.is_some_and(|receiver| *receiver.borrow())
@@ -28,16 +30,36 @@ pub(crate) async fn register_yielded_task(
     {
         return Ok(None);
     }
+    let Some(turn_id) = source_turn.filter(|turn| continuations::can_auto_register(st, session_id, turn)) else {
+        return Ok(None);
+    };
     let (task, stop_rx) = new_task(
         session_id,
         command,
         shell_id,
         workspace,
+        BackgroundTaskKind::Yielded,
         started_at,
         initial_output,
     );
-    let snapshot = jobs::snapshot(&task, true).await;
     register_task(&mut st.background_tasks, &task);
+    st.background_tasks.continuations.insert(
+        task.id.clone(),
+        continuations::Continuation {
+            source_turn_id: turn_id.to_owned(),
+            state: continuations::ContinuationState::Pending,
+            on_abnormal_exit_only: false,
+        },
+    );
+    let mut snapshot = jobs::snapshot(&task, true).await;
+    if let Some(fields) = snapshot.as_object_mut() {
+        fields.remove("exitCode");
+    }
+    snapshot["backgroundTaskId"] = serde_json::json!(task.id);
+    snapshot["commandShellId"] = serde_json::json!(shell_id);
+    snapshot["message"] = serde_json::json!(
+        "Bash is still running in the background. Do not wait or sleep-poll; its final result will be delivered automatically when it settles. Use BashOutput for live output or BashStop to cancel."
+    );
     bump_change_counter();
     Ok(Some((task, stop_rx, snapshot)))
 }

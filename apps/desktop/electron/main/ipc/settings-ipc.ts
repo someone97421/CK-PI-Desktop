@@ -24,7 +24,7 @@ import { currentSystemProxyRelayUrl } from "../network-proxy";
 import { setAutoLaunch } from "../auto-launch";
 
 const CACHE_WARMING_SETTINGS = [
-  "scheduledTasksEnabled", "defaultCommandShell", "jevEnabled",
+  "codemodeEnabled", "backgroundJobContinuationEnabled", "contextStrategy", "defaultCommandShell", "jevEnabled",
   "runStatusReminderMinutes", "compactionProviderId", "compactionModelId",
   "defaultProviderId", "defaultModelId", "defaultMode", "language",
   "imageGeneration", "imageGenerationModels", "computerUse",

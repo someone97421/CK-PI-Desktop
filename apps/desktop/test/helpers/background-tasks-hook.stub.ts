@@ -1,5 +1,4 @@
 import type { BackgroundTaskOutput, BackgroundTaskSummary } from "../../src/lib/api";
-import { badgeLabel, sidesFor } from "../../src/features/chat/background-tasks/dock-state";
 
 /**
  * Stand-in for `useBackgroundTasks` in the container's render tests.
@@ -27,17 +26,19 @@ declare global {
 
 export function useBackgroundTasks() {
   const fixture = globalThis.__piDockFixture ?? { tasks: [], sessionTasks: [] };
-  const badge = sidesFor(fixture.tasks, []).runningTasks;
   return {
     tasks: fixture.tasks,
     sessionTasks: fixture.sessionTasks,
     activeTab: fixture.activeTab ?? "tasks",
     openTasksTab() {},
+    openSubagentsTab() {},
     openTodoTab() {},
     collapsed: fixture.collapsed ?? true,
     setCollapsed() {},
-    badge,
-    badgeText: badgeLabel(badge),
+    badge: 0,
+    badgeText: "0",
+    subagentBadge: 0,
+    subagentBadgeText: "0",
     expandedId: fixture.expandedId ?? null,
     output: fixture.output ?? null,
     toggleOutput() {},

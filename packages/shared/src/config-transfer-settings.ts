@@ -25,6 +25,14 @@ import { isNetworkProxyMode, parseProxyUrl } from "./network-proxy.js";
 import { isProviderRetryCount, readProviderRetryCount } from "./provider-retry.js";
 import { parseSpeechBinding, SPEECH_ROLES } from "./speech.js";
 import { isGlobalPermissionMode } from "./types/permissions.js";
+import { isBuiltinMode } from "./types/common.js";
+import { DEFAULT_CONTEXT_STRATEGY } from "./trusted-extensions.js";
+
+export const SESSION_AUTO_ARCHIVE_DAYS = [7, 14, 30] as const;
+
+export function resolveSessionAutoArchiveDays(value: unknown): NonNullable<AppSettings["sessionAutoArchiveDays"]> | undefined {
+  return SESSION_AUTO_ARCHIVE_DAYS.find(days => value === days);
+}
 
 export const PORTABLE_SETTING_SCOPES = ["general", "ai", "media", "network"] as const;
 export type PortableSettingScope = (typeof PORTABLE_SETTING_SCOPES)[number];
@@ -34,8 +42,9 @@ const RETIRED_SETTING_KEYS = [
   "sidebarRunningIndicators", "sidebarRunningBadge", "sidebarRunningRail", "sidebarSessionTime",
   "showThinking", "autoCollapseThinking", "autoCollapseSettledGroups", "subagentStyle",
   "smoothStreaming", "inlineVisualizations",
-  "infiniteProviderRetry",
-] as const satisfies readonly (keyof AppSettings | "infiniteProviderRetry")[];
+  "infiniteProviderRetry", "scheduledTasksEnabled", "radialMenu",
+  "sidebarRecentSessionsFoldable", "recentSessionsPageSize",
+] as const;
 
 export function withoutRetiredSettings<T extends object>(settings: T): T {
   if (!RETIRED_SETTING_KEYS.some((key) => Object.hasOwn(settings, key))) return settings;
@@ -57,12 +66,12 @@ export const PORTABLE_SETTING_KEYS: Record<
     "preventScreenSleep",
     "temporaryWorkspaceContextMenu",
     "defaultCommandShell",
-    "scheduledTasksEnabled",
     "updatePreference",
   ],
   ai: [
     "providerRetryCount", "runStatusReminderMinutes", "askToolTimeoutMinutes",
     "preSendCompactIdleMinutes", "preSendCompactOnModelChange", "jevEnabled",
+    "sessionAutoArchiveDays", "contextStrategy", "backgroundJobContinuationEnabled",
   ],
   media: ["imageGeneration", "imageGenerationModels", "fileHosting", "speech"],
   network: [
@@ -82,7 +91,6 @@ const LABELS: Partial<Record<keyof AppSettings, string>> = {
   preventScreenSleep: "运行期间保持屏幕常亮",
   temporaryWorkspaceContextMenu: "系统菜单临时会话入口",
   defaultCommandShell: "默认命令行 Shell",
-  scheduledTasksEnabled: "定时任务",
   updatePreference: "更新偏好",
   providerRetryCount: "自动重试次数",
   runStatusReminderMinutes: "运行状态提醒间隔",
@@ -90,6 +98,9 @@ const LABELS: Partial<Record<keyof AppSettings, string>> = {
   preSendCompactIdleMinutes: "闲置后发送前压缩",
   preSendCompactOnModelChange: "换模型后发送前压缩",
   jevEnabled: "Jev 分类服务",
+  sessionAutoArchiveDays: "会话自动归档",
+  contextStrategy: "上下文策略",
+  backgroundJobContinuationEnabled: "后台任务自动续接",
   imageGeneration: "默认生图模型",
   imageGenerationModels: "生图模型列表",
   fileHosting: "文件托管",
@@ -111,7 +122,6 @@ const LABELS: Partial<Record<keyof AppSettings, string>> = {
   linkOpenTarget: "链接打开方式",
   contextUsageDisplay: "上下文用量展示",
   chatContentMaxWidth: "聊天内容宽度",
-  radialMenu: "环形菜单",
 };
 
 export function portableSettingLabel(key: keyof AppSettings): string {
@@ -161,8 +171,13 @@ function parseSetting(key: keyof AppSettings, value: unknown): unknown {
   const label = portableSettingLabel(key);
   switch (key) {
     case "defaultMode":
-      if (value !== "agent" && value !== "plan" && value !== "goal") invalid(label);
+      if (!isBuiltinMode(value)) invalid(label);
       return value;
+    case "sessionAutoArchiveDays":
+      if (value !== null && !resolveSessionAutoArchiveDays(value)) invalid(label);
+      return value;
+    case "contextStrategy":
+      return text(value, label);
     case "defaultPermissionMode":
       if (!isGlobalPermissionMode(value)) invalid(label);
       return value;
@@ -316,7 +331,6 @@ export function exportPortableSettings(
         largePasteThreshold: normalizeLargePasteThreshold(settings.largePasteThreshold),
         keepAwakeWhileRunning: settings.keepAwakeWhileRunning !== false,
         preventScreenSleep: settings.preventScreenSleep === true,
-        scheduledTasksEnabled: settings.scheduledTasksEnabled !== false,
         ...(settings.temporaryWorkspaceContextMenu === undefined ? {} : {
           temporaryWorkspaceContextMenu: settings.temporaryWorkspaceContextMenu,
         }),
@@ -336,6 +350,9 @@ export function exportPortableSettings(
         preSendCompactIdleMinutes: settings.preSendCompactIdleMinutes ?? 0,
         preSendCompactOnModelChange: settings.preSendCompactOnModelChange ?? false,
         jevEnabled: settings.jevEnabled === true,
+        sessionAutoArchiveDays: settings.sessionAutoArchiveDays ?? null,
+        contextStrategy: settings.contextStrategy ?? DEFAULT_CONTEXT_STRATEGY,
+        backgroundJobContinuationEnabled: settings.backgroundJobContinuationEnabled !== false,
       };
       break;
     case "media":

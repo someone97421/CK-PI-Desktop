@@ -19,11 +19,14 @@ import { readLocalRequestErrorDetails } from "./local-request-errors.js";
 import {
   DesktopAgentRuntime,
   type AgentRuntimeOptions,
+  type DelegationRecord,
   type PluginToolDef,
   type RuntimePrompt,
   type RuntimePromptAttachment,
   type RuntimeProviderConfig,
 } from "./runtime.js";
+import { SubagentScheduler } from "./subagent-scheduler.js";
+import { dispatchSubagentSchedulerRpc } from "./sidecar-subagent-rpc.js";
 import type { PluginSkillDef } from "./plugin-skills-prompt.js";
 import type { SessionMessageOrigin, TrustedExtensionSpec } from "@pi-desktop/shared";
 import type { ProjectInstructions } from "./project-instructions.js";
@@ -44,6 +47,7 @@ import {
   parseModeTurnNotice,
 } from "./modes/mode-params.js";
 import {
+  acceptsCodemodePreference,
   isCommandShellOption,
   normalizeNetworkProxy,
   OAUTH_AUTH_KIND,
@@ -69,13 +73,23 @@ function nativeProjectPaths(params: { projectPaths?: unknown } | undefined): str
 }
 
 const runtimes: RuntimeMap = new Map();
+const subagentScheduler = new SubagentScheduler<DelegationRecord>({
+  requestStop: (sessionId, ids) => runtimes.get(sessionId)?.stopSubagents(ids, { waitMs: 0 }),
+  onStatusChanged: (sessionId, subagents) => {
+    notify("subagent.statusChanged", { sessionId, subagents });
+  },
+  onDeliveriesReady: (sessionId) => {
+    notify("subagent.deliveriesReady", { sessionId });
+  },
+});
 let cacheWarmingSessionId: string | undefined;
 let cacheWarmingEnabled = false;
 let cacheWarmingWaitAllowed = false;
 /** Runtimes that hold trusted-extension state and commands, which a rebuild would lose. */
 const extensionRuntimes = new WeakSet<DesktopAgentRuntime>();
 const idleRuntimes = new IdleRuntimes(runtimes, {
-  isPinned: (sessionId, runtime) => sessionId === cacheWarmingSessionId || extensionRuntimes.has(runtime) || runtime.hasRetainedDelegationWork(),
+  isPinned: (sessionId, runtime) => sessionId === cacheWarmingSessionId || extensionRuntimes.has(runtime) ||
+    subagentScheduler.hasActiveOrPending(sessionId) || runtime.hasRetainedDelegationWork(),
   log: (message) => console.error(message),
 });
 setInterval(() => void idleRuntimes.release(), IDLE_RUNTIME_SWEEP_MS).unref();
@@ -139,6 +153,9 @@ type RuntimeParams = {
   /** Session `/fast` switch AND the model's opt-in, resolved by main (ADR 0334). */
   fastMode?: boolean;
   computerUseEnabled?: boolean;
+  codemodeEnabled?: boolean;
+  backgroundJobContinuationEnabled?: boolean;
+  backgroundCompletion?: UiMessage;
   subagentsEnabled?: boolean;
   /** Opt-in TypeSafe classifier credential resolved by Electron main. */
   jevApiKey?: string;
@@ -177,6 +194,7 @@ type RuntimeParams = {
   projectInstructions?: ProjectInstructions;
   projectMemory?: string;
   compactionSettings?: ContextCompactionSettings;
+  contextStrategy?: string;
   attachmentsDir?: string;
   userMessageId?: string;
   sessionMessage?: SessionMessageOrigin;
@@ -297,6 +315,7 @@ async function runtimeFor(
   }
   const config = {
     mode,
+    contextStrategy: params.contextStrategy,
     provider,
     thinkingLevel,
     pluginTools,
@@ -308,6 +327,7 @@ async function runtimeFor(
     externalSubagentModels: params.externalSubagentModels,
     jevApiKey: params.jevApiKey,
     computerUseEnabled: params.computerUseEnabled === true,
+    codemodeEnabled: mode === "ptc" ? !modeDefinition?.legacyPtc : acceptsCodemodePreference(mode) && params.codemodeEnabled === true,
     projectInstructions: params.projectInstructions,
     customSystemPrompt: params.customSystemPrompt,
     projectMemory: params.projectMemory,
@@ -326,7 +346,7 @@ async function runtimeFor(
     console.error(
       `[runtime] rebuilding ${sessionId}: runtime config mismatch (${mismatch ?? "unknown"})`,
     );
-    await existing.dispose();
+    await existing.dispose({ keepSubagents: true, keepProviderState: true });
     runtimes.delete(sessionId);
   }
   if (reusable) {
@@ -334,6 +354,7 @@ async function runtimeFor(
       ? params.visualizationsDir : null);
     reusable.setCompactionSettings(params.compactionSettings);
     reusable.setProviderRetryCount(providerRetryCount);
+    reusable.setBackgroundJobContinuationEnabled(params.backgroundJobContinuationEnabled === true);
     reusable.setRunStatusReminderMinutes(params.runStatusReminderMinutes ?? 0);
     reusable.setAskToolTimeoutMinutes(params.askToolTimeoutMinutes ?? 0);
     reusable.setFastMode(params.fastMode === true);
@@ -344,8 +365,9 @@ async function runtimeFor(
 
   const { history, compaction, checkpointAnchorIndex } = await restoreSessionHistory(hostProxy, sessionId, {
     currentPrompt,
-    userMessageId: params.userMessageId,
-    hostStartedTurn: pluginReportTurn || (modeTurn !== undefined && modeTurn.origin !== "user"),
+    // 续跑回报已经写入历史，当前请求会单独注入，恢复时按同一消息 ID 排除。
+    userMessageId: params.backgroundCompletion?.id ?? params.userMessageId,
+    hostStartedTurn: Boolean(params.backgroundCompletion) || pluginReportTurn || (modeTurn !== undefined && modeTurn.origin !== "user"),
     attachmentContext: {
       scratchDir: params.scratchDir,
       projectPath: params.remoteWorkspace ? undefined : params.projectPath,
@@ -356,6 +378,7 @@ async function runtimeFor(
   });
   const runtime = new DesktopAgentRuntime({
     host: hostProxy,
+    subagentScheduler,
     ...(params.pluginModelContextEnabled === true ? {
       readPluginModelContext: (input, signal) => signal?.aborted
         ? Promise.resolve(undefined)
@@ -375,6 +398,10 @@ async function runtimeFor(
     subagentsEnabled: params.subagentsEnabled !== false,
     jevApiKey: params.jevApiKey,
     computerUseEnabled: config.computerUseEnabled,
+    backgroundJobContinuationEnabled: params.backgroundJobContinuationEnabled === true,
+    codemodeEnabled: config.codemodeEnabled,
+    contextStrategy: config.contextStrategy,
+    archivedHistory: true,
     history,
     compaction,
     ...(compaction ? { readArchivedSubagentResults: () => readSessionSubagentResults(hostProxy, sessionId) } : {}),
@@ -405,6 +432,10 @@ async function runtimeFor(
         ? params.visualizationsDir
         : undefined,
     onEvent: (envelope: AgentEventEnvelope) => notify("agent.event", envelope),
+    onModelBindings: (providerIds, target) => {
+      if (target) notify("agent.modelBindings", { sessionId, providerIds, ...target });
+    },
+    onDiagnostic: (diagnostic) => notify("agent.diagnostic", diagnostic),
   });
   runtimes.set(sessionId, runtime);
   if (trustedExtensions.length > 0 || provider.extensionAgentKey) extensionRuntimes.add(runtime);
@@ -421,7 +452,7 @@ async function runtimeFor(
     );
     if (!activated) {
       runtimes.delete(sessionId);
-      await runtime.dispose();
+      await runtime.dispose({ keepSubagents: true, keepProviderState: true });
       throw Object.assign(new Error("plugin agent is not available"), {
         rpcCode: -32000,
         errorCode: "MODEL_NOT_CONFIGURED",
@@ -467,6 +498,8 @@ function classifiedRuntimeError(err: unknown) {
 // permission dialog delivery).
 
 async function handle(method: string, params: any): Promise<unknown> {
+  const schedulerDispatch = await dispatchSubagentSchedulerRpc(method, params ?? {}, subagentScheduler);
+  if (schedulerDispatch.handled) return schedulerDispatch.result;
   switch (method) {
     case "fileHosting.test": {
       if (!isFileHostingHostId(params?.hostId)) throw new Error("未知文件托管平台");
@@ -578,6 +611,15 @@ async function handle(method: string, params: any): Promise<unknown> {
         pendingMedia.delete(requestId);
       }
     }
+    case "agent.configureModel": {
+      const runtime = runtimes.get(String(params?.sessionId ?? ""));
+      if (!runtime || !params?.provider || typeof params.turnId !== "string") {
+        throw new Error("Active Desktop runtime and model binding required");
+      }
+      return runtime.queueModelSelection({ turnId: params.turnId, version: params.version,
+        provider: withVendorAuth(runtime.sessionId, params.provider),
+        thinkingLevel: normalizeThinkingLevel(params.thinkingLevel), fastMode: params.fastMode === true });
+    }
     case "agent.prompt": {
       const sessionId = String(params.sessionId);
       const content = String(params.content ?? "");
@@ -610,6 +652,7 @@ async function handle(method: string, params: any): Promise<unknown> {
       // Host-core enforces the permission ceiling recorded on the durable turn.
       const prompt: RuntimePrompt = {
         text: content,
+        ...(params.backgroundCompletion ? { backgroundCompletion: params.backgroundCompletion } : {}),
         cacheWarmingEligible: params.cacheWarmingEligible === true,
         preSendCompactIdleMinutes: params.preSendCompactIdleMinutes,
         preSendCompactOnModelChange: params.preSendCompactOnModelChange,
@@ -764,40 +807,26 @@ async function handle(method: string, params: any): Promise<unknown> {
     case "agent.abort": {
       const sessionId = String(params.sessionId);
       const turnId = typeof params.turnId === "string" ? params.turnId : undefined;
+      const scope = params.scope === "all" ? "all" : "turn";
       if (sessionId.startsWith(NATIVE_PI_SESSION_PREFIX)) {
         return nativePiService().abort(sessionId, turnId);
       }
       const runtime = runtimes.get(sessionId);
+      if (scope === "all") {
+        await hostProxy.call("plans.abort", { sessionId, ...(turnId ? { turnId } : {}) }).catch(() => undefined);
+        // 不等主轮收尾才停止子代理，避免这段时间产生新的自动续跑。
+        await Promise.all([
+          subagentScheduler.stop(sessionId, undefined, { suppressDelivery: true }),
+          runtime && runtimes.get(sessionId) === runtime ? runtime.abort() : undefined,
+        ]);
+        return { ok: true };
+      }
       if (!matchesExpectedTurnId(runtime?.getStatus().currentTurnId, turnId)) return { ok: false, aborted: false };
       await hostProxy.call("plans.abort", { sessionId, ...(turnId ? { turnId } : {}) }).catch(() => undefined);
       if (runtime && runtimes.get(sessionId) === runtime && matchesExpectedTurnId(runtime.getStatus().currentTurnId, turnId)) {
         await runtime.abort();
       }
       return { ok: true };
-    }
-    case "agent.stopSubagents": {
-      const ids = params.delegationIds;
-      if (ids !== undefined && (!Array.isArray(ids) || ids.length === 0 || ids.length > 100 || ids.some(id => typeof id !== "string" || !id.trim()))) {
-        throw new Error("Invalid delegation IDs");
-      }
-      const expected = params.expectedExecutions;
-      if (expected !== undefined && (!expected || typeof expected !== "object" || Array.isArray(expected) ||
-        Object.entries(expected).some(([id, execution]) => !Array.isArray(ids) || !ids.includes(id) ||
-          typeof execution !== "number" || !Number.isSafeInteger(execution) || execution < 1))) {
-        throw new Error("Invalid execution selection");
-      }
-      const runtime = runtimes.get(String(params.sessionId));
-      if (!runtime) return { pending: [], handled: [] };
-      const result = await runtime.stopSubagents(ids as string[] | undefined, {
-        expectedExecutions: expected as Record<string, number> | undefined,
-      });
-      const pending = result.details.stopPending?.flatMap(record => typeof record.delegationId === "string" ? [record.delegationId] : []) ?? [];
-      const handled = [
-        ...(result.details.stopped ?? []),
-        ...(result.details.stopPending ?? []),
-        ...(result.details.settled ?? []),
-      ].flatMap(record => typeof record.delegationId === "string" ? [record.delegationId] : []);
-      return { pending, handled: [...new Set(handled)] };
     }
     case "agent.stop": {
       const sessionId = String(params.sessionId);
@@ -850,6 +879,7 @@ async function handle(method: string, params: any): Promise<unknown> {
         status: runtime?.getStatus() ?? {
           sessionId,
           isRunning: false,
+          activeSubagentCount: subagentScheduler.activeCount(sessionId),
           pendingToolConfirmations: 0,
         },
       };
@@ -860,6 +890,7 @@ async function handle(method: string, params: any): Promise<unknown> {
         nativePiService().dispose(sessionId);
         return { ok: true };
       }
+      await subagentScheduler.disposeSession(sessionId);
       const runtime = runtimes.get(sessionId);
       if (runtime) {
         await runtime.dispose();

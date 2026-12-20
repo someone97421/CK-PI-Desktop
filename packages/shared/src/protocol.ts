@@ -1,5 +1,5 @@
 export const PROTOCOL_VERSION = 11 as const;
-export const SCHEMA_VERSION = 38 as const;
+export const SCHEMA_VERSION = 40 as const;
 export { APP_ID, APP_NAME, APP_SLUG, APP_REPOSITORY, APP_VERSION, APP_DISPLAY_VERSION,
   APP_BUILD_TIME, APP_BUILD_TIMEZONE, APP_LEGACY_LOCK_NAME } from "./app-build.js";
 
@@ -177,6 +177,7 @@ export const IPC = {
     /** Deterministic first-prompt title for a session that is still untitled. */
     sessionDeriveTitle: "pi-desktop/session/deriveTitle",
     sessionConfigure: "pi-desktop/session/configure",
+    sessionConfigureModel: "pi-desktop/session/configureModel",
     sessionImportScan: "pi-desktop/session/importScan",
     sessionImportRun: "pi-desktop/session/importRun",
     modelConfigImportScan: "pi-desktop/modelConfig/importScan",
@@ -213,6 +214,9 @@ export const IPC = {
     backgroundTasksList: "pi-desktop/backgroundTasks/list",
     backgroundTasksOutput: "pi-desktop/backgroundTasks/output",
     backgroundTasksStop: "pi-desktop/backgroundTasks/stop",
+    backgroundTasksStopSession: "pi-desktop/backgroundTasks/stopSession",
+    backgroundTasksCancelContinuation: "pi-desktop/backgroundTasks/cancelContinuation",
+    subagentsList: "pi-desktop/subagents/list",
     configSyncConfigure: "pi-desktop/configSync/configure",
     configSyncTest: "pi-desktop/configSync/test",
     configSyncSyncNow: "pi-desktop/configSync/syncNow",
@@ -548,6 +552,8 @@ export const IPC = {
     appearanceMediaChanged: "pi-desktop/app/event/appearanceMediaChanged",
     configSyncChanged: "pi-desktop/configSync/event/changed",
     backgroundTasksChanged: "pi-desktop/backgroundTasks/event/changed",
+    /** Live subagent registry state changed for a session. */
+    subagentsChanged: "pi-desktop/subagents/event/changed",
     /** What a running sync is doing, while it is still running. */
     configSyncProgress: "pi-desktop/configSync/event/progress",
     extensionsUiPrompt: "pi-desktop/extensions/event/uiPrompt",

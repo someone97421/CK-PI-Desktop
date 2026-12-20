@@ -59,6 +59,7 @@ export type ShutdownDependencies = {
   disposePowerSaveBlockers: () => void;
   liveCallService?: Pick<LiveCallService, "endForLifecycle">;
   disposeSystemProxyRelay?: () => Promise<void>;
+  disposeContinuations?: () => void;
 };
 
 /** Register the last-window and before-quit resource lifecycle handlers. */
@@ -87,6 +88,7 @@ export function registerShutdownHandlers({
   disposePowerSaveBlockers,
   liveCallService,
   disposeSystemProxyRelay,
+  disposeContinuations,
 }: ShutdownDependencies): void {
   let quitConfirmationPending = false;
   app.on("window-all-closed", () => {
@@ -235,6 +237,7 @@ export function registerShutdownHandlers({
       mcpOAuth?.disposeAll();
       browserHost.dispose();
       composerSuggestion?.dispose();
+      disposeContinuations?.();
       inflightCheckpointer.dispose();
 
       try {

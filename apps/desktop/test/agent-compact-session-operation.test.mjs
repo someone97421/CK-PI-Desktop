@@ -69,6 +69,14 @@ function buildHarness({ hostCall, sidecarCall }) {
     "../runtime/mode-runs": { modeContinuationOrigin: () => undefined },
     "../runtime/mode-sidecar-definition": load("../electron/main/runtime/mode-sidecar-definition.ts", {}),
     "../runtime/session-subagents": { sessionSubagentsEnabled: () => true, setSessionSubagentsEnabled() {} },
+    "../runtime/background-stop": {
+      stopBackgroundWorkForTranscriptRewrite: async () => ({ ok: true }),
+    },
+    "../runtime/background-continuations": {
+      backgroundContinuationOrigin: () => undefined,
+      backgroundCompletionMessage: () => assert.fail("compaction must not deliver a background result"),
+    },
+    "../runtime/goal-start": { goalPromptMode: () => null, goalStartRequested: () => false },
     "@pi-desktop/agent-runtime": { expandSlashInvocation: () => null, visionFromModelConfig: () => null },
     "../prompt-attachments": {
       appendPromptFallbackPaths: () => [],

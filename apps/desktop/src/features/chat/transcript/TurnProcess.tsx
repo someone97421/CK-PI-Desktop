@@ -23,6 +23,7 @@ import {
   type DisclosureScopeValue,
 } from "./disclosure";
 import { ScopeContext } from "./disclosure-scope";
+import { FoldedScriptEffects } from "./ScriptActivityRow";
 
 /**
  * Live stages that rate their own wording.
@@ -83,9 +84,8 @@ export function TurnProcess({
   const search = useContext(TranscriptSearchContext);
   const revealRequest = useMemo(() => search && processContainsMessage(processParts, search.messageId)
     ? search.requestId : undefined, [processParts, search]);
-  const summary = useMemo(() => cachedActivitySummary(
-    processParts.flatMap((part) => part.kind === "activity" ? part.items : []),
-  ), [processParts]);
+  const items = useMemo(() => processParts.flatMap((part) => part.kind === "activity" ? part.items : []), [processParts]);
+  const summary = useMemo(() => cachedActivitySummary(items), [items]);
   const thinkingNow = useMemo(() => isTurnThinking(turnParts, isActive), [turnParts, isActive]);
   // 显示模式和思考可见性不改变用户已选择的展开状态。
   const disclosure = useAutomaticDisclosure(
@@ -168,6 +168,7 @@ export function TurnProcess({
             <span className="tool-activity-count">{t("chat.processTools", { count: toolCount })}</span>
           </>
         ) : null}
+        {!open && <FoldedScriptEffects items={items} />}
         <span className="tool-activity-caret" aria-hidden><IconChevronRight size={12} /></span>
       </button>
       <div

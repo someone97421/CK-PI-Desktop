@@ -41,6 +41,8 @@ import { racpError } from "./errors.js";
 import { EventHub, type SubscribeParams, type SubscribeResult, type SubscriptionSink } from "./event-log.js";
 import {
   TRUSTED_MODE_ORIGIN,
+  TRUSTED_BACKGROUND_CONTINUATION,
+  type TrustedBackgroundContinuation,
   type TrustedModeOrigin,
   MemoryQueueStore,
   RandomIds,
@@ -97,6 +99,7 @@ export type QueueEntryView = {
 export type StartTurnParams = {
   /** In-process only; a Host-started mode run continuation never queues. */
   [TRUSTED_MODE_ORIGIN]?: TrustedModeOrigin;
+  [TRUSTED_BACKGROUND_CONTINUATION]?: TrustedBackgroundContinuation;
   [TRUSTED_LAN_WEBUI_TURN]?: true;
   sessionId: string;
   idempotencyKey?: string;
@@ -117,7 +120,7 @@ export type StartTurnResult = { accepted: true; turn: RacpTurn; cursor: RacpCurs
 
 export type AgentWorkSnapshot = {
   sessionId: string;
-  mode: "agent" | "plan" | "goal";
+  mode: RacpSession["mode"];
   state: "idle" | "running" | "waiting-permission" | "waiting-input" | "finalizing";
   activeTurnId?: string;
   activeTurnStatus?: RacpTurn["status"];
@@ -386,6 +389,7 @@ export class AgentHost {
         return;
       }
       case "usage":
+      case "subagent_usage":
       case "turn_start":
       case "turn_end":
         this.emit(state, "turn.activity", { event }, meta2);
@@ -533,7 +537,8 @@ export class AgentHost {
     const admission: RacpTurnAdmission = forceQueue ? "queue" : params.admission ?? "reject_if_busy";
     const busy = this.isBusy(state);
     const modeOrigin = params[TRUSTED_MODE_ORIGIN];
-    if (modeOrigin && (busy || forceQueue)) {
+    const backgroundContinuation = params[TRUSTED_BACKGROUND_CONTINUATION];
+    if ((modeOrigin || backgroundContinuation) && (busy || forceQueue)) {
       // Queued user input goes first; its turn continues the run when it ends.
       throw racpError("AGENT_BUSY", "the session already has an active or queued turn");
     }
@@ -572,6 +577,7 @@ export class AgentHost {
     } else {
       const started = await this.runtime.prompt({
         ...(modeOrigin ? { [TRUSTED_MODE_ORIGIN]: modeOrigin } : {}),
+        ...(backgroundContinuation ? { [TRUSTED_BACKGROUND_CONTINUATION]: backgroundContinuation } : {}),
         sessionId: state.id,
         content: params.input.text,
         ...(params.input.startGoal === undefined ? {} : { startGoal: params.input.startGoal }),

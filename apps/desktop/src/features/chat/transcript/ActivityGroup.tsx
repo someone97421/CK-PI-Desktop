@@ -1,3 +1,5 @@
+import { sameScriptCalls } from "../../../lib/script-activity";
+import { FoldedScriptEffects } from "./ScriptActivityRow";
 import { SubagentStopButton } from "./SubagentStopButton";
 import { subagentExecutionIdentity } from "./SubagentSupervision";
 import { activityTimingInputs } from "../../../lib/transcript-activity-summary";
@@ -173,7 +175,7 @@ export function activityItemsEqual(
     return false;
   }
   if (previous.kind === "tool" && next.kind === "tool") {
-    return subagentRunsEqual(previous.delegate, next.delegate);
+    return sameScriptCalls(previous.nested, next.nested) && subagentRunsEqual(previous.delegate, next.delegate);
   }
   if (previous.kind === "hostedSearch" && next.kind === "hostedSearch") {
     return previous.round === next.round;
@@ -238,11 +240,7 @@ export const ActivityGroup = memo(function ActivityGroup({
   // an ordinary tool row hid the outcome, runtime and step count that the card
   // states outright, and made the same work look like two different features.
   const hasSubagentTopology = delegateItems.length > 0;
-  // `Task` rows only ever say "running"; the turn's TaskWait/TaskList/TaskStop
-  // rows carry how each delegate actually ended (ADR 0089). When the lifecycle
-  // tool is in a different activity part (the agent emitted text between Task
-  // and TaskWait), the turn-level statuses computed by the parent give us the
-  // cross-part view we need.
+  // 委派与回执可能分属不同活动组，优先采用整轮汇总。
   const delegationStatuses = useMemo(() => turnDelegationStatuses ?? collectDelegationStatuses(delegationItems), [turnDelegationStatuses, delegationItems]);
   const delegationTimings = useMemo(() => turnDelegationTimings ?? collectDelegationTimings(delegationItems), [turnDelegationTimings, delegationItems]);
   const subagentSummary = useMemo(() => summarizeSubagentActivity(
@@ -270,7 +268,8 @@ export const ActivityGroup = memo(function ActivityGroup({
   }, [delegateItems, delegationStatuses, activeSessionId]);
   const live = hasSubagentTopology ? topologyLive : isActive;
   const searchTarget = useContext(TranscriptSearchContext);
-  const revealRequest = useMemo(() => searchTarget && items.some((item) => item.message.id === searchTarget.messageId)
+  const revealRequest = useMemo(() => searchTarget && items.some((item) => item.message.id === searchTarget.messageId
+    || (item.kind === "tool" && item.nested?.some(row => row.id === searchTarget.messageId)))
     ? searchTarget.requestId : undefined, [items, searchTarget]);
   const first = items[0];
   const receiptsOnly = items.every(item => isCompletedSubagentReceipt(item.message));
@@ -383,6 +382,7 @@ export const ActivityGroup = memo(function ActivityGroup({
             <span aria-hidden> · </span>
             {elapsed}
           </span>
+        {!open && <FoldedScriptEffects items={items} />}
         <span className="tool-activity-caret" aria-hidden>
           <IconChevronRight size={12} />
         </span>

@@ -11,36 +11,43 @@ const { zhCN } = await import("../../../packages/i18n/src/locales/zh-CN/index.ts
 const { flattenCatalog } = await import("../../../packages/i18n/src/locale-info.ts");
 const main = createProviderCatalogRuntime({ getHost: () => null, modelsDevCatalog: {} });
 
-test("scheduled tasks default on and preserve an explicit choice through settings edits", () => {
+const retired = {
+  scheduledTasksEnabled: false,
+  radialMenu: { enabled: true },
+};
+
+test("old settings load without retired preferences and unrelated edits still save", () => {
   const previousWindow = globalThis.window;
   globalThis.window = { piDesktop: { platform: "win32" } };
   try {
-    for (const enabled of [undefined, false, true]) {
-      const stored = { defaultMode: "agent", theme: "light", enterToSend: true,
-        ...(enabled === undefined ? {} : { scheduledTasksEnabled: enabled }) };
-      const displayed = renderer.normalizeSettings(main.normalizeSettings(stored));
-      assert.equal(displayed.scheduledTasksEnabled, enabled !== false);
-      const written = main.validateSettingsWrite(renderer.validateSettingsWrite({ ...displayed, theme: "dark" }));
-      assert.equal(written.scheduledTasksEnabled, enabled !== false);
+    const stored = { ...retired, theme: "light", transcriptDisplayMode: "flat", keepCommandsExpanded: false };
+    for (const read of [main.normalizeSettings, renderer.normalizeSettings]) {
+      const displayed = read(stored);
+      assert.equal(displayed.transcriptDisplayMode, "flat");
+      for (const key of Object.keys(retired)) assert.equal(Object.hasOwn(displayed, key), false, key);
+      assert.equal(displayed.theme, "light");
+      assert.equal(displayed.keepCommandsExpanded, false);
     }
+    const displayed = renderer.normalizeSettings(main.normalizeSettings(stored));
+    const written = main.validateSettingsWrite(renderer.validateSettingsWrite({ ...displayed, theme: "dark" }));
+    assert.equal(written.theme, "dark");
+    assert.equal(stored.scheduledTasksEnabled, false);
   } finally {
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;
   }
 });
 
-test("scheduled task switch rejects non-boolean writes at renderer and main boundaries", () => {
-  for (const scheduledTasksEnabled of [undefined, null, "false", 0, {}]) {
-    for (const validate of [renderer.validateSettingsWrite, main.validateSettingsWrite]) {
-      assert.throws(() => validate({ scheduledTasksEnabled }), /scheduledTasksEnabled is invalid/);
-    }
+test("写入时保留平铺布局并移除已废弃的总开关", () => {
+  for (const validate of [renderer.validateSettingsWrite, main.validateSettingsWrite]) {
+    assert.deepEqual(validate({ ...retired, transcriptDisplayMode: "flat" }), { transcriptDisplayMode: "flat" });
   }
 });
 
-test("the scheduled task switch remains searchable in General in English and Chinese", () => {
+test("scheduled tasks no longer appear as a Behavior switch", () => {
   for (const [catalog, query] of [[en, "scheduled tasks"], [zhCN, "定时任务"]]) {
     const copy = flattenCatalog(catalog);
     const hits = searchSettings(query, (key) => copy[key] ?? key);
-    assert.ok(hits.some((hit) => hit.tab === "general" && hit.rowKey === "settings.scheduledTasks"));
+    assert.ok(!hits.some((hit) => hit.rowKey === "settings.scheduledTasks"));
   }
 });

@@ -1,3 +1,4 @@
+import { registerSessionModelIpc } from "./session-model-ipc";
 import { join } from "node:path";
 import { dialog, net, shell, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from "electron";
 import { err, ErrorCodes, IPC, IPC_WHITELIST, ok, type LifecycleDialogChoice, type Result } from "@pi-desktop/shared";
@@ -346,6 +347,9 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
   });
   registerBackgroundTasksIpc({ registrar, getHost });
   registerSidebarCollaborationIpc(registrar, getHost);
+  registerSessionModelIpc({ registrar, getHost, getSidecar, activeTurns, acquireSessionOperation,
+    enrichSession, plugins, isTurnDispatchable, approvedExecutionIdsBySession, sessionConfiguration,
+    getTurnFinalization: dependencies.getTurnFinalization, resolveSessionModel: dependencies.resolveSessionModel });
   registerSessionIpc({
     subagentSnapshots: dependencies.subagentSnapshots,
     registrar,
@@ -372,6 +376,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
       pluginViews.closeContext({ sessionId });
       getAgentHostBridge()?.agentHost.forgetSession(sessionId);
       plugins.taskContinuations?.stop(sessionId);
+      dependencies.continuationCircuitBreaker?.reset(sessionId);
     },
   });
   registerComputerIpc({ registrar, getHost, publishGrant: dependencies.publishComputerGrant });
@@ -569,6 +574,8 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     composerCommandService,
     loadComposerTemplatesCached,
     modeRuns: dependencies.modeServices.runs,
+    continuationCircuitBreaker: dependencies.continuationCircuitBreaker,
+    onBackgroundWorkDrained: dependencies.onBackgroundWorkDrained,
   });
 
   registerPluginIpc({

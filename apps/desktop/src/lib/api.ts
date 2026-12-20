@@ -7,10 +7,13 @@ type ClipboardDirectoryPaste = {
   items: Array<{ kind: "directory"; path: string; name: string } | { kind: "file"; name: string }>;
   token: string | null;
 };
+import { parseSuggestionMessage } from "./composer-suggestion-message";
 import { createPluginViewApi } from "./plugin-view-api";
 import { projectPlanHistory } from "./plan-history";
 import { guardRemoteInvocation } from "./remote-ipc-safety";
 import { isRemoteSession, safeSessionSummary } from "./remote-session-safety";
+import { isTranscriptDisplayMode } from "./transcript-display-mode.ts";
+import { resolveSessionAutoArchiveDays } from "./session-auto-archive.ts";
 import type {
   ConfigScope,
   ConfigTransferResult,
@@ -203,8 +206,6 @@ import {
   normalizeMode,
   normalizeNetworkProxy,
   normalizeNetworkPolicy,
-  normalizeRadialMenuPreferences,
-  radialMenuWriteError,
   resolveFontScale,
   normalizeChatContentMaxWidth,
   validateNetworkPolicy,
@@ -427,17 +428,25 @@ export type BackgroundTaskSummary = {
   sessionId: string;
   command: string;
   commandShellId: string;
+  kind?: "yielded" | "daemon";
   state: "running" | "exited" | "failed" | "stopped";
   elapsedMs: number;
   exitCode?: number;
+  continuation?: "pending" | "started" | "consumed" | "cancelled" | "failed";
 };
 export type BackgroundTasksListResult = { tasks: BackgroundTaskSummary[]; version: number };
 export type BackgroundTaskOutput = {
   id: string;
+  kind?: "yielded" | "daemon";
   state: "running" | "exited" | "failed" | "stopped";
   exitCode?: number;
   stdout: string;
   stderr: string;
+  stdoutOffset?: number;
+  stderrOffset?: number;
+  stdoutReset?: boolean;
+  stderrReset?: boolean;
+  reset?: boolean;
   truncated: boolean;
 };
 
@@ -476,22 +485,16 @@ export type SessionHistoryReadOptions = {
   contentLimit?: number;
 };
 
-type TranscriptDisplayMode = NonNullable<AppSettings["transcriptDisplayMode"]>;
-
-function isTranscriptDisplayModeValue(value: unknown): value is TranscriptDisplayMode {
-  return value === "flat" || value === "command-first" || value === "fully-folded";
-}
-
 export function normalizeSettings(settings: AppSettings): AppSettings & { providerRetryCount: number } {
   return {
     ...withoutRetiredSettings(settings),
     language: !settings.language || settings.language === "auto" ? "auto" : resolveLocale(settings.language),
     keepCommandsExpanded: settings.keepCommandsExpanded !== false,
-    scheduledTasksEnabled: settings.scheduledTasksEnabled !== false,
-    transcriptDisplayMode: isTranscriptDisplayModeValue(settings.transcriptDisplayMode)
+    transcriptDisplayMode: isTranscriptDisplayMode(settings.transcriptDisplayMode)
       ? settings.transcriptDisplayMode
       : "fully-folded",
     sessionContextDefaultOpen: settings.sessionContextDefaultOpen !== false,
+    sessionAutoArchiveDays: resolveSessionAutoArchiveDays(settings.sessionAutoArchiveDays),
     // The default mode stays a builtin; user modes are chosen per session.
     defaultMode: normalizeBuiltinMode((settings as { defaultMode?: unknown }).defaultMode),
     providerRetryCount: readProviderRetryCount(settings),
@@ -511,7 +514,6 @@ export function normalizeSettings(settings: AppSettings): AppSettings & { provid
     ),
     fontScale: resolveFontScale(settings),
     ...(settings.appearance === undefined ? {} : { appearance: normalizeAppearance(settings.appearance) }),
-    radialMenu: normalizeRadialMenuPreferences(settings.radialMenu),
     networkProxy: normalizeNetworkProxy(
       (settings as { networkProxy?: unknown }).networkProxy,
     ),
@@ -541,25 +543,14 @@ export function validateSettingsWrite<T extends Partial<AppSettings>>(input: T):
   }
   if (
     Object.prototype.hasOwnProperty.call(settings, "transcriptDisplayMode") &&
-    !isTranscriptDisplayModeValue(settings.transcriptDisplayMode)
+    !isTranscriptDisplayMode(settings.transcriptDisplayMode)
   ) {
     throw Object.assign(new Error("transcriptDisplayMode is invalid"), {
       errorCode: "INVALID_PARAMS",
     });
   }
-  if (
-    Object.prototype.hasOwnProperty.call(settings, "sessionContextDefaultOpen") &&
-    typeof settings.sessionContextDefaultOpen !== "boolean"
-  ) {
-    throw Object.assign(new Error("sessionContextDefaultOpen is invalid"), {
-      errorCode: "INVALID_PARAMS",
-    });
-  }
-  const radialMenuProblem = radialMenuWriteError(settings.radialMenu);
-  if (radialMenuProblem) {
-    throw Object.assign(new Error(radialMenuProblem), {
-      errorCode: "INVALID_PARAMS",
-    });
+  if (settings.sessionAutoArchiveDays != null && !resolveSessionAutoArchiveDays(settings.sessionAutoArchiveDays)) {
+    throw Object.assign(new Error("sessionAutoArchiveDays is invalid"), { errorCode: "INVALID_PARAMS" });
   }
   const value = settings as AppSettings & {
     defaultCommandShell?: unknown;
@@ -568,6 +559,7 @@ export function validateSettingsWrite<T extends Partial<AppSettings>>(input: T):
     chatContentMaxWidth?: unknown;
     temporaryWorkspaceContextMenu?: unknown;
     jevEnabled?: unknown;
+    codemodeEnabled?: unknown;
     updatePreference?: unknown;
     lastNotifiedUpdateVersion?: unknown;
     networkProxy?: unknown;
@@ -623,18 +615,18 @@ export function validateSettingsWrite<T extends Partial<AppSettings>>(input: T):
     });
   }
   if (
-    Object.prototype.hasOwnProperty.call(settings, "scheduledTasksEnabled") &&
-    typeof settings.scheduledTasksEnabled !== "boolean"
-  ) {
-    throw Object.assign(new Error("scheduledTasksEnabled is invalid"), {
-      errorCode: "INVALID_PARAMS",
-    });
-  }
-  if (
     Object.prototype.hasOwnProperty.call(value, "jevEnabled") &&
     typeof value.jevEnabled !== "boolean"
   ) {
     throw Object.assign(new Error("jevEnabled is invalid"), {
+      errorCode: "INVALID_PARAMS",
+    });
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(value, "codemodeEnabled") &&
+    typeof value.codemodeEnabled !== "boolean"
+  ) {
+    throw Object.assign(new Error("codemodeEnabled is invalid"), {
       errorCode: "INVALID_PARAMS",
     });
   }
@@ -656,6 +648,7 @@ export function validateSettingsWrite<T extends Partial<AppSettings>>(input: T):
     }
   }
   for (const key of [
+    "sessionContextDefaultOpen",
     "macosWindowTranslucency",
     "keepCommandsExpanded",
   ] as const) {
@@ -760,13 +753,6 @@ const fileWorkspaceScope = (scope?: string | FileWorkspaceScope): FileWorkspaceS
   typeof scope === "string" ? { sessionId: scope } : scope ?? {};
 
 export const api = {
-  backgroundTasksList: () => invoke<BackgroundTasksListResult>(IPC.invoke.backgroundTasksList),
-  backgroundTasksOutput: (id: string) => invoke<BackgroundTaskOutput>(IPC.invoke.backgroundTasksOutput, { id }),
-  backgroundTasksStop: (id: string) => invoke<{ ok: boolean; found: boolean }>(IPC.invoke.backgroundTasksStop, { id }),
-  onBackgroundTasksChanged: (listener: (payload: { version?: number }) => void) => {
-    if (!window.piDesktop?.on) return () => undefined;
-    return window.piDesktop.on(IPC.event.backgroundTasksChanged, (payload) => listener((payload ?? {}) as { version?: number }));
-  },
   getVersion: () => invoke<AppVersionInfo>(IPC.invoke.appGetVersion),
   health: () => invoke<HostHealth>(IPC.invoke.appHealth),
   getOnboarding: () => invoke<OnboardingState>(IPC.invoke.appGetOnboarding),
@@ -808,6 +794,7 @@ export const api = {
   setPluginActiveSession: (input: {
     sessionId: string | null;
     projectPath?: string | null;
+    isolatedWorktree?: boolean;
     /** Renderer-side counter: a slower push must never undo a newer one. */
     seq?: number;
     /** Identifies the renderer load: a reload restarts the counter, and the
@@ -899,11 +886,15 @@ export const api = {
   /** Ask the host for a first-prompt title; it refuses a renamed session. */
   deriveSessionTitle: (id: string, title: string) =>
     invoke<{ updated: boolean }>(IPC.invoke.sessionDeriveTitle, id, title),
-  moveSessionProject: (sessionId: string, projectPath: string) =>
+  moveSessionProject: (sessionId: string, projectPath: string | null) =>
     invoke<{ session: SessionSummary }>(IPC.invoke.sessionMoveProject, {
       sessionId,
       projectPath,
     }).then((result) => ({ ...result, session: normalizeSession(result.session) })),
+  configureSessionModel: (id: string, config: import("@pi-desktop/shared").SessionModelConfiguration) =>
+    invoke<{ session: SessionSummary; modelSwitch?: import("@pi-desktop/shared").ModelSwitchStatus }>(
+      IPC.invoke.sessionConfigureModel, id, config,
+    ).then(result => ({ ...result, session: normalizeSession(result.session) })),
   configureSession: (
     id: string,
     config: Pick<SessionSummary, "mode" | "providerId" | "modelId"> &
@@ -977,6 +968,58 @@ export const api = {
    */
   testJevApiKey: (value: string) =>
     invoke<JevKeyCheckResult>(IPC.invoke.jevTest, value),
+  backgroundTasksList: () =>
+    invoke<BackgroundTasksListResult>(IPC.invoke.backgroundTasksList),
+  backgroundTasksOutput: (
+    id: string,
+    options?: { stdoutOffset?: number; stderrOffset?: number },
+  ) =>
+    invoke<BackgroundTaskOutput>(IPC.invoke.backgroundTasksOutput, {
+      id,
+      ...(options?.stdoutOffset !== undefined ? { stdoutOffset: options.stdoutOffset } : {}),
+      ...(options?.stderrOffset !== undefined ? { stderrOffset: options.stderrOffset } : {}),
+    }),
+  backgroundTasksCancelContinuation: (id: string) =>
+    invoke<{ ok: boolean }>(IPC.invoke.backgroundTasksCancelContinuation, { id }),
+  backgroundTasksStop: (id: string, suppressDelivery?: boolean) =>
+    invoke<{ ok: boolean; found: boolean }>(IPC.invoke.backgroundTasksStop, {
+      id,
+      ...(suppressDelivery !== undefined ? { suppressDelivery } : {}),
+    }),
+  backgroundTasksStopSession: (sessionId: string, suppressDelivery = true) =>
+    invoke<{ ok: boolean; stopped: number }>(IPC.invoke.backgroundTasksStopSession, {
+      sessionId,
+      suppressDelivery,
+    }),
+  subagentsList: (sessionId: string) =>
+    invoke<{ subagents: import("@pi-desktop/shared").SubagentLiveSummary[]; pendingDeliveryCount: number }>(
+      IPC.invoke.subagentsList,
+      { sessionId },
+    ),
+  onSubagentsChanged: (
+    listener: (payload: {
+      sessionId: string;
+      subagents: import("@pi-desktop/shared").SubagentLiveSummary[];
+    }) => void,
+  ) => {
+    if (!window.piDesktop?.on) return () => undefined;
+    return window.piDesktop.on(IPC.event.subagentsChanged, (payload) => {
+      if (payload && typeof payload === "object") {
+        listener(
+          payload as {
+            sessionId: string;
+            subagents: import("@pi-desktop/shared").SubagentLiveSummary[];
+          },
+        );
+      }
+    });
+  },
+  onBackgroundTasksChanged: (listener: (payload: { version?: number }) => void) => {
+    if (!window.piDesktop?.on) return () => undefined;
+    return window.piDesktop.on(IPC.event.backgroundTasksChanged, (payload) =>
+      listener((payload ?? {}) as { version?: number }),
+    );
+  },
   configSyncGetState: () => invoke<ConfigSyncState>(IPC.invoke.configSyncGetState),
   configSyncConfigure: (input: ConfigSyncConfigureInput) =>
     invoke<ConfigSyncState>(IPC.invoke.configSyncConfigure, input),
@@ -1318,8 +1361,12 @@ export const api = {
     invoke<{ providerId: string; modelId: string } | null>(IPC.invoke.sessionCompactionModelGet, { sessionId }),
   setSessionCompactionModel: (sessionId: string, model: { providerId: string; modelId: string } | null) =>
     invoke<{ providerId: string; modelId: string } | null>(IPC.invoke.sessionCompactionModelSet, { sessionId, model }),
-  abort: (sessionId: string) =>
-    invoke(IPC.invoke.agentAbort, { sessionId }),
+  abort: (sessionId: string, options?: { scope?: "turn" | "all"; turnId?: string }) =>
+    invoke(IPC.invoke.agentAbort, {
+      sessionId,
+      ...(options?.scope ? { scope: options.scope } : {}),
+      ...(options?.turnId ? { turnId: options.turnId } : {}),
+    }),
   stopSubagents: (req: AgentStopSubagentsRequest) =>
     invoke<AgentStopSubagentsResponse>(IPC.invoke.agentStopSubagents, req),
   stop: (sessionId: string, turnId?: string) =>
@@ -1611,13 +1658,13 @@ export const api = {
    * the registry. `builtins` keeps a switched-off default in the list, flagged
    * `enabled: false`, so Settings can still show that row and its switch.
    */
-  subagentCatalog: () =>
+  subagentCatalog: (query?: { sessionId?: string; mode: string }) =>
     invoke<{
       subagents: SubagentDefinition[];
       builtins: Array<SubagentDefinition & { enabled: boolean }>;
       diagnostics: string[];
       projectPath: string | null;
-    }>(IPC.invoke.subagentCatalog),
+    }>(IPC.invoke.subagentCatalog, query),
   createUserSubagent: (subagent: UserSubagentInput) =>
     invoke<{ subagent: UserSubagentRecord }>(IPC.invoke.subagentCreate, subagent),
   updateUserSubagent: (id: string, subagent: Omit<UserSubagentInput, "id">) =>
@@ -1777,8 +1824,8 @@ export const api = {
       IPC.invoke.commandPaletteSearch,
       query,
     ),
-  executeCommand: (commandId: string) =>
-    invoke(IPC.invoke.commandPaletteExecute, commandId),
+  executeCommand: (commandId: string, owner?: { pluginId: string; slotId: string }) =>
+    invoke(IPC.invoke.commandPaletteExecute, commandId, ...(owner ? [owner] : [])),
   openLogs: () => invoke(IPC.invoke.logOpenFolder),
   /** What the next launch would play as its boot animation (D679). */
   startupAnimationStatus: () =>
@@ -1862,7 +1909,7 @@ export const api = {
       ...(sessionId ? { sessionId } : {}),
       ...(options?.allowDirectory ? { allowDirectory: true } : {}),
     }),
-  composerCommands: (scope?: { sessionId?: string; temporaryWorkspacePath?: string | null }) =>
+  composerCommands: (scope?: { mode?: string; sessionId?: string; temporaryWorkspacePath?: string | null }) =>
     invoke<{ commands: ComposerCommand[] }>(IPC.invoke.composerCommands, scope ?? {}),
   setWorkPanelReservation: (width: number) =>
     invoke<{ requested: number; reserved: number }>(
@@ -2064,50 +2111,8 @@ export const api = {
   onPluginComposerSuggestion: (listener: (event: ComposerSuggestionMessage) => void) => {
     if (!window.piDesktop?.on) return () => undefined;
     return window.piDesktop.on(IPC.event.pluginComposerSuggestion, (payload) => {
-      const event = payload as {
-        kind?: unknown;
-        requestId?: unknown;
-        pluginId?: unknown;
-        sessionId?: unknown;
-        turnId?: unknown;
-        text?: unknown;
-        candidates?: unknown;
-        revision?: unknown;
-        validUntil?: unknown;
-        expiresAt?: unknown;
-      };
-      if (event?.kind === "clear") {
-        listener({
-          kind: "clear",
-          ...(typeof event.pluginId === "string" && event.pluginId ? { pluginId: event.pluginId } : {}),
-          ...(typeof event.sessionId === "string" && event.sessionId ? { sessionId: event.sessionId } : {}),
-        });
-        return;
-      }
-      if (typeof event?.requestId !== "string" || typeof event.sessionId !== "string") return;
-      if (event.kind === "target") {
-        listener({ kind: "target", requestId: event.requestId, sessionId: event.sessionId });
-        return;
-      }
-      if (event.kind !== "offer" || typeof event.pluginId !== "string" ||
-          typeof event.expiresAt !== "number" || !Number.isFinite(event.expiresAt)) return;
-      const offer = {
-        kind: "offer" as const,
-        requestId: event.requestId,
-        pluginId: event.pluginId,
-        sessionId: event.sessionId,
-        ...(typeof event.turnId === "string" && event.turnId ? { turnId: event.turnId } : {}),
-        expiresAt: event.expiresAt,
-      };
-      if (event.candidates !== undefined) {
-        if (!Array.isArray(event.candidates) || event.candidates.length < 1 ||
-            event.candidates.length > 3 || !event.candidates.every((text) => typeof text === "string" && text) ||
-            typeof event.revision !== "string" || !event.revision ||
-            typeof event.validUntil !== "number" || !Number.isFinite(event.validUntil)) return;
-        listener({ ...offer, candidates: event.candidates, revision: event.revision, validUntil: event.validUntil });
-      } else if (typeof event.text === "string") {
-        listener({ ...offer, text: event.text });
-      }
+      const message = parseSuggestionMessage(payload);
+      if (message) listener(message);
     });
   },
   pluginComposerSuggestionResult: (input: ComposerSuggestionAnswer) =>

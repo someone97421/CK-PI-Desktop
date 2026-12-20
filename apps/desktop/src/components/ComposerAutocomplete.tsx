@@ -19,6 +19,7 @@ import {
   IconSparkles,
 } from "./icons";
 import { AnchoredMenu } from "./settings/AnchoredMenu";
+import { Button } from "./ui";
 
 function Highlighted({
   text,
@@ -70,7 +71,7 @@ export function ComposerAutocomplete({
 }: {
   anchorRef: React.RefObject<HTMLElement | null>;
   ac: CompletionController;
-  onAccept: (index: number) => void;
+  onAccept: (index: number, browse?: boolean) => void;
 }) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
@@ -165,8 +166,13 @@ export function ComposerAutocomplete({
     const isDir = item.entry.kind === "dir";
     const name = item.entry.path.split("/").pop() ?? item.entry.path;
     const displayName = `${name}${isDir ? "/" : ""}`;
-    const row = (
-      <button key={`p:${item.entry.path}`} {...commonProps} aria-label={item.entry.path} title={item.entry.path}>
+    const option = (
+      <button
+        key={`f:${item.entry.path}`}
+        {...commonProps}
+        aria-label={item.entry.path}
+        title={item.entry.path}
+      >
         <span className="composer-ac-icon">
           {isDir ? <IconFolder size={14} /> : <IconFileText size={14} />}
         </span>
@@ -174,15 +180,17 @@ export function ComposerAutocomplete({
         <span className="composer-ac-path">{item.entry.path}</span>
       </button>
     );
-    if (!isDir) return row;
+    if (item.directoryAction !== "select-or-browse") return option;
+    const browseLabel = t("chat.browseDirectory", { name: item.entry.path });
     return (
-      <div key={`dir:${item.entry.path}`} className="composer-ac-folder">
-        {row}
-        <button type="button" className="composer-ac-browse" title={t("chat.acEnterDirectory")}
-          aria-label={`${t("chat.acEnterDirectory")} ${item.entry.path}`}
-          onMouseDown={e => e.preventDefault()} onClick={() => ac.browseDirectory(item.entry.path)}>
-          <IconChevronRight size={15} />
-        </button>
+      <div key={`d:${item.entry.path}`} className="composer-ac-directory">
+        {option}
+        <Button type="button" variant="ghost" className="composer-ac-browse" tabIndex={-1}
+          title={browseLabel} aria-label={browseLabel}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => onAccept(index, true)}>
+          {t("chat.browseDirectoryKey")} <IconChevronRight size={14} />
+        </Button>
       </div>
     );
   };

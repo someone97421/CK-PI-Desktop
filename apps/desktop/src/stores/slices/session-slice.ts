@@ -1,3 +1,4 @@
+import { configureSessionModel } from "../runtime/session-model-selection";
 import i18n from "i18next";
 import type {
   Mode,
@@ -32,7 +33,6 @@ import {
 import {
   sessionIsArchived,
   sessionIsPinned,
-  type SessionMeta,
 } from "../../lib/sidebar-preferences";
 import { retainedTemporaryDrafts } from "../../lib/temporary-drafts";
 import { api } from "../../lib/api";
@@ -59,16 +59,13 @@ import {
   type SessionRuntime,
 } from "../runtime/session-runtime";
 import { modeAfterPlanningUpdate, visiblePlanningState } from "../helpers/planning-projection";
+import { decorateSessions, reconcileSessionList } from "../helpers/store-helpers";
 import type { StoreAccess } from "./types";
 import { switchWorkPanelSession } from "./work-panel-slice";
 
 export type SessionSliceDependencies = StoreAccess & {
   runtime: SessionRuntime;
   flushPendingSessionConfiguration: (sessionId: string) => Promise<void>;
-  decorateSessions: (
-    sessions: SessionSummary[],
-    meta: Record<string, SessionMeta>,
-  ) => SessionSummary[];
   withoutRecordKey: <T>(record: Record<string, T>, key: string) => Record<string, T>;
   sessionModeForPlanningState: (
     state: AppState["planningStates"][string],
@@ -120,7 +117,6 @@ export function createSessionSlice({
   get,
   set,
   runtime,
-  decorateSessions,
   withoutRecordKey,
   sessionModeForPlanningState,
   openPlanArtifact,
@@ -144,19 +140,10 @@ export function createSessionSlice({
   const refreshSessionList = createRefreshCoordinator(async () => {
     const result = await api.listSessions();
     set((state) => {
-      // 保留发送时的即时排序时间，避免较早发出的列表请求将它覆盖。
-      const previous = new Map(state.sessions.map((session) => [session.id, session.lastUserMessageAt]));
-      const next = result.sessions.map(safeSessionSummary).map((session) => {
-        const sentAt = previous.get(session.id);
-        return sentAt && Date.parse(sentAt) > (Date.parse(session.lastUserMessageAt ?? "") || 0)
-          ? { ...session, lastUserMessageAt: sentAt }
-          : session;
-      });
-      // 主机断开时保留当前远程会话身份，待下次权威列表更新。
-      const active = state.sessions.find((session) => session.id === state.activeSessionId);
-      if (active && isRemoteSession(active) && !next.some((session) => session.id === active.id)) next.push(safeSessionSummary(active));
-      return { sessions: decorateSessions(next, state.sessionMeta) };
+      const sessions = reconcileSessionList(result.sessions, state, runtime);
+      return sessions === state.sessions ? state : { sessions };
     });
+    if (get().settings?.sessionAutoArchiveDays) get().scanSessionAutoArchive({ runningSessionIds: result.runningSessionIds });
     return result;
   });
 
@@ -500,7 +487,7 @@ export function createSessionSlice({
           const { messages: _messages, ...summary } = detail.session;
           set((state) => ({ sessions: decorateSessions([
             safeSessionSummary(summary), ...state.sessions.filter((session) => session.id !== id),
-          ], state.sessionMeta) }));
+          ], state.sessionMeta, state.sessions) }));
           }
           if (!transcriptMovedWhileReading) {
             runtime.cacheSessionTranscript(id, selectedMessages, historyWindow);
@@ -593,10 +580,7 @@ export function createSessionSlice({
       if (!explicitLocal && isRemoteSession(activeSession ?? (
         get().activeSessionId?.startsWith("remote:") ? { id: get().activeSessionId! } : undefined
       ))) throw new Error(i18n.t("remote:REMOTE_PROJECT_REQUIRED"));
-      const requestedProjectPath = options && "projectPath" in options
-        ? options.projectPath ?? null
-        : options && ("temporaryWorkspacePath" in options || "draftId" in options)
-          ? null : get().workspace?.path ?? null;
+      const requestedProjectPath = options?.projectPath ?? null;
       const stateAtStart = get();
       const retainedDrafts = retainedTemporaryDrafts(stateAtStart);
       const explicitWorkspace = requestedProjectPath === null && !!options && "temporaryWorkspacePath" in options;
@@ -637,8 +621,10 @@ export function createSessionSlice({
         }
         if (requestedProjectPath === null) {
           if (get().workspace) {
-            await get().clearProject({ navigationIntent: intent });
+            await get().clearProject({ navigationIntent: intent, carryUnsentDraft: !explicitWorkspace && !options?.draftId });
             if (!runtime.navigationIntentIsCurrent(intent)) return null;
+            const carried = get().sessions.find((session) => session.id === get().activeSessionId);
+            if (carried && !carried.projectPath && reusable(carried)) return carried.id;
           }
           set((state) => {
             const stack = state.navStack.slice(0, state.navIndex + 1);
@@ -683,11 +669,11 @@ export function createSessionSlice({
         ) {
           const workspace = await get().activateProject(requestedProjectPath, {
             navigationIntent: intent,
+            carryUnsentDraft: !isolated,
           });
           if (!runtime.navigationIntentIsCurrent(intent)) return null;
           if (!workspace) throw new Error(i18n.t("errors.workspaceActivationFailed"));
         }
-
         const latest = runtime.latestSessionInScope(
           get().sessions,
           requestedProjectPath,
@@ -733,12 +719,13 @@ export function createSessionSlice({
         ) {
           const workspace = await get().activateProject(source.projectPath, {
             navigationIntent: intent,
+            carryUnsentDraft: false,
           });
           if (!runtime.navigationIntentIsCurrent(intent)) return;
           if (!workspace) throw new Error(i18n.t("errors.workspaceActivationFailed"));
         }
       } else if (state.workspace) {
-        await get().clearProject({ navigationIntent: intent });
+        await get().clearProject({ navigationIntent: intent, carryUnsentDraft: false });
         if (!runtime.navigationIntentIsCurrent(intent)) return;
       }
 
@@ -783,29 +770,43 @@ export function createSessionSlice({
       }
     },
 
-    configureActiveSession: async (config) => {
-      const sessionId = get().activeSessionId;
+    configureActiveSession: async (config, targetSessionId) => {
+      const sessionId = targetSessionId === undefined ? get().activeSessionId : targetSessionId;
       if (!sessionId) {
         set((state) => ({
           draftConfiguration: {
             mode: config.mode,
             thinkingLevel: config.thinkingLevel,
-            providerId:
-              config.providerId ?? state.draftConfiguration?.providerId,
+            providerId: config.providerId ?? state.draftConfiguration?.providerId,
             modelId: config.modelId ?? state.draftConfiguration?.modelId,
-            permissionMode:
-              config.permissionMode ?? state.draftConfiguration?.permissionMode,
+            permissionMode: config.permissionMode ?? state.draftConfiguration?.permissionMode,
             fastMode: config.fastMode ?? state.draftConfiguration?.fastMode,
           },
         }));
         return;
       }
-      if (!sessionAllows(get().sessions.find((session) => session.id === sessionId), "canConfigureModel")) return;
+      const session = get().sessions.find((candidate) => candidate.id === sessionId);
+      if (!sessionAllows(session, "canConfigureModel")) return;
+      const changingMode = config.mode !== session?.mode;
+      if (changingMode && get().runningSessions[sessionId] && (session?.mode === "ptc" || config.mode === "ptc")) {
+        throw new Error(i18n.t("chat.ptcModeBusy"));
+      }
       if (get().pendingPlans[sessionId]?.status === "pending") return;
+      // Only a running turn (or a save still settling) needs live delivery.
+      // An idle pin keeps the generic route that never resolves credentials.
       if (
-        get().runningSessions[sessionId] ||
-        runtime.sessionConfigurationFlushes.has(sessionId)
+        (get().runningSessions[sessionId] || runtime.sessionConfigurationFlushes.has(sessionId)) &&
+        !changingMode && !isRemoteSession(session) &&
+        session.source !== "pi-native" && !sessionId.startsWith("native-pi:") &&
+        config.permissionMode === undefined && config.fastMode === undefined &&
+        config.providerId && config.modelId
       ) {
+        await configureSessionModel({ get, set, runtime, flushPendingSessionConfiguration }, sessionId, {
+          providerId: config.providerId, modelId: config.modelId, thinkingLevel: config.thinkingLevel,
+        });
+        return;
+      }
+      if (get().runningSessions[sessionId] || runtime.sessionConfigurationFlushes.has(sessionId)) {
         runtime.pendingSessionConfigurations.set(
           sessionId,
           runtime.mergeSessionConfiguration(

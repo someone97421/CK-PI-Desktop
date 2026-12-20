@@ -1,3 +1,5 @@
+import { newPluginViewOpenIntent } from "../../lib/plugin-view-open-request";
+import { requestToggleSessionContext, setContextWorkPanelMaximized } from "../chat/context/context-pane";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSidebarTransition } from "./useSidebarTransition";
 import { useCompactNavigation } from "./useCompactNavigation";
@@ -31,6 +33,7 @@ import { applyRendererPalette } from "../../lib/renderer-palette";
 import { scheduledWorkspaceCache } from "../scheduled/scheduled-workspace-cache";
 import { composerSuggestion } from "../chat/composer/plugins/suggestion-bridge";
 import { composerDraftBridge } from "../chat/composer/plugins/draft-bridge";
+import { mountSuggestionControls } from "../chat/composer/plugins/suggestion-controls";
 import { usePluginBrowseState } from "../plugins/browse-state";
 import { subscribeRemoteInteractions } from "../../lib/remote-interactions";
 import { refreshModeRun, startModesSync } from "../modes/modes-sync";
@@ -75,11 +78,6 @@ export function useAppShellRuntime() {
   const settings = useAppStore((s) => s.settings);
   const subagentPanel = useAppStore((s) => s.subagentPanel);
   const closeSubagentPanel = useAppStore((s) => s.closeSubagentPanel);
-  useEffect(() => {
-    if (page === "scheduled" && settings?.scheduledTasksEnabled === false) {
-      useAppStore.getState().setPage("chat", { record: false });
-    }
-  }, [page, settings?.scheduledTasksEnabled]);
   usePluginPageGuard();
   const workPanelOpen = useAppStore((s) => s.workPanelOpen);
   const workPanelWidth = useAppStore((s) => s.workPanelWidth);
@@ -109,6 +107,11 @@ export function useAppShellRuntime() {
       ? (s.sessions.find((session) => session.id === s.activeSessionId)?.projectPath ?? null)
       : null,
   );
+  const activeSessionIsolatedWorktree = useAppStore((s) => {
+    if (!s.activeSessionId) return false;
+    const session = s.sessions.find((item) => item.id === s.activeSessionId);
+    return Boolean(session?.worktree && session.worktree.status !== "merged");
+  });
 
   useEffect(() => {
     if (!ready || !activeSessionId || activeSessionIsRemote || activeSessionId.startsWith("remote:")) return;
@@ -232,6 +235,9 @@ export function useAppShellRuntime() {
   const [workPanelMaximized, setWorkPanelMaximized] = useState(false);
   const [workPanelExiting, setWorkPanelExiting] = useState(false);
   workPanelMaximizedRef.current = workPanelMaximized;
+  useLayoutEffect(() => {
+    setContextWorkPanelMaximized(workPanelMaximized);
+  }, [workPanelMaximized]);
   const workPanelReservationRequest = useRef(0);
   const workPanelExitGeneration = useRef(0);
   const workPanelExitClosing = useRef(false);
@@ -529,7 +535,7 @@ export function useAppShellRuntime() {
    * a slower invoke must never land after a newer one and restore a session the
    * user already left.
    */
-  useEffect(() => {
+  useLayoutEffect(() => {
     // 页面重载后仍使用递增时间，避免新页面的低序号被主进程当成迟到消息。
     activeSessionSeq.current = Math.max(activeSessionSeq.current + 1, performance.timeOrigin + performance.now());
     const localSessionId = page === "chat" && !activeSessionIsRemote ? activeSessionId ?? null : null;
@@ -537,11 +543,12 @@ export function useAppShellRuntime() {
       .setPluginActiveSession({
         sessionId: localSessionId,
         projectPath: localSessionId ? activeSessionProjectPath : null,
+        isolatedWorktree: Boolean(localSessionId && activeSessionIsolatedWorktree),
         seq: activeSessionSeq.current,
         bootId: sessionPushBootId.current,
       })
       .catch(() => undefined);
-  }, [activeSessionId, activeSessionProjectPath, activeSessionIsRemote, page]);
+  }, [activeSessionId, activeSessionProjectPath, activeSessionIsRemote, activeSessionIsolatedWorktree, page]);
 
   useEffect(() => {
     const acknowledgeFocusedSession = () => {
@@ -806,7 +813,7 @@ export function useAppShellRuntime() {
       if (isRemoteSession(state.sessions.find((session) => session.id === event.sessionId))) return;
       state.openWorkPanelTabForSession(event.sessionId, {
         ...pluginWorkPanelTab(event.pluginId, event.viewId),
-        ...(event.location ? { location: event.location } : {}),
+        ...(event.location ? { location: event.location, openRequest: newPluginViewOpenIntent() } : {}),
       });
     });
     const offComposerReferences = document.documentElement.dataset.webRemote === "true" ? undefined :
@@ -820,16 +827,14 @@ export function useAppShellRuntime() {
           : { code: "SESSION_CHANGED", message: "the selected session changed" })) });
       });
     // The renderer owns the composer; only it can answer a target probe or offer.
+    const unmountSuggestionControls = mountSuggestionControls();
     const offComposerSuggestion = api.onPluginComposerSuggestion((event) => {
       if (event.kind === "clear") {
-        composerSuggestion.clear({
-          ...(event.pluginId ? { pluginId: event.pluginId } : {}),
-          ...(event.sessionId ? { sessionId: event.sessionId } : {}),
-        });
+        composerSuggestion.clear(event);
         return;
       }
       if (event.kind === "target") {
-        const revision = composerSuggestion.getTarget(event.sessionId);
+        const revision = composerSuggestion.getTarget(event.sessionId, event);
         void api.pluginComposerSuggestionResult({
           requestId: event.requestId,
           shown: revision !== null,
@@ -837,12 +842,7 @@ export function useAppShellRuntime() {
         });
         return;
       }
-      const outcome = composerSuggestion.offer(event);
-      void api.pluginComposerSuggestionResult({
-        requestId: event.requestId,
-        shown: outcome.shown === true,
-        ...(outcome.shown ? {} : { reason: outcome.reason }),
-      });
+      void api.pluginComposerSuggestionResult({ requestId: event.requestId, ...composerSuggestion.offer(event) });
     });
     const offHostStatus = api.onHostStatus((status) => {
       if (status.component !== "sidecar" && (!status.ok || status.restarted)) scheduledWorkspaceCache.clear();
@@ -1040,6 +1040,11 @@ export function useAppShellRuntime() {
             }
             break;
           }
+          case "toggleSessionContext":
+            if (useAppStore.getState().page === "chat") {
+              requestToggleSessionContext();
+            }
+            break;
           case "abort":
             void abort().catch((error) => {
               showToast(error instanceof Error ? error.message : String(error), { variant: "error" });
@@ -1078,6 +1083,7 @@ export function useAppShellRuntime() {
       offNotificationChanged();
       offComposerSuggestion();
       offComposerReferences?.();
+      unmountSuggestionControls();
       offSessionsChanged();
       offRemoteInteractions();
       offNotificationActivated();

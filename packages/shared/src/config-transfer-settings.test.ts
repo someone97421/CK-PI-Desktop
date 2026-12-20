@@ -48,11 +48,20 @@ describe("可迁移应用设置", () => {
       sidebarSessionTime: null, showThinking: "old", autoCollapseThinking: false,
       autoCollapseSettledGroups: true, subagentStyle: "rows", smoothStreaming: false,
       inlineVisualizations: true,
+      scheduledTasksEnabled: false, radialMenu: { enabled: true },
+      sidebarRecentSessionsFoldable: true, recentSessionsPageSize: 5,
     };
     const input = Object.freeze({ ...retired, enterToSend: false });
     expect(withoutRetiredSettings(input)).toEqual({ enterToSend: false });
     expect(input).toEqual({ ...retired, enterToSend: false });
     expect(parsePortableSettings(input, "general")).toEqual({ enterToSend: false });
+  });
+
+  it("保留 PTC 默认模式、归档周期、插件上下文策略和后台续接开关", () => {
+    const ai = { sessionAutoArchiveDays: 14, contextStrategy: "plugin:demo/custom", backgroundJobContinuationEnabled: false } as const;
+    const source = { ...settings, ...ai, defaultMode: "ptc" };
+    expect(exportPortableSettings(source, "general").defaultMode).toBe("ptc");
+    expect(exportPortableSettings(source, "ai")).toMatchObject(ai);
   });
 
   it("导出已确认的有效默认值并保留平台相关字段缺失", () => {
@@ -63,7 +72,6 @@ describe("可迁移应用设置", () => {
       largePasteThreshold: 600,
       keepAwakeWhileRunning: true,
       preventScreenSleep: false,
-      scheduledTasksEnabled: true,
     });
     expect(exportPortableSettings(settings, "ai")).toEqual({
       providerRetryCount: 10,
@@ -72,6 +80,9 @@ describe("可迁移应用设置", () => {
       preSendCompactIdleMinutes: 0,
       preSendCompactOnModelChange: false,
       jevEnabled: false,
+      sessionAutoArchiveDays: null,
+      contextStrategy: "pi-desktop",
+      backgroundJobContinuationEnabled: true,
     });
     expect(exportPortableSettings(settings, "network")).toEqual({
       networkProxy: { mode: "system" },
@@ -207,6 +218,9 @@ describe("可迁移应用设置", () => {
     ["ai", { preSendCompactIdleMinutes: Number.MAX_SAFE_INTEGER + 1 }],
     ["ai", { preSendCompactOnModelChange: "true" }],
     ["ai", { jevEnabled: null }],
+    ["ai", { sessionAutoArchiveDays: 8 }],
+    ["ai", { contextStrategy: false }],
+    ["ai", { backgroundJobContinuationEnabled: "false" }],
     ["media", { imageGeneration: {} }],
     ["media", { imageGenerationModels: [null] }],
     ["media", { imageGenerationModels: Array(129).fill(image) }],

@@ -1,3 +1,6 @@
+import { selectRecentSessions } from "../lib/sidebar-recent-sessions";
+import { useSidebarRecentSessionsLayout } from "../features/sessions/useSidebarRecentSessionsLayout";
+import { SidebarRecentSessionsSection } from "./SidebarRecentSessionsSection";
 import { IconClock } from "./icons";
 import { RemoteProjectGroups } from "./remote/RemoteProjectGroups";
 import { groupRemoteProjectSessions } from "../lib/remote-project-catalog";
@@ -317,6 +320,7 @@ export function Sidebar({
     registerDismissGuard: registerSessionHoverCardDismissGuard,
   } = useSessionHoverCard();
   const [projectSessionLimits, setProjectSessionLimits] = useState<Record<string, number>>({});
+  const recentLayout = useSidebarRecentSessionsLayout();
   const [draggingSessionId, setDraggingSessionId] = useState<string | null>(null);
   const [dropProjectKey, setDropProjectKey] = useState<string | null>(null);
   const [projectsDropActive, setProjectsDropActive] = useState(false);
@@ -922,9 +926,13 @@ export function Sidebar({
       .sort(compareSessions),
     [filtered, compareSessions],
   );
-  const temporarySessionHistory = useMemo(
-    () => temporarySessions.filter((session) => !pinnedSessionIds.has(session.id)),
-    [temporarySessions, pinnedSessionIds],
+  const recentSessions = useMemo(
+    () => selectRecentSessions(
+      [...temporarySessions, ...projectEntries.flatMap((entry) => entry.sessions)],
+      pinnedSessionIds,
+      composingSlotId,
+    ),
+    [composingSlotId, temporarySessions, projectEntries, pinnedSessionIds],
   );
   const remoteProjectsVisible = import.meta.env.DEV && settings?.developerMode === true;
   const remoteProjectGroups = useMemo(
@@ -937,9 +945,11 @@ export function Sidebar({
       : [],
     [remoteProjectsVisible, filtered, pinnedSessionIds, compareSessions, displayProjectSort],
   );
-  const { collaboration, visibleTemporarySessions, projectPages } = useSidebarFamilyPages(
-    temporarySessionHistory, projectEntries, pinnedSessionIds, projectCollapsed, projectSessionLimits, MAX_VISIBLE_SESSIONS,
-  );
+  const { collaboration, visibleRecentSessions, recentNextPageCount, projectPages } = useSidebarFamilyPages({
+    recent: recentSessions, entries: projectEntries, pins: pinnedSessionIds, collapsed: projectCollapsed,
+    limits: projectSessionLimits, initialLimit: MAX_VISIBLE_SESSIONS,
+    limit: recentLayout.limit, recentCollapsed: recentLayout.collapsed,
+  });
 
   /** Handle multi-select click on a session row. Returns true if the click was consumed by multi-select. */
   const handleMultiSelectClick = (event: React.MouseEvent, sessionId: string): boolean => {
@@ -2120,6 +2130,7 @@ export function Sidebar({
     temporary?: boolean;
     projectPath?: string;
     global?: boolean;
+    recent?: boolean;
     /** The `Remote` section heading already says these rows live on a host. */
     insideRemoteSection?: boolean;
   };
@@ -2143,7 +2154,7 @@ export function Sidebar({
       outcome: attention === "failed" ? "failed" : sessionOutcomes[session.id],
       hasPendingPermission: hasPendingPermission || attention === "permission",
     });
-    const lastReplyDate = options.projectPath || options.insideRemoteSection
+    const lastReplyDate = options.projectPath || options.insideRemoteSection || options.recent
       ? formatSessionLastReplyDate(
           session.updatedAt,
           sessionTimeNow,
@@ -2278,7 +2289,7 @@ export function Sidebar({
   };
   const renderSessionRows = (items: SessionSummary[], options: RowOptions) =>
     items.map(session => renderSessionRow(session, options));
-  const renderFamilyRows = (families: typeof visibleTemporarySessions, options: RowOptions) => (
+  const renderFamilyRows = (families: typeof visibleRecentSessions, options: RowOptions) => (
     <SidebarCollaborationList families={families} index={collaboration}
       activeId={page === "chat" ? selectedSessionId ?? null : null} title={taskTitle}
       onOpen={openSessionFromHover} renderRow={(session, parts) => renderSessionRow(session, options, parts)} />
@@ -2606,28 +2617,16 @@ export function Sidebar({
           </section>
         ) : null}
 
-        <section
-          className="sidebar-standalone-sessions"
-          aria-labelledby="sidebar-standalone-sessions-label"
-          data-sidebar-session-section="temporary"
-        >
-          <div
-            className="sidebar-list-toolbar sidebar-list-toolbar-secondary"
-            data-sidebar-section="sessions"
-            onContextMenu={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              openSectionMenu("sessions", event.clientX, event.clientY);
-            }}
-            onPointerDown={(event) => {
-              // Keep native drag/text selection from eating the secondary click path.
-              if (event.button === 2) event.preventDefault();
-            }}
-          >
-            <span id="sidebar-standalone-sessions-label" className="sidebar-list-label">
-              {t("nav.sessions", { defaultValue: "Sessions" })}
-            </span>
-            <div className="sidebar-toolbar-actions">
+        <SidebarRecentSessionsSection
+          label={t("nav.recentSessions")} emptyLabel={t("nav.noRecentSessions")}
+          collapsed={recentLayout.collapsed} onToggleCollapsed={recentLayout.toggleCollapsed}
+          rows={visibleRecentSessions.length ? renderFamilyRows(visibleRecentSessions, { global: true, recent: true }) : null}
+          nextPageCount={recentNextPageCount} onLoadMore={recentLayout.showMore}
+          loadMoreLabel={t("nav.loadMoreCount", { count: recentNextPageCount })}
+          listHeight={recentLayout.height} onResize={recentLayout.resize}
+          onOpenSectionMenu={(event) => openSectionMenu("sessions", event.clientX, event.clientY)}
+          onBodyScroll={() => closeMenus(false)}
+          actions={<div className="sidebar-toolbar-actions">
               <div className="sidebar-menu-wrap">
                 <TooltipButton
                   type="button"
@@ -2660,27 +2659,8 @@ export function Sidebar({
               >
                 <IconNewSession size={14} />
               </TooltipButton>
-            </div>
-          </div>
-          <div
-            className="sidebar-session-group-body standalone"
-            onScroll={() => {
-              if (sessionMenu || projectMenu || sectionMenu || sortOpen) closeMenus(false);
-            }}
-            onContextMenu={(event) => {
-              if ((event.target as Element).closest?.("[data-sidebar-session-row]")) return;
-              event.preventDefault();
-              event.stopPropagation();
-              openSectionMenu("sessions", event.clientX, event.clientY);
-            }}
-          >
-            {temporarySessionHistory.length > 0 ? (
-              renderFamilyRows(visibleTemporarySessions, { temporary: true })
-            ) : temporarySessions.length === 0 ? (
-              <div className="sidebar-session-empty">{t("nav.noTemporarySessions")}</div>
-            ) : null}
-          </div>
-        </section>
+          </div>}
+        />
 
         <div
           className="sidebar-list-toolbar"
@@ -2809,7 +2789,6 @@ export function Sidebar({
             >
               <IconPlug size={14} aria-hidden />
             </TooltipButton>
-            {settings?.scheduledTasksEnabled !== false && (
               <TooltipButton
                 type="button"
                 className={`footer-action ${page === "scheduled" ? "active" : ""}`}
@@ -2821,7 +2800,6 @@ export function Sidebar({
               >
                 <IconClock size={14} aria-hidden />
               </TooltipButton>
-            )}
             <NotificationCenter onBeforeOpen={() => closeMenus(false)} />
             <RemoteAccessButton />
             <RemoteAccessButton kind="computer" />

@@ -147,8 +147,6 @@ export type AppSettings = {
   autoLaunch?: boolean;
   silentStartup?: boolean;
   foregroundCacheWarmingEnabled?: boolean;
-  /** Enable scheduled task UI, tools and new runs. Absent means enabled. */
-  scheduledTasksEnabled?: boolean;
   /** Configured command shell for the agent Bash protocol tool. */
   defaultCommandShell?: CommandShellId;
   /** @deprecated Retained for one-time migration into pi.prompt-enhancement. */
@@ -205,6 +203,11 @@ export type AppSettings = {
   showThinking?: boolean;
   /** 普通轮次的过程展示方式；缺省全部折叠，任务级抽屉保持独立。 */
   transcriptDisplayMode?: TranscriptDisplayMode;
+  contextStrategy?: string;
+  codemodeEnabled?: boolean;
+  backgroundJobContinuationEnabled?: boolean;
+  sessionAutoArchiveDays?: 7 | 14 | 30 | null;
+  sidebarModules?: SidebarModulePreferences;
   /** @deprecated 已退役，仅保留旧接口类型兼容。 */
   autoCollapseSettledGroups?: boolean;
   /** @deprecated 已退役，仅保留旧接口类型兼容。 */
@@ -273,12 +276,6 @@ export type AppSettings = {
   sidebarRunningRail?: boolean;
   /** @deprecated 已退役，仅保留旧接口类型兼容。 */
   sidebarSessionTime?: boolean;
-  /**
-   * Opt-in radial context menu for the empty transcript background. Absent
-   * keeps the vertical menu; see `RadialMenuPreferences` for the direction
-   * defaults.
-   */
-  radialMenu?: RadialMenuPreferences;
   onboardingDismissed: boolean;
 };
 
@@ -286,33 +283,7 @@ export type LinkOpenTarget = "workpanel" | "external";
 
 export type ContextUsageDisplay = "remaining" | "used";
 
-/**
- * One action the transcript background radial menu can place on a direction.
- * `none` leaves that direction empty, so a ring can carry fewer than four
- * actions without inventing a fifth one.
- */
-export type RadialMenuAction =
-  | "copy-conversation"
-  | "select-conversation"
-  | "copy-last-answer"
-  | "scroll-top"
-  | "scroll-bottom"
-  | "open-browser"
-  | "open-work-panel"
-  | "open-project-folder"
-  | "none";
-
-export type RadialMenuDirection = "up" | "right" | "down" | "left";
-
-/**
- * Per-direction placement for the transcript background radial menu.
- * Absent fields fall back to the released defaults; `enabled` is opt-in, so an
- * absent object keeps the vertical context menu every existing build ships.
- */
-export type RadialMenuPreferences = {
-  enabled?: boolean;
-  up?: RadialMenuAction;
-  right?: RadialMenuAction;
-  down?: RadialMenuAction;
-  left?: RadialMenuAction;
-};
+export type SidebarModuleId =
+  | "newTask" | "scheduled" | "pluginMarket" | "pinnedSessions" | "sessions"
+  | "sessionSort" | "newSession" | "projects" | "newProject" | "projectNewTask" | "buildVersion";
+export type SidebarModulePreferences = Partial<Record<SidebarModuleId, boolean>>;

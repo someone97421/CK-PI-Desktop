@@ -35,6 +35,7 @@ import {
   withSessionAffinityOptions,
   withSessionPromptCacheKey,
 } from "./session-affinity.js";
+import { compactionRequestShape, type CompactionRequestShape } from "./compaction-diagnostics.js";
 
 /**
  * The header set `streamFn` puts on a turn, applied to a summary request.
@@ -124,6 +125,7 @@ export function withCompactionRequestHeaders(
   provider: RuntimeProviderConfig,
   sessionId: string,
   onUsage?: UsageObserver,
+  onRequestShape?: (shape: CompactionRequestShape) => void,
 ): Models {
   const completeSimple: Models["completeSimple"] = async (model, context, options) => {
     const identity = { ...requestUsageIdentity(model, provider.id), costStatus: nativeCostStatus(provider.modelConfig?.nativeCost) };
@@ -131,7 +133,7 @@ export function withCompactionRequestHeaders(
     const previousOnPayload = requestOptions.onPayload;
     if (
       SUMMARY_CONVERSATION_APIS.has(model.api) ||
-      providerUsesSessionAffinity(provider, model.api, model.baseUrl)
+      providerUsesSessionAffinity(provider, model.api, model.baseUrl) || onRequestShape
     ) {
       requestOptions.onPayload = async (payload, requestModel) => {
         const replacement = await previousOnPayload?.(payload, requestModel);
@@ -158,6 +160,12 @@ export function withCompactionRequestHeaders(
         });
         // Nothing to change keeps the hook's own return value, so an untouched
         // payload stays the adapter's object instead of a copy of it.
+        onRequestShape?.(compactionRequestShape({
+          model: requestModel,
+          payload: keyed ?? base,
+          messages: context.messages,
+          tools: (context as Context & { tools?: readonly unknown[] }).tools,
+        }));
         return keyed === base ? replacement : keyed;
       };
     }

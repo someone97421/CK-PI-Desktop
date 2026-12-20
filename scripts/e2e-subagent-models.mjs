@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { readNdjsonLines } from "../packages/shared/dist/ndjson.js";
+import { composeMentionPrompt, findAgentMentions } from "../packages/shared/dist/composer-trigger.js";
 import { fileURLToPath } from "node:url";
 
 const requests = [];
@@ -51,7 +52,9 @@ const model = (modelId) => ({
 });
 const bindings = { "fixture/private": model("private"), "fixture/allowed": model("allowed") };
 const INHERIT_DENY_TOOLS = [
+  "codemode",
   "Task",
+  "TaskSend",
   "TaskWait",
   "TaskList",
   "TaskStop",
@@ -163,7 +166,7 @@ async function run(id, args, expectedModel, keys = ["fixture/allowed"], sessionI
   const before = requests.length;
   scenarios.set(id, { marker, args: { ...args, task: `Complete fixture ${id}.`, reportIntervalSteps: 12 } });
   await rpc("agent.prompt", {
-    sessionId, turnId: id, content: marker, mode: "agent", provider: model("parent"), thinkingLevel: "off",
+    sessionId, turnId: id, content: composeMentionPrompt(prompt, [], mentions), mode, provider: model("parent"), thinkingLevel: "off",
     commandShell: { id: "bash", label: "Bash", dialect: "posix", available: true, isDefault: true },
     subagents,
     pluginTools: inheritCatalog ? fixturePluginTools : undefined,
@@ -178,6 +181,11 @@ async function run(id, args, expectedModel, keys = ["fixture/allowed"], sessionI
   const captured = requests.slice(before);
   const parent = captured.find((p) => p.tools?.some((t) => t.function?.name === "Task"));
   assert.ok(parent, "parent provider request reached local transport");
+  if (mode === "ptc") {
+    const names = parent.tools.map((tool) => tool.function.name);
+    assert.ok(names.includes("codemode") && !names.includes("Read"));
+    assert.match(JSON.stringify(parent.messages.filter((message) => message.role === "user")), /explicitly delegated.*`Task`/);
+  }
   const system = parent.messages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
   assert.ok(!system.includes("`fixture/private`"), "private pin must not enter override catalog");
   assert.ok(parent.tools.find((t) => t.function?.name === "Task").function.description.includes(`Locked primary model: fixture/${primaryModel}`));
@@ -299,6 +307,10 @@ try {
     "inherit-tools",
     { inheritCatalog: true },
   );
+  for (const agent of ["explorer", "worker"]) {
+    const id = `ptc-mention-${agent}`;
+    await run(id, { agent }, "parent", ["fixture/allowed"], id, { inheritCatalog: true, mode: "ptc" });
+  }
   for (const failedCount of [0, 1, 2, 3]) {
     const unavailable = ["unavailable-primary", "unavailable-secondary", "unavailable-third"].slice(0, failedCount);
     const expectedAttempts = [...unavailable, "fallback-private"];

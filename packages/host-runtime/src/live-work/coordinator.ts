@@ -1,10 +1,10 @@
 import { LiveWorkOperationLedger, type LiveWorkOperation } from "./operation-ledger.js";
 import { parseLiveWorkIntent, type LiveWorkIntent } from "./intent.js";
-import type { LiveWorkSelectionOption } from "@pi-desktop/shared";
+import type { BuiltinMode, LiveWorkSelectionOption } from "@pi-desktop/shared";
 
 export type WorkSnapshot = {
   sessionId: string;
-  mode: "agent" | "plan" | "goal";
+  mode: BuiltinMode;
   state: "idle" | "running" | "waiting-permission" | "waiting-input" | "finalizing" | "unavailable";
   activeTurnId?: string;
   queue: Array<{ queueEntryId: string; position: number; summary: string }>;

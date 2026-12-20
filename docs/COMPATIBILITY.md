@@ -45,8 +45,15 @@
 | COMPAT-029 | 保留 | 协作思考级别、文件打开请求标识及 MCP 执行回执 | 2026-12-11 |
 | COMPAT-030 | 保留 | 长期 Goal、schema 36/37→38 与回退 | 2026-12-13 |
 | COMPAT-031 | 保留 | 画布桥接与旧宿主、旧服务媒体返回 | 2026-12-15 |
+| COMPAT-032 | 保留 | schema 38→40、PTC、跨轮回报及退役设置 | 2026-12-20 |
 
 ## 仍需跟踪
+
+### COMPAT-032：schema 38→40 与跨轮调度
+
+2026-12-20 对齐上游 `9314ae932`。Host 在每步迁移前备份：[38→39](../crates/host-core/src/db/context_strategy_migration.rs) 增加可重建的策略缓存；[39→40](../crates/host-core/src/db/ptc_migration.rs) 区分旧自定义 `ptc` 和内置模式，保留有效快照，无法确认的旧会话按 Plan 处理，旧默认及定时任务的 `ptc` 回到 Agent。协议 11、转录格式 2 不变。共用数据目录回退时先完全退出两版程序、另存现有数据，再恢复目标版本对应的迁移前备份；不能仅下调 `user_version`，备份后的新增记录不会随旧库恢复。
+
+旧 `TaskWait` 只用于历史展示；新任务按会话调度，续跑按执行区分投递回执。旧子代理快照无 `writeScope` 时沿用角色权限；显式指定的写入范围随快照恢复。旧 `scheduledTasksEnabled` 不再暂停调度，仍启用的任务将恢复运行，需按任务暂停。最近会话改用设备本地高度和折叠状态，不沿用旧分页设置。保留迁移链和旧转录读取，直至不再支持相关数据库与历史记录。核查入口：[迁移调度](../crates/host-core/src/db/repositories.rs)、[任务调度](../packages/agent-runtime/src/subagent-scheduler.ts)。
 
 ### COMPAT-031：画布桥接与旧宿主、旧服务媒体返回
 

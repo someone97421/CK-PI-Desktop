@@ -47,7 +47,8 @@ export function latestTurnContextInspector(
   let latestUsageMessage: UiMessage | undefined;
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (!message.parentToolCallId && message.usage) {
+    if (message.role === "assistant" && message.status !== "streaming" && message.usage &&
+        !message.parentToolCallId && !message.nestedParentToolCallId) {
       latestUsageMessage = message;
       break;
     }

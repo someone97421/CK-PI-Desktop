@@ -8,6 +8,7 @@ import ts from "typescript";
 import { ErrorCodes } from "../../../packages/shared/src/errors.ts";
 import { THINKING_LEVELS } from "../../../packages/shared/src/types/models.ts";
 import { IPC, IPC_WHITELIST } from "../../../packages/shared/src/protocol.ts";
+import * as archiveSettings from "../src/lib/session-auto-archive.ts";
 
 function load(relative, imports, globals = {}) {
   const file = new URL(relative, import.meta.url);
@@ -105,6 +106,7 @@ function rendererApi(invoke) {
   });
   const { api } = load("../src/lib/api.ts", {
     "@pi-desktop/shared": shared,
+    "./composer-suggestion-message": load("../src/lib/composer-suggestion-message.ts", {}),
     "./plan-history": load("../src/lib/plan-history.ts", {}),
     "./plugin-view-api": load("../src/lib/plugin-view-api.ts", { "@pi-desktop/shared": shared }),
     "./remote-ipc-safety": load("../src/lib/remote-ipc-safety.ts", {
@@ -112,6 +114,8 @@ function rendererApi(invoke) {
       i18next: { default: i18n },
     }),
     "./remote-session-safety": load("../src/lib/remote-session-safety.ts", {}),
+    "./session-auto-archive.ts": archiveSettings,
+    "./transcript-display-mode.ts": load("../src/lib/transcript-display-mode.ts", {}),
   }, {
     window: { piDesktop: bridge },
   });

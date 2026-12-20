@@ -1,10 +1,17 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Mode } from "@pi-desktop/shared";
 
-/** Known editing/delegation names stay declared across contract-mode changes. */
+/** Known editing/delegation/background-job names stay declared across contract-mode changes. */
 const RETAINED_MODE_TOOLS = new Set([
-  "Write", "Edit", "Task", "TaskWait", "TaskList", "TaskStop",
-  "TaskGuide", "TaskInspect", "TaskResume",
+  "Write",
+  "Edit",
+  "Task",
+  "TaskSend",
+  "TaskList",
+  "TaskStop",
+  "BashOutput",
+  "BashList",
+  "BashStop",
 ]);
 
 export function retainModeToolDeclaration(name: string): boolean {

@@ -1,5 +1,5 @@
 import {
-  APPEARANCE_KEYS, isAppearanceSettings, normalizeRadialMenuPreferences, RADIAL_MENU_ACTIONS,
+  APPEARANCE_KEYS, isAppearanceSettings,
   resolveChatContentMaxWidth, type AppSettings, type ConfigExportFile,
 } from "@pi-desktop/shared";
 import { resolveLocale } from "@pi-desktop/i18n";
@@ -9,7 +9,7 @@ export const appearanceLabels: Record<typeof APPEARANCE_KEYS[number], string> = 
   theme: "主题", language: "语言", fontFamily: "字体", fontScale: "字号", appearance: "分区字体与配色",
   homeMediaSize: "主页图大小", appDisplayName: "侧栏应用名称", macosWindowTranslucency: "macOS 窗口透明",
   transcriptDisplayMode: "过程展示", linkOpenTarget: "链接打开位置", contextUsageDisplay: "上下文显示",
-  chatContentMaxWidth: "聊天内容宽度", radialMenu: "环形菜单",
+  chatContentMaxWidth: "聊天内容宽度",
 };
 export function appearanceOf(settings: AppSettings): Appearance {
   return {
@@ -21,7 +21,6 @@ export function appearanceOf(settings: AppSettings): Appearance {
     transcriptDisplayMode: settings.transcriptDisplayMode ?? "fully-folded",
     linkOpenTarget: settings.linkOpenTarget ?? "external", contextUsageDisplay: settings.contextUsageDisplay ?? "remaining",
     chatContentMaxWidth: resolveChatContentMaxWidth(settings.chatContentMaxWidth),
-    radialMenu: normalizeRadialMenuPreferences(settings.radialMenu),
   };
 }
 export function parseAppearance(value: unknown): Appearance {
@@ -44,11 +43,6 @@ export function parseAppearance(value: unknown): Appearance {
     else if (key === "homeMediaSize") valid = typeof entry === "number" && Number.isInteger(entry) && entry >= 64 && entry <= 500;
     else if (key === "chatContentMaxWidth") valid = typeof entry === "number" && Number.isFinite(entry) && entry >= 360;
     else if (key === "appearance") valid = isAppearanceSettings(entry);
-    else if (key === "radialMenu") {
-      valid = !!entry && typeof entry === "object" && !Array.isArray(entry) && Object.entries(entry).every(([name, setting]) =>
-        name === "enabled" ? typeof setting === "boolean" : ["up", "right", "down", "left"].includes(name) &&
-          typeof setting === "string" && (RADIAL_MENU_ACTIONS as readonly string[]).includes(setting));
-    }
     if (!valid) throw new Error(`外观配置无效：${appearanceLabels[key]}`);
     out[key] = entry;
   }

@@ -20,7 +20,7 @@
 - 默认业务目录 `~/.pi-desktop`，与原版共用对话、项目、配置、凭据、插件状态及业务日志；卸载程序不得删除。
 - 数据存储采用上游冷迁移主路径（设置选空目录 → 正常关闭后下次启动前复制校验 → 切换到 `data/` 与 `browser/`，保留原目录），fork 补充旧配置兼容、目录互斥、TaskResume 快照与当前轮引导回执。
 - 保留 `PI_DESKTOP_DATA_DIR` 启动覆盖；存储指针为系统应用数据目录下 `this-is-a-agent/storage-location.json`（缺失时兼容读取旧 `data-directory.json`）。保留数据库文件名、插件 ID、`@pi-desktop/*` 包名和 Rust host 二进制名。
-- 应用日期版本与数据库版本独立。当前 **schema 38 / protocol 11**、转录格式 2，升级链路沿用上游迁移并每步备份（兼容细节见 `docs/COMPATIBILITY.md`）。
+- 应用日期版本与数据库版本独立。当前 **schema 40 / protocol 11**、转录格式 2，升级链路沿用上游迁移并每步备份（兼容细节见 `docs/COMPATIBILITY.md`）。
 - 内置插件资产跟随各自安装包，业务目录只共用插件状态/设置。
 
 ### 独立缓存与单实例互斥
@@ -65,12 +65,12 @@
   - 保留**运行状态提醒**（`runStatusReminderMinutes`，默认 0，`packages/agent-runtime/src/runtime.ts` 的 `withRunStatusReminder` 等），通过 `prepareRequest` 追加隐藏 `custom` 通知，不落盘。
   - 保留**子代理协调状态**（`customType: "subagent-coordination"`），通过 `prepareRequest` 在末尾只追加不删除，不改写请求前缀，压缩成功后归并清理。
   - 保留按时间顺序持久化模型系统状态（不提升 schema/protocol）。
-- **子代理与后台任务**：内置子代理开关存 `agent-capabilities/subagent-builtins.json`，执行与修复统一为 `worker`。保留 `TaskResume/Guide/Inspect`、跨重启完整上下文召回（可选快照旁路）及“撤销未来召回”。本地后台 Bash 与 TaskDock 采用上游注册表及界面，`visible` 与 `runInBackground` 互斥；收尾、删除会话及退出时先停止并等待后台任务退出。
+- **子代理与后台任务**：内置子代理开关存 `agent-capabilities/subagent-builtins.json`，执行与修复统一为 `worker`。采用上游会话调度器、跨轮回报、分级停止和 TaskDock，`visible` 与 `runInBackground` 互斥。在此基础上保留 `TaskResume/Guide/Inspect`、跨重启上下文召回与撤销，按执行区分回执。删除会话、关闭项目及退出前停止并等待后台任务退出。
 - **工作模式**：采用上游定义目录、快照与阶段运行引擎（Goal 阶段内多轮执行与门禁，不恢复旧 SubmitGoal，不提供模型自主 EnterPlanMode/EnterGoalMode）；保留默认预算、运行中编辑/暂停收尾/移除运行，桌面与远控入口一致。
 - **聊天与审查**：保留引用、批注、侧边对话、任务级过程抽屉、耗时/token 统计与完成自动收起（用户主动阅读时保位）。普通轮次支持 `flat` / `command-first` / `fully-folded`（默认 `fully-folded`）。有思考内容时始终显示，生成结束后收起。普通小组完成后保持展开，子代理使用对话拓扑，支持手动开合。审查采用原生逐次修改卡与安全撤销。
 - **窗口与界面**：
   - Windows 主窗口保留 `thickFrame: true`、自定义标题栏与原生排布手势/Win11 圆角；macOS 半透明窗口默认开启且可关闭；原生窗口管理不复用上游的最大化拖动锁、渲染层双击接管和半屏最小尺寸接管。
-  - 侧栏固定 275px（仅折叠/展开），显示项目运行状态、数量徽标、活动流光及会话时间。项目文件夹首屏 3 条未置顶会话，每次加载更多 +5，保留二次点击删除与“关闭项目”。
+  - 侧栏固定 275px（仅折叠/展开），显示项目运行状态、数量徽标、活动流光及会话时间。最近会话采用上游跨项目列表、拖高记忆和触底加载，复用定制会话行。项目文件夹首屏 3 条未置顶会话，每次加载更多 +5，保留二次点击删除与“关闭项目”。
   - 窗口显隐快捷键采用官方 `toggleWindow`（默认 `Alt+Shift+W`）。
 - **会话与工作区**：
   - 临时会话保留可选独立工作目录（草稿态首次发送才落库，删除会话不删用户目录），保留 Windows 资源管理器菜单与 macOS 访达快速操作入口（默认开启）。

@@ -180,8 +180,8 @@ async function exerciseUpdatePreference() {
   const updateActionLabels = [...document.querySelectorAll(".about-update-actions button")]
     .map((button) => button.textContent?.trim() ?? "");
   assert(
-    updateActionLabels.some((label) => label.includes("Check for updates")),
-    `Automatic mode keeps the existing update check action: ${updateActionLabels.join(", ")}`,
+    updateActionLabels.includes(i18n.t("updates.download")),
+    `Automatic mode offers the available update: ${updateActionLabels.join(", ")}`,
   );
 
   async function choosePreference(label, value) {

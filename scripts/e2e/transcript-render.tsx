@@ -365,7 +365,6 @@ globalThis.resetContextOverflowRecoveryProbe = async () => {
       theme: "dark",
       enterToSend: true,
       onboardingDismissed: false,
-      smoothStreaming: false,
       transcriptDisplayMode: "command-first",
     },
   });
@@ -419,16 +418,12 @@ globalThis.transcriptRenderProbe = async () => {
     resources: { en: { translation: en } },
     interpolation: { escapeValue: false },
   });
-  // This probe asserts synchronous transcript projection and memoization. Keep
-  // the presentation animation out of that contract so rAF timing cannot hide
-  // the latest streaming fragment from the DOM assertion.
   useAppStore.setState({
     settings: {
       defaultMode: "agent",
       theme: "dark",
       enterToSend: true,
       onboardingDismissed: false,
-      smoothStreaming: false,
       transcriptDisplayMode: "command-first",
     },
   });
@@ -458,6 +453,31 @@ globalThis.transcriptRenderProbe = async () => {
     );
   };
   try {
+    const matchMedia = window.matchMedia;
+    let reducedMotion = false;
+    window.matchMedia = (query) => {
+      const media = matchMedia.call(window, query);
+      if (query === "(prefers-reduced-motion: reduce)") {
+        Object.defineProperty(media, "matches", { value: reducedMotion });
+      }
+      return media;
+    };
+    try {
+      const stream = (content: string) => render([
+        message("smooth-user", "user", "Reply"),
+        message("smooth-reply", "assistant", content, { status: "streaming" }),
+      ]);
+      stream("Start");
+      stream("Start and continue");
+      assert(container.querySelector(".smooth-cursor") && !container.textContent?.includes("continue"),
+        "ordinary streaming must release new text over successive frames");
+      reducedMotion = true;
+      stream("Start and continue immediately");
+      assert(!container.querySelector(".smooth-cursor") && container.textContent?.includes("immediately"),
+        "reduced motion must reveal streaming updates immediately");
+    } finally {
+      window.matchMedia = matchMedia;
+    }
     const groups = 100;
     // 使用普通 Read 活动覆盖分组渲染次数。
     let messages = [message("user", "user", "Inspect the workspace")];
@@ -489,6 +509,10 @@ globalThis.transcriptRenderProbe = async () => {
     }
     const textUpdateRenders = globalThis.__activityGroupRenders.length;
     const textUpdateDurationMs = performance.now() - startedAt;
+    const deadline = performance.now() + 3000;
+    while (!container.textContent?.includes("Streaming fragment 19") && performance.now() < deadline) {
+      await new Promise(requestAnimationFrame);
+    }
     assert(
       container.textContent?.includes("Streaming fragment 19"),
       `streaming tail did not update: ${container.textContent?.slice(-500)}, renders=${textUpdateRenders}`,
@@ -682,29 +706,27 @@ globalThis.transcriptRenderProbe = async () => {
     );
 
     // 系统通知后重建会话时，仍运行的 Task 不应变成已停止。
-    for (const smoothStreaming of [false, true]) {
-      for (const inlineVisualizations of [false, true]) {
-        flushSync(() => useAppStore.setState({ settings: {
-          ...useAppStore.getState().settings!, smoothStreaming, inlineVisualizations,
-        } }));
-        const entries = buildTranscriptEntries([
-          message("native-user", "user", "Delegate"), task,
-          message("system-notice", "system", "Runtime configuration updated"),
-        ]).entries;
-        const history = entries.slice(0, -1);
-        const live = collectLiveDelegationEntries(history, entries.at(-1), true);
-        flushSync(() => root.render(<I18nextProvider i18n={i18n}><span>Other session</span></I18nextProvider>));
-        flushSync(() => root.render(<I18nextProvider i18n={i18n}>
-          <TranscriptHistory entries={history} isRunning liveDelegations={live} />
-        </I18nextProvider>));
-        assert(container.querySelector(".has-subagents")?.classList.contains("active"),
-          "a system-tailed running Task was stopped after session reconstruction");
-      }
+    for (const inlineVisualizations of [false, true]) {
+      flushSync(() => useAppStore.setState({ settings: {
+        ...useAppStore.getState().settings!, inlineVisualizations,
+      } }));
+      const entries = buildTranscriptEntries([
+        message("native-user", "user", "Delegate"), task,
+        message("system-notice", "system", "Runtime configuration updated"),
+      ]).entries;
+      const history = entries.slice(0, -1);
+      const live = collectLiveDelegationEntries(history, entries.at(-1), true);
+      flushSync(() => root.render(<I18nextProvider i18n={i18n}><span>Other session</span></I18nextProvider>));
+      flushSync(() => root.render(<I18nextProvider i18n={i18n}>
+        <TranscriptHistory entries={history} isRunning liveDelegations={live} />
+      </I18nextProvider>));
+      assert(container.querySelector(".has-subagents")?.classList.contains("active"),
+        "a system-tailed running Task was stopped after session reconstruction");
     }
 
     // The saved snapshot must show the same warning after session restoration.
     flushSync(() => useAppStore.setState({ settings: {
-      ...useAppStore.getState().settings!, smoothStreaming: false, inlineVisualizations: false,
+      ...useAppStore.getState().settings!, inlineVisualizations: false,
     } }));
     const truncatedAnswer = message("truncated-answer", "assistant", "An incomplete answer", {
       status: "complete", outputTruncated: true,

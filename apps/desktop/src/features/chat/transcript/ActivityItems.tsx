@@ -7,6 +7,7 @@ import { ThinkingRow } from "./shared";
 import { HostedSearchRow } from "./HostedSearchRow";
 import { SubagentTopology } from "./SubagentTopology";
 import { ToolRow } from "./ToolRow";
+import { ScriptActivityRow } from "./ScriptActivityRow";
 import { useRenderBlocks, type RenderBlock } from "./render-blocks";
 
 function itemKey(item: AssistantActivityItem) {
@@ -51,6 +52,9 @@ const ActivityItemBlock = memo(function ActivityItemBlock({
     }
     const autoOpenLatest = isLast && item === lastItem;
     if (item.kind === "tool") {
+      if (item.message.toolName === "codemode" && !item.message.parentToolCallId) {
+        return <ScriptActivityRow key={item.message.id} message={item.message} calls={item.nested} onUserInteraction={onUserInteraction} />;
+      }
       if (reviewChangeFromMessage(item.message)) {
         return <ReviewChangeCard
           key={item.message.id}

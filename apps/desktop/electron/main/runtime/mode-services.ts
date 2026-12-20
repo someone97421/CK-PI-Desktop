@@ -17,6 +17,7 @@ export function createModeServices(deps: {
   sendToRenderer: (channel: string, payload: unknown) => void;
   logger: { app: (...args: any[]) => void };
   isQuitting: () => boolean;
+  hasPendingBackgroundWork?: (sessionId: string) => Promise<boolean>;
 }): ModeServices {
   const catalog = createModeCatalogService({
     logger: deps.logger,
@@ -45,6 +46,7 @@ export function createModeServices(deps: {
     },
     logger: deps.logger,
     isQuitting: deps.isQuitting,
+    hasPendingBackgroundWork: deps.hasPendingBackgroundWork,
   });
   return { catalog, runs };
 }

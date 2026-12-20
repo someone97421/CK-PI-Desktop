@@ -202,3 +202,22 @@ test("delegate guidance separates replies without appearing in tool groups", () 
   assert.equal(timeline[2].guide.status, "accepted");
   assert.equal(timeline[3].entry.parts[0].message.id, "answer");
 });
+test("a delegation turn uses the shared process layout and keeps its answer separate", () => {
+  const child = { parentToolCallId: "task-1", turnId: "parent-turn" };
+  const messages = [
+    taskCall("task-1", "Inspect files", { toolResult: { delegationId: "delegate-1" } }),
+    message("think", "", { ...child, role: "assistant", thinking: "Check the files." }),
+    message("read", "a file", { ...child, role: "tool", toolName: "Read" }),
+    message("run", "command output", { ...child, role: "tool", toolName: "Bash" }),
+    message("progress", "One more check.", { ...child, role: "assistant" }),
+    message("grep", "another file", { ...child, role: "tool", toolName: "Grep" }),
+    message("answer", "Done.", { ...child, role: "assistant" }),
+  ];
+  const { turns: [turn] } = buildSubagentTranscript(messages, "delegate-1");
+  assert.equal(turn.reply.id, "task-1");
+  const { process, responses } = projectTurnProcess(turn.reply);
+  assert.deepEqual(responses.map((part) => part.message.id), ["answer"]);
+  assert.ok(process.some((part) => part.kind === "message" && part.message.id === "progress"));
+  assert.deepEqual(segmentTurnProcess(process, "command-first").map((segment) => segment.kind), ["process", "run", "process"]);
+  assert.deepEqual(segmentTurnProcess(process, "fully-folded").map((segment) => segment.kind), ["process"]);
+});

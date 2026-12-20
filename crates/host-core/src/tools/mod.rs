@@ -33,6 +33,7 @@ mod grep_rg;
 pub mod hashline;
 pub mod ignore_rules;
 mod image_dimensions;
+pub(crate) mod write_scope;
 #[cfg(any(unix, test))]
 mod process_group;
 pub mod shell;
@@ -55,8 +56,9 @@ pub const CAPTURE_MAX_BYTES: usize = SPILL_MAX_BYTES;
 pub const CAPTURE_MAX_LINES: usize = 200_000;
 pub const MAX_TIMEOUT_MS: u64 = 2_147_483_647;
 pub const MIN_BASH_TIMEOUT_MS: u64 = 1_000;
-pub const MAX_BASH_TIMEOUT_MS: u64 = 21_600_000;
+pub const MAX_BASH_TIMEOUT_MS: u64 = 86_400_000;
 pub const DEFAULT_BASH_TIMEOUT_MS: u64 = 60_000;
+pub const YIELDED_BASH_DEFAULT_TIMEOUT_MS: u64 = 1_800_000;
 const BASH_INITIAL_WAIT_MS: u64 = 10_000;
 pub const INTERNAL_TOOL_RUNNER_FLAG: &str = "--internal-tool-runner";
 // 工具 runner 使用独立 Job；仅在宿主所在 Job 允许时脱离外层，避免创建被拒。
@@ -691,8 +693,8 @@ pub struct ToolsExecuteParams {
     pub file_batch_ticket: Option<String>,
     #[serde(rename = "mode")]
     pub _mode: String,
-    #[serde(default)]
     pub declared_risk: Option<String>,
+    pub ptc_binding: Option<String>,
     /// Permission scope of a subagent's tool call (ADR 0089): when present,
     /// the call resolves under this mode instead of the session's effective
     /// permission mode. `inherit` and absent behave identically.
@@ -702,6 +704,10 @@ pub struct ToolsExecuteParams {
     /// host-core resolves it against its registry; an unknown id is ignored.
     #[serde(default)]
     pub delegation_id: Option<String>,
+    /// Frozen per-delegation restriction from the trusted runtime, not a tool
+    /// argument or an approval. Omit for unscoped calls; `[]` denies every write.
+    #[serde(default, deserialize_with = "write_scope::deserialize")]
+    pub write_scope: Option<write_scope::WriteScope>,
     #[serde(default)]
     pub expected_command_shell_id: Option<String>,
     #[serde(default)]
@@ -918,6 +924,7 @@ pub struct BashExecutionOptions {
     pub extra_env: Vec<(String, String)>,
     pub run_in_background: bool,
     pub yield_after_initial_wait: bool,
+    pub continuation_turn_id: Option<String>,
     pub app_state: Option<Arc<tokio::sync::Mutex<crate::state::AppState>>>,
 }
 
@@ -945,6 +952,7 @@ impl BashExecutionOptions {
             extra_env: Vec::new(),
             run_in_background: false,
             yield_after_initial_wait: false,
+            continuation_turn_id: None,
             app_state: None,
         }
     }
@@ -958,6 +966,8 @@ pub struct ToolExecutionOptions<'a> {
     /// Session visualization directory: a contained root for Read and for
     /// `.html`-only Write/Edit (D671). `None` for remote sessions (contract modes still deny writes).
     pub visualization_root: Option<&'a Path>,
+    /// Additive restriction on the actual file mutation, after normal permissions.
+    pub write_scope: Option<write_scope::BoundWriteScope>,
 }
 
 pub fn validate_timeout_ms(timeout_ms: Option<u64>) -> Result<(), (String, String)> {
@@ -972,7 +982,7 @@ pub fn validate_timeout_ms(timeout_ms: Option<u64>) -> Result<(), (String, Strin
     Ok(())
 }
 
-fn validate_bash_timeout_ms(timeout_ms: u64) -> Result<(), (String, String)> {
+pub(crate) fn validate_bash_timeout_ms(timeout_ms: u64) -> Result<(), (String, String)> {
     validate_timeout_ms(Some(timeout_ms))?;
     if !(MIN_BASH_TIMEOUT_MS..=MAX_BASH_TIMEOUT_MS).contains(&timeout_ms) {
         return Err((
@@ -1206,19 +1216,25 @@ pub async fn execute_tool_with_options(
             allow_external_paths: false,
             hashline: None,
             visualization_root: None,
+            write_scope: None,
         },
     )
     .await
 }
 
+struct FileToolPaths<'a> {
+    workspace: Option<&'a Path>,
+    roots: ContainedRoots,
+    allow_external_paths: bool,
+    write_scope: Option<write_scope::BoundWriteScope>,
+}
+
 /// Run a synchronous file-tool body on Tokio's blocking pool so a long
 /// traversal, read, or rg child wait cannot occupy an async worker (#1071).
 async fn run_file_tool(
-    workspace: Option<&Path>,
-    roots: ContainedRoots,
+    paths: FileToolPaths<'_>,
     tool_name: &str,
     args: &Value,
-    allow_external_paths: bool,
     hashline: Option<&HashlineContext<'_>>,
     cancellation: Option<tokio::sync::watch::Receiver<bool>>,
     lease: Option<(
@@ -1226,6 +1242,12 @@ async fn run_file_tool(
         Arc<crate::file_resources::FileResources>,
     )>,
 ) -> Result<Value, hashline::ToolError> {
+    let FileToolPaths {
+        workspace,
+        roots,
+        allow_external_paths,
+        write_scope,
+    } = paths;
     let workspace = workspace.map(Path::to_path_buf);
     let tool_name = tool_name.to_string();
     let args = args.clone();
@@ -1269,10 +1291,23 @@ async fn run_file_tool(
             "Glob" => tool_glob(workspace, roots, args, allow_external_paths).map_err(Into::into),
             "Grep" => tool_grep(workspace, roots, args, allow_external_paths, hashline)
                 .map_err(Into::into),
-            "Write" => tool_write(workspace, roots, args, allow_external_paths, hashline)
-                .map_err(Into::into),
+            "Write" => tool_write(
+                workspace,
+                roots,
+                args,
+                allow_external_paths,
+                hashline,
+                write_scope.as_ref(),
+            ),
             // "Edit": the caller routes only these five file tools here.
-            _ => tool_edit(workspace, roots, args, allow_external_paths, hashline),
+            _ => tool_edit(
+                workspace,
+                roots,
+                args,
+                allow_external_paths,
+                hashline,
+                write_scope.as_ref(),
+            ),
         }
     })
     .await
@@ -1320,6 +1355,7 @@ pub async fn execute_tool_with_file_lease(
         allow_external_paths,
         hashline,
         visualization_root,
+        write_scope,
     } = options;
     let started = Instant::now();
     let timeout_ms = effective_timeout_ms(tool_name, requested_timeout_ms);
@@ -1333,14 +1369,14 @@ pub async fn execute_tool_with_file_lease(
     // Scratch is created lazily, and only for tools that can produce files
     // there — Read/Glob/Grep on a session that never wrote scratch files
     // should not leave empty directories behind.
-    if matches!(tool_name, "Write" | "Edit" | "Bash") {
+    if write_scope.is_none() && matches!(tool_name, "Write" | "Edit" | "Bash") {
         if let Some(dir) = scratch {
             let _ = std::fs::create_dir_all(dir);
         }
     }
     // The visualization dir is created only when a Write/Edit actually
     // targets it, so ordinary sessions never get an empty directory (D671).
-    if matches!(tool_name, "Write" | "Edit") {
+    if write_scope.is_none() && matches!(tool_name, "Write" | "Edit") {
         if let Some(dir) = visualization_root {
             let source_inside = args.get("path").and_then(Value::as_str)
                 .is_some_and(|path| crate::visualizations::contains_session_path(dir, path));
@@ -1361,14 +1397,17 @@ pub async fn execute_tool_with_file_lease(
         "GenerateImages" | "Computer" => Ok(serde_json::json!({ "authorized": true })),
         "Read" | "Glob" | "Grep" | "Write" | "Edit" => {
             run_file_tool(
-                workspace,
-                ContainedRoots::scratch_only(scratch).with(
-                    ToolRoot::Visualization,
-                    visualization_root.map(Path::to_path_buf),
-                ),
+                FileToolPaths {
+                    workspace,
+                    roots: ContainedRoots::scratch_only(scratch).with(
+                        ToolRoot::Visualization,
+                        visualization_root.map(Path::to_path_buf),
+                    ),
+                    allow_external_paths,
+                    write_scope,
+                },
                 tool_name,
                 args,
-                allow_external_paths,
                 hashline.as_ref(),
                 cancellation,
                 file_lease.zip(resources),
@@ -1449,9 +1488,10 @@ pub async fn execute_tool_with_file_lease(
                 is_error: Some(true),
                 content,
                 duration_ms: started.elapsed().as_millis() as u64,
-                denied: Some(
-                    public_code == "TOOL_DENIED" || public_code == "PATH_OUTSIDE_WORKSPACE",
-                ),
+                denied: Some(matches!(
+                    public_code.as_str(),
+                    "TOOL_DENIED" | "PATH_OUTSIDE_WORKSPACE" | write_scope::VIOLATION
+                )),
                 error_code: Some(public_code),
                 command_shell_id,
             }
@@ -1766,45 +1806,66 @@ fn tool_read(
     Ok(out)
 }
 
+/// Resolve once with the usual permission policy, then check the exact path
+/// the mutator will use (including Edit's parsed move destination).
+fn resolve_mutation_path(
+    root: &Path,
+    roots: &ContainedRoots,
+    input: &str,
+    allow_external_paths: bool,
+    scope: Option<&write_scope::BoundWriteScope>,
+) -> Result<(PathBuf, ToolRoot), hashline::ToolError> {
+    if let Some(scope) = scope {
+        return scope.resolve(root, roots, input);
+    }
+    resolve_tool_path_with_external(root, roots, input, allow_external_paths)
+        .map_err(|error| hashline::ToolError::new(error.clone(), error))
+}
+
 fn tool_write(
     workspace: Option<&Path>,
     roots: &ContainedRoots,
     args: &Value,
     allow_external_paths: bool,
     hashline: Option<&HashlineContext<'_>>,
-) -> Result<Value, (String, String)> {
+    scope: Option<&write_scope::BoundWriteScope>,
+) -> Result<Value, hashline::ToolError> {
     let root = require_workspace(workspace)?;
     let path = args
         .get("path")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| ("INVALID_ARGUMENT".into(), "path required".into()))?;
+        .ok_or_else(|| hashline::ToolError::new("INVALID_ARGUMENT", "path required"))?;
     let content = args
         .get("content")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| ("INVALID_ARGUMENT".into(), "content required".into()))?;
+        .ok_or_else(|| hashline::ToolError::new("INVALID_ARGUMENT", "content required"))?;
     let content = hashline::strip_write_markup(content);
     let (resolved, root_kind) =
-        resolve_tool_path_with_external(root, roots, path, allow_external_paths)
-            .map_err(|e| (e.clone(), e))?;
+        resolve_mutation_path(root, roots, path, allow_external_paths, scope)?;
     if ignore_rules::is_sensitive_path(&resolved) {
-        return Err(ignore_rules::denied_error(path));
+        return Err(ignore_rules::denied_error(path).into());
     }
     ensure_visualization_fragment(roots, root_kind, &resolved)?;
-    if root_kind != ToolRoot::Visualization {
-        if let Some(parent) = resolved.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| ("TOOL_FAILED".into(), format!("mkdir failed: {e}")))?;
-        }
-    }
-    std::fs::write(&resolved, &content).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            ("FILE_NOT_FOUND".into(), format!("File not found: {path}"))
-        } else {
-            ("TOOL_FAILED".into(), format!("write failed: {e}"))
-        }
-    })?;
-    let landed = std::fs::read(&resolved)
-        .map_err(|e| ("TOOL_FAILED".into(), format!("read back failed: {e}")))?;
+    let landed = if let Some(scope) = scope {
+        let target = scope.target(path, &resolved, true)?;
+        target
+            .write(content.as_bytes(), true)
+            .map_err(|e| scoped_io_error(path, "write", e))?;
+        target
+            .read()
+            .map_err(|e| scoped_io_error(path, "read back", e))?
+    } else {
+        write_file(&resolved, root_kind, content.as_bytes()).map_err(|e| {
+            if e.code == "FILE_NOT_FOUND" {
+                hashline::ToolError::new("FILE_NOT_FOUND", format!("File not found: {path}"))
+            } else {
+                e
+            }
+        })?;
+        std::fs::read(&resolved).map_err(|e| {
+            hashline::ToolError::new("TOOL_FAILED", format!("read back failed: {e}"))
+        })?
+    };
     let file = hashline::normalize_file(&landed);
     let tag = hashline::tag_of_lf_text(&file.text);
     let display = display_tool_path(root_kind, root, &resolved);
@@ -1816,6 +1877,37 @@ fn tool_write(
         "tag": tag,
         "header": hashline::section_header(&display, &tag),
     }))
+}
+
+fn write_file(resolved: &Path, root: ToolRoot, bytes: &[u8]) -> Result<(), hashline::ToolError> {
+    if root != ToolRoot::Visualization {
+        if let Some(parent) = resolved.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                hashline::ToolError::new("TOOL_FAILED", format!("mkdir failed: {e}"))
+            })?;
+        }
+    }
+    std::fs::write(resolved, bytes).map_err(|e| {
+        hashline::ToolError::new(
+            if e.kind() == ErrorKind::NotFound {
+                "FILE_NOT_FOUND"
+            } else {
+                "TOOL_FAILED"
+            },
+            format!("write failed: {e}"),
+        )
+    })
+}
+
+fn scoped_io_error(path: &str, operation: &str, error: io::Error) -> hashline::ToolError {
+    if error.kind() == ErrorKind::NotFound {
+        hashline::ToolError::new("FILE_NOT_FOUND", format!("File not found: {path}"))
+    } else {
+        hashline::ToolError::new(
+            "TOOL_FAILED",
+            format!("{operation} failed for `{path}`: {error}"),
+        )
+    }
 }
 
 /// Lower a legacy `old_string`/`new_string` replacement to one line-anchored op.
@@ -1869,6 +1961,7 @@ fn tool_edit(
     args: &Value,
     allow_external_paths: bool,
     hashline: Option<&HashlineContext<'_>>,
+    scope: Option<&write_scope::BoundWriteScope>,
 ) -> Result<Value, hashline::ToolError> {
     let root = require_workspace(workspace).map_err(|(c, m)| hashline::ToolError::new(c, m))?;
     let path = args
@@ -1876,21 +1969,21 @@ fn tool_edit(
         .and_then(|v| v.as_str())
         .ok_or_else(|| hashline::ToolError::new("INVALID_ARGUMENT", "path required"))?;
     let (resolved, root_kind) =
-        resolve_tool_path_with_external(root, roots, path, allow_external_paths)
-            .map_err(|e| hashline::ToolError::new(e.clone(), e))?;
+        resolve_mutation_path(root, roots, path, allow_external_paths, scope)?;
     if ignore_rules::is_sensitive_path(&resolved) {
         let (code, message) = ignore_rules::denied_error(path);
         return Err(hashline::ToolError::new(code, message));
     }
     ensure_visualization_fragment(roots, root_kind, &resolved)
         .map_err(|(code, message)| hashline::ToolError::new(code, message))?;
-    let live = std::fs::read(&resolved).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            hashline::ToolError::new("FILE_NOT_FOUND", format!("File not found: {path}"))
-        } else {
-            hashline::ToolError::new("TOOL_FAILED", format!("read failed: {e}"))
-        }
-    })?;
+    let scoped_target = scope
+        .map(|scope| scope.target(path, &resolved, false))
+        .transpose()?;
+    let live = match &scoped_target {
+        Some(target) => target.read(),
+        None => std::fs::read(&resolved),
+    }
+    .map_err(|e| scoped_io_error(path, "read", e))?;
     let legacy_old = args.get("old_string").and_then(Value::as_str);
     let legacy_new = args.get("new_string").and_then(Value::as_str);
     let (tag, ops) = match (
@@ -1956,10 +2049,12 @@ fn tool_edit(
     )?;
 
     if success.delete_file {
-        ensure_visualization_fragment(roots, root_kind, &resolved)
-            .map_err(|(code, message)| hashline::ToolError::new(code, message))?;
-        std::fs::remove_file(&resolved)
-            .map_err(|e| hashline::ToolError::new("TOOL_FAILED", format!("delete failed: {e}")))?;
+        ensure_visualization_fragment(roots, root_kind, &resolved)?;
+        match &scoped_target {
+            Some(target) => target.remove(),
+            None => std::fs::remove_file(&resolved),
+        }
+        .map_err(|e| hashline::ToolError::new("TOOL_FAILED", format!("delete failed: {e}")))?;
         hashline::invalidate_path(hashline, &canonical);
         return Ok(json!({
             "path": display,
@@ -1973,8 +2068,10 @@ fn tool_edit(
     let bytes = hashline::encode_success(&file);
     if let Some(dest) = &success.moved_to {
         let (dest_resolved, dest_root) =
-            resolve_tool_path_with_external(root, roots, dest, allow_external_paths)
-                .map_err(|e| hashline::ToolError::new(e.clone(), e))?;
+            resolve_mutation_path(root, roots, dest, allow_external_paths, scope)?;
+        if scope.is_some() && dest_root != root_kind {
+            return Err(write_scope::denied(dest));
+        }
         if ignore_rules::is_sensitive_path(&dest_resolved) {
             let (code, message) = ignore_rules::denied_error(dest);
             return Err(hashline::ToolError::new(code, message));
@@ -1989,19 +2086,23 @@ fn tool_edit(
                 "MV destination resolves to the source file; choose a different destination",
             ));
         }
-        if dest_root != ToolRoot::Visualization {
-            if let Some(parent) = dest_resolved.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    hashline::ToolError::new("TOOL_FAILED", format!("mkdir failed: {e}"))
-                })?;
-            }
+        ensure_visualization_fragment(roots, root_kind, &resolved)?;
+        if let (Some(scope), Some(source)) = (scope, &scoped_target) {
+            scope.check(root, path, &resolved, root_kind)?;
+            let destination = scope.target(dest, &dest_resolved, true)?;
+            destination
+                .write(&bytes, true)
+                .map_err(|e| scoped_io_error(dest, "write", e))?;
+            source
+                .remove()
+                .map_err(|e| scoped_io_error(path, "move", e))?;
+        } else {
+            write_file(&dest_resolved, dest_root, &bytes)
+                .map_err(|e| hashline::ToolError::new("TOOL_FAILED", e.message))?;
+            std::fs::remove_file(&resolved).map_err(|e| {
+                hashline::ToolError::new("TOOL_FAILED", format!("move failed: {e}"))
+            })?;
         }
-        ensure_visualization_fragment(roots, root_kind, &resolved)
-            .map_err(|(code, message)| hashline::ToolError::new(code, message))?;
-        std::fs::write(&dest_resolved, &bytes)
-            .map_err(|e| hashline::ToolError::new("TOOL_FAILED", format!("write failed: {e}")))?;
-        std::fs::remove_file(&resolved)
-            .map_err(|e| hashline::ToolError::new("TOOL_FAILED", format!("move failed: {e}")))?;
         hashline::invalidate_path(hashline, &canonical);
         let dest_display = display_tool_path(dest_root, root, &dest_resolved);
         let dest_file = hashline::normalize_file(&bytes);
@@ -2024,8 +2125,11 @@ fn tool_edit(
 
     ensure_visualization_fragment(roots, root_kind, &resolved)
         .map_err(|(code, message)| hashline::ToolError::new(code, message))?;
-    std::fs::write(&resolved, &bytes)
-        .map_err(|e| hashline::ToolError::new("TOOL_FAILED", format!("write failed: {e}")))?;
+    match &scoped_target {
+        Some(target) => target.write(&bytes, false),
+        None => std::fs::write(&resolved, &bytes),
+    }
+    .map_err(|e| hashline::ToolError::new("TOOL_FAILED", format!("write failed: {e}")))?;
     hashline::record_write(hashline, &canonical, &file, &success.tag);
     Ok(json!({
         "path": display,
@@ -3135,9 +3239,11 @@ async fn tool_bash(
             root,
             scratch,
             &options.extra_env,
+            options.continuation_turn_id.as_deref(),
         ).await?;
         return Ok(serde_json::json!({
             "backgroundTaskId": started,
+            "continuationRequested": options.continuation_turn_id.is_some(),
             "job": { "kind": "bash", "id": started },
             "command": command,
             "commandShellId": options.command_shell_id,
@@ -3212,7 +3318,7 @@ async fn run_foreground_bash(
     scratch: Option<PathBuf>,
     command: String,
     options: BashExecutionOptions,
-    timeout_ms: u64,
+    mut timeout_ms: u64,
     mut early: Option<oneshot::Sender<Value>>,
 ) -> Result<Value, (String, String)> {
     let SpawnedToolRunner {
@@ -3231,6 +3337,7 @@ async fn run_foreground_bash(
     let stderr_task = tokio::spawn(read_pipe(stderr, OutputStream::Stderr, chunk_tx.clone()));
     drop(chunk_tx);
 
+    let explicit_timeout = options.timeout_ms.is_some();
     let started_at = Instant::now();
     let timeout_future = tokio::time::sleep(Duration::from_millis(timeout_ms));
     tokio::pin!(timeout_future);
@@ -3261,7 +3368,7 @@ async fn run_foreground_bash(
                     Err(error) => break BashStop::LifecycleFailed(error),
                 }
             }
-            _ = wait_for_cancellation(&mut cancellation) => {
+            _ = wait_for_cancellation(&mut cancellation), if job.is_none() => {
                 match kill_and_reap(pid, &mut ownership, &mut control, &mut wait_task).await {
                     Ok(()) => break BashStop::Aborted,
                     Err(error) => break BashStop::LifecycleFailed(error),
@@ -3279,14 +3386,15 @@ async fn run_foreground_bash(
                     &mut st, &options.session_id, &command, &options.command_shell_id,
                     &config.workspace, started_at, cancellation.as_ref(),
                     initial_output.take().expect("initial output is armed"),
+                    options.continuation_turn_id.as_deref(),
                 ).await;
                 drop(st);
                 match registered {
-                    Ok(Some((task, stop_rx, mut result))) => {
-                        result.as_object_mut().expect("job snapshot is an object").remove("exitCode");
-                        result["backgroundTaskId"] = json!(task.id);
-                        result["commandShellId"] = json!(options.command_shell_id);
-                        result["message"] = json!("Bash is still running. Use TaskWait with its job reference before relying on the result.");
+                    Ok(Some((task, stop_rx, result))) => {
+                        if !explicit_timeout {
+                            timeout_ms = YIELDED_BASH_DEFAULT_TIMEOUT_MS;
+                            timeout_future.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(timeout_ms));
+                        }
                         background_stop = Some(stop_rx);
                         job = Some(task);
                         notifier.finish();
@@ -3599,7 +3707,7 @@ pub fn builtin_tool_defs() -> Value {
             "name": "Edit",
             "description": "Replace, insert, or delete lines in an existing file. Names positions and supplies new content only — never old_string. Required args: path, tag (4 hex from the latest Read/Grep/Write/Edit), ops. \
     Ops: `PUT N.=M:` replace inclusive lines N–M (body rows required); `PUT <N:` insert before N; `PUT >N:` insert after N; `PUT >$:` append; `CUT N.=M` delete; `REM` delete the file; `MV DEST` rename after other ops. \
-    Body rows are `+` plus the final line text; a bare `+` is an empty line. Every PUT with body rows must include the trailing colon, for example `PUT 48.=48:` followed by a `+replacement` row; `PUT 48.=48` followed by `+` rows is invalid. A colonless PUT is only for a register paste such as `PUT <1 @name`. No `-old` or context rows. Ranges name only the lines being changed — a pure insert uses a gap locator, not a widened PUT that restates survivors. \
+    Delete with `CUT`, not an empty `PUT`. Do not paste unified-diff or Markdown wrappers into ops. Body rows are `+TEXT` with no separator: `+---` writes `---` at column one, `+ ---` writes one leading space, and a bare `+` is an empty line. Every PUT with body rows must include the trailing colon, for example `PUT 48.=48:` followed by a `+replacement` row; `PUT 48.=48` followed by `+` rows is invalid. A colonless PUT is only for a register paste such as `PUT <1 @name`. No `-old` or context rows. Ranges name only the lines being changed — a pure insert uses a gap locator, not a widened PUT that restates survivors. \
     All line numbers refer to the tagged snapshot and are 1-indexed. Re-ground on the tag returned by every successful write. After one failed Edit, classify the error: Read the live file for a stale tag or unseen lines (or retry unchanged on a complete EDIT_LINES_UNSEEN reveal), but correct syntax or range errors directly; do not guess.",
             "risk": "high",
             "parameters": {
@@ -4442,6 +4550,7 @@ mod tests {
                 allow_external_paths: true,
                 hashline: None,
                 visualization_root: None,
+                write_scope: None,
             },
         )
         .await;
@@ -4602,6 +4711,7 @@ mod tests {
                 allow_external_paths: true,
                 hashline: None,
                 visualization_root: None,
+                write_scope: None,
             },
         )
         .await;
@@ -4626,6 +4736,7 @@ mod tests {
                 allow_external_paths: true,
                 hashline: None,
                 visualization_root: None,
+                write_scope: None,
             },
         )
         .await;
@@ -4650,6 +4761,7 @@ mod tests {
                 allow_external_paths: true,
                 hashline: None,
                 visualization_root: None,
+                write_scope: None,
             },
         )
         .await;
@@ -4678,6 +4790,7 @@ mod tests {
                 allow_external_paths: true,
                 hashline: None,
                 visualization_root: None,
+                write_scope: None,
             },
         )
         .await;
@@ -4706,6 +4819,7 @@ mod tests {
                 allow_external_paths: true,
                 hashline: None,
                 visualization_root: None,
+                write_scope: None,
             },
         )
         .await;
@@ -4728,6 +4842,7 @@ mod tests {
                 allow_external_paths: true,
                 hashline: None,
                 visualization_root: None,
+                write_scope: None,
             },
         )
         .await;
@@ -5173,6 +5288,9 @@ mod tests {
         let edit = by_name("Edit");
         assert!(edit["parameters"]["properties"]["tag"].is_object());
         assert!(edit["parameters"]["properties"]["ops"].is_object());
+        let description = edit["description"].as_str().unwrap();
+        assert!(description.contains("`+---` writes `---` at column one"));
+        assert!(description.contains("`+ ---` writes one leading space"));
         assert!(edit["description"]
             .as_str()
             .unwrap()
@@ -5400,6 +5518,7 @@ mod tests {
                 extra_env: Vec::new(),
                 run_in_background: false,
                 yield_after_initial_wait: false,
+                continuation_turn_id: None,
                 app_state: None,
             }),
         )
@@ -5445,6 +5564,7 @@ mod tests {
                 extra_env: Vec::new(),
                 run_in_background: false,
                 yield_after_initial_wait: false,
+                continuation_turn_id: None,
                 app_state: None,
             }),
         )
@@ -5485,6 +5605,7 @@ mod tests {
                 extra_env: Vec::new(),
                 run_in_background: false,
                 yield_after_initial_wait: false,
+                continuation_turn_id: None,
                 app_state: None,
             }),
         )
@@ -5558,6 +5679,7 @@ mod tests {
             extra_env: Vec::new(),
             run_in_background: false,
             yield_after_initial_wait: false,
+            continuation_turn_id: None,
             app_state: None,
         };
         let mut notifier = OutputNotifier::new(&options);
@@ -5587,6 +5709,7 @@ mod tests {
             extra_env: Vec::new(),
             run_in_background: false,
             yield_after_initial_wait: false,
+            continuation_turn_id: None,
             app_state: None,
         };
 
@@ -5678,6 +5801,7 @@ mod tests {
             extra_env: Vec::new(),
             run_in_background: false,
             yield_after_initial_wait: false,
+            continuation_turn_id: None,
             app_state: None,
         };
         execute_tool_with_options(
@@ -5902,40 +6026,40 @@ mod tests {
         assert_eq!(result.content["tag"].as_str().unwrap().len(), 4);
     }
 
+    async fn assert_edit_bytes(root: &Path, input: &str, ops: &str, expected: &str) {
+        let path = "agent.md";
+        std::fs::write(root.join(path), input).unwrap();
+        let read = execute_tool(Some(root), None, "Read", &json!({ "path": path }), 5_000).await;
+        assert!(read.ok, "Read failed: {:?}", read.content);
+        let args = json!({ "path": path, "tag": read.content["tag"], "ops": ops });
+        let edit = execute_tool(Some(root), None, "Edit", &args, 5_000).await;
+        assert!(edit.ok, "Edit failed for {ops:?}: {:?}", edit.content);
+        assert_eq!(edit.content["tag"].as_str().unwrap().len(), 4);
+        let written = std::fs::read(root.join(path)).unwrap();
+        assert_eq!(written, expected.as_bytes(), "{ops:?}");
+    }
+
     #[tokio::test]
     async fn edit_preserves_crlf_line_endings() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("crlf.txt");
-        std::fs::write(&target, "line one\r\nline two\r\nline three\r\n").unwrap();
+        let input = "line one\r\nline two\r\nline three\r\n";
+        let ops = "PUT 2.=2:\n+line TWO replaced\n";
+        let expected = "line one\r\nline TWO replaced\r\nline three\r\n";
+        assert_edit_bytes(dir.path(), input, ops, expected).await;
+    }
 
-        let read = execute_tool(
-            Some(dir.path()),
-            None,
-            "Read",
-            &serde_json::json!({ "path": "crlf.txt" }),
-            5_000,
-        )
-        .await;
-        assert!(read.ok, "Read failed: {:?}", read.content);
-        let tag = read.content["tag"].as_str().unwrap();
-
-        let result = execute_tool(
-            Some(dir.path()),
-            None,
-            "Edit",
-            &serde_json::json!({
-                "path": "crlf.txt",
-                "tag": tag,
-                "ops": "PUT 2.=2:\n+line TWO replaced\n"
-            }),
-            5_000,
-        )
-        .await;
-        assert!(result.ok, "Edit failed on CRLF file: {:?}", result.content);
-        assert_eq!(result.content["tag"].as_str().unwrap().len(), 4);
-
-        let written = std::fs::read_to_string(&target).unwrap();
-        assert_eq!(written, "line one\r\nline TWO replaced\r\nline three\r\n");
+    #[tokio::test]
+    async fn edit_ops_preserve_leading_whitespace() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = "\u{feff}old\r\n";
+        for (input, ops, expected) in [
+            (before, "PUT 1.=1:\n+---\n", "\u{feff}---\r\n"),
+            (before, "PUT 1.=1:\n+ ---\n", "\u{feff} ---\r\n"),
+            (before, "PUT 1.=1:\n+  indented\n", "\u{feff}  indented\r\n"),
+            ("old\n", "PUT <1:\n+---\n+ ---\n", "---\n ---\nold\n"),
+        ] {
+            assert_edit_bytes(dir.path(), input, ops, expected).await;
+        }
     }
 
     #[tokio::test]

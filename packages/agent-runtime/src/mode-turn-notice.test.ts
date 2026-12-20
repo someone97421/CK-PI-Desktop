@@ -5,6 +5,7 @@ import type { CommandShellOption, ModeTurnContext } from "@pi-desktop/shared";
 import { builtinModeDefinition } from "./mode-definitions.js";
 import { MODE_CLOSEOUT_MAX_REQUESTS } from "./modes/mode-state.js";
 import { DesktopAgentRuntime, type RuntimeProviderConfig } from "./runtime.js";
+import type { SubagentScheduler } from "./subagent-scheduler.js";
 
 /**
  * A Goal run turn when the user pauses or removes the run while the turn
@@ -128,29 +129,31 @@ describe("a Goal run turn told about a user control", () => {
   it("leaves delegate reports pending when the closeout request budget is exhausted", async () => {
     const requests: Request[] = [];
     const runtime = goalRuntime((current, index) => {
-      if (index === 0) current.modeTurnNotice({ turnId: "turn-1", runId: "run-1", action: "closeout" });
+      if (index === 0) {
+        current.modeTurnNotice({ turnId: "turn-1", runId: "run-1", action: "closeout" });
+        internals.subagentScheduler.recordSettled("session-1", {
+          delegationId: "pending", agentName: "worker", modelId: provider.modelId, thinkingLevel: "off",
+          status: "completed", startedAt: Date.now(), completion: Promise.resolve(), abort: () => {},
+          stopRequested: false, turns: 1, toolCalls: 0, reportDelivered: false,
+          result: { status: "completed", report: "Delegate completed." },
+        });
+      }
     }, requests);
     const internals = runtime as unknown as {
-      pendingCurrentTurnDelegations(): unknown[];
-      waitForDelegations(): Promise<void>;
-      takeFinishedDelegationReports(): string;
-      takeSupervision(): string;
+      subagentScheduler: SubagentScheduler;
     };
-    const pending = vi.spyOn(internals, "pendingCurrentTurnDelegations")
-      .mockImplementation(() => requests.length === 1 + MODE_CLOSEOUT_MAX_REQUESTS ? [{}] : []);
-    const wait = vi.spyOn(internals, "waitForDelegations").mockResolvedValue(undefined);
-    const reports = vi.spyOn(internals, "takeFinishedDelegationReports").mockReturnValue("Delegate completed.");
-    const supervision = vi.spyOn(internals, "takeSupervision").mockReturnValue("");
+    const claim = vi.spyOn(internals.subagentScheduler, "claimDeliveries");
     try {
       await runtime.prompt({ text: "continue", modeTurn: TURN }, undefined, "turn-1");
       expect(requests).toHaveLength(1 + MODE_CLOSEOUT_MAX_REQUESTS);
-      expect(wait).not.toHaveBeenCalled();
-      expect(reports).not.toHaveBeenCalled();
+      expect(claim).not.toHaveBeenCalled();
+      expect(internals.subagentScheduler.claimDeliveries("session-1")).toMatchObject([
+        { delegationId: "pending", report: "Delegate completed." },
+      ]);
+      internals.subagentScheduler.ackDeliveries("session-1", ["pending"]);
+      expect(internals.subagentScheduler.claimDeliveries("session-1")).toEqual([]);
     } finally {
-      pending.mockRestore();
-      wait.mockRestore();
-      reports.mockRestore();
-      supervision.mockRestore();
+      claim.mockRestore();
       await runtime.dispose();
     }
   });

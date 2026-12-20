@@ -139,6 +139,7 @@ export function useComposerSubmit({
         }
         const isModeCommand =
           command.id === "builtin.mode.agent" ||
+          command.id === "builtin.mode.ptc" ||
           command.id === "builtin.mode.plan" ||
           command.id === "builtin.mode.goal";
         if ((isModeCommand || isCompaction) && commandBody) {

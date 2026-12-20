@@ -607,16 +607,6 @@ export async function turnProcessProbe() {
       "toggling command folding back restores standalone rows without a remount",
     );
 
-    // Flat keeps the outer process but suppresses nested activity groups and
-    // standalone run wrappers.
-    setSettings({ transcriptDisplayMode: "flat" });
-    render(contiguous, false, null, "flat-mode");
-    check(
-      container.querySelector(".turn-process") !== null &&
-        container.querySelectorAll(".process-activity-group").length === 0 &&
-        container.querySelectorAll(".turn-run-row").length === 0,
-      "flat mode renders one outer process with no nested activity groups",
-    );
     setSettings();
 
     // The active tail may be wrapped in a merged off-mode part; the merged group
@@ -786,11 +776,11 @@ export async function turnProcessProbe() {
       container.querySelectorAll<HTMLElement>('[role="radiogroup"] button'),
     );
     check(
-      modeButtons.length === 3 &&
-        modeButtons[1]?.getAttribute("aria-checked") === "true",
-      "the transcript-display row exposes flat, command-first and fully-folded with command-first selected",
+      modeButtons.length === 2 &&
+        modeButtons[0]?.getAttribute("aria-checked") === "true",
+      "the transcript-display row exposes command-first and fully-folded with command-first selected",
     );
-    click(modeButtons[2] ?? null);
+    click(modeButtons[1] ?? null);
     check(
       modeSaved?.transcriptDisplayMode === "fully-folded",
       "the transcript-display row saves the selected mode",

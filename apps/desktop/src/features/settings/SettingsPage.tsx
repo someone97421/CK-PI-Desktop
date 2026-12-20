@@ -53,7 +53,8 @@ import { ConfigTransferSection } from "../../components/settings/ConfigTransferS
 import { AppearancePanels } from "../../components/settings/AppearancePanels";
 import { AppearanceMediaSection } from "../../components/settings/AppearanceMediaSection";
 import { TranscriptDisplayModeRow } from "../../components/settings/TranscriptDisplayModeRow";
-import { RadialMenuSettings } from "../../components/settings/RadialMenuSettings";
+import { ContextStrategySettings } from "./pages/ContextStrategySettings";
+import { resolveSessionAutoArchiveDays, SESSION_AUTO_ARCHIVE_DAYS } from "../../lib/session-auto-archive";
 import { FontSizeRow } from "../../components/settings/FontSizeRow";
 import { LanguageRow } from "../../components/settings/LanguageRow";
 import { SettingsMenuSelect } from "../../components/settings/SettingsMenuSelect";
@@ -516,26 +517,6 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
                 <StartupAnimationRows settings={settings} saveSettings={saveSettings} />
               </SettingsCard>
 
-              <SettingsCard title={t("settings.scheduledTasks")}>
-                <SettingsRow
-                  title={t("settings.scheduledTasks")}
-                  description={t("settings.scheduledTasksDesc")}
-                >
-                  <SettingsToggle
-                    checked={settings.scheduledTasksEnabled !== false}
-                    label={t("settings.scheduledTasks")}
-                    onChange={() => void saveSettings({
-                      scheduledTasksEnabled: settings.scheduledTasksEnabled === false,
-                    })}
-                  />
-                </SettingsRow>
-              </SettingsCard>
-
-              <RadialMenuSettings
-                settings={settings}
-                saveSettings={saveSettings}
-              />
-
               <NetworkProxySection settings={settings} saveSettings={saveSettings} />
 
 
@@ -657,6 +638,7 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
                     onChange={(value) => void saveSettings({ defaultMode: value })}
                     options={[
                       { value: "agent", label: t("settings.modeAgent") },
+                      { value: "ptc", label: t("settings.modePtc") },
                       { value: "plan", label: t("settings.modePlan") },
                       { value: "goal", label: t("settings.modeGoal") },
                     ]}
@@ -672,6 +654,13 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
                   settings={settings}
                   saveSettings={saveSettings}
                 />
+                <SettingsRow title={t("settings.backgroundJobContinuation")} description={t("settings.backgroundJobContinuationDesc")}>
+                  <SettingsToggle
+                    checked={settings.backgroundJobContinuationEnabled !== false}
+                    label={t("settings.backgroundJobContinuation")}
+                    onChange={() => void saveSettings({ backgroundJobContinuationEnabled: settings.backgroundJobContinuationEnabled === false })}
+                  />
+                </SettingsRow>
                 <SettingsRow title={t("settings.foregroundCacheWarming")} description={t("settings.foregroundCacheWarmingDesc")}>
                   <SettingsToggle checked={settings.foregroundCacheWarmingEnabled === true} label={t("settings.foregroundCacheWarming")}
                     onChange={() => void saveSettings({ foregroundCacheWarmingEnabled: settings.foregroundCacheWarmingEnabled !== true })} />
@@ -702,6 +691,23 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
                 />
               </SettingsCard>
 
+              <SettingsCard title={t("settings.sessions")}>
+                <SettingsRow title={t("settings.sessionAutoArchive")} description={t("settings.sessionAutoArchiveDesc")}>
+                  <SettingsMenuSelect
+                    label={t("settings.sessionAutoArchive")}
+                    value={String(resolveSessionAutoArchiveDays(settings.sessionAutoArchiveDays) ?? "off")}
+                    options={[
+                      { id: "off", label: t("settings.sessionAutoArchiveOff") },
+                      ...SESSION_AUTO_ARCHIVE_DAYS.map(days => ({ id: String(days), label: t("settings.sessionAutoArchiveDays", { days }) })),
+                    ]}
+                    onChange={(id) => {
+                      const days = resolveSessionAutoArchiveDays(Number(id));
+                      if (id === "off" || days) void saveSettings({ sessionAutoArchiveDays: days ?? null });
+                    }}
+                  />
+                </SettingsRow>
+              </SettingsCard>
+              <ContextStrategySettings settings={settings} saveSettings={saveSettings} />
               <ComputerUseSettings t={t} settings={settings} providers={providers} saveSettings={saveSettings} />
             </div>
           )}

@@ -96,7 +96,8 @@ export function delegationLifecycleKind(
   toolName?: string,
 ): DelegationLifecycleKind | null {
   switch (bareToolName(toolName)) {
-    case "taskwait":
+    case "taskwait": // 仅兼容旧转录。
+    case "taskreport":
       return "wait";
     case "tasklist":
       return "list";

@@ -51,10 +51,17 @@ export type OneShotCompleteStream = (
 export type OneShotCompleteOptions = {
   signal?: AbortSignal;
   stream?: OneShotCompleteStream;
+  /** Optional hard cap for callers whose response schema has a small bound. */
+  maxOutputTokens?: number;
   emptyErrorCode?: string;
   emptyErrorMessage?: string;
   /** Conversation id forwarded to OpenCode as `x-opencode-session`. */
   sessionId?: string;
+  /**
+   * Observe each physical attempt's identified usage as it is reported, so a
+   * caller can write the ledger even when a later attempt fails.
+   */
+  onUsage?: (usage: MessageUsage) => void;
 };
 
 export type OneShotCompleteResult = {
@@ -101,7 +108,13 @@ export async function completeOneShot(
   const requestOptions: SimpleStreamOptions = withProviderHeaders(
     withOpenCodeSessionHeaders(
       {
-        maxTokens: clampOutputToContext(model, context, undefined),
+        maxTokens: clampOutputToContext(
+          model,
+          context,
+          options.maxOutputTokens === undefined
+            ? undefined
+            : Math.min(model.maxTokens, Math.max(1, Math.floor(options.maxOutputTokens))),
+        ),
         ...(options.signal ? { signal: options.signal } : {}),
         maxRetries: 0,
         disableContinuation: true,
@@ -142,7 +155,10 @@ export async function completeOneShot(
     sessionOptions,
     (retryOptions) => accountModelStream(model, () => streamSimple(model, context, retryOptions), {
       providerId: provider.id, nativeCost: provider.modelConfig?.nativeCost,
-      onUsage: attemptUsage => { usage = addUsage(usage, attemptUsage); },
+      onUsage: attemptUsage => {
+        usage = addUsage(usage, attemptUsage);
+        options.onUsage?.(attemptUsage);
+      },
     }),
     {
       claim: (error, phase) => {

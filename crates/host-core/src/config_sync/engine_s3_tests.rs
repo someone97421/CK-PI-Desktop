@@ -171,6 +171,7 @@ async fn application_sync_ignores_retired_settings_and_keeps_local_only_settings
             "showThinking": true,
             "thinkingDisplayMode": "detailed",
             "transcriptDisplayMode": "flat",
+            "autoCollapseSettledGroups": false,
             "keepCommandsExpanded": true,
             "providerRetryCount": 4,
             "defaultPermissionMode": "accept-edits",
@@ -183,6 +184,7 @@ async fn application_sync_ignores_retired_settings_and_keeps_local_only_settings
     assert!(settings.get("showThinking").is_none());
     assert_eq!(settings["thinkingDisplayMode"], "detailed");
     assert_eq!(settings["transcriptDisplayMode"], "flat");
+    assert!(settings.get("autoCollapseSettledGroups").is_none());
     assert_eq!(settings["keepCommandsExpanded"], true);
     assert_eq!(settings["providerRetryCount"], 4);
     assert_eq!(settings["defaultPermissionMode"], "ask");

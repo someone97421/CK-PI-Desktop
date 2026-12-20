@@ -16,8 +16,7 @@ async function bootRenderer() {
   const rootEl = document.getElementById("root");
   if (!rootEl) throw new Error("root element missing");
   if (rendererSurface === "computer-cursor") {
-    const { ComputerCursor } = await import("./features/computer-use/ComputerCursor");
-    ReactDOM.createRoot(rootEl).render(<ComputerCursor />);
+    await import("./features/computer-use/ComputerCursor");
     return;
   }
   const [{ default: App }, { PluginLauncher }, { initLanguageSync, resolveOsLocale }] = await Promise.all([

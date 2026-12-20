@@ -40,8 +40,9 @@ export type ComposerInputProps = {
    * when nothing else claims those keys.
    */
   suggestion?: ComposerSuggestionView | null;
+  onCopy: (event: ClipboardEvent<HTMLDivElement>) => void;
   onPaste: (event: ClipboardEvent<HTMLDivElement>) => void;
-  onAcceptCompletion: (index: number) => void;
+  onAcceptCompletion: (index: number, browse?: boolean) => void;
   onInsertFromMenu?: (kind: "commands" | "skills", selection: { start: number; end: number }) => void;
   onSubmit: (steering?: boolean) => void;
   onInsertNewline: () => void;
@@ -77,6 +78,7 @@ export function ComposerInput({
   runActive,
   composerAc,
   suggestion = null,
+  onCopy,
   onPaste,
   onAcceptCompletion,
   onInsertFromMenu,
@@ -119,6 +121,7 @@ export function ComposerInput({
           autoCorrect="off"
           autoCapitalize="off"
           translate="no"
+          onCopy={onCopy}
           onPaste={onPaste}
           onContextMenu={inputMenu.onContextMenu}
           onInput={(event) => {
@@ -186,7 +189,7 @@ export function ComposerInput({
               }
               if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
                 event.preventDefault();
-                onAcceptCompletion(composerAc.highlight);
+                onAcceptCompletion(composerAc.highlight, event.key === "Tab");
                 return;
               }
             }
@@ -242,7 +245,9 @@ export function ComposerInput({
             <span className="composer-placeholder composer-placeholder-suggestion">
               <span className="composer-suggestion-text" aria-hidden="true">{suggestion.text}</span>
               <span className="composer-suggestion-hint" aria-hidden="true">{suggestion.hint}</span>
-              {navigation ? (
+              {navigation?.inlineButtons === false ? (
+                <span className="composer-suggestion-position" aria-hidden="true">{navigation.position}</span>
+              ) : navigation ? (
                 <span
                   className="composer-suggestion-navigation"
                   onKeyDown={(event) => {

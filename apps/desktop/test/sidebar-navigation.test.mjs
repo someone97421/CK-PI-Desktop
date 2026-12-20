@@ -113,18 +113,18 @@ test("sidebar shows a bounded standalone session list before retained projects",
     /<div[\s\S]*?className="sidebar-list-toolbar"[\s\S]*?data-action="new-project"[\s\S]*?<\/div>/,
   )?.[0] ?? "";
   const standaloneSessions = sidebarSource.match(
-    /data-sidebar-session-section="temporary"[\s\S]*?<\/section>/,
+    /<SidebarRecentSessionsSection[\s\S]*?data-action="new-standalone-session"[\s\S]*?<\/TooltipButton>/,
   )?.[0] ?? "";
 
   assert.match(newProjectAction, /t\("nav\.projects"\)/);
   assert.match(newProjectAction, /<IconNewProject/);
   assert.match(newProjectAction, /openProjectPicker\(\)/);
-  assert.match(standaloneSessions, /t\("nav\.sessions"/);
+  assert.match(standaloneSessions, /t\("nav\.recentSessions"/);
   assert.match(standaloneSessions, /data-action="new-standalone-session"/);
   assert.match(standaloneSessions, /createSession\(\{ projectPath: null \}\)/);
-  assert.match(standaloneSessions, /renderSessionRows\(temporarySessionHistory/);
+  assert.match(standaloneSessions, /renderFamilyRows\(visibleRecentSessions/);
   assert.ok(
-    sidebarSource.indexOf('data-sidebar-session-section="temporary"') <
+    sidebarSource.indexOf('<SidebarRecentSessionsSection') <
       sidebarSource.indexOf('data-action="new-project"'),
   );
   assert.match(

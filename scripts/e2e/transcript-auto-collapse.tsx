@@ -69,7 +69,6 @@ export async function transcriptAutoCollapseProbe() {
     enterToSend: true,
     onboardingDismissed: true,
     transcriptDisplayMode: "fully-folded",
-    smoothStreaming: false,
   };
   const configure = (patch: Partial<AppSettings> = {}) =>
     flushSync(() => useAppStore.setState({ settings: { ...settings, ...patch } }));
@@ -210,14 +209,14 @@ export async function transcriptAutoCollapseProbe() {
       "closing and reopening a parent preserves a manually collapsed child",
     );
 
-    for (const mode of ["flat", "command-first", "fully-folded"] as const) {
+    for (const mode of ["command-first", "fully-folded"] as const) {
       configure({ transcriptDisplayMode: mode });
 
       // Work the turn still owns never folds mid-run, however large the group.
       render(`live-${mode}`, [thoughtLive, ...reads], true);
       check(expanded(header()), `${mode}: a running turn stays open`);
       check(
-        mode === "flat" || expanded(groupHeader()),
+        expanded(groupHeader()),
         `${mode}: the running activity group stays open beyond four items`,
       );
       check(
@@ -254,7 +253,7 @@ export async function transcriptAutoCollapseProbe() {
     configure();
     // The group header no longer renders an issue counter: a failed call is
     // reported by the tool row that failed, not repeated on the group.
-    for (const mode of ["flat", "command-first", "fully-folded"] as const) {
+    for (const mode of ["command-first", "fully-folded"] as const) {
       configure({ transcriptDisplayMode: mode });
       render(`no-issue-${mode}`, [thoughtLive, ...reads], true);
       check(

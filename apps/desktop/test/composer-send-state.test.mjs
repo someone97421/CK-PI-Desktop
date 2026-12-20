@@ -70,7 +70,7 @@ test("运行时有草稿仍可停止，也能发送下一条", async t => {
 });
 
 test("composer send/stop button follows draft content and the visible session's run state", () => {
-  const composerRight = toolbar.match(/<div className="composer-right">[\s\S]*?<\/div>\s*<\/div>/)?.[0] ?? "";
+  const composerRight = toolbar.slice(toolbar.indexOf('<div className="composer-right">'));
   const submitIndex = composerRight.indexOf("<StopRunPill");
   const submitSlot = composerRight.slice(submitIndex);
   assert.match(submitSlot, /runActive && !hasDraftContent \? null : revisingPlan \? \([\s\S]*?data-testid="send-plan-revision"[\s\S]*?className="send-btn"/);
@@ -78,7 +78,9 @@ test("composer send/stop button follows draft content and the visible session's 
   assert.match(composer, /const runActive = isRunning \|\| executionActive;/);
   assert.match(composer, /const isRunning = useAppStore\(\(s\) => s\.isRunning\);/);
   assert.match(toolbar, /tooltip=\{t\("chat.stopGenerating"\)\}/);
-  assert.match(submitSlot, /if \(stopAllowed\) void abort\(\{ preserveDraft: hasDraftContent \}\)\.catch/);
+  assert.match(submitSlot, /if \(stopAllowed\) void abort\("turn", \{ preserveDraft: hasDraftContent \}\)\.catch/);
+  assert.match(toolbar, /void abort\("all"\)\.catch/);
+  assert.doesNotMatch(composerRight, /\{runActive \? \(/);
   const modelIndex = composerRight.indexOf("<ComposerModelPicker");
   const transformIndex = composerRight.indexOf("composerTransforms.map");
   assert.ok(

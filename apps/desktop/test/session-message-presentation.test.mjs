@@ -47,10 +47,14 @@ function loadComponent(name, extras = {}) {
     "react-i18next": { useTranslation: () => ({ t }) },
     "../../../stores/app-store": { useAppStore },
     "../../../lib/remote-session-safety": { isRemoteSession, safeSessionSummary, sessionAllows },
-    "../../../plugins/renderer-slots/use-slots": { useSlotSessionId: () => "local-session" },
+    "../../../plugins/renderer-slots/use-slots": {
+      useSlotSessionId: () => "local-session",
+      useHasMessageEntries: () => false,
+    },
     "../../../hooks/use-preview-target": { useOpenChatFileRef: () => () => {} },
     "../../../lib/text-direction": { directionAttr: () => undefined },
     "../../../lib/chat-links": { splitChatText: () => [] },
+    "../../../lib/composer-command-source": { cachedSkillTitle: (_workspace, _mode, id) => id === "plugin/review" ? "Review" : undefined },
     "../../../components/Markdown": { Markdown: ({ source: text }) => text },
     "../../../components/icons": new Proxy({}, { get: () => Icon }),
     "../../../components/ui": { TooltipButton, Button: ({ children, variant, ...props }) => React.createElement("button", props, children) },
@@ -213,6 +217,18 @@ test("an image without a recorded position still follows the body", () => {
   assert.deepEqual(getExtraMessageAttachments("look at this", [media, session]), [media, session]);
 });
 
+test("a selected Skill keeps its label and the inline image position among arguments", () => {
+  const command = "please /skill:plugin/review before @a.png after";
+  const html = render({
+    ...userMessage, command, content: `expanded instructions\n${command}`,
+    skillMentions: [{ start: 7, end: 27, id: "plugin/review" }],
+    attachments: [{ kind: "image", name: "a.png", ref: "a.png", inlinePath: "@a.png" }],
+  });
+  assert.match(html, /please .*?class="composer-chip-name">Review<.*? before <span data-image="a.png"><\/span> after/);
+  assert.doesNotMatch(html, /expanded instructions|@a.png/);
+  assert.equal(html.match(/data-image=/g)?.length, 1);
+});
+
 test("an @agent turn shows the typed text with the named delegate chipped (ADR 0346)", () => {
   const html = render({
     ...userMessage,
@@ -221,7 +237,7 @@ test("an @agent turn shows the typed text with the named delegate chipped (ADR 0
     agentMentions: [{ start: 5, end: 14, name: "explorer" }],
     skillMentions: [{ start: 21, end: 34, id: "review" }],
   });
-  assert.match(html, /look <code class="chat-command-chip" title="@explorer" data-agent-mention="">@explorer<\/code> where <code class="chat-command-chip" title="review">\/skill:review<\/code> runs/);
+  assert.match(html, /look <span class="composer-chip" data-kind="agent"[^>]*>.*?class="composer-chip-name">explorer<\/span><\/span> where <span class="composer-chip" data-kind="skill"[^>]*>.*?class="composer-chip-name">review<\/span><\/span> runs/);
   assert.doesNotMatch(html, /Call the `Task` tool/);
 
   // Offsets that do not point at an @token fall back to plain text.
@@ -230,7 +246,7 @@ test("an @agent turn shows the typed text with the named delegate chipped (ADR 0
     command: "look explorer here",
     agentMentions: [{ start: 5, end: 13, name: "explorer" }],
   });
-  assert.doesNotMatch(forged, /chat-command-chip/);
+  assert.doesNotMatch(forged, /composer-chip/);
   assert.match(forged, /look explorer here/);
 });
 

@@ -66,7 +66,7 @@ https://github.com/user-attachments/assets/77b7147b-bc28-4282-838c-b73c38343fe7
   │                         ├─ 步骤观察器
   │                         └─ 执行快照 / 结果
   │
-  ├─ TaskWait / TaskList ← 阶段报告与状态
+  ├─ TaskList / TaskInspect ← 任务状态与阶段记录
   ├─ TaskInspect         ← 有界步骤和历史记录
   ├─ TaskGuide ─────────→ 当前轮引导并自动继续
   ├─ TaskStop ──────────→ 定向停止与召回撤销
@@ -88,7 +88,7 @@ https://github.com/user-attachments/assets/77b7147b-bc28-4282-838c-b73c38343fe7
 - 引导或任务结束时会结算尚未汇报的过程；报告包含任务、执行轮次、工具摘要、耗时、错误和文件引用。
 - 摘要由程序根据事件记录生成，保留事实、Agent 陈述和不确定项的区别，不额外消耗子代理模型请求。
 
-报告进入主 Agent 的有界收件箱。自动投递、`TaskWait` 和结束后的兜底路径共享消费游标，以 `(delegationId, reportSeq)` 去重；主 Agent 正在生成回复或执行工具时，报告会排队到下一个可处理边界。多个子代理同时汇报时，运行时合并增量，但保留每份报告的范围和定位信息。
+阶段进度和引导回执进入主 Agent 的有界收件箱，在下一次可处理的边界追加。子代理可跨轮运行，终态由会话调度器自动投递，续跑按执行次数分别签收。停止当前轮不终止后台工作；全部停止才中止会话后台任务并取消待投递结果。
 
 ### `TaskGuide`：在当前轮纠偏
 
@@ -132,7 +132,7 @@ type TaskResumeInput = {
 - 新建执行轮次和审计记录，保留首轮结果及其时间、用量和报告；
 - 让观察器开启新的执行段，同时保持累计步骤、报告序号和累计用量连续；
 - 返回快速接收回执，不等待下一次模型完成；
-- 让 `TaskGuide`、`TaskWait`、`TaskInspect` 和 `TaskStop` 继续作用于新的执行轮次。
+- 让 `TaskGuide`、`TaskSend`、`TaskInspect` 和 `TaskStop` 继续作用于新的执行轮次。
 
 召回必须由主 Agent 显式调用 `TaskResume`；已停止或上下文不可用的任务不会被隐式重建。无法恢复完整上下文时，系统返回已有任务与结果材料，供主 Agent 决定如何续接。
 
@@ -174,7 +174,7 @@ type TaskResumeInput = {
 | 语音输入 | 桌面与手机远控均可录制原声、确认发送，录音可与文字行内混排和试听，历史录音按需回听；麦克风设备、保留轮数和音频理解增强模型在设置中管理；同轮保留用户原声，换轮后不再重传 |
 | 原生电脑操作 | 内置 `Computer` 工具，由「设置 → AI → 原生电脑操作」开启，默认关闭；另有可选的 Computer Use 插件（Windows / Mac）供需要离线驱动时接入 |
 | 插件生态 | 随包内置浏览器、文件管理器、终端、子代理观测、局域网远控，以及默认关闭的会话自动命名、Codex 宠物、追问（`ck.follow-up`）、画布（Canvas Bridge）和 Antigravity CLI 子代理插件；桌面控制以可选插件提供 |
-| 语言与版本 | 只维护简体中文和 English；构建版本使用北京时间 `YYYYMMDD-HHMMSS`（内部 SemVer `YYMM.DDHH.MMSS`），当前数据库 schema 为 38、转录格式为 2、宿主 protocol 为 11 |
+| 语言与版本 | 只维护简体中文和 English；构建版本使用北京时间 `YYYYMMDD-HHMMSS`（内部 SemVer `YYMM.DDHH.MMSS`），当前数据库 schema 为 40、转录格式为 2、宿主 protocol 为 11 |
 
 ## 快速开始
 

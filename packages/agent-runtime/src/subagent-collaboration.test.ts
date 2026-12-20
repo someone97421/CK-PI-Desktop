@@ -258,6 +258,8 @@ describe("parent supervision connectivity", () => {
     expect(fixture.runtime.subagentRecallStatus(record.delegationId)).toMatchObject({ canResume: true, execution: 1 });
     expect(fixture.internal.runningDelegations()).toHaveLength(0);
     const originalRun = record.run;
+    const scheduler = fixture.internal.subagentScheduler;
+    expect(scheduler.claimDeliveries("s")).toMatchObject([{ delegationId: record.delegationId, report: record.result.report }]);
     const firstResult = record.result;
     const oldCompletion = record.completion;
     fixture.internal.turnEpoch += 1;
@@ -279,17 +281,22 @@ describe("parent supervision connectivity", () => {
     fixture.internal.settleDelegation(record, firstResult, 1);
     expect(record.status).toBe("running");
     expect(record.result).toBeUndefined();
-    let delivered = false;
-    const waiting = fixture.internal.buildSubagentWaitTool().execute("wait-2", { delegationIds: [record.delegationId], timeoutSeconds: 1 }).then((value: any) => { delivered = true; return value; });
-    await Promise.resolve();
-    expect(delivered).toBe(false);
+    expect(scheduler.claimDeliveries("s")).toEqual([]);
     release();
     await record.completion;
-    await waiting;
+    // 第一轮迟到的确认不能标记第二轮已投递。
+    scheduler.ackDeliveries("s", [record.delegationId]);
+    expect(record.reportDelivered).toBe(false);
+    const deliveryId = `${record.delegationId}:2`;
+    expect(scheduler.claimDeliveries("s")).toMatchObject([{
+      delegationId: record.delegationId, deliveryId, report: record.result.report,
+    }]);
+    scheduler.ackDeliveries("s", [deliveryId]);
+    expect(scheduler.outstandingDeliveryCount("s")).toBe(0);
     expect(contexts[0].messages.filter((message) => message.role === "user")).toHaveLength(2);
     expect(record.result).toMatchObject({ usage: { totalTokens: 9 }, executionUsage: { totalTokens: 6 } });
     expect(fixture.internal.turnSubagentUsage.totalTokens).toBe(6);
-    const result2 = await fixture.internal.buildSubagentWaitTool().execute("latest", { delegationIds: [record.delegationId] });
+    const result2 = await fixture.internal.buildSubagentListTool().execute("latest", {});
     expect(result2.details.delegations[0]).toMatchObject({ execution: 2, status: "completed", canResume: true });
     expect(record.executionHistory).toHaveLength(2);
     expect(record.parentToolCallIds).toEqual(["task", "resume-2"]);
@@ -302,22 +309,34 @@ describe("parent supervision connectivity", () => {
     interceptChildren([]);
     const fixture = parent(2);
     expect(fixture.internal.agent.state.tools.some((tool: AgentTool) => tool.name === "TaskResume")).toBe(true);
-    let stage = 0;
+    expect(fixture.internal.agent.state.tools.map((tool: AgentTool) => tool.name)).toEqual(
+      expect.arrayContaining(["TaskGuide", "TaskSend", "TaskInspect"]),
+    );
     const call = (name: string, id: string, args: Record<string, JsonValue>): AssistantMessage => ({ ...reply(), stopReason: "toolUse",
       content: [{ type: "toolCall", name, id, arguments: args }] });
-    setStream(fixture.internal.agent, () => {
-      const record = [...fixture.internal.delegations.values()][0] as any;
-      switch (stage++) {
-        case 0: return call("Task", "launch", { agent: "explorer", task: "Implement the first pass", description: "First pass" });
-        case 1: return call("TaskWait", "wait-first", { delegationIds: [record.delegationId] });
-        case 2: return call("TaskResume", "review-fix", { delegationId: record.delegationId, expectedExecution: 1, instruction: "Review found an edge case; fix it" });
-        case 3: return call("TaskWait", "wait-revised", { delegationIds: [record.delegationId] });
-        default: return reply();
-      }
-    });
-    await fixture.runtime.prompt("Implement, review and fix", undefined, "parent-review");
+    setStream(fixture.internal.agent, (_context, index) => index === 0
+      ? call("Task", "launch", { agent: "explorer", task: "Implement the first pass", description: "First pass" })
+      : reply());
+    await fixture.runtime.prompt("Implement the first pass", undefined, "parent-launch");
     expect(fixture.internal.delegations.size).toBe(1);
     const record = [...fixture.internal.delegations.values()][0] as any;
+    await record.completion;
+    const scheduler = fixture.internal.subagentScheduler;
+    const consumeReport = (deliveryId: string) => {
+      expect(record.reportDelivered).toBe(false);
+      expect(scheduler.claimDeliveries("s", [deliveryId])).toMatchObject([{
+        delegationId: record.delegationId, report: record.result.report,
+      }]);
+      scheduler.ackDeliveries("s", [deliveryId]);
+      expect(scheduler.claimDeliveries("s")).toEqual([]);
+    };
+    consumeReport(record.delegationId);
+    setStream(fixture.internal.agent, (_context, index) => index === 0
+      ? call("TaskResume", "review-fix", { delegationId: record.delegationId, expectedExecution: 1, instruction: "Review found an edge case; fix it" })
+      : reply());
+    await fixture.runtime.prompt(`Review and fix: ${record.result.report}`, undefined, "parent-review");
+    await record.completion;
+    consumeReport(`${record.delegationId}:2`);
     expect(record).toMatchObject({ execution: 2, status: "completed", reportDelivered: true });
     expect(record.executionHistory).toHaveLength(2);
     expect(record.run.agent.state.messages.filter((message: any) => message.role === "user").map((message: any) => message.content[0].text))
@@ -398,7 +417,7 @@ describe("parent supervision connectivity", () => {
     await fixture.runtime.dispose(); await fixed.runtime.dispose();
   });
 
-  it("wakes TaskWait on incremental reports and never delivers the same report twice", async () => {
+  it("增量报告仅送达一次，不抢占跨轮最终报告队列", async () => {
     interceptChildren([["a"], ["b"]]);
     const fixture = parent(1);
     let release!: () => void;
@@ -408,12 +427,13 @@ describe("parent supervision connectivity", () => {
       return { ok: true, content: "ok" };
     });
     const start = await fixture.internal.buildSubagentTool().execute("task", { agent: "explorer", task: "inspect" });
-    const waited = await fixture.internal.buildSubagentWaitTool().execute("wait", { delegationIds: [start.details.delegationId], timeoutSeconds: 1 });
-    expect(waited.details.status).toBe("progress");
-    expect(waited.content[0].text).toContain("Runtime subagent supervision");
+    await vi.waitFor(() => expect(fixture.internal.hasSupervision()).toBe(true));
+    expect(fixture.internal.takeSupervision()).toContain("Runtime subagent supervision");
+    expect(fixture.internal.subagentScheduler.claimDeliveries("s")).toEqual([]);
     expect(fixture.internal.takeSupervision()).toBe("");
     release();
     await fixture.internal.delegations.get(start.details.delegationId).completion;
+    expect(fixture.internal.subagentScheduler.claimDeliveries("s")).toMatchObject([{ delegationId: start.details.delegationId }]);
     expect(fixture.events.some((event) => event.event.type === "message_end" && event.event.message.toolName === "TaskReport")).toBe(true);
     await fixture.runtime.dispose();
   });
@@ -434,7 +454,7 @@ describe("parent supervision connectivity", () => {
     await fixture.runtime.dispose();
   });
 
-  it("delivers a final report at the next active tool boundary without TaskWait or an idle prompt", async () => {
+  it("主轮工具执行期间完成的报告不在边界插入，由调度器唯一投递且可显式重读", async () => {
     interceptChildren(["child-held"]);
     const fixture = parent(32);
     let release!: () => void;
@@ -457,37 +477,40 @@ describe("parent supervision connectivity", () => {
     const contexts = setStream(fixture.internal.agent, (_context, index) => !index ? reply(["parent-work"]) : reply());
     await fixture.internal.agent.prompt("Continue independent work");
     expect(contexts).toHaveLength(2);
-    expect(JSON.stringify(contexts[1].messages)).toContain(record.result.report);
-    expect(record.reportDelivered).toBe(true);
+    expect(JSON.stringify(contexts[1].messages)).not.toContain(record.result.report);
+    expect(record.reportDelivered).toBe(false);
     expect(fixture.internal.agent.state.messages.filter((message: any) => message.role === "user")).toHaveLength(1);
-    const prompt = vi.spyOn(fixture.internal.agent, "prompt");
-    await fixture.internal.resumeAfterDelegations();
-    expect(prompt).not.toHaveBeenCalled();
-    // 用户/模型显式按 id 重读仍返回原报告，不重新触发自动投递。
-    const reread = await fixture.internal.buildSubagentWaitTool().execute("reread", { delegationIds: [record.delegationId] });
-    expect(reread.content[0].text).toContain(record.result.report);
+    const scheduler = fixture.internal.subagentScheduler;
+    expect(scheduler.claimDeliveries("s")).toMatchObject([{ delegationId: record.delegationId, report: record.result.report }]);
+    scheduler.ackDeliveries("s", [record.delegationId]);
+    expect(record.reportDelivered).toBe(true);
+    const reread = await fixture.internal.buildSubagentInspectTool().execute("reread", { delegationId: record.delegationId });
+    expect(reread.content[0].text).toContain("child-held");
+    expect(reread.details.executions).toMatchObject([{ execution: 1, report: record.result.report }]);
     const steer = vi.spyOn(fixture.internal.agent, "steer");
     fixture.internal.queueSupervisionAtBoundary();
     expect(steer).not.toHaveBeenCalled();
+    expect(scheduler.claimDeliveries("s")).toEqual([]);
     await fixture.runtime.dispose();
   });
 
-  it("does not automatically repeat a final report already returned by TaskWait", async () => {
+  it("调度器已投递的最终报告不再从活动轮边界重复送达", async () => {
     interceptChildren([]);
     const fixture = parent(32);
     const start = await fixture.internal.buildSubagentTool().execute("task", { agent: "explorer", task: "Inspect" });
     const record = fixture.internal.delegations.get(start.details.delegationId);
     await record.completion;
-    const waited = await fixture.internal.buildSubagentWaitTool().execute("wait", { delegationIds: [record.delegationId] });
-    expect(waited.content[0].text).toContain(record.result.report);
+    const scheduler = fixture.internal.subagentScheduler;
+    expect(scheduler.claimDeliveries("s")).toMatchObject([{ delegationId: record.delegationId, report: record.result.report }]);
+    scheduler.ackDeliveries("s", [record.delegationId]);
     const contexts = setStream(fixture.internal.agent, () => reply());
     await fixture.internal.agent.prompt("Finish using the report already read");
-    await fixture.internal.resumeAfterDelegations();
+    expect(scheduler.claimDeliveries("s")).toEqual([]);
     expect(contexts).toHaveLength(1);
     await fixture.runtime.dispose();
   });
 
-  it("waits for snapshot settlement before idle delivery and exposes a resumable execution once", async () => {
+  it("快照保存不阻塞报告投递，保存结束后不会重复投递", async () => {
     interceptChildren([]);
     const fixture = parent(32);
     let release!: () => void;
@@ -504,21 +527,20 @@ describe("parent supervision connectivity", () => {
     const record = fixture.internal.delegations.get(start.details.delegationId);
     await saving;
     const contexts = setStream(fixture.internal.agent, () => reply());
-    const resume = fixture.internal.resumeAfterDelegations();
+    const scheduler = fixture.internal.subagentScheduler;
     try {
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(record).toMatchObject({ status: "completed", settling: true, reportDelivered: false });
+      await record.completion;
+      expect(record).toMatchObject({ status: "completed", settling: false, reportDelivered: false });
+      expect(scheduler.claimDeliveries("s")).toMatchObject([{ delegationId: record.delegationId, report: record.result.report }]);
+      scheduler.ackDeliveries("s", [record.delegationId]);
       expect(contexts).toHaveLength(0);
     } finally {
       release();
-      await resume;
     }
-    expect(contexts).toHaveLength(1);
-    expect(JSON.stringify(contexts[0].messages)).toContain(record.result.report);
+    await vi.waitFor(() => expect(record.snapshotPending).toBe(false));
     expect(fixture.runtime.subagentRecallStatus(record.delegationId)).toMatchObject({ canResume: true, execution: 1 });
-    await fixture.internal.resumeAfterDelegations();
-    expect(contexts).toHaveLength(1);
+    expect(scheduler.claimDeliveries("s")).toEqual([]);
+    expect(contexts).toHaveLength(0);
     await fixture.runtime.dispose();
   });
 
@@ -540,7 +562,7 @@ describe("parent supervision connectivity", () => {
     await fixture.runtime.dispose();
   });
 
-  it("wakes idle final-report waiting with progress, and refuses foreign or stale controls", async () => {
+  it("增量报告不唤醒空闲主轮，拒绝跨会话和过期控制", async () => {
     interceptChildren([["a"], ["b"]]);
     const fixture = parent(1);
     let release!: () => void;
@@ -550,12 +572,15 @@ describe("parent supervision connectivity", () => {
       return { ok: true, content: "ok" };
     });
     const start = await fixture.internal.buildSubagentTool().execute("task", { agent: "explorer", task: "inspect" });
-    const contexts = setStream(fixture.internal.agent, () => { release(); return reply(); });
-    await fixture.internal.resumeAfterDelegations();
-    expect(contexts.length).toBeGreaterThan(0);
-    expect(JSON.stringify(contexts[0].messages)).toContain("Runtime subagent supervision");
+    const contexts = setStream(fixture.internal.agent, () => reply());
+    await vi.waitFor(() => expect(fixture.internal.hasSupervision()).toBe(true));
+    expect(contexts).toHaveLength(0);
+    expect(fixture.internal.takeSupervision()).toContain("Runtime subagent supervision");
+    release();
+    await fixture.internal.delegations.get(start.details.delegationId).completion;
     expect(() => fixture.runtime.stopSubagent("foreign")).toThrow("not found");
     expect((await fixture.internal.buildSubagentGuideTool().execute("guide", { delegationId: start.details.delegationId, instruction: "stale" })).details.error).toBeTruthy();
+    expect((await fixture.internal.buildSubagentSendTool().execute("send", { delegationId: start.details.delegationId, instruction: "stale" })).isError).toBe(true);
     await fixture.runtime.dispose();
   });
 
@@ -571,11 +596,14 @@ describe("parent supervision connectivity", () => {
     const receipt = fixture.runtime.stopSubagent(first.details.delegationId);
     expect(receipt).toMatchObject({ collaboration: { phase: "stopping", stopSource: "user" } });
     expect(fixture.internal.delegations.get(second.details.delegationId).run.observation.snapshot().phase).toBe("running");
-    fixture.internal.runCancelled = true;
-    fixture.internal.abortRunningDelegations();
+    await fixture.runtime.abort();
+    expect(fixture.internal.delegations.get(second.details.delegationId).status).toBe("running");
+    const stopping = fixture.runtime.stopSubagents([], { suppressDelivery: true });
     release();
+    await stopping;
     await Promise.all([...fixture.internal.delegations.values()].map((record: any) => record.completion));
-    expect(fixture.internal.supervisionInbox.size).toBe(0);
+    expect(fixture.internal.subagentScheduler.claimDeliveries("s", [second.details.delegationId])).toEqual([]);
+    expect(fixture.internal.takeSupervision()).toBe("");
     await fixture.runtime.dispose();
   });
 
@@ -656,10 +684,11 @@ describe("程序生成的子代理协调快照", () => {
     await fixture.internal.settleDelegation(record, { agentName: "explorer", status: "completed", report: "结果", toolCalls: 1, turns: 1 });
     expect(fixture.internal.coordinationVersion).toBe(2);
     expect(fixture.internal.subagentCoordinationSnapshot()).toContain("终态报告待投递 1");
-    fixture.internal.markDelegationReportDelivered(record);
-    expect(fixture.internal.coordinationVersion).toBe(3);
-    fixture.internal.markDelegationReportDelivered(record);
-    expect(fixture.internal.coordinationVersion).toBe(3);
+    const scheduler = fixture.internal.subagentScheduler;
+    expect(scheduler.claimDeliveries("s")).toMatchObject([{ delegationId: record.delegationId, report: "结果" }]);
+    scheduler.ackDeliveries("s", [record.delegationId]);
+    expect(scheduler.claimDeliveries("s")).toEqual([]);
+    expect(fixture.internal.coordinationVersion).toBe(2);
     expect(fixture.internal.subagentCoordinationSnapshot()).toContain("已提供供审阅");
     expect(fixture.internal.subagentCoordinationSnapshot()).toContain("不代表已审阅");
     const old = register(fixture, "old", "completed");
@@ -762,12 +791,17 @@ describe("程序生成的子代理协调快照", () => {
   it("投递最终正文后刷新状态，不重复投递正文", async () => {
     const fixture = parent();
     const record = register(fixture, "child", "completed");
-    Object.assign(record, { result: { report: "最终报告正文" } });
+    Object.assign(record, { result: { status: "completed", report: "最终报告正文" } });
+    const scheduler = fixture.internal.subagentScheduler;
+    scheduler.recordSettled("s", record);
     fixture.internal.markSubagentCoordination(record);
-    await fixture.internal.prepareSubagentCoordination({ messages: fixture.internal.agent.state.messages });
-    const report = fixture.internal.takeFinishedDelegationReports([record]);
-    expect(report).toContain("最终报告正文");
-    expect(fixture.internal.takeFinishedDelegationReports([record])).toBe("");
+    const initial = await fixture.internal.prepareSubagentCoordination({ messages: fixture.internal.agent.state.messages });
+    expect(JSON.stringify(initial.context.messages)).toContain("终态报告待投递 1");
+    expect(scheduler.claimDeliveries("s")).toMatchObject([{ delegationId: record.delegationId, report: "最终报告正文" }]);
+    scheduler.ackDeliveries("s", [record.delegationId]);
+    expect(scheduler.claimDeliveries("s")).toEqual([]);
+    // 下次协调事件只刷新投递状态，不把报告正文写入快照。
+    fixture.internal.markSubagentCoordination(record);
     const updated = await fixture.internal.prepareSubagentCoordination({ messages: fixture.internal.agent.state.messages });
     expect(JSON.stringify(updated.context.messages)).toContain("终态报告待投递 0");
     expect(JSON.stringify(updated.context.messages)).not.toContain("最终报告正文");

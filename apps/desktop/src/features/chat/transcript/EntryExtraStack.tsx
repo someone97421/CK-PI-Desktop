@@ -15,7 +15,8 @@ import {
   SlotErrorBoundary,
   SlotMount,
   slotElement,
-  useSlotEntries,
+  matchedEntries,
+  useEntryExtras,
   useSlotSessionId,
 } from "../../../plugins/renderer-slots/use-slots";
 import type { SlotEntry } from "../../../plugins/renderer-slots/registry";
@@ -94,14 +95,17 @@ function EntryExtraBlock({
  * The slot region of one finished assistant reply: a block per registration,
  * in registration order, or nothing when no plugin registered the slot.
  */
-export function EntryExtraStack({ message, task }: { message: SlotReply; task?: PluginEntryExtraSlotProps["task"] }) {
-  const entries = useSlotEntries("entryExtra");
+export function EntryExtraStack({ message, task, hasAttachments = false }: {
+  message: SlotReply; task?: PluginEntryExtraSlotProps["task"]; hasAttachments?: boolean;
+}) {
+  const candidates = useEntryExtras();
   const sessionId = useSlotSessionId();
+  const entries = matchedEntries(candidates, message, sessionId, hasAttachments);
   if (entries.length === 0) return null;
   return (
     <div className="pi-entry-extra-stack">
       {entries.map((entry) => (
-        <SlotErrorBoundary key={entry.id} entry={entry}>
+        <SlotErrorBoundary key={entry.sequence} entry={entry}>
           <EntryExtraBlock entry={entry} message={message} sessionId={sessionId} task={task} />
         </SlotErrorBoundary>
       ))}

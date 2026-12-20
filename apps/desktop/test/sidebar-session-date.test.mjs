@@ -52,9 +52,9 @@ test("invalid timestamps do not render a misleading date", () => {
   assert.equal(formatSessionLastReplyDate("not-a-date"), "");
 });
 
-test("project session rows show the date until hover or focus reveals actions", () => {
+test("最近会话与项目行均显示日期，悬停或聚焦后显示操作", () => {
   assert.doesNotMatch(sidebarSource, /\bsidebarSessionTime\b/);
-  assert.match(sidebarSource, /const lastReplyDate = options\.projectPath \|\| options\.insideRemoteSection/);
+  assert.match(sidebarSource, /const lastReplyDate = options\.projectPath \|\| options\.insideRemoteSection \|\| options\.recent/);
   assert.match(sidebarSource, /className=\{cx\([\s\S]*?"thread-item-meta"[\s\S]*?sessionMenu === session\.id/);
   assert.match(sidebarSource, /className="thread-item-last-reply"/);
   assert.match(

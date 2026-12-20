@@ -66,6 +66,7 @@ function assistantTurnPropsEqual(
     previous.entry.anchorId !== next.entry.anchorId ||
     previous.entry.task !== next.entry.task ||
     previous.entry.sourceMessages !== next.entry.sourceMessages ||
+    previous.entry.modelMessages !== next.entry.modelMessages ||
     previous.entry.finalMessageId !== next.entry.finalMessageId ||
     previous.entry.parts.length !== next.entry.parts.length
   ) {

@@ -9,6 +9,8 @@ import { IPC, IPC_WHITELIST } from "../../../packages/shared/src/protocol.ts";
 register(new URL("./helpers/ts-import-hooks.mjs", import.meta.url));
 const transcript = await import("../src/lib/session-transcript.ts");
 const safety = await import("../src/lib/remote-session-safety.ts");
+const transcriptDisplayMode = await import("../src/lib/transcript-display-mode.ts");
+const archiveSettings = await import("../src/lib/session-auto-archive.ts");
 const permissions = await import("../src/lib/pending-permissions.ts");
 const smartStop = await import("../src/lib/composer-smart-stop.ts");
 function load(relative, imports, globals = {}) {
@@ -295,6 +297,9 @@ test("the real store/API/preload/IPC path uploads bounded ids with more than 64 
   const { api } = load("../src/lib/api.ts", {
     "@pi-desktop/shared": shared, "./plan-history": {}, "./remote-session-safety": safety,
     "@pi-desktop/i18n": { resolveLocale: (locale) => locale === "zh-CN" ? "zh-CN" : "en" },
+    "./composer-suggestion-message": load("../src/lib/composer-suggestion-message.ts", {}),
+    "./transcript-display-mode.ts": transcriptDisplayMode,
+    "./session-auto-archive.ts": archiveSettings,
     "./remote-ipc-safety": { guardRemoteInvocation() {} },
     "./plugin-view-api": load("../src/lib/plugin-view-api.ts", { "@pi-desktop/shared": shared }),
   }, { window: { piDesktop: bridge } });

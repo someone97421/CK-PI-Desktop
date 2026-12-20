@@ -155,6 +155,18 @@ export function createSessionConfigurationQueue(options: {
 
   return {
     configure,
+    saveModel: <T>(id: string, save: () => Promise<T>) => serialized(id, async () => {
+      const saved = await save();
+      // 热切换覆盖待应用的旧模型，下一轮仍需应用工作模式和权限。
+      const draft = pending.get(id);
+      if (draft && (draft.patch.providerId !== undefined || draft.patch.modelId !== undefined || draft.patch.thinkingLevel !== undefined)) {
+        const { mode, permissionMode } = draft.patch;
+        if (mode === undefined && permissionMode === undefined) pending.delete(id);
+        else pending.set(id, { patch: { mode, permissionMode } });
+        changed(id);
+      }
+      return saved;
+    }),
     flush,
     decorate,
     hasPending: (id: string) => pending.has(id),

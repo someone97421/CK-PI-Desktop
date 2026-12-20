@@ -16,7 +16,7 @@ const run = promisify(execFile);
 const inspectSidebar = async () => {
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   const body = document.querySelector(".sidebar-body");
-  const temporary = document.querySelector(".sidebar-session-group-body.standalone");
+  const recent = document.querySelector(".sidebar-session-group-body.standalone");
   const pinned = document.querySelector(".sidebar-session-group-body.pinned");
   const projects = document.querySelector(".sidebar-session-groups");
   const pointFor = (selector) => {
@@ -30,10 +30,9 @@ const inspectSidebar = async () => {
   return {
     viewport: innerHeight,
     pinned: pinned.clientHeight,
-    temporaryHeight: temporary.clientHeight,
-    temporaryCount: temporary.querySelectorAll("[data-sidebar-session-row]").length,
+    recent: recent.clientHeight,
+    recentCount: recent.querySelectorAll("[data-sidebar-session-row]").length,
     projectCount: projects.querySelectorAll("[data-sidebar-session-row]").length,
-    sidebarWidth: document.querySelector(".sidebar").getBoundingClientRect().width,
     projectHeight: projects.clientHeight,
     project: pointFor('.sidebar-session-groups [data-sidebar-session-row="session-1"] .thread-item-main'),
     settings: pointFor('[data-nav="settings"]'),
@@ -44,7 +43,7 @@ const inspectSidebar = async () => {
 
 test("sidebar keeps project sessions and Settings reachable after loading more and zooming", {
   skip: process.platform === "linux" && !process.env.DISPLAY && "Electron requires a display",
-}, async () => {
+}, async (t) => {
   const temp = await mkdtemp(join(tmpdir(), "pi-sidebar-height-"));
   try {
     await build({
@@ -95,23 +94,22 @@ app.whenReady().then(async () => {
   await win.loadFile(join(__dirname, "index.html"));
   await evaluate("window.sidebarProbe.then(() => true)");
   const initial = await inspect();
-  assert.equal(initial.sidebarWidth, 275);
-  assert.equal(initial.temporaryCount, 8);
+  assert.equal(initial.recentCount, 10);
   assert.equal(initial.projectCount, 3);
-  await evaluate("document.querySelector('.sidebar-session-groups .sidebar-load-more').click()");
+  await evaluate(${JSON.stringify('document.querySelector(\'[data-action="recent-sessions-load-more"]\').click()')});
   const loaded = await inspect();
-  assert.equal(loaded.projectCount, 8);
+  assert.equal(loaded.recentCount, initial.recentCount * 2);
   assert.ok(loaded.project, JSON.stringify(loaded));
+  await evaluate("document.querySelector('.sidebar-session-groups .sidebar-load-more').click()");
+  assert.equal((await inspect()).projectCount, 8);
 
-  const compactHeight = 350;
-  wc.setZoomFactor(win.getContentSize()[1] / compactHeight);
+  const compactZoom = win.getContentSize()[1] / 490;
+  wc.setZoomFactor(compactZoom);
   const compact = await inspect();
-  assert.ok(Math.abs(compact.viewport - compactHeight) <= 1, JSON.stringify(compact));
-  assert.equal(compact.sidebarWidth, 275);
-  assert.equal(compact.projectCount, loaded.projectCount);
+  assert.ok(Math.abs(compact.viewport - 490) <= 1, JSON.stringify(compact));
+  assert.equal(compact.recentCount, loaded.recentCount);
   assert.ok(compact.project, "Project row clipped: " + JSON.stringify(compact));
-  assert.ok(compact.pinned < loaded.pinned, JSON.stringify(compact));
-  assert.ok(compact.temporaryHeight < loaded.temporaryHeight, JSON.stringify(compact));
+  assert.ok(compact.recent < loaded.recent, JSON.stringify(compact));
   assert.ok(compact.settings, JSON.stringify(compact));
   const point = {
     x: Math.round(compact.project.x * wc.getZoomFactor()),
@@ -122,6 +120,7 @@ app.whenReady().then(async () => {
   wc.sendInputEvent({ type: "mouseUp", ...point });
   await inspect();
   assert.deepEqual(await evaluate("window.sidebarProbe.then(({ calls }) => calls)"), ["session-1"]);
+  console.log(JSON.stringify({ compactViewport: compact.viewport, recentHeight: compact.recent, projectHeight: compact.projectHeight }));
 
   wc.setZoomFactor(3);
   const extreme = await inspect();
@@ -134,18 +133,56 @@ app.whenReady().then(async () => {
 
   wc.setZoomFactor(1);
   const restored = await inspect();
-  assert.equal(restored.projectCount, loaded.projectCount);
-  assert.equal(restored.temporaryHeight, loaded.temporaryHeight);
-  assert.equal(restored.pinned, loaded.pinned);
+  assert.equal(restored.recentCount, loaded.recentCount);
+  assert.equal(restored.recent, loaded.recent);
   assert.ok(restored.project);
-  assert.ok(restored.settings);
+
+  await evaluate("window.sidebarProbe.then((probe) => probe.showMorePins())");
+  const roomyPins = await inspect();
+  wc.setZoomFactor(compactZoom);
+  const compactPins = await inspect();
+  assert.ok(compactPins.pinned < roomyPins.pinned, JSON.stringify(compactPins));
+  assert.ok(compactPins.project, JSON.stringify(compactPins));
+
+  // Dragging the Recent handle resizes the list, and the height and the fold
+  // survive a reload.
+  wc.setZoomFactor(1);
+  await inspect();
+  const handle = await evaluate(${JSON.stringify(`(() => {
+    const el = document.querySelector('[data-action="resize-recent-sessions"]');
+    el.scrollIntoView({ block: "center" });
+    const box = el.getBoundingClientRect();
+    return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+  })()`)});
+  const beforeDrag = (await inspect()).recent;
+  const press = { x: handle.x, y: handle.y, button: "left", clickCount: 1 };
+  wc.sendInputEvent({ type: "mouseDown", ...press });
+  for (const dy of [-20, -40, -58]) {
+    wc.sendInputEvent({ type: "mouseMove", x: handle.x, y: handle.y + dy, button: "left", modifiers: ["leftButtonDown"] });
+  }
+  wc.sendInputEvent({ type: "mouseUp", ...press, y: handle.y - 58 });
+  const dragged = await inspect();
+  assert.ok(Math.abs(beforeDrag - 58 - dragged.recent) <= 2, JSON.stringify({ beforeDrag, after: dragged.recent }));
+  const stored = await evaluate("JSON.parse(localStorage.getItem('pi.desktop.sidebarRecentSessions'))");
+  assert.ok(Math.abs(stored.height - dragged.recent) <= 2, JSON.stringify(stored));
+  await win.reload();
+  await new Promise((resolve) => wc.once("did-finish-load", resolve));
+  await evaluate("window.sidebarProbe.then(() => true)");
+  assert.equal((await inspect()).recent, dragged.recent);
+  await evaluate(${JSON.stringify('document.querySelector(\'[data-action="toggle-recent-sessions-collapse"]\').click()')});
+  await win.reload();
+  await new Promise((resolve) => wc.once("did-finish-load", resolve));
+  await evaluate("window.sidebarProbe.then(() => true)");
+  assert.equal(await evaluate(${JSON.stringify('document.querySelector(\'[data-action="toggle-recent-sessions-collapse"]\').getAttribute("aria-expanded")')}), "false");
+  console.log(JSON.stringify({ recentBeforeDrag: beforeDrag, recentAfterDrag: dragged.recent }));
 }).then(() => app.exit(0), (error) => { console.error(error); app.exit(1); });
 `);
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
-    await run(resolveElectronBinary(root).electronBinary, [join(temp, "main.cjs")], {
+    const { stdout } = await run(resolveElectronBinary(root).electronBinary, [join(temp, "main.cjs")], {
       env, timeout: 30_000,
     });
+    t.diagnostic(stdout.trim());
   } finally {
     await rm(temp, { recursive: true, force: true });
   }

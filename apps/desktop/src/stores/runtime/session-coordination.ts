@@ -32,6 +32,7 @@ import type { AppState, DraftSessionConfiguration } from "../app-state";
 import type { SessionRuntime } from "./session-runtime";
 import type { StoreAccess } from "../slices/types";
 import { switchWorkPanelSession } from "../slices/work-panel-slice";
+import { decorateSessions } from "../helpers/store-helpers";
 
 export function isPlanConfigurationBlockedError(error: unknown): boolean {
   if (!error || typeof error !== "object") {
@@ -85,10 +86,6 @@ export type SessionCoordination = {
 
 export type SessionCoordinationDependencies = StoreAccess & {
   runtime: SessionRuntime;
-  decorateSessions: (
-    sessions: SessionSummary[],
-    meta: AppState["sessionMeta"],
-  ) => SessionSummary[];
   withoutRecordKey: <T>(record: Record<string, T>, key: string) => Record<string, T>;
   untitledTaskTitle: () => string;
 };
@@ -97,7 +94,6 @@ export function createSessionCoordination({
   get,
   set,
   runtime,
-  decorateSessions,
   withoutRecordKey,
   untitledTaskTitle,
 }: SessionCoordinationDependencies): SessionCoordination {
@@ -221,7 +217,7 @@ export function createSessionCoordination({
         activate: options.activate,
       });
       const shared: Partial<AppState> = {
-        sessions: decorateSessions(commit.sessions, current.sessionMeta),
+        sessions: decorateSessions(commit.sessions, current.sessionMeta, current.sessions),
         sessionHistory: {
           ...current.sessionHistory,
           [summary.id]: historyWindow,

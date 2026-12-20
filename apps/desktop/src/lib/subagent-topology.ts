@@ -207,7 +207,7 @@ export function delegationTimingBounds(
  */
 export function collectDelegationStatuses(
   items: readonly AssistantActivityItem[],
-  options?: { turnLive?: boolean },
+  options?: { turnLive?: boolean; liveDelegationIds?: ReadonlySet<string> },
 ): ReadonlyMap<string, SubagentOutcome> {
   const statuses = new Map<string, SubagentOutcome>();
   for (const item of items) {
@@ -241,11 +241,16 @@ export function collectDelegationStatuses(
     }
   }
   if (options?.turnLive === false) {
+    const liveIds = options.liveDelegationIds;
     for (const item of items) {
       if (item.kind !== "tool" || !isDelegationActivityItem(item)) continue;
       const payload = asRecord(toolResultPayload(item.message));
       const id = delegationExecutionKey(payload);
       if (typeof id !== "string" || !id) continue;
+      if (liveIds?.has(id) && (!statuses.has(id) || statuses.get(id) === "running")) {
+        statuses.set(id, "running");
+        continue;
+      }
       if (payload?.status === "running" && typeof payload.statusRevision === "number" &&
           Number.isSafeInteger(payload.statusRevision) && payload.statusRevision >= 0) continue;
       const current = statuses.get(id);
@@ -356,18 +361,21 @@ export function delegationRoster(
       const record = asRecord(entry);
       const delegationId = record?.delegationId;
       if (typeof delegationId !== "string" || !delegationId) continue;
-      const agent = record?.agent;
+      const agent = record?.agent ?? record?.agentName;
       const startedAt = timestamp(record?.startedAt);
       const completedAt = timestamp(record?.completedAt);
+      const recordedDuration = timestamp(record?.durationMs);
+      const durationMs =
+        startedAt !== undefined && completedAt !== undefined
+          ? Math.max(0, completedAt - startedAt)
+          : recordedDuration;
       roster.push({
         delegationId,
         agentName: typeof agent === "string" ? agent : "",
         status: fromStopped
           ? stoppedEntryStatus(record?.status)
           : (asDelegationStatus(record?.status) ?? "running"),
-        ...(startedAt !== undefined && completedAt !== undefined
-          ? { durationMs: Math.max(0, completedAt - startedAt) }
-          : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
       });
     }
   };

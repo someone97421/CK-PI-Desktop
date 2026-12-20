@@ -14,7 +14,12 @@ function tightenCsp(): Plugin {
   return {
     name: "pi-tighten-csp",
     apply: "build",
-    transformIndexHtml(html) {
+    transformIndexHtml(html, { filename }) {
+      if (filename.endsWith("computer-cursor.html")) {
+        return html
+          .replace(/script-src [^;]*;/, "script-src 'self';")
+          .replace(/connect-src [^;]*;/, "connect-src 'none';");
+      }
       return html
         .replace(" 'unsafe-eval'", "")
         .replace(
@@ -157,9 +162,13 @@ export default defineConfig({
       // plain Vite. Enabling esbuild minification roughly halves the emitted
       // renderer chunks with no behavior change.
       minify: "esbuild",
+      // Electron loads renderer chunks from local disk/asar, and lazy vendor
+      // bundles (Shiki grammars, Mermaid) exceed Vite's 500 kB web default.
+      chunkSizeWarningLimit: 1000,
       rollupOptions: {
         input: {
           index: resolve(__dirname, "index.html"),
+          "computer-cursor": resolve(__dirname, "computer-cursor.html"),
         },
       },
     },

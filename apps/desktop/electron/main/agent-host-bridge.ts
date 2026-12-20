@@ -1,7 +1,10 @@
+import { backgroundContinuationRequest } from "./runtime/background-continuations";
 import {
   AgentHost,
   RacpError,
   TRUSTED_MODE_ORIGIN,
+  TRUSTED_BACKGROUND_CONTINUATION,
+  type TrustedBackgroundContinuation,
   type TrustedModeOrigin,
   type ApprovalPort,
   type Principal,
@@ -114,6 +117,8 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
           ...(request.attachments ? { attachments: request.attachments } : {}),
           ...(request.permissionCeiling ? { permissionMode: request.permissionCeiling } : {}),
         };
+        const background = request[TRUSTED_BACKGROUND_CONTINUATION];
+        if (background) backgroundContinuationRequest(promptRequest, background);
         if (request.queueId) {
           markConnectorQueueRequest(promptRequest, request.queueId, request.idempotencyKey?.startsWith("connector:") === true);
         }
@@ -364,6 +369,15 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
         context: { requestId: `plugin-task-${Date.now()}` },
       });
     },
+    startBackgroundContinuation(sessionId: string, continuation: TrustedBackgroundContinuation) {
+      return agentHost.startTurn(DESKTOP_PRINCIPAL, {
+        [TRUSTED_BACKGROUND_CONTINUATION]: continuation,
+        sessionId, admission: "reject_if_busy",
+        input: { text: "Background job result ready" },
+        context: { requestId: `background-continuation-${continuation.id}` },
+      });
+    },
+
     startModeContinuation(sessionId: string, origin: TrustedModeOrigin, content: string) {
       return forIpc(() => agentHost.startTurn(DESKTOP_PRINCIPAL, {
         [TRUSTED_MODE_ORIGIN]: origin,

@@ -24,6 +24,7 @@ import {
   type ExternalSource,
 } from "../importers";
 import type { AgentSidecar } from "../agent-sidecar";
+import { stopBackgroundWorkOrThrow } from "../runtime/background-stop";
 import type { HostProcess } from "../host-process";
 import type { Logger } from "../logger";
 import type { PersistenceOutbox } from "../persistence-outbox";
@@ -245,6 +246,7 @@ export function registerSessionIpc({
           { errorCode: ErrorCodes.AGENT_BUSY },
         );
       }
+      await stopBackgroundWorkOrThrow({ sidecar, host: currentHost, sessionId });
       rewriteFence = beginTranscriptRewrite(sessionId);
       const result = await persistenceOutbox.prepareSessionReplacement(sessionId, () => currentHost, async () => {
         if (sidecar) {

@@ -4,6 +4,8 @@ import { app, dialog, shell } from "electron";
 import { importSkillFolders, readLastSkillImportDirectory, writeLastSkillImportDirectory } from "../skill-folder-import";
 import { importSkillFile } from "../skill-file-import";
 import { ErrorCodes, IPC, type ActivationScope, type AgentCapabilityMove, type AgentCapabilityQuery, type BuiltinSkillRecord, type UserSkillRecord, type UserSubagentRecord } from "@pi-desktop/shared";
+import { isAgentLikeMode, isModeRunOpen, modePermissionFor, type ModeRunResult } from "@pi-desktop/shared";
+import { hasSavedPtcMode } from "../runtime/legacy-ptc";
 import { loadSubagentDefinitions, type UserSubagentDocument } from "@pi-desktop/agent-runtime";
 import { builtinSkillCatalog } from "../builtin-skills";
 import type { HostProcess } from "../host-process";
@@ -383,15 +385,32 @@ export function registerSkillsIpc({
    * page can keep its row and let the user turn it back on; `subagents` is the
    * delegation catalog and never lists one.
    */
-  handle(IPC.invoke.subagentCatalog, async (input?: { sessionId?: string }) => {
+  handle(IPC.invoke.subagentCatalog, async (input?: { sessionId?: string; mode: string }) => {
     let projectPath: string | undefined;
+    let mode = input?.mode;
     if (input?.sessionId) {
       if (!host) throw new Error("host unavailable");
-      const result = await host.call("session.get", { id: input.sessionId, messageLimit: 1 }) as { session?: { projectPath?: string; temporaryWorkspacePath?: string } };
+      const result = await host.call<{ session?: { mode?: string; projectPath?: string; temporaryWorkspacePath?: string } }>(
+        "session.get", { id: input.sessionId, messageLimit: 1 },
+      );
       if (!result.session) throw new Error("session not found");
       projectPath = result.session.projectPath ?? result.session.temporaryWorkspacePath;
+      mode = result.session.mode ?? "agent";
+      if (mode === "ptc") {
+        const state = await host.call<ModeRunResult>("modes.get", { sessionId: input.sessionId, includePtcSnapshot: true });
+        if (hasSavedPtcMode(state)) {
+          const { run, ptcSnapshot } = state;
+          const stageId = run?.modeId === mode && isModeRunOpen(run.state) ? run.stageId : ptcSnapshot?.stages[0]?.id;
+          if (!ptcSnapshot || modePermissionFor(ptcSnapshot, stageId) !== "agent") {
+            return { subagents: [], builtins: [], diagnostics: [], projectPath: projectPath ?? null };
+          }
+        }
+      }
     } else {
       projectPath = (await optionalWorkspaceRoot()) ?? undefined;
+    }
+    if (mode && !isAgentLikeMode(mode)) {
+      return { subagents: [], builtins: [], diagnostics: [], projectPath: projectPath ?? null };
     }
     const disabled = await disabledBuiltinSubagents();
     const { definitions, builtins, diagnostics } = await loadSubagentDefinitions(

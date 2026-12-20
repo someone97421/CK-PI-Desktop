@@ -464,6 +464,7 @@ pub fn clear_goal_with_run(db: &Database, session_id: &str) -> Result<(bool, Opt
 
 /// Accumulate what the goal consumed. This is a settlement side fact: it never
 /// changes the revision and never fails because the goal is gone.
+#[cfg(test)]
 pub fn record_goal_usage(
     db: &Database,
     session_id: &str,
@@ -480,6 +481,7 @@ pub fn record_goal_usage(
 
 /// Point the goal at the run that last carried it. A run belonging to another
 /// session is refused rather than stored.
+#[cfg(test)]
 pub fn set_goal_last_run(db: &Database, session_id: &str, run_id: Option<&str>) -> Result<bool> {
     let conn = db.conn();
     if let Some(run_id) = run_id {

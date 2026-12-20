@@ -31,7 +31,7 @@ pub(super) async fn handle(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let mut waiting_for = None;
-    let (st, primary_path, group, target_paths, all_session_ids) = loop {
+    let (mut st, primary_path, group, target_paths, all_session_ids) = loop {
         let st = state.lock().await;
         let primary_path = st
             .db
@@ -235,7 +235,7 @@ pub(super) async fn handle(
     // database transaction has committed.
     for id in &deleted_session_ids {
         crate::transcripts::remove_session_files(st.db.data_dir(), id);
-        drop_session_side_data(&st, id);
+        drop_session_side_data(&mut st, id);
     }
     drop(st);
     super::worktree_rpc::spawn_orphan_cleanup(&state);

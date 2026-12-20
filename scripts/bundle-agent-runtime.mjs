@@ -39,6 +39,23 @@ async function bundleImageResizeAssets(directory) {
   );
 }
 
+// 安装包不带 node_modules，沙盒线程和 WASM 与运行时分块一起发布。
+async function bundleCodemodeAssets(directory) {
+  const chunks = join(directory, "chunks");
+  const root = await realpath(join(packageRoot, "node_modules/@earendil-works/pi-codemode"));
+  const codemodeRequire = createRequire(join(root, "package.json"));
+  await build({
+    entryPoints: [join(packageRoot, "src/codemode/worker.ts")],
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    minify: true,
+    outfile: join(chunks, "codemode-worker.js"),
+    banner: { js: banner },
+  });
+  await copyFile(codemodeRequire.resolve("quickjs-wasi/quickjs.wasm"), join(chunks, "quickjs.wasm"));
+}
+
 export async function writeBundlePackageManifest(directory) {
   await writeFile(
     join(directory, "package.json"),
@@ -67,6 +84,7 @@ export async function bundleAgentRuntime(outputDir = join(packageRoot, "dist-bun
       banner: { js: banner },
     });
     await bundleImageResizeAssets(stagingDir);
+    await bundleCodemodeAssets(stagingDir);
     await writeBundlePackageManifest(stagingDir);
 
     // 新资源全部生成成功后再替换，失败时保留上一份可用的完整产物。

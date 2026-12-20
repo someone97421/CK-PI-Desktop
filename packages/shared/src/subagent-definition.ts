@@ -80,6 +80,8 @@ export type SubagentDefinition = {
   /** Markdown body used as the delegate's system prompt. */
   prompt: string;
   source: SubagentSource;
+  modeOwner?: string;
+  catalogMode?: string;
   /** Absolute path of a user-owned global document. */
   filePath?: string;
 };
@@ -111,7 +113,11 @@ export const SUBAGENT_INHERIT_TOKEN = "inherit";
  */
 export const SUBAGENT_INHERIT_DENY_TOOLS: readonly string[] = [
   "Task",
-  "TaskWait",
+  "TaskSend",
+  "BashOutput",
+  "BashList",
+  "BashStop",
+  "codemode",
   "TaskList",
   "TaskStop",
   "TaskGuide",
