@@ -156,9 +156,15 @@ describe("createHeadlessLaunchResolver", () => {
       errorCode: "CONTEXT_COMPACTION_FAILED", message: expect.stringContaining("headless"),
     });
     expect(calls.some((call) => call.method === "providers.getSecret")).toBe(false);
-    for (const contextStrategy of [undefined, "pi-desktop", "codex"]) {
-      const launch = await resolver.resolve("s1", session, { contextStrategy });
-      expect(launch.sidecarParams.contextStrategy).toBe(contextStrategy);
+    for (const [settings, strategy, turns] of [
+      [{}, "codex", "auto"],
+      [{ contextStrategy: "pi-desktop" }, "pi-desktop", 0],
+      [{ contextStrategy: "codex" }, "codex", "auto"],
+      [{ contextRetainedTurns: 0 }, "pi-desktop", 0],
+      [{ contextRetainedTurns: 3 }, "codex", 3],
+    ] as const) {
+      const launch = await resolver.resolve("s1", session, settings);
+      expect(launch.sidecarParams).toMatchObject({ contextStrategy: strategy, contextRetainedTurns: turns });
     }
   });
 

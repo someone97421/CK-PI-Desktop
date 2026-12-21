@@ -64,6 +64,16 @@ describe("可迁移应用设置", () => {
     expect(exportPortableSettings(source, "ai")).toMatchObject(ai);
   });
 
+  it("旧压缩设置按原行为导入，指定轮数和插件选择可一起导出", () => {
+    expect(parsePortableSettings({ contextStrategy: "pi-desktop" }, "ai").contextRetainedTurns).toBe(0);
+    expect(parsePortableSettings({ contextStrategy: "codex" }, "ai").contextRetainedTurns).toBe("auto");
+    expect(parsePortableSettings({}, "ai")).not.toHaveProperty("contextRetainedTurns");
+    for (const contextStrategy of ["codex", "plugin:demo/custom"]) {
+      const prefs = { contextStrategy, contextRetainedTurns: 3 };
+      expect(exportPortableSettings({ ...settings, ...prefs }, "ai")).toMatchObject(prefs);
+    }
+  });
+
   it("导出已确认的有效默认值并保留平台相关字段缺失", () => {
     expect(exportPortableSettings(settings, "general")).toEqual({
       defaultMode: "agent",
@@ -81,7 +91,8 @@ describe("可迁移应用设置", () => {
       preSendCompactOnModelChange: false,
       jevEnabled: false,
       sessionAutoArchiveDays: null,
-      contextStrategy: "pi-desktop",
+      contextStrategy: "codex",
+      contextRetainedTurns: "auto",
       backgroundJobContinuationEnabled: true,
     });
     expect(exportPortableSettings(settings, "network")).toEqual({
@@ -220,6 +231,9 @@ describe("可迁移应用设置", () => {
     ["ai", { jevEnabled: null }],
     ["ai", { sessionAutoArchiveDays: 8 }],
     ["ai", { contextStrategy: false }],
+    ["ai", { contextRetainedTurns: -1 }],
+    ["ai", { contextRetainedTurns: 2.5 }],
+    ["ai", { contextRetainedTurns: "3" }],
     ["ai", { backgroundJobContinuationEnabled: "false" }],
     ["media", { imageGeneration: {} }],
     ["media", { imageGenerationModels: [null] }],

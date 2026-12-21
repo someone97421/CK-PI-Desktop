@@ -1,4 +1,4 @@
-import { acceptsCodemodePreference, isAgentLikeMode, type SessionSummary } from "@pi-desktop/shared";
+import { acceptsCodemodePreference, isAgentLikeMode, resolveContextRetention, type SessionSummary } from "@pi-desktop/shared";
 import { legacyPtcResources } from "./legacy-ptc";
 import { enabledModeSkillsOrNone, type ModeSkillCatalog } from "./mode-skills";
 import { runtimeToolDefinitions } from "./tool-binding";
@@ -958,7 +958,7 @@ export function createSessionLaunchRuntime({
         ...(!legacy && isAgentLikeMode(mode) && settings.computerUse?.enabled === true ? { computerUseEnabled: true } : {}),
         backgroundJobContinuationEnabled: settings.backgroundJobContinuationEnabled !== false && mode === "agent",
         ...(codemodeEnabled ? { codemodeEnabled } : {}),
-        contextStrategy: settings.contextStrategy,
+        ...resolveContextRetention(settings),
         ...(jevApiKey ? { jevApiKey } : {}),
         commandShell,
         scratchDir,

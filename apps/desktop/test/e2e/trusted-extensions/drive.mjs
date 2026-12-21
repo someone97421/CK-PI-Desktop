@@ -196,14 +196,26 @@ for (const count of [1, 2]) {
   check("selected strategy builds context with durable state " + count,
     wire.includes("FIXTURE-NOTES-" + count) && wire.includes(content) && !wire.includes("please add 20 and 22"));
 }
-await selectStrategy("Codex-style compression", "codex");
+await selectStrategy("Built-in compression", "codex");
 const restoredPrompt = await tool("pi_agent_prompt", { sessionId, content: "check native context" });
 await waitForTurn(sessionId, restoredPrompt.turnId);
 await waitForReply(sessionId, "check native context");
 const nativeWire = JSON.stringify(readRequests().at(-1).payload.messages);
 check("global switch retires plugin and restores unmodified history", nativeWire.includes("please add 20 and 22") &&
   !nativeWire.includes("FIXTURE-NOTES-") && readFileSync(join(root, "hooks.log"), "utf8").includes("strategy retired"));
-await selectStrategy("pi-desktop compression", "pi-desktop");
+for (const [value, turns, strategy] of [["3", 3, "codex"], ["", "auto", "codex"], ["0", 0, "pi-desktop"]]) {
+  await ui.run((next) => {
+    const field = document.querySelector('input[aria-label="Turns to keep after context compression"]');
+    field.focus();
+    field.value = next;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.blur();
+  }, value);
+  await ui.until(async ([expected, id]) => {
+    const result = await window.piDesktop.invoke(window.piDesktop.channels.invoke.settingsGet);
+    return result.ok && result.data?.contextRetainedTurns === expected && result.data?.contextStrategy === id;
+  }, [turns, strategy], "persist retained turns: " + turns);
+}
 const openedModels = await ui.run((label) => {
   const button = [...document.querySelectorAll(".settings-nav-item")].find((entry) => entry.textContent?.includes(label));
   button?.click();

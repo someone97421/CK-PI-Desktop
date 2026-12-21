@@ -96,8 +96,8 @@ async function fixture(options: {
   };
   return {
     requests, writes, events, base, get checkpoint() { return checkpoint; },
-    async start(contextStrategy?: string, compaction?: ContextCompactionRecord) {
-      const runtime = new DesktopAgentRuntime({ ...base, contextStrategy, compaction });
+    async start(contextStrategy?: string, compaction?: ContextCompactionRecord, contextRetainedTurns?: number | "auto") {
+      const runtime = new DesktopAgentRuntime({ ...base, contextStrategy, contextRetainedTurns, compaction });
       runtimes.push(runtime);
       await runtime.loadTrustedExtensions();
       return runtime;
@@ -105,24 +105,36 @@ async function fixture(options: {
   };
 }
 
-it.each([undefined, "codex"])("restores the %s checkpoint shape without changing history", async (strategy) => {
+it.each([
+  { strategy: undefined, turns: undefined, count: 0 },
+  { strategy: "pi-desktop", turns: 0, count: 0 },
+  { strategy: "codex", turns: "auto" as const, count: 2 },
+  { strategy: "codex", turns: 1, count: 1 },
+  { strategy: "codex", turns: 5, count: 2 },
+])("恢复压缩后的完整问答：$strategy / $turns", async ({ strategy, turns, count }) => {
   const run = await fixture();
-  const first = await run.start(strategy);
+  const first = await run.start(strategy, undefined, turns);
   await first.compactManually();
   await first.dispose();
-  expect(run.checkpoint?.retainedTail).toHaveLength(strategy ? 2 : 0);
-  const restored = await run.start(strategy, run.checkpoint);
+  expect(run.checkpoint?.retainedTail).toHaveLength(count * 2);
+  const restored = await run.start(strategy, run.checkpoint, turns);
   await restored.prompt("Latest instruction");
   expect(run.requests).toHaveLength(2);
   const wire = run.requests[1]!;
   expect(wire).toContain("Checkpoint fixture.");
-  expect(wire).not.toContain("first reply");
+  expect(wire.includes("first reply")).toBe(count === 2);
+  expect(wire.includes("second reply")).toBe(count > 0);
   expect(wire.indexOf("Checkpoint fixture.")).toBeLessThan(wire.indexOf("Latest instruction"));
-  if (strategy) {
-    expect(wire.indexOf("first request")).toBeGreaterThan(-1);
-    expect(wire.indexOf("first request")).toBeLessThan(wire.indexOf("second request"));
-    expect(wire.indexOf("second request")).toBeLessThan(wire.indexOf("Checkpoint fixture."));
-  } else expect(wire).not.toContain("first request");
+  expect(wire.includes("first request")).toBe(count === 2);
+  expect(wire.includes("second request")).toBe(count > 0);
+  if (count === 2) {
+    expect(wire.indexOf("first request")).toBeLessThan(wire.indexOf("first reply"));
+    expect(wire.indexOf("first reply")).toBeLessThan(wire.indexOf("second request"));
+  }
+  if (count > 0) {
+    expect(wire.indexOf("second request")).toBeLessThan(wire.indexOf("second reply"));
+    expect(wire.indexOf("second reply")).toBeLessThan(wire.indexOf("Checkpoint fixture."));
+  }
 });
 
 const selected = "plugin:demo/notes";
@@ -294,6 +306,20 @@ it("projects the tool continuation with the newly selected model budget", async 
   expect(run.requests[1]).toContain(marker);
   expect(run.requests[1]).toContain('"tool_call_id":"transaction"');
   expect(run.checkpoint).toBeUndefined();
+});
+
+it("轮数变化时不复用旧配置，0 轮仍保留进行中的请求", async () => {
+  const run = await fixture();
+  const runtime = await run.start("codex", undefined, 3);
+  const config = { ...run.base, contextStrategy: "codex", contextRetainedTurns: 3 };
+  expect(runtime.firstMismatch(config)).toBeNull();
+  expect(runtime.firstMismatch({ ...config, contextRetainedTurns: 1 })).toBe("contextStrategy");
+  const coordinator = new ContextCoordinator("pi-desktop", run.base.host, "fixture", () => {
+    throw new Error("不需要计算预算");
+  }, 0);
+  const users: AgentMessage[] = ["之前", "当前"].map((content, timestamp) => ({ role: "user", content, timestamp }));
+  expect(coordinator.retain(users, false, 200)).toEqual([]);
+  expect(coordinator.retain(users, true, 200)).toEqual([users[1]]);
 });
 
 it("reloads a changed strategy implementation even at the same entry path", async () => {

@@ -53,11 +53,13 @@
 
 2026-12-20 对齐上游 `9314ae932`。Host 在每步迁移前备份：[38→39](../crates/host-core/src/db/context_strategy_migration.rs) 增加可重建的策略缓存；[39→40](../crates/host-core/src/db/ptc_migration.rs) 区分旧自定义 `ptc` 和内置模式，保留有效快照，无法确认的旧会话按 Plan 处理，旧默认及定时任务的 `ptc` 回到 Agent。协议 11、转录格式 2 不变。共用数据目录回退时先完全退出两版程序、另存现有数据，再恢复目标版本对应的迁移前备份；不能仅下调 `user_version`，备份后的新增记录不会随旧库恢复。
 
+压缩后携带的轮数 `contextRetainedTurns`（`auto` 或非负整数）按用户消息与 Agent 最终正文成对计算，进行中的请求不占轮数。未设置时，旧 `contextStrategy: pi-desktop` 对应 0，`codex` 或未选择对应自动；插件仍独立处理。保存时保留旧策略 ID。新问答沿用 `recent_window`，以 `retainedTailBeforeSummary` 标记放在摘要前。旧 `codex-users-v1` 按原样恢复，不补造旧回复或重写历史。旧版忽略新标记，按摘要在前恢复窗口，后续压缩不支持按轮保留问答。
+
 旧 `TaskWait` 只用于历史展示；新任务按会话调度，续跑按执行区分投递回执。旧子代理快照无 `writeScope` 时沿用角色权限；显式指定的写入范围随快照恢复。旧 `scheduledTasksEnabled` 不再暂停调度，仍启用的任务将恢复运行，需按任务暂停。最近会话改用设备本地高度和折叠状态，不沿用旧分页设置。保留迁移链和旧转录读取，直至不再支持相关数据库与历史记录。核查入口：[迁移调度](../crates/host-core/src/db/repositories.rs)、[任务调度](../packages/agent-runtime/src/subagent-scheduler.ts)。
 
 旧 `session-message-outbox.json` 可能含子代理摘要截断留下的孤立 UTF-16 代理项。[Host 发送端](../packages/host-runtime/src/host-process.ts) 在回放时仅将残缺字符替换为 `U+FFFD`，保留完整字符与字面转义。无需删队列或迁移数据库；等待超时不是写入回执，未确认项保留供后续回放。核查入口：[队列恢复](../apps/desktop/test/persistence-outbox.test.mjs)。
 
-待写文件仍为同一数组，按会话独立回放，保留同会话顺序、失败退避与让行。桌面和局域网远控打开最新对话时可随 `sessionGet` 请求 `includePending`；可选 `pendingMessages` 仅用于按消息 ID 合并显示，不计入 Host 分页坐标或持久化凭证。旧客户端忽略该字段，旧主程序仍只返回正式历史。
+待写文件仍为同一数组，按会话独立回放，保留同会话顺序、失败退避与让行。桌面和局域网远控打开最新对话时可随 `sessionGet` 请求 `includePending`；可选 `pendingMessages` 仅用于按消息 ID 合并显示，不计入 Host 分页坐标或持久化凭证。任务完成通知可另带 `taskFinalMessage`，只补同一任务缺失的回复，不改变任务根或重复写入。旧客户端忽略新增字段，旧主程序仍只返回正式历史。
 
 模式目录优先读取 `mode.yaml`，没有清单时仍读写 `mode.md`。旧自定义 PTC 会话只从与快照唯一匹配的模式包加载技能，历史或当前任一停用项均不加载。旧子代理实时摘要缺少 `executionId` 时用 `delegationId` 匹配首次执行。旧设置入口 `general`、`ai` 分别落到外观、智能体行为；带搜索锚点时按设置项归属跳转。未配置 `sidebarModules` 的模块默认显示，关闭定时任务入口不影响调度。
 

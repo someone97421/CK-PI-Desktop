@@ -9,11 +9,11 @@ type TaskRecord = {
   childReceipts: Map<number, MessageUsage>;
   operations: Map<string, MessageUsage>;
   delegated: boolean;
-  finalCandidate?: string;
+  finalCandidate?: UiMessage;
   snapshot?: MessageTask;
   fullUsage?: MessageUsage;
 };
-type Publisher = (sessionId: string, turnId: string, message: UiMessage, echo: boolean) => Promise<void>;
+type Publisher = (sessionId: string, turnId: string, message: UiMessage, echo: boolean, final?: UiMessage) => Promise<void>;
 
 // MCP 一次派单的文本片段共用终态回执，不能按消息 ID 分别记账。
 function mcpChildKey(parent: string | undefined, provider: string | undefined) {
@@ -85,7 +85,9 @@ export class TaskTranscript {
     this.echoes.add(message);
     this.dirty.add(record);
     try {
-      await this.publisher(record.sessionId, record.summary.id, message, echo);
+      // 只在完成通知中附带一次最终正文；持久化与插件事件仍以任务根为主消息。
+      const final = record.summary.finalMessageId ? record.finalCandidate : undefined;
+      await this.publisher(record.sessionId, record.summary.id, message, echo, final);
       if (record.root === message) this.dirty.delete(record);
       if (!this.dirty.size) this.retryDelay = 1_000;
     } catch (error) {
@@ -200,7 +202,7 @@ export class TaskTranscript {
       if (attributed || !usageMap.has(key)) usageMap.set(key, attributed);
       if (!child && record.summary.status === "running") {
         record.finalCandidate = message.status === "complete" && !message.error && message.content.trim()
-          ? message.id : undefined;
+          ? message : undefined;
       }
       changed = true;
     }
@@ -238,9 +240,11 @@ export class TaskTranscript {
       ...record.summary, status, endedAt: new Date(endedAt).toISOString(),
       runTiming: record.summary.runTiming ? { ...record.summary.runTiming, endedAt } : undefined,
       revision: (record.summary.revision ?? 0) + 1,
-      finalMessageId: status === "completed" ? record.finalCandidate : undefined,
+      finalMessageId: status === "completed" ? record.finalCandidate?.id : undefined,
     };
-    return this.publish(record);
+    const published = this.publish(record);
+    record.finalCandidate = undefined;
+    return published;
   }
 
   usage(sessionId: string, turnId: string): MessageUsage | undefined {

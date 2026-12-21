@@ -5,7 +5,7 @@ import test from "node:test";
 register(new URL("./helpers/ts-import-hooks.mjs", import.meta.url));
 const { createSessionRuntime } = await import("../src/stores/runtime/session-runtime.ts");
 const { api } = await import("../src/lib/api.ts");
-const { durableCoversLiveSessionMessages, mergeLiveSessionMessages } =
+const { durableCoversLiveSessionMessages, mergeLiveSessionMessages, mergePendingSessionMessages, projectMessageEnd } =
   await import("../src/lib/session-transcript.ts");
 
 const createdAt = "2026-10-01T00:00:00Z";
@@ -13,6 +13,35 @@ const row = (id, content = id) => ({ id, role: "assistant", status: "complete", 
 const history = { messageStart: 10, hasMoreBefore: true };
 const large = "x".repeat(3 * 1024 * 1024);
 const huge = large.repeat(3);
+
+test("远控错过回复后，终态摘要按任务补回正文，不重复、不错位、不复活旧窗口", () => {
+  const user = { ...row("q"), role: "user", taskId: "t" };
+  const next = { ...user, id: "next", taskId: "t2" };
+  const task = { id: "t", status: "completed", finalMessageId: "a", revision: 5 };
+  const answer = { ...row("a", "完整答案"), modelId: "model", taskId: "t", turnId: "t", task };
+  const event = { type: "message_end", taskSummary: true, message: { ...user, turnId: "t", task }, taskFinalMessage: { ...row("a", "完整答案"), modelId: "model" } };
+  const partial = { ...answer, content: "", status: "streaming" };
+  for (const rows of [[user, next], [{ ...user, taskId: undefined }, next], [user, partial, next], [user, answer, next]]) {
+    const result = projectMessageEnd(projectMessageEnd(rows, event), event);
+    assert.deepEqual(result.map(m => m.id), ["q", "a", "next"]);
+    assert.deepEqual(result[1], answer);
+    assert.equal(result[0].task, task);
+  }
+  assert.deepEqual(projectMessageEnd([next], event), [next]);
+  const newer = { ...user, task: { ...task, revision: 6, finalMessageId: "other" } };
+  assert.deepEqual(projectMessageEnd([newer], event), [newer]);
+});
+
+test("重连时完整正文优先于同 ID 旧流式占位，空正文不算写入确认", () => {
+  const answer = row("a", "正文");
+  assert.equal(durableCoversLiveSessionMessages([row("a", "\n")], [answer]), true);
+  for (const stale of [row("a", ""), { ...row("a", "正"), status: "streaming" }]) {
+    assert.equal(mergeLiveSessionMessages([stale], [answer])[0], answer);
+    assert.equal(mergeLiveSessionMessages([answer], [stale])[0], answer);
+    assert.equal(mergePendingSessionMessages([stale], [answer], false)[0], answer);
+    assert.equal(durableCoversLiveSessionMessages([stale], [answer]), false);
+  }
+});
 
 function fixture(patch = {}) {
   let state = {

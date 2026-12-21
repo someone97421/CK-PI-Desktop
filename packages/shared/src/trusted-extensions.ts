@@ -1,3 +1,5 @@
+import type { AppSettings } from "./types/settings.js";
+
 /**
  * Trusted extensions (D387, ADR 0214, spec 07-plugins/16-trusted-extensions.md).
  *
@@ -31,6 +33,16 @@ export function pluginStrategyKey(pluginId: string, id: string): string {
 
 export const DEFAULT_CONTEXT_STRATEGY = "pi-desktop";
 export const CODEX_CONTEXT_STRATEGY = "codex";
+
+/** 旧配置只有策略名。保留旧 ID 以便旧客户端仍能识别，插件独立接管压缩。 */
+export function resolveContextRetention({ contextStrategy, contextRetainedTurns }: Pick<AppSettings, "contextStrategy" | "contextRetainedTurns">) {
+  const turns = contextRetainedTurns ?? (contextStrategy === DEFAULT_CONTEXT_STRATEGY ? 0 : "auto");
+  const builtin = !contextStrategy || contextStrategy === DEFAULT_CONTEXT_STRATEGY || contextStrategy === CODEX_CONTEXT_STRATEGY;
+  return {
+    contextStrategy: builtin ? (turns === 0 ? DEFAULT_CONTEXT_STRATEGY : CODEX_CONTEXT_STRATEGY) : contextStrategy,
+    contextRetainedTurns: turns,
+  };
+}
 
 export type TrustedExtensionDiagnosticKind =
   | "load_error"

@@ -65,6 +65,14 @@ type CheckpointProjection = {
 };
 const checkpointProjections = new WeakMap<AgentMessage, CheckpointProjection>();
 
+/** 新问答窗口与旧用户原文都放在摘要之前；故障恢复窗口仍保持摘要在前。 */
+function beforeSummary(details: unknown): boolean {
+  return Boolean(details && typeof details === "object" && checkpointFallback(details) === undefined && (
+    ("retainedTailBeforeSummary" in details && details.retainedTailBeforeSummary === true) ||
+    ("retainedTailShape" in details && details.retainedTailShape === CODEX_USER_TAIL_SHAPE)
+  ));
+}
+
 function projectCheckpoint(
   entry: CheckpointProjection["entry"], retained: CheckpointProjection["retained"],
   retainedUser: AgentMessage | undefined, identity?: ReasoningReplayIdentity,
@@ -72,10 +80,9 @@ function projectCheckpoint(
   const reasoning = identity?.requiresCompletionsReasoningReplay === false
     ? [] : retainedReasoningToMessages(retained, entry.timestamp, identity);
   const details = entry.details;
-  const codexActive = details && typeof details === "object" && "retainedTailShape" in details &&
-    details.retainedTailShape === CODEX_USER_TAIL_SHAPE && "retainedTailMode" in details &&
-    details.retainedTailMode === "active_turn" && checkpointFallback(details) === undefined && entry.summary.trim().length > 0;
-  const resume = (retainedUser !== undefined || Boolean(codexActive)) && reasoning.length === 0;
+  const active = details && typeof details === "object" && "retainedTailMode" in details &&
+    details.retainedTailMode === "active_turn" && beforeSummary(details) && entry.summary.trim().length > 0;
+  const resume = (retainedUser !== undefined || Boolean(active)) && reasoning.length === 0;
   const summary = createCompactionSummaryMessage(entry.summary, entry.tokensBefore, entry.timestamp, resume);
   checkpointProjections.set(summary, { entry, retained, reasoning, identity, retainedUser, resume });
   return { summary, reasoning, resume };
@@ -126,16 +133,15 @@ export function sessionEntryToContextMessages(
 
       const tail = entry.retainedTail.filter((message) => isContextMessage(message) &&
         !(message.role === "system" && system.length > 0));
-      const codex = details && typeof details === "object" && "retainedTailShape" in details &&
-        details.retainedTailShape === CODEX_USER_TAIL_SHAPE && checkpointFallback(details) === undefined;
+      const historyFirst = beforeSummary(details);
       const retainedUser = details && typeof details === "object" &&
         "retainedTailMode" in details && details.retainedTailMode === "active_turn" &&
         checkpointFallback(details) === undefined && entry.summary.trim().length > 0 &&
-        !codex && tail.length === 1 && tail[0]?.role === "user" ? tail[0] : undefined;
+        !historyFirst && tail.length === 1 && tail[0]?.role === "user" ? tail[0] : undefined;
       const { summary, reasoning, resume } = projectCheckpoint(
         entry, retainedReasoningFromDetails(details), retainedUser, identity,
       );
-      if (codex) return [...system, ...tail, summary, ...reasoning];
+      if (historyFirst) return [...system, ...tail, summary, ...reasoning];
       return resume
         ? [...system, ...tail, summary]
         : [...system, summary, ...reasoning, ...tail];

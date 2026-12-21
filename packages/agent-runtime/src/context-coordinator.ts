@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { LocalRequestError, type UserMessage } from "@earendil-works/pi-ai";
+import { LocalRequestError } from "@earendil-works/pi-ai";
 import type { ContextStrategy, ContextStrategyRequest, ContextStrategyScope } from "@pi-desktop/plugin-sdk";
 import {
   CODEX_CONTEXT_STRATEGY, DEFAULT_CONTEXT_STRATEGY, pluginStrategyKey,
@@ -11,8 +11,8 @@ import { strategyContext, type StagedStrategyState } from "./context-strategy-st
 import { HandlerLifecycle } from "./extensions/handler-lifecycle.js";
 import { isKnownExtensionEvent, TRUSTED_EXTENSION_EVENT_CAPABILITIES } from "./extensions/event-capabilities.js";
 import type { RuntimeHost } from "./host-client.js";
-import { userMessageTextForCheckpoint } from "./checkpoint-users.js";
-import { CODEX_USER_TAIL_SHAPE } from "./compaction-tail.js";
+import { selectRetainedTurns } from "./checkpoint-users.js";
+import { COMPACTION_RETAINED_TAIL_SHAPE } from "./compaction-tail.js";
 
 export const STRATEGY_FAILURE_MESSAGE = "The selected context strategy failed or is unavailable. Check Conversation settings.";
 
@@ -24,21 +24,21 @@ type Input = { messages: AgentMessage[]; reason: ContextStrategyRequest["reason"
 type Projection = { messages: AgentMessage[]; summary?: string; strategyState?: StagedStrategyState };
 type BudgetFor = (messages: AgentMessage[], basis: "history" | "projection") => ContextBudget;
 type Policy = {
-  checkpointDetails?: { retainedTailShape?: typeof CODEX_USER_TAIL_SHAPE };
+  checkpointDetails?: { retainedTailShape?: typeof COMPACTION_RETAINED_TAIL_SHAPE; retainedTailBeforeSummary?: true };
   project(input: Input, signal?: AbortSignal): Promise<Projection>;
-  retain(users: UserMessage[], active: boolean): UserMessage[];
+  retain: typeof selectRetainedTurns;
 };
 
 const builtinPolicies = new Map<string, Policy>([
   [DEFAULT_CONTEXT_STRATEGY, {
     checkpointDetails: {},
     project: async ({ messages }) => ({ messages }),
-    retain: (users, active) => active ? users.slice(-1) : [],
+    retain: (messages, active, _turns, budget) => selectRetainedTurns(messages, active, 0, budget),
   }],
   [CODEX_CONTEXT_STRATEGY, {
-    checkpointDetails: { retainedTailShape: CODEX_USER_TAIL_SHAPE },
+    checkpointDetails: { retainedTailShape: COMPACTION_RETAINED_TAIL_SHAPE, retainedTailBeforeSummary: true },
     project: async ({ messages }) => ({ messages }),
-    retain: (users) => users.map((user) => ({ ...user, content: userMessageTextForCheckpoint(user) })),
+    retain: selectRetainedTurns,
   }],
 ]);
 
@@ -64,7 +64,8 @@ export class ContextCoordinator {
   private prompt?: string;
   private sealed = false;
 
-  constructor(id: string | undefined, host: RuntimeHost, sessionId: string, budgetFor: BudgetFor) {
+  constructor(id: string | undefined, host: RuntimeHost, sessionId: string, budgetFor: BudgetFor,
+    private readonly turns: number | "auto" = "auto") {
     this.host = host;
     this.sessionId = sessionId;
     this.budgetFor = budgetFor;
@@ -84,12 +85,12 @@ export class ContextCoordinator {
     return this.policy.checkpointDetails;
   }
 
-  matches(id?: string) {
-    return this.id === (id ?? DEFAULT_CONTEXT_STRATEGY);
+  matches(id?: string, turns: number | "auto" = "auto") {
+    return this.id === (id ?? DEFAULT_CONTEXT_STRATEGY) && this.turns === turns;
   }
 
-  retain(messages: AgentMessage[], active: boolean) {
-    return this.policy.retain(messages.filter((message): message is UserMessage => message.role === "user"), active);
+  retain(messages: AgentMessage[], active: boolean, budget: number) {
+    return this.policy.retain(messages, active, this.turns, budget);
   }
 
   register(spec: TrustedExtensionSpec, definition: ContextStrategy, api: Registration["api"]) {

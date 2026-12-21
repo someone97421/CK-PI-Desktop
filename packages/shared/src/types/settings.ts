@@ -208,6 +208,8 @@ export type AppSettings = {
   /** 普通轮次的过程展示方式；缺省全部折叠，任务级抽屉保持独立。 */
   transcriptDisplayMode?: TranscriptDisplayMode;
   contextStrategy?: string;
+  /** 内置压缩保留的最近完整问答轮数；自动只受原文预算限制。 */
+  contextRetainedTurns?: number | "auto";
   codemodeEnabled?: boolean;
   backgroundJobContinuationEnabled?: boolean;
   sessionAutoArchiveDays?: 7 | 14 | 30 | null;

@@ -14,7 +14,6 @@ import { ContextCoordinator, STRATEGY_FAILURE_MESSAGE } from "./context-coordina
 import { extensionIdentity } from "./extensions/identity.js";
 import type { StagedStrategyState } from "./context-strategy-state.js";
 import { validateReplacement } from "./context-plan.js";
-import { selectRetainedUserMessages } from "./checkpoint-users.js";
 import { LocalRequestError } from "@earendil-works/pi-ai";
 import {
   BASH_LIST_TOOL_NAME,
@@ -1146,6 +1145,7 @@ export type AgentRuntimeOptions = {
   checkpointAnchorIndex?: number;
   compactionSettings?: ContextCompactionSettings;
   contextStrategy?: string;
+  contextRetainedTurns?: number | "auto";
   /**
    * Which compaction family to use. Tests set it explicitly; production reads
    * `PI_DESKTOP_COMPACTION_STRATEGY` and otherwise summarizes.
@@ -1209,6 +1209,7 @@ export type RuntimeMatchConfig = {
   pluginSkills?: PluginSkillDef[];
   trustedExtensions?: TrustedExtensionSpec[];
   contextStrategy?: string;
+  contextRetainedTurns?: number | "auto";
   customSystemPrompt?: CustomSystemPrompt;
   projectInstructions?: ProjectInstructions;
   projectMemory?: string;
@@ -2136,7 +2137,7 @@ export class DesktopAgentRuntime {
     this.projectMemory = opts.projectMemory?.trim() || undefined;
     this.compactionEnabled = compactionEnabled(opts.compactionSettings);
     this.coordinator = new ContextCoordinator(opts.contextStrategy, opts.host, opts.sessionId,
-      (messages, basis) => this.contextBudget(messages, this.model, this.declaredTools(), basis));
+      (messages, basis) => this.contextBudget(messages, this.model, this.declaredTools(), basis), opts.contextRetainedTurns);
     this.compactionStrategy = opts.contextStrategy ? "summary" : resolveCompactionStrategy(opts.compactionStrategy);
 
     this.savedDelegationResults = subagentResultsFromHistory(opts.history ?? []);
@@ -3284,7 +3285,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       ["externalSubagentModels", safeJson(this.externalSubagentModels) === safeJson(config.externalSubagentModels ?? {})],
       ["trustedExtensions", trustedExtensionIds(this.trustedExtensionSpecs) === trustedExtensionIds(config.trustedExtensions ?? [])],
       ["compactionProvider", compactionProvidersEqual(this.compactionCandidate, config.compactionProvider)],
-      ["contextStrategy", this.coordinator.matches(config.contextStrategy)],
+      ["contextStrategy", this.coordinator.matches(config.contextStrategy, config.contextRetainedTurns)],
       ["audioEnhancement", safeJson(this.mediaEnhancements.audioEnhancement) === safeJson(config.audioEnhancement)],
       ["videoEnhancement", safeJson(this.mediaEnhancements.videoEnhancement) === safeJson(config.videoEnhancement)],
     ];
@@ -3713,7 +3714,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
             ? this.model.provider : m.providerId,
           model: m.modelId || this.model.id,
           usage: usageToPi(m.usage),
-          stopReason: "stop",
+          stopReason: m.status === "aborted" ? "aborted" : "stop",
           timestamp,
         };
         append(m.id, assistant);
@@ -8035,14 +8036,13 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     for (const message of preparation.retainedTail) {
       collectMessageFileOperations(message, fileOps, executedCallIds);
     }
-    const candidates = this.coordinator.retain(messagesToSummarize, retentionMode === "active_turn");
     return {
       ...preparation,
       firstKeptEntryId: this.fullEntries.at(-1)?.id,
       messagesToSummarize,
       turnPrefixMessages: [],
       isSplitTurn: false,
-      retainedTail: selectRetainedUserMessages(candidates, retainedUserTokens),
+      retainedTail: this.coordinator.retain(messagesToSummarize, retentionMode === "active_turn", retainedUserTokens),
       fileOps,
     };
   }

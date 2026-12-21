@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { estimateOutputCapInputTokens } from "./output-cap.js";
-import { selectRetainedUserMessages } from "./checkpoint-users.js";
+import { selectRetainedTurns, selectRetainedUserMessages } from "./checkpoint-users.js";
+import { retainedTailForContext } from "./checkpoint-retained-tail.js";
 import {
   CHECKPOINT_TRUNCATION_MARKER,
   COMPACTION_RETAINED_TAIL_SHAPE,
@@ -158,5 +159,32 @@ describe("the tail shape marker", () => {
     // `retainedTailForContext` narrows a tail to one user message unless the
     // checkpoint recorded this exact value, so it is a persisted contract.
     expect(COMPACTION_RETAINED_TAIL_SHAPE).toBe("recent_window");
+  });
+});
+
+describe("按完整问答保留上下文", () => {
+  it("只保留最终正文，工具、思考、进度和失败回复不计轮数", () => {
+    const reply = assistant("答案");
+    if (reply.role !== "assistant") throw new Error("需要助手消息");
+    reply.content.unshift({ type: "thinking", thinking: "推理" },
+      { type: "text", text: "进度", textSignature: '{"v":1,"id":"msg_progress","phase":"commentary"}' });
+    const tail = selectRetainedTurns([
+      user("旧问"), assistant("旧答"), user("提问"), toolCallAssistant("read"), toolResult("read", "工具内容"),
+      reply, user("已停止"), assistant("未完成", { stopReason: "aborted" }),
+    ], false, 1, 2000);
+    expect(tail.map(m => m.role)).toEqual(["user", "assistant"]);
+    expect(tail[0]).toMatchObject({ content: "提问" });
+    expect(tail[1]).toMatchObject({ content: [{ type: "text", text: "答案" }], usage: { totalTokens: 0 } });
+  });
+
+  it("优先当前请求，历史问答整轮取舍，连续压缩不重复保留", () => {
+    const history = [user("旧问"), assistant("很长".repeat(2000)), user("问"), assistant("答")];
+    const tail = selectRetainedTurns([...history, user("当前"), toolCallAssistant("read")], true, "auto", 300);
+    expect(tail.map(m => m.role)).toEqual(["user", "assistant", "user"]);
+    expect(tail[2]).toMatchObject({ content: "当前" });
+    expect(selectRetainedTurns(history.slice(0, 2), false, 1, 300)).toEqual([]);
+    const restored = retainedTailForContext(tail, { retainedTailShape: "recent_window", retainedTailBeforeSummary: true });
+    const next = selectRetainedTurns([...restored!, assistant("新答")], false, 1, 300);
+    expect(next).toMatchObject([{ content: "当前" }, { content: [{ text: "新答" }] }]);
   });
 });

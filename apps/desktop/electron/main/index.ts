@@ -995,8 +995,11 @@ const sidecarRuntime = createSidecarRuntime({
 });
 emitAgentEvent = sidecarRuntime.emitAgentEvent;
 const { startSidecar } = sidecarRuntime;
-sessionCoordination.taskTranscript.setPublisher(async (sessionId, turnId, message, echo) => {
-  if (echo) emitAgentEvent({ sessionId, turnId, ts: Date.now(), event: { type: "message_end", message, taskSummary: true } });
+sessionCoordination.taskTranscript.setPublisher(async (sessionId, turnId, message, echo, taskFinalMessage) => {
+  if (echo) emitAgentEvent({
+    sessionId, turnId, ts: Date.now(),
+    event: { type: "message_end", message, taskSummary: true, taskFinalMessage },
+  });
   try {
     await persistenceOutbox.enqueue({ key: `message:${sessionId}:${message.id}`, sessionId, turnId, message }, getHost);
   } catch (error) {

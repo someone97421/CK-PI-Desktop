@@ -37,6 +37,24 @@ function fixture() {
   return { task, published, observe, message };
 }
 
+test("任务结束通知带最终正文，持久化仍更新用户根消息，迟到统计不重发正文", async () => {
+  const f = fixture();
+  const updates = [];
+  f.task.setPublisher(async (_session, _turn, root, echo, final) => updates.push({ root, echo, final }));
+  f.message("question", { role: "user", content: "问题" });
+  f.message("answer", { content: "最终答案", modelId: "main" });
+  await f.task.finish("session", "turn", "completed");
+  const { root, echo, final } = updates.at(-1);
+  assert.equal(root.id, "question");
+  assert.equal(echo, true);
+  assert.equal(final.id, root.task.finalMessageId);
+  assert.equal(final.content, "最终答案");
+  assert.equal(final.modelId, "main");
+  assert.equal(root.task.status, "completed");
+  f.observe({ type: "usage", usage: usage("late") });
+  assert.equal(updates.at(-1).final, undefined);
+});
+
 test("长任务消息只带汇总，结算仍保留全部去重用量明细", async () => {
   const f = fixture();
   let expected;

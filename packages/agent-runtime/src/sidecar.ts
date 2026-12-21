@@ -196,6 +196,7 @@ type RuntimeParams = {
   projectMemory?: string;
   compactionSettings?: ContextCompactionSettings;
   contextStrategy?: string;
+  contextRetainedTurns?: number | "auto";
   attachmentsDir?: string;
   userMessageId?: string;
   sessionMessage?: SessionMessageOrigin;
@@ -317,6 +318,7 @@ async function runtimeFor(
   const config = {
     mode,
     contextStrategy: params.contextStrategy,
+    contextRetainedTurns: params.contextRetainedTurns,
     provider,
     thinkingLevel,
     pluginTools,
@@ -402,6 +404,7 @@ async function runtimeFor(
     backgroundJobContinuationEnabled: params.backgroundJobContinuationEnabled === true,
     codemodeEnabled: config.codemodeEnabled,
     contextStrategy: config.contextStrategy,
+    contextRetainedTurns: config.contextRetainedTurns,
     archivedHistory: true,
     history,
     compaction,

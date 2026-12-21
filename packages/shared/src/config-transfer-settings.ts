@@ -26,7 +26,7 @@ import { isProviderRetryCount, readProviderRetryCount } from "./provider-retry.j
 import { parseSpeechBinding, SPEECH_ROLES } from "./speech.js";
 import { isGlobalPermissionMode } from "./types/permissions.js";
 import { isBuiltinMode } from "./types/common.js";
-import { DEFAULT_CONTEXT_STRATEGY } from "./trusted-extensions.js";
+import { resolveContextRetention } from "./trusted-extensions.js";
 
 export const SESSION_AUTO_ARCHIVE_DAYS = [7, 14, 30] as const;
 
@@ -71,7 +71,7 @@ export const PORTABLE_SETTING_KEYS: Record<
   ai: [
     "providerRetryCount", "runStatusReminderMinutes", "askToolTimeoutMinutes",
     "preSendCompactIdleMinutes", "preSendCompactOnModelChange", "jevEnabled",
-    "sessionAutoArchiveDays", "contextStrategy", "backgroundJobContinuationEnabled",
+    "sessionAutoArchiveDays", "contextStrategy", "contextRetainedTurns", "backgroundJobContinuationEnabled",
   ],
   media: ["imageGeneration", "imageGenerationModels", "fileHosting", "speech"],
   network: [
@@ -100,6 +100,7 @@ const LABELS: Partial<Record<keyof AppSettings, string>> = {
   jevEnabled: "Jev 分类服务",
   sessionAutoArchiveDays: "会话自动归档",
   contextStrategy: "上下文策略",
+  contextRetainedTurns: "上下文压缩后携带对话轮数",
   backgroundJobContinuationEnabled: "后台任务自动续接",
   imageGeneration: "默认生图模型",
   imageGenerationModels: "生图模型列表",
@@ -178,6 +179,11 @@ function parseSetting(key: keyof AppSettings, value: unknown): unknown {
       return value;
     case "contextStrategy":
       return text(value, label);
+    case "contextRetainedTurns":
+      if (value !== "auto" && (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)) {
+        invalid(label, "必须为 auto 或非负整数");
+      }
+      return value;
     case "defaultPermissionMode":
       if (!isGlobalPermissionMode(value)) invalid(label);
       return value;
@@ -307,6 +313,9 @@ export function parsePortableSettings(
     if (!has(source, key)) continue;
     Object.assign(result, { [key]: parseSetting(key, source[key]) });
   }
+  if (result.contextStrategy !== undefined) {
+    Object.assign(result, resolveContextRetention(result));
+  }
   if (scope === "ai" && !has(source, "providerRetryCount") && has(source, "infiniteProviderRetry")) {
     if (typeof source.infiniteProviderRetry !== "boolean") {
       invalid(portableSettingLabel("providerRetryCount"), "旧无限重试设置必须是布尔值");
@@ -351,7 +360,7 @@ export function exportPortableSettings(
         preSendCompactOnModelChange: settings.preSendCompactOnModelChange ?? false,
         jevEnabled: settings.jevEnabled === true,
         sessionAutoArchiveDays: settings.sessionAutoArchiveDays ?? null,
-        contextStrategy: settings.contextStrategy ?? DEFAULT_CONTEXT_STRATEGY,
+        ...resolveContextRetention(settings),
         backgroundJobContinuationEnabled: settings.backgroundJobContinuationEnabled !== false,
       };
       break;

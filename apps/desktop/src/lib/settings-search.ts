@@ -133,7 +133,8 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
       "settings.contextStrategy",
       "settings.contextStrategyDesc",
       "settings.contextPi",
-      "settings.contextCodex",
+      "settings.contextRetainedTurns",
+      "settings.contextRetainedTurnsDesc",
     ],
   },
   {

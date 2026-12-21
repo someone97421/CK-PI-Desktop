@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   CODEX_CONTEXT_STRATEGY,
   DEFAULT_CONTEXT_STRATEGY,
+  resolveContextRetention,
   ErrorCodes,
   OAUTH_AUTH_KIND,
   isActiveInProject,
@@ -217,8 +218,8 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
     overrides: LaunchOverrides = {},
   ): Promise<ResolvedLaunch> {
     const host = requireHost();
-    const { contextStrategy } = settings;
-    if (contextStrategy !== undefined && contextStrategy !== DEFAULT_CONTEXT_STRATEGY && contextStrategy !== CODEX_CONTEXT_STRATEGY) {
+    const retention = resolveContextRetention(settings);
+    if (retention.contextStrategy !== DEFAULT_CONTEXT_STRATEGY && retention.contextStrategy !== CODEX_CONTEXT_STRATEGY) {
       throw launchError(
         "The selected context strategy is unavailable on a headless host; choose a built-in strategy in Conversation settings",
         ErrorCodes.CONTEXT_COMPACTION_FAILED,
@@ -389,7 +390,7 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
         ...(overrides.turnId ? { turnId: overrides.turnId } : {}),
         thinkingLevel,
         providerRetryCount: readProviderRetryCount(settings),
-        contextStrategy,
+        ...retention,
         preSendCompactIdleMinutes: settings.preSendCompactIdleMinutes,
         preSendCompactOnModelChange: settings.preSendCompactOnModelChange,
         commandShell,

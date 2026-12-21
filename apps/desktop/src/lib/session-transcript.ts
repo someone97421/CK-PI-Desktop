@@ -88,11 +88,28 @@ export function projectMessageEnd(
 ): UiMessage[] {
   if (event.taskSummary && event.message.task) {
     const task = event.message.task;
-    return messages.map((message) =>
-      (message.taskId ?? message.task?.id) === task.id
-        && (message.task?.revision ?? 0) <= (task.revision ?? 0)
-        ? { ...message, task } : message,
-    );
+    const candidate = event.taskFinalMessage ?? event.message;
+    const final = task.status === "completed" && task.finalMessageId === candidate.id && hasAssistantBody(candidate)
+      ? { ...candidate, taskId: task.id, turnId: candidate.turnId ?? event.message.turnId, task } : undefined;
+    let last = -1;
+    let found = false;
+    let newer = false;
+    const updated = messages.map((message, index) => {
+      const sameId = message.id === final?.id;
+      if (sameId) found = true;
+      const owner = message.taskId ?? message.task?.id;
+      if (owner ? owner !== task.id : !sameId && message.id !== event.message.id) return message;
+      if ((message.task?.revision ?? 0) > (task.revision ?? 0)) {
+        newer = true;
+        return message;
+      }
+      last = index;
+      if (sameId && final && !hasAssistantBody(message)) return final;
+      return { ...message, taskId: task.id, task };
+    });
+    // 不把迟到的摘要追加到另一轮或未加载该任务的历史窗口。
+    if (final && !found && !newer && last >= 0) updated.splice(last + 1, 0, final);
+    return updated;
   }
   let next = messages;
   const replacesMessageId = event.replacesMessageId;
@@ -233,6 +250,7 @@ export function mergePendingSessionMessages(durable: UiMessage[], pending: UiMes
     if (!next) return row;
     byId.delete(row.id);
     if (isInFlightMessage(row) && !isInFlightMessage(next)) return next;
+    if (missingAssistantBody(row, next)) return next;
     if (hasTerminalTaskResult(next) && !durableTaskCovers(row, next)) return next;
     return row;
   });
@@ -380,7 +398,8 @@ export function mergeLiveSessionMessages(
     const liveIndex = liveIndexById.get(durableMessage.id);
     const live =
       liveIndex === undefined ? undefined : liveNormalized[liveIndex];
-    const keepLive = live && (isInFlightMessage(live) ||
+    const keepLive = live && ((isInFlightMessage(live) && !hasAssistantBody(durableMessage)) ||
+      missingAssistantBody(durableMessage, live) ||
       (hasTerminalTaskResult(live) && !durableTaskCovers(durableMessage, live)));
     push(preservePlanHistory(keepLive ? live : preserveSteeringAttribution(durableMessage, live), live));
     // Live-only rows between two durable ids belong in the overlap. Trailing
@@ -405,6 +424,15 @@ export function mergeLiveSessionMessages(
     merged.length === durable.length &&
     merged.every((message, index) => message === durable[index]);
   return unchanged ? durable : merged;
+}
+
+function hasAssistantBody(message: UiMessage): boolean {
+  return message.role === "assistant" && message.status === "complete" && Boolean(message.content.trim());
+}
+
+function missingAssistantBody(stored: UiMessage, live: UiMessage): boolean {
+  return stored.role === "assistant" && hasAssistantBody(live) &&
+    (stored.status === "streaming" || (stored.status === "complete" && !stored.content));
 }
 
 function isInFlightMessage(message: UiMessage): boolean {
@@ -470,7 +498,7 @@ function durableTaskCovers(stored: UiMessage, live: UiMessage): boolean {
     sameUnclippedJson(stored.toolResult, live.toolResult);
 }
 
-/** 普通消息核对 ID，委派消息还要核对完整终态。 */
+/** 同 ID 的空占位或流式快照不代表最终正文已经写入。 */
 export function durableCoversLiveSessionMessages(
   durableMessages: UiMessage[],
   liveMessages: UiMessage[] | undefined,
@@ -479,6 +507,7 @@ export function durableCoversLiveSessionMessages(
   const byId = new Map(durableMessages.map(message => [message.id, message]));
   return liveMessages.every(message => {
     const stored = byId.get(message.id);
-    return stored !== undefined && (!isTaskMessage(message) || durableTaskCovers(stored, message));
+    return stored !== undefined && !missingAssistantBody(stored, message) &&
+      (!isTaskMessage(message) || durableTaskCovers(stored, message));
   });
 }

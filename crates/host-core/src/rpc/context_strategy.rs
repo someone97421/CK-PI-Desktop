@@ -8,6 +8,11 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 
 pub(super) fn validate_setting(settings: &Value) -> Result<(), JsonRpcError> {
+    if let Some(turns) = settings.get("contextRetainedTurns") {
+        if turns != "auto" && !turns.is_u64() {
+            return Err(invalid());
+        }
+    }
     let Some(value) = settings.get("contextStrategy") else {
         return Ok(());
     };
@@ -245,6 +250,12 @@ mod tests {
     fn context_strategy_setting_is_global_and_namespaced() {
         for key in ["pi-desktop", "codex", "plugin:example.demo/summary"] {
             assert!(validate_setting(&json!({"contextStrategy":key})).is_ok());
+        }
+        for turns in [json!("auto"), json!(0), json!(3)] {
+            assert!(validate_setting(&json!({"contextRetainedTurns":turns})).is_ok());
+        }
+        for turns in [json!("3"), json!(-1), json!(1.5)] {
+            assert!(validate_setting(&json!({"contextRetainedTurns":turns})).is_err());
         }
         for invalid in [
             json!(null),
