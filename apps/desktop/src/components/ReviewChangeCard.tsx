@@ -263,7 +263,8 @@ export const ReviewChangeCard = memo(function ReviewChangeCard({
       </button>
       {open ? (
         <div className="review-change-card-body" id={detailsId}>
-          <ReviewChangeDetails message={message} compact={compact} />
+          <ReviewChangeDetails message={message} compact={compact}
+            sessionId={change.truncated && localToolsAllowed ? sessionId : undefined} />
         </div>
       ) : null}
     </section>

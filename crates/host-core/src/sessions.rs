@@ -978,36 +978,52 @@ fn truncate_display_text(text: String, limit: usize) -> (String, bool) {
     )
 }
 
-fn preview_value(value: Value, limit: usize) -> Value {
-    fn walk(value: Value, budget: &mut usize) -> Value {
-        if *budget == 0 {
+struct DisplayPreview {
+    remaining: usize,
+    truncated: bool,
+}
+
+impl DisplayPreview {
+    fn new(limit: usize) -> Self {
+        Self {
+            remaining: limit.max(1),
+            truncated: false,
+        }
+    }
+
+    fn take(&mut self, value: Value) -> Value {
+        if self.remaining == 0 {
+            self.truncated = true;
             return Value::String("[truncated for display]".into());
         }
         match value {
             Value::String(text) => {
-                let (clipped, _) = truncate_display_text(text, *budget);
-                *budget = (*budget).saturating_sub(clipped.chars().count());
+                let (clipped, truncated) = truncate_display_text(text, self.remaining);
+                self.truncated |= truncated;
+                self.remaining -= clipped.chars().count();
                 Value::String(clipped)
             }
             Value::Array(items) => {
                 let mut output = Vec::with_capacity(items.len().min(32));
                 for item in items {
-                    if *budget == 0 || output.len() >= 256 {
+                    if self.remaining == 0 || output.len() >= 256 {
+                        self.truncated = true;
                         output.push(Value::String("[truncated for display]".into()));
                         break;
                     }
-                    output.push(walk(item, budget));
+                    output.push(self.take(item));
                 }
                 Value::Array(output)
             }
             Value::Object(object) => {
                 let mut output = serde_json::Map::new();
                 for (key, item) in object {
-                    if *budget == 0 || output.len() >= 256 {
+                    if self.remaining == 0 || output.len() >= 256 {
+                        self.truncated = true;
                         output.insert("_truncated".into(), Value::Bool(true));
                         break;
                     }
-                    output.insert(key, walk(item, budget));
+                    output.insert(key, self.take(item));
                 }
                 Value::Object(output)
             }
@@ -1015,8 +1031,38 @@ fn preview_value(value: Value, limit: usize) -> Value {
         }
     }
 
-    let mut budget = limit.max(1);
-    walk(value, &mut budget)
+    fn tool_result(&mut self, mut result: Value) -> Value {
+        // 先保留审查快照和行数，再分配预算给差异正文和重复的工具输出。
+        let Some(details) = result
+            .get_mut("details")
+            .filter(|d| d["review"].is_object() && d["root"].is_string())
+        else {
+            return self.take(result);
+        };
+        let root = self.take(details["root"].take());
+        let hunks = details["review"].get_mut("hunks").map(Value::take);
+        let mut review = self.take(details["review"].take());
+        if self.truncated {
+            return json!({"_truncated": true});
+        }
+        if let Some(hunks) = hunks {
+            let lines = self.take(hunks);
+            if self.truncated {
+                review["truncated"] = Value::Bool(true);
+                review["hunks"] = json!([]);
+            } else {
+                review["hunks"] = lines;
+            }
+        }
+        let mut preview = if self.remaining == 0 {
+            json!({"_truncated": true})
+        } else {
+            self.take(result)
+        };
+        preview["details"]["root"] = root;
+        preview["details"]["review"] = review;
+        preview
+    }
 }
 
 fn cap_record_block_value(value: &mut Value, budget: &mut usize) {
@@ -1054,10 +1100,11 @@ fn cap_record_blocks_for_display(record: &mut MessageRecord, limit: usize) {
                 }
             }
             Some("tool_call") => {
-                for key in ["args", "result"] {
-                    if let Some(value) = object.get_mut(key) {
-                        *value = preview_value(std::mem::take(value), limit);
-                    }
+                if let Some(args) = object.get_mut("args") {
+                    *args = DisplayPreview::new(limit).take(args.take());
+                }
+                if let Some(result) = object.get_mut("result") {
+                    *result = DisplayPreview::new(limit).tool_result(result.take());
                 }
                 if let Some(text) = object.get_mut("text") {
                     cap_record_block_value(text, &mut text_budget);
@@ -1080,14 +1127,8 @@ fn record_to_ui_for_display(mut record: MessageRecord, limit: usize) -> UiMessag
         let (thinking, _) = truncate_display_text(thinking, limit);
         message.thinking = Some(thinking);
     }
-    if let Some(args) = message.tool_args.take() {
-        message.tool_args = Some(preview_value(args, limit));
-    }
-    if let Some(result) = message.tool_result.take() {
-        message.tool_result = Some(preview_value(result, limit));
-    }
     if let Some(error) = message.error.take() {
-        message.error = Some(preview_value(error, limit));
+        message.error = Some(DisplayPreview::new(limit).take(error));
     }
     message
 }
@@ -7404,6 +7445,55 @@ mod tests {
         assert_eq!(json!(restored.attachments), attachments);
         let displayed = record_to_ui_for_display(record, 2);
         assert_eq!(json!(displayed.attachments), attachments);
+    }
+
+    #[test]
+    fn display_preview_keeps_large_creation_and_followup_edit_counts() {
+        let mut totals = (0u64, 0u64);
+        let changes = [("Write", "added", 741, 0), ("Edit", "modified", 10, 9)];
+        for (name, status, adds, dels) in changes {
+            let mut tool = user_msg(name, "ok", "2026-12-01T00:00:00Z");
+            tool.role = "tool".into();
+            tool.tool_name = Some(name.into());
+            tool.tool_status = Some("success".into());
+            let lines: Vec<_> = (0..adds + dels)
+                .map(|i| {
+                    let kind = if i < dels { "del" } else { "add" };
+                    json!({"type": kind, "text": "x".repeat(80)})
+                })
+                .collect();
+            let details = json!({"root": "scratch", "review": {
+                "version": 1, "snapshotId": name, "messageId": name, "path": "index.html",
+                "operation": name.to_lowercase(), "status": status, "state": "active",
+                "additions": adds, "deletions": dels, "reversible": false,
+                "hunks": [{"header": format!("@@ -1,{dels} +1,{adds} @@"), "lines": lines}]
+            }});
+            let text = serde_json::to_string_pretty(&details).unwrap();
+            let limit = 64 * 1024;
+            assert_eq!(text.len() > limit, name == "Write");
+            tool.tool_result = Some(json!({
+                "content": [{"type": "text", "text": text}], "details": details
+            }));
+            let (record, _) = ui_to_record(&tool);
+            let displayed = record_to_ui_for_display(record, limit);
+            let result = displayed.tool_result.unwrap();
+            assert_eq!(result["details"]["root"], "scratch");
+            let review = &result["details"]["review"];
+            assert_eq!(review["snapshotId"], name);
+            assert_eq!(review["status"], status);
+            assert_eq!(review["path"], "index.html");
+            assert_eq!(review["state"], "active");
+            assert_eq!(review["messageId"], name);
+            if name == "Write" {
+                assert_eq!(review["truncated"], true);
+                assert_eq!(review["hunks"], json!([]));
+            } else {
+                assert_eq!(result, tool.tool_result.unwrap());
+            }
+            totals.0 += review["additions"].as_u64().unwrap();
+            totals.1 += review["deletions"].as_u64().unwrap();
+        }
+        assert_eq!(totals, (751, 9));
     }
 
     #[test]
