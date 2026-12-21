@@ -21,14 +21,15 @@ import { TooltipButton } from "../ui";
 /** The same project/chat hierarchy, keyed by Host identity rather than local paths. */
 export function RemoteProjectGroups({
   groups,
+  runningSessions,
   renderSessions,
 }: {
   groups: RemoteProjectGroup[];
+  runningSessions: Readonly<Record<string, boolean>>;
   renderSessions: (sessions: SessionSummary[]) => ReactNode;
 }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState<string | null>(null);
-  const runningSessions = useAppStore((state) => state.runningSessions);
   const showNewTask = useAppStore((state) => sidebarModuleVisible(state.settings?.sidebarModules, "projectNewTask"));
   const pendingPermissions = useAppStore((state) => state.pendingPermissions);
   // The same collapse state and persistence as local project groups; the

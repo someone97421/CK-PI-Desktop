@@ -366,7 +366,8 @@ test("session hover cards expose readable models and keyboard-navigable session 
 });
 
 test("related session links show only active running state", () => {
-  assert.match(sidebarSource, /<SessionHoverCard[\s\S]*?runningSessions=\{runningSessions\}/);
+  assert.match(sidebarSource, /<SessionHoverCard[\s\S]*?runningSessions=\{displayRunning\}/);
+  assert.match(hoverSource, /storage\.busy \|\| turnRunning/);
   assert.match(sidebarSource, /<SessionHoverCard[\s\S]*?pendingPermissions=\{pendingPermissions\}/);
   assert.match(hoverSource, /sessionReferenceIsRunning\(reference, runningSessions, pendingPermissions\)/);
   assert.match(hoverSource, /data-session-running="true"/);

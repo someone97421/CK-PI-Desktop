@@ -126,6 +126,7 @@ export function createSidecarRuntime({
   emitAgentEvent: (envelope: AgentEventEnvelope) => void;
   wireSidecar: (sidecar: AgentSidecar) => void;
   startSidecar: () => Promise<void>;
+  crashedTurnCleanup: (sessionId: string) => Promise<void> | undefined;
 } {
   const emitAgentEvent = (envelope: AgentEventEnvelope) => {
     // A terminal event for a turn that no longer owns its session must not clear
@@ -162,6 +163,7 @@ export function createSidecarRuntime({
     }
   >();
   const toolKey = (sessionId: string, toolCallId: string) => `${sessionId}:${toolCallId}`;
+  const crashCleanups = new Map<string, { turnId: string; done: Promise<void> }>();
   /**
    * A crashed turn whose session moved on can never finalize: the newer turn's
    * teardown is not this cleanup's to run, and the crashed turn's records must
@@ -384,14 +386,21 @@ export function createSidecarRuntime({
       // late cleanup must not settle or abort that newer turn.
       const crashedTurnId = activeTurns.get(sessionId);
       if (!crashedTurnId) continue;
-      void settleCrashedSession(sessionId, crashedTurnId, crashErrorCode).catch((error: unknown) => {
-        // The crash handler cannot await this and the sidecar is already gone:
-        // log the failure instead of leaving the rejection unhandled.
+      if (crashCleanups.get(sessionId)?.turnId === crashedTurnId) continue;
+      const done = settleCrashedSession(sessionId, crashedTurnId, crashErrorCode).catch(async (error: unknown) => {
         logger.app("runtime", "warn", "crashed-turn settlement failed", {
           sessionId,
           data: String(error),
         });
+        if (activeTurns.get(sessionId) === crashedTurnId) {
+          await releaseCrashedTurn(sessionId, crashedTurnId, crashErrorCode).catch((releaseError) => {
+            logger.app("runtime", "warn", "crashed-turn release failed", { sessionId, data: String(releaseError) });
+          });
+        }
+      }).finally(() => {
+        if (crashCleanups.get(sessionId)?.done === done) crashCleanups.delete(sessionId);
       });
+      crashCleanups.set(sessionId, { turnId: crashedTurnId, done });
     }
     for (const [executionId] of claimedExecutionSessions) {
       void finishApprovedExecution(
@@ -800,15 +809,23 @@ export function createSidecarRuntime({
       sendToRenderer(IPC.event.pluginChanged,{ reason: "scaffold" });
     },
   });
-  runtimeState.sidecar = s;
-  if (runtimeState.host) s.setHost(runtimeState.host);
-  await s.call("sidecar.configure", {
-    hostBinary: runtimeState.host?.binaryPath,
-    dataDir,
-    networkProxy: currentNetworkProxy(),
-    systemProxyRelayUrl: currentSystemProxyRelayUrl(),
-  });
+  // 配置完成前不向新请求发布进程，配置失败也不能遗留未受管的子进程。
+  try {
+    await s.call("sidecar.configure", {
+      hostBinary: runtimeState.host?.binaryPath,
+      dataDir,
+      networkProxy: currentNetworkProxy(),
+      systemProxyRelayUrl: currentSystemProxyRelayUrl(),
+    });
+    if (isQuitting() || s.isClosed()) throw new Error("sidecar closed during configuration");
+    if (runtimeState.host) s.setHost(runtimeState.host);
+    runtimeState.sidecar = s;
+  } catch (error) {
+    external.close();
+    await s.dispose();
+    throw error;
+  }
   logger.app("runtime", "info", "agent sidecar configured");
   };
-  return { emitAgentEvent, wireSidecar, startSidecar };
+  return { emitAgentEvent, wireSidecar, startSidecar, crashedTurnCleanup: (id) => crashCleanups.get(id)?.done };
 }

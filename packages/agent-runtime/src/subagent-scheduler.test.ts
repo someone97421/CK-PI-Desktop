@@ -763,6 +763,23 @@ describe("SubagentScheduler", () => {
     expect(scheduler.listPendingDeliveries("sess-dispose")).toEqual([]);
   });
 
+  it("只列出仍有子代理运行的会话，不把待投递报告算作运行中", async () => {
+    const scheduler = new SubagentScheduler();
+    const first = makeDelegation({ delegationId: "one" }).record;
+    const last = makeDelegation({ delegationId: "two" }).record;
+    for (const item of [first, last]) scheduler.sessionDelegations("other").set(item.delegationId, item);
+    const list = () => dispatchSubagentSchedulerRpc("agent.listSubagents", { activeSessionIdsOnly: true }, scheduler);
+    expect(await list()).toEqual({ handled: true, result: { sessionIds: ["other"] } });
+    first.status = "stopped";
+    scheduler.recordSettled("other", first);
+    expect(scheduler.activeSessionIds()).toEqual(["other"]);
+    last.status = "completed";
+    last.result = { status: "completed", report: "done" };
+    scheduler.recordSettled("other", last);
+    expect(scheduler.hasActiveOrPending("other")).toBe(true);
+    expect(await list()).toEqual({ handled: true, result: { sessionIds: [] } });
+  });
+
   it("sidecar dispatch acknowledges claims idempotently, counts unacknowledged work, and rejects malformed ack ids", async () => {
     const scheduler = new SubagentScheduler();
     const { record } = makeDelegation({

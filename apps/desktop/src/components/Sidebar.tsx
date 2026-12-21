@@ -35,6 +35,8 @@ import { formatSessionBytes, notifySessionStorageUpdated } from "../lib/session-
 import { formatSessionLastReplyDate } from "../lib/sidebar-session-date";
 import { SessionHoverCard } from "../features/sessions/SessionHoverCard";
 import { useSessionHoverCard } from "../features/sessions/useSessionHoverCard";
+import { useShallow } from "zustand/react/shallow";
+import { useLiveSubagentsStore } from "../features/chat/subagents/live-subagents-store";
 import { SidebarCollaborationList, type CollaborationRowParts } from "../features/sessions/SidebarCollaborationList";
 import { SidebarPluginEntries } from "../features/plugin-pages/SidebarPluginEntries";
 import { useSidebarFamilyPages } from "../features/sessions/useSidebarFamilyPages";
@@ -64,6 +66,7 @@ import {
 import { SidebarSessionStatusSlot } from "../plugins/renderer-slots/sidebar-session-status";
 import {
   projectRunSummaryIsLive,
+  sidebarRunningSessions,
   summarizeProjectRuns,
 } from "../lib/sidebar-project-runs";
 import {
@@ -243,6 +246,7 @@ export function Sidebar({
   const sessionView = useAppStore((s) => s.sessionView);
   const projectSort = useAppStore((s) => s.projectSort);
   const runningSessions = useAppStore((s) => s.runningSessions);
+  const displayRunning = useLiveSubagentsStore(useShallow((live) => sidebarRunningSessions(runningSessions, live)));
   // The active transcript is the live count for the selected slot; the length
   // is enough here, so a streaming token does not re-render the sidebar.
   const activeMessageCount = useAppStore((s) => s.messages.length);
@@ -2147,7 +2151,7 @@ export function Sidebar({
     const running = Boolean(runningSessions[session.id]);
     const hasPendingPermission = (pendingPermissions[session.id]?.length ?? 0) > 0;
     const status = sidebarSessionStatus({
-      running: running || Boolean(hasRunningWorker),
+      running: displayRunning[session.id] || Boolean(hasRunningWorker),
       selected: active,
       outcome: attention === "failed" ? "failed" : sessionOutcomes[session.id],
       hasPendingPermission: hasPendingPermission || attention === "permission",
@@ -2288,7 +2292,7 @@ export function Sidebar({
   const renderSessionRows = (items: SessionSummary[], options: RowOptions) =>
     items.map(session => renderSessionRow(session, options));
   const renderFamilyRows = (families: typeof visibleRecentSessions, options: RowOptions) => (
-    <SidebarCollaborationList families={families} index={collaboration}
+    <SidebarCollaborationList families={families} index={collaboration} running={displayRunning}
       activeId={page === "chat" ? selectedSessionId ?? null : null} title={taskTitle}
       onOpen={openSessionFromHover} renderRow={(session, parts) => renderSessionRow(session, options, parts)} />
   );
@@ -2301,7 +2305,7 @@ export function Sidebar({
     // folded ones, because the header answers for the whole project.
     const runSummary = summarizeProjectRuns(
       entry.sessions,
-      runningSessions,
+      displayRunning,
       pendingPermissions,
     );
     const runIsLive = projectRunSummaryIsLive(runSummary);
@@ -2750,7 +2754,7 @@ export function Sidebar({
                   {t("nav.remoteProjects", { defaultValue: "Remote" })}
                 </span>
               </div>
-              <RemoteProjectGroups groups={remoteProjectGroups}
+              <RemoteProjectGroups groups={remoteProjectGroups} runningSessions={displayRunning}
                 renderSessions={(sessions) => renderSessionRows(sessions, {
                   temporary: false,
                   insideRemoteSection: true,
@@ -2838,7 +2842,8 @@ export function Sidebar({
         <SessionHoverCard
           key={sessionHoverCard.session.id}
           card={sessionHoverCard}
-          runningSessions={runningSessions}
+          runningSessions={displayRunning}
+          turnRunning={Boolean(runningSessions[sessionHoverCard.session.id])}
           pendingPermissions={pendingPermissions}
           refreshProject={refreshProject}
           onOpenSession={openSessionFromHover}

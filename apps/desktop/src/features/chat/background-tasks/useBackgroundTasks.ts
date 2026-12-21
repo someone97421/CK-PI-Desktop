@@ -14,7 +14,7 @@ import {
   visibleDockTab,
 } from "./dock-state";
 import type { SessionTodo, SubagentLiveSummary } from "@pi-desktop/shared";
-import { useLiveSubagentsStore } from "../subagents/live-subagents-store";
+import { readLiveBackgroundTasks } from "../subagents/live-subagents-store";
 
 const REFRESH_MS = 1_000;
 const OUTPUT_REFRESH_MS = 500;
@@ -65,7 +65,7 @@ export function useBackgroundTasks(
       }
       inFlight = true;
       try {
-        const result = await api.backgroundTasksList();
+        const result = await readLiveBackgroundTasks();
         if (disposed) return;
         setAllTasks(result.tasks);
         // List polling only recovers a failed list load; stop errors clear on a
@@ -106,9 +106,7 @@ export function useBackgroundTasks(
     [allTasks, sessionId],
   );
 
-  // Publish running Bash counts for Composer's "Stop all" button across all sessions.
   useEffect(() => {
-    useLiveSubagentsStore.getState().syncRunningBashTasks(allTasks);
     setDismissedIds((current) => {
       if (current.size === 0) return current;
       const liveIds = new Set(allTasks.map((task) => task.id));

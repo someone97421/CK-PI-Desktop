@@ -9,9 +9,27 @@
  * This module classifies projects with live work independently of rendering.
  */
 
+/** 仅供状态展示；后台工作不占用主轮次的交互控制。 */
+export function sidebarRunningSessions(
+  turns: Readonly<Record<string, boolean>>,
+  { bySession, runningBashBySession }: {
+    bySession: Readonly<Record<string, readonly { status: string }[]>>;
+    runningBashBySession: Readonly<Record<string, number>>;
+  },
+): Record<string, boolean> {
+  const running = { ...turns };
+  for (const [id, agents] of Object.entries(bySession)) {
+    if (agents.some((agent) => agent.status === "running")) running[id] = true;
+  }
+  for (const [id, count] of Object.entries(runningBashBySession)) {
+    if (count > 0) running[id] = true;
+  }
+  return running;
+}
+
 /** Live counts for one project group, local or remote. */
 export type ProjectRunSummary = {
-  /** Sessions with an in-flight turn. */
+  /** 主轮次或后台任务仍在运行的会话数。 */
   running: number;
   /** Sessions blocked on a permission prompt. */
   waiting: number;

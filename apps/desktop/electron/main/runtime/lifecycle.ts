@@ -63,11 +63,19 @@ export function createRuntimeLifecycle({
   getDisplayLocale,
 }: RuntimeLifecycleDependencies): {
   superviseRestart: (kind: RestartKind) => Promise<void>;
+  ensurePromptRuntime: (sessionId?: string) => Promise<void>;
+  observePower: (monitor: typeof import("electron").powerMonitor) => void;
   bootHostStatus: (bootError: unknown) => HostStatusEvent;
   runtimeArch: () => ReturnType<typeof detectRuntimeArch>;
   bootBackends: () => Promise<void>;
 } {
   let runtimeArchCache: ReturnType<typeof detectRuntimeArch> | null = null;
+  let started = false;
+  const restarting = new Set<RestartKind>();
+  const unrecoverable = new Set<RestartKind>();
+  const available = (kind: RestartKind) => kind === "host"
+    ? runtimeState.host?.isAvailable() === true
+    : runtimeState.sidecar?.isClosed() === false;
 
   /**
    * Fatal boot refusals a restart can never fix (D380): the schema check comes
@@ -119,14 +127,28 @@ export function createRuntimeLifecycle({
       },
       sidecar: startSidecar,
     },
-    afterRestart: () => drainApprovedPlanExecutions(),
+    afterRestart: async (kind) => {
+      const child = runtimeState[kind];
+      // 恢复队列失败不能让监督器再启动一个仍然存活的进程。
+      if (available(kind)) {
+        await drainApprovedPlanExecutions().catch((error) => {
+          logger.app("runtime", "warn", "queued plan recovery failed", { data: String(error) });
+        });
+      }
+      // 恢复期间的第二次退出会合并进同一个重启请求，必须由本次循环继续重试。
+      if (runtimeState[kind] !== child || !available(kind)) {
+        throw new Error(`${kind} exited during restart`);
+      }
+    },
     isUnrecoverable: (error) => Boolean(schemaTooNewOf(error)) || isGlibcUnsupportedError(error),
     isShuttingDown: isQuitting,
     onEvent: (event) => {
       const { kind } = event;
       switch (event.phase) {
         case "fatal": {
+          restarting.delete(kind);
           if (event.reason === "unrecoverable") {
+            unrecoverable.add(kind);
             const status = fatalStatusFor(kind, event.error);
             if (status) sendToRenderer(IPC.event.hostStatus, status);
             return;
@@ -145,7 +167,9 @@ export function createRuntimeLifecycle({
           return;
         }
         case "restarted": {
+          restarting.delete(kind);
           logger.app("runtime", "warn", kind + " restarted after crash");
+          if (isQuitting() || restarting.size || !available("host") || !available("sidecar")) return;
           sendToRenderer(IPC.event.hostStatus, {
             ok: true,
             component: kind,
@@ -162,6 +186,8 @@ export function createRuntimeLifecycle({
           });
           return;
         case "restarting":
+          restarting.add(kind);
+          logger.app("runtime", "info", `${kind} restarting`, { data: { attempt: event.attempt, delayMs: event.delayMs } });
           return;
       }
     },
@@ -169,6 +195,56 @@ export function createRuntimeLifecycle({
 
   const superviseRestart = (kind: RestartKind): Promise<void> =>
     supervisor.superviseRestart(kind);
+
+  const ensurePromptRuntime = async (sessionId?: string): Promise<void> => {
+    const required: RestartKind[] = sessionId?.startsWith("native-pi:") ? ["sidecar"] : ["host", "sidecar"];
+    // 不与冷启动抢进程，也不绕过数据版本等不可恢复的启动错误。
+    for (const kind of required) {
+      if (!started || isQuitting() || unrecoverable.has(kind)) break;
+      if (!runtimeState[kind] || restarting.has(kind)) await superviseRestart(kind);
+      if (!available(kind)) break;
+    }
+    const missing = required.find((kind) => restarting.has(kind) || !available(kind));
+    if (!started || isQuitting() || missing) {
+      const hostDown = missing === "host";
+      throw Object.assign(new Error(hostDown ? "host unavailable" : "sidecar unavailable"), {
+        errorCode: hostDown ? ErrorCodes.HOST_UNAVAILABLE : ErrorCodes.AGENT_UNAVAILABLE,
+      });
+    }
+  };
+
+  let checking: Promise<void> | undefined;
+  const checkAfterWake = async () => {
+    await ensurePromptRuntime();
+    const { host, sidecar } = runtimeState;
+    if (!host || !sidecar || isQuitting()) return;
+    // 唤醒时短暂繁忙不代表进程死亡。探测仅做诊断，真实退出由 onExit 接管。
+    const [hostHealth, sidecarHealth] = await Promise.allSettled([
+      host.call("app.health", {}, 5_000),
+      sidecar.call("sidecar.health", {}, 5_000),
+    ]);
+    if (host !== runtimeState.host || sidecar !== runtimeState.sidecar || isQuitting()) return;
+    const healthy = hostHealth.status === "fulfilled" && sidecarHealth.status === "fulfilled";
+    logger.app("runtime", healthy ? "info" : "warn", "wake health check", {
+      data: { host: hostHealth.status, sidecar: sidecarHealth.status },
+    });
+  };
+  const observePower = (monitor: typeof import("electron").powerMonitor) => {
+    const onPower = (event: "suspend" | "resume" | "lock-screen" | "unlock-screen") => {
+      if (!started || isQuitting()) return;
+      logger.app("runtime", "info", `power ${event}`, {
+        data: { host: available("host"), sidecar: available("sidecar") },
+      });
+      if (checking || event === "suspend" || event === "lock-screen") return;
+      checking = checkAfterWake().catch((error) => {
+        logger.app("runtime", "warn", "wake recovery failed", { data: String(error) });
+      }).finally(() => { checking = undefined; });
+    };
+    monitor.on("suspend", () => onPower("suspend"));
+    monitor.on("resume", () => onPower("resume"));
+    monitor.on("lock-screen", () => onPower("lock-screen"));
+    monitor.on("unlock-screen", () => onPower("unlock-screen"));
+  };
 
   /**
    * Boot outcome pushed once the renderer has mounted. Known unrecoverable
@@ -239,6 +315,7 @@ export function createRuntimeLifecycle({
       await applyNetworkProxyFromAppSettings({ mode: "system" });
     }
     await startSidecar();
+    started = true;
 
     // Keep plugin host services wired to live workspace / app metadata.
     plugins.setServices({
@@ -306,5 +383,5 @@ export function createRuntimeLifecycle({
     );
   };
 
-  return { superviseRestart, bootHostStatus, runtimeArch, bootBackends };
+  return { superviseRestart, ensurePromptRuntime, observePower, bootHostStatus, runtimeArch, bootBackends };
 }

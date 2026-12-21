@@ -108,6 +108,7 @@ export type PluginServicesDependencies = {
   vendorOAuth: VendorOAuth;
   /** The live turn of one session, read from the host's own turn map. */
   getActiveTurn: (sessionId: string) => string | null;
+  hasPendingBackgroundWork: (sessionId: string) => Promise<boolean>;
   isTurnDispatchable: (sessionId: string, turnId: string) => boolean;
   /**
    * Whether a plugin's contributions apply to the project the window shows.
@@ -148,6 +149,7 @@ export function createPluginServices({
   resolveAgentModel,
   vendorOAuth,
   getActiveTurn,
+  hasPendingBackgroundWork,
   isTurnDispatchable,
   isPluginActiveInProject,
   pluginActiveInProject,
@@ -296,6 +298,10 @@ export function createPluginServices({
       ? await runPluginSessionMutation(String(input.sessionId ?? ""), method, host, invoke)
       : await invoke();
     const body = (result ?? {}) as Record<string, unknown>;
+    // 只在宿主确认会话可读后查询，普通读取不触发调度器和后台命令查询。
+    if (method === "plugin.session.get" && input.includeBackgroundWork === true && typeof body.sessionId === "string") {
+      return { ...body, hasPendingBackgroundWork: await hasPendingBackgroundWork(body.sessionId) };
+    }
     const transcriptChanged =
       (method === "plugin.session.appendMessage" && typeof body.messageId === "string") ||
       (method === "plugin.session.replaceMessages" && typeof body.messageCount === "number") ||

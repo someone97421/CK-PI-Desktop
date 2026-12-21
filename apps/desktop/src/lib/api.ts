@@ -998,6 +998,8 @@ export const api = {
       sessionId,
       suppressDelivery,
     }),
+  activeSubagentSessions: () =>
+    invoke<{ sessionIds: string[] }>(IPC.invoke.subagentsList, { activeSessionIdsOnly: true }),
   subagentsList: (sessionId: string) =>
     invoke<{ subagents: import("@pi-desktop/shared").SubagentLiveSummary[]; pendingDeliveryCount: number }>(
       IPC.invoke.subagentsList,

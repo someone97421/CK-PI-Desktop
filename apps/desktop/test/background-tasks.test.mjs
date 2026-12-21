@@ -102,7 +102,8 @@ test("the registry keeps output bounded and stops everything on shutdown", () =>
 });
 
 test("the renderer container lists tasks, offers output and stop, and mounts above the composer input", () => {
-  assert.match(controller, /api\.backgroundTasksList\(\)/);
+  assert.match(controller, /await readLiveBackgroundTasks\(\)/);
+  assert.match(liveSubagents, /await api\.backgroundTasksList\(\)/);
   assert.match(controller, /api\.backgroundTasksStop\(id\)/);
   // The shared container is the only composer surface for tasks now.
   assert.match(composer, /import \{ TaskDock \} from "\.\/TaskDock";/);
@@ -188,7 +189,8 @@ test("the container shows only live work: a finished row leaves as soon as it en
 test("the container filters to the active session and badges its running work", () => {
   assert.match(controller, /task\.sessionId === sessionId/);
   // The wire contract stays session-agnostic.
-  assert.match(controller, /api\.backgroundTasksList\(\)/);
+  assert.match(controller, /readLiveBackgroundTasks\(\)/);
+  assert.doesNotMatch(controller, /syncRunningBashTasks\(allTasks\)/);
   // The badge is the running-row count, derived from the rows — never view
   // state a tab click can clear (#2632).
   assert.match(controller, /const badge = sides\.runningTasks/);
@@ -249,7 +251,8 @@ test("a stop or remove failure clears when switching to another session", () => 
 
 test("passive live subagent surfaces load the initial snapshot once and ignore stale loads", () => {
   assert.match(liveSubagents, /export function syncLiveBackgroundTasks\(\): void \{/);
-  assert.match(liveSubagents, /function scheduleLoadRetry\(sessionId: string\): void \{/);
+  assert.match(liveSubagents, /function scheduleLoadRetry\(sessionId: string \| null\): void \{/);
+  assert.match(liveSubagents, /if \(sessionId === null\) syncActiveSubagentSessions\(\);/);
   assert.match(liveSubagents, /function scheduleBackgroundRetry\(\): void \{/);
   assert.match(liveSubagents, /const LOAD_RETRY_LIMIT = 5;/);
   assert.match(liveSubagents, /export function loadLiveSubagents\(sessionId: string, options: \{ force\?: boolean \} = \{\}\): void/);

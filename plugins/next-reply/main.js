@@ -139,13 +139,15 @@ function createPlugin(pi) {
     return state;
   }
 
-  function clearSessionSuggestions(sessionId) {
+  function clearSessionSuggestions(sessionId, turnId = null, status = "idle") {
     if (!sessionId) return;
     const prev = getSessionState(sessionId);
     const hadReady = prev.status === "ready" && prev.suggestions.length > 0;
     const nextSeq = prev.generationSeq + 1;
     sessionStates.set(sessionId, {
       ...emptySessionState(nextSeq),
+      status,
+      turnId,
       updatedAt: Date.now(),
     });
     if (hadReady) void schedulePersistSuggestions();
@@ -174,14 +176,10 @@ function createPlugin(pi) {
     if (!loaded) return;
     const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId.trim() : "";
     if (!sessionId) return;
-    clearSessionSuggestions(sessionId);
-  }
-
-  function onUserMessagePersisted(payload) {
-    if (!loaded) return;
-    const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId.trim() : "";
-    if (!sessionId) return;
-    clearSessionSuggestions(sessionId);
+    const turnId = payload.turnId?.trim() || null;
+    // 结算事件可能晚于界面挂载。让气泡区分等待本轮结束与已经决定不生成。
+    if (turnId && sessionStates.get(sessionId)?.turnId === turnId) return;
+    clearSessionSuggestions(sessionId, turnId, "waiting");
   }
 
   async function onTurnEnded(payload) {
@@ -190,12 +188,15 @@ function createPlugin(pi) {
     const turnId = typeof payload?.turnId === "string" ? payload.turnId.trim() : "";
     if (!sessionId) return;
 
+    const prev = getSessionState(sessionId);
+    if (turnId && prev.turnId === turnId && prev.status !== "waiting") return;
+    // 只允许开始事件切换当前轮；磁盘恢复的缓存（序号 0）不代表本次已收到开始事件。
+    if (prev.generationSeq > 0 && prev.turnId && turnId !== prev.turnId) return;
     if (payload?.reason !== "completed") {
-      clearSessionSuggestions(sessionId);
+      clearSessionSuggestions(sessionId, turnId);
       return;
     }
 
-    const prev = getSessionState(sessionId);
     const seq = prev.generationSeq + 1;
     const ownerLifecycle = lifecycle;
     sessionStates.set(sessionId, {
@@ -213,14 +214,20 @@ function createPlugin(pi) {
       sessionStates.get(sessionId)?.generationSeq !== seq;
 
     try {
-      const [current, sessionInfo, messagePage, models] = await Promise.all([
+      const sessionInfo = await pi.session.get({ sessionId, includeBackgroundWork: true });
+      if (isStale()) return;
+      if (sessionInfo.hasPendingBackgroundWork) {
+        clearSessionSuggestions(sessionId, turnId);
+        return;
+      }
+      const [current, messagePage, models] = await Promise.all([
         readSettings(),
-        pi.session.get({ sessionId }),
         pi.session.listMessages({
           sessionId,
           limit: MESSAGE_FETCH_LIMIT,
           order: "desc",
           contentLimit: MESSAGE_CONTENT_LIMIT,
+          includeTurnInfo: true,
         }),
         pi.models.list(),
       ]);
@@ -229,12 +236,9 @@ function createPlugin(pi) {
       const chronological = Array.isArray(messagePage?.items)
         ? [...messagePage.items].reverse()
         : [];
-      const { rounds, anchorMessageId } = extractRounds(chronological, current.rounds);
+      const { rounds, anchorMessageId } = extractRounds(chronological, current.rounds, turnId);
       if (!rounds.length || !anchorMessageId) {
-        sessionStates.set(sessionId, {
-          ...emptySessionState(seq),
-          updatedAt: Date.now(),
-        });
+        clearSessionSuggestions(sessionId, turnId);
         return;
       }
 
@@ -253,10 +257,7 @@ function createPlugin(pi) {
           : "";
       const model = selectModel(models, current.modelKey, sessionModelKey);
       if (!model) {
-        sessionStates.set(sessionId, {
-          ...emptySessionState(seq),
-          updatedAt: Date.now(),
-        });
+        clearSessionSuggestions(sessionId, turnId);
         return;
       }
 
@@ -285,10 +286,7 @@ function createPlugin(pi) {
       void schedulePersistSuggestions();
     } catch (error) {
       if (!isStale()) {
-        sessionStates.set(sessionId, {
-          ...emptySessionState(seq),
-          updatedAt: Date.now(),
-        });
+        clearSessionSuggestions(sessionId, turnId);
         void schedulePersistSuggestions();
       }
       console.error(
@@ -352,7 +350,7 @@ function createPlugin(pi) {
     await readSettings();
     await restorePersistedSuggestions();
     pi.events.on("session:turnStarted", onTurnStarted);
-    pi.events.on("session:userMessagePersisted", onUserMessagePersisted);
+    pi.events.on("session:userMessagePersisted", onTurnStarted);
     pi.events.on("session:turnEnded", onTurnEnded);
     pi.events.on("plugin:settingsChanged", onSettingsChanged);
     pi.events.on("appearance:changed", onAppearanceChanged);
@@ -370,7 +368,7 @@ function createPlugin(pi) {
     sessionStates.clear();
     await cacheWriteChain;
     pi.events.off("session:turnStarted", onTurnStarted);
-    pi.events.off("session:userMessagePersisted", onUserMessagePersisted);
+    pi.events.off("session:userMessagePersisted", onTurnStarted);
     pi.events.off("session:turnEnded", onTurnEnded);
     pi.events.off("plugin:settingsChanged", onSettingsChanged);
     pi.events.off("appearance:changed", onAppearanceChanged);

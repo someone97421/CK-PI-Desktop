@@ -61,6 +61,8 @@
 
 待写文件仍为同一数组，按会话独立回放，保留同会话顺序、失败退避与让行。桌面和局域网远控打开最新对话时可随 `sessionGet` 请求 `includePending`；可选 `pendingMessages` 仅用于按消息 ID 合并显示，不计入 Host 分页坐标或持久化凭证。任务完成通知可另带 `taskFinalMessage`，只补同一任务缺失的回复，不改变任务根或重复写入。旧客户端忽略新增字段，旧主程序仍只返回正式历史。
 
+插件可按需在 `session.get` 请求 `includeBackgroundWork`，在 `session.listMessages` 请求 `includeTurnInfo`。未请求时返回结构不变。内置追问按同一用户请求合并主轮与续跑的最终正文，旧记录缺轮次信息时仍取最后一条回复。旧宿主不返回后台状态，单独更新插件不能识别待回报任务。
+
 模式目录优先读取 `mode.yaml`，没有清单时仍读写 `mode.md`。旧自定义 PTC 会话只从与快照唯一匹配的模式包加载技能，历史或当前任一停用项均不加载。旧子代理实时摘要缺少 `executionId` 时用 `delegationId` 匹配首次执行。旧设置入口 `general`、`ai` 分别落到外观、智能体行为；带搜索锚点时按设置项归属跳转。未配置 `sidebarModules` 的模块默认显示，关闭定时任务入口不影响调度。
 
 `session.moveProject` 沿用原有目录字符串，显式 `projectPath: null` 表示脱离项目；缺失或空白仍报错，旧 Host 不支持脱离。未首发的项目草稿切到临时空间时只转交输入与会话配置，不迁移原项目会话。`fsResolveRef` 可随临时草稿传入与文件索引相同的 `temporaryWorkspacePath`，已落库会话仍以 `sessionId` 为准。

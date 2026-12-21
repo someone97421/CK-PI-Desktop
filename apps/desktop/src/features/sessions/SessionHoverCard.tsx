@@ -36,6 +36,7 @@ import { useModesStore } from "../modes/modes-store";
 export function SessionHoverCard({
   card,
   runningSessions,
+  turnRunning,
   pendingPermissions,
   refreshProject,
   onOpenSession,
@@ -45,6 +46,7 @@ export function SessionHoverCard({
 }: {
   card: SessionHoverCardData;
   runningSessions: Readonly<Record<string, boolean>>;
+  turnRunning: boolean;
   pendingPermissions: Readonly<Record<string, readonly unknown[]>>;
   refreshProject: (path: string) => Promise<ProjectWorkspace | null>;
   onOpenSession: (sessionId: string) => Promise<void>;
@@ -335,7 +337,7 @@ export function SessionHoverCard({
               <span className="sidebar-session-hover-card-meta-icon" aria-hidden><IconTrash size={12} /></span>
               <span className="sidebar-session-hover-card-meta-value">
                 {t("nav.hoverCardStorageTemporary", { size: formatSessionBytes(storage.temporaryBytes) })}
-                {storage.busy || runningSessions[session.id] ? ` · ${t("nav.hoverCardStorageBusy")}` : null}
+                {storage.busy || turnRunning ? ` · ${t("nav.hoverCardStorageBusy")}` : null}
               </span>
             </div>
             <div className="sidebar-session-hover-card-meta-row">

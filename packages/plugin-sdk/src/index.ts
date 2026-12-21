@@ -430,6 +430,8 @@ export type PluginSessionListResult = {
 };
 
 export type PluginSessionGetResult = {
+  /** 按需查询：仍有运行中或待回报的子代理、有限后台命令，或暂时无法确认已收尾。 */
+  hasPendingBackgroundWork?: boolean;
   sessionId: string;
   title: string;
   source: string;
@@ -500,6 +502,13 @@ export type PluginSessionMessageResult = {
   role: "user" | "assistant" | "tool";
   content: string;
   contentTruncated?: boolean;
+  parentToolCallId?: string;
+  /** 以下轮次信息只在 includeTurnInfo 时提供，旧记录可能缺失。 */
+  nestedParentToolCallId?: string;
+  status?: string;
+  turnId?: string;
+  /** 仅带终态摘要的行提供；null 表示该轮没有最终正文。 */
+  finalMessageId?: string | null;
   createdAt: string;
   /** `external` for imported history, `desktop` for a host-created session. */
   origin: "external" | "desktop";
@@ -1821,13 +1830,14 @@ export type PluginHostApi = {
       source?: string;
       updatedAfter?: string;
     }) => Promise<PluginSessionListResult>;
-    get: (input: { sessionId: string }) => Promise<PluginSessionGetResult>;
+    get: (input: { sessionId: string; includeBackgroundWork?: boolean }) => Promise<PluginSessionGetResult>;
     listMessages: (input: {
       sessionId: string;
       limit?: number;
       cursor?: string;
       order?: "asc" | "desc";
       contentLimit?: number;
+      includeTurnInfo?: boolean;
     }) => Promise<PluginSessionMessageListResult>;
     import: (input: PluginSessionImportInput) => Promise<PluginSessionImportResult>;
     importBatch: (input: PluginSessionBatchImportInput) => Promise<PluginSessionBatchImportResult>;

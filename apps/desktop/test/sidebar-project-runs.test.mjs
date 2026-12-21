@@ -9,11 +9,35 @@ const here = dirname(fileURLToPath(import.meta.url));
 register(pathToFileURL(join(here, "helpers/ts-import-hooks.mjs")));
 const {
   projectRunSummaryIsLive,
+  sidebarRunningSessions,
   summarizeProjectRuns,
   totalRunningProjects,
 } = await import("../src/lib/sidebar-project-runs.ts");
 
 const sessions = (...ids) => ids.map((id) => ({ id }));
+
+test("主轮结束后，最后一个后台任务结束才撤下会话与项目运行标记", () => {
+  const turns = Object.freeze({ a: false, b: true });
+  const live = {
+    bySession: { a: [{ status: "running" }, { status: "running" }], b: [{ status: "running" }] },
+    runningBashBySession: { a: 2, b: 1 },
+  };
+  const display = () => sidebarRunningSessions(turns, live);
+  const group = () => summarizeProjectRuns(sessions("a"), display(), {});
+  assert.equal(summarizeProjectRuns(sessions("a", "b"), display(), {}).running, 2);
+  assert.equal(turns.a, false);
+  assert.deepEqual(summarizeProjectRuns(sessions("a"), display(), { a: [{}] }), { running: 0, waiting: 1, total: 1 });
+  live.bySession.a[0].status = "failed";
+  live.runningBashBySession.a = 0;
+  assert.equal(display().a, true);
+  live.runningBashBySession.a = 1;
+  live.bySession.a[1].status = "completed";
+  assert.equal(projectRunSummaryIsLive(group()), true);
+  delete live.runningBashBySession.a;
+  assert.equal(display().a, false);
+  assert.equal(projectRunSummaryIsLive(group()), false);
+  assert.equal(display().b, true);
+});
 
 test("counts running and permission-blocked sessions separately", () => {
   const summary = summarizeProjectRuns(
@@ -54,6 +78,9 @@ test("the sidebar renders both affordances for live projects", async () => {
   // group body is `inert`, so a row-level marker disappears exactly when the
   // answer matters. Guard the wiring that keeps them on the header.
   assert.match(sidebar, /const runSummary = summarizeProjectRuns\(/);
+  assert.match(sidebar, /running: displayRunning\[session.id\] \|\| Boolean\(hasRunningWorker\)/);
+  assert.match(sidebar, /summarizeProjectRuns\(\s*entry.sessions,\s*displayRunning,/);
+  assert.match(sidebar, /<RemoteProjectGroups[^>]*runningSessions=\{displayRunning\}/);
   assert.match(sidebar, /runIsLive \? <ProjectRunBadge summary=\{runSummary\} \/>/);
   assert.match(sidebar, /runIsLive \? <ProjectRunRail summary=\{runSummary\} \/>/);
   assert.match(sidebar, /\{entry\.name\}<\/span>[\s\S]{0,220}ProjectRunBadge/);

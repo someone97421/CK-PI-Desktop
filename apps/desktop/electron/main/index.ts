@@ -408,6 +408,7 @@ const pluginServices = createPluginServices({
    * coordination instance that reads it too.
    */
   getActiveTurn: (sessionId) => activeTurns.get(sessionId) ?? null,
+  hasPendingBackgroundWork: (sessionId): Promise<boolean> => hasPendingBackgroundWork(sessionId),
   isTurnDispatchable: (sessionId, turnId) => isTurnDispatchable(sessionId, turnId),
   /** The same scope lookup every plugin view IPC consults. */
   isPluginActiveInProject: (pluginId) => pluginActiveInProject(pluginId, currentWorkspacePath()),
@@ -1055,7 +1056,7 @@ runtimeLifecycle = createRuntimeLifecycle({
   isQuitting: () => mainState.quitting,
   getDisplayLocale: () => applicationAppearanceState.updaterLocale,
 });
-const { bootHostStatus, bootBackends } = runtimeLifecycle;
+const { bootHostStatus, bootBackends, observePower, ensurePromptRuntime } = runtimeLifecycle;
 
 let localAppsCatalog: LocalAppCatalog | null = null;
 const localAppsReady = createDefaultLocalAppDeps().then((deps) => {
@@ -1083,6 +1084,15 @@ function registerIpc() {
     takeTemporaryWorkspaces: () => temporaryWorkspaceRuntime.takePending(),
     getHost,
     getSidecar,
+    prepareLocalPrompt: async (sessionId) => {
+      // 等 Host 恢复期间 Sidecar 也可能退出，恢复后再取当前会话的清理凭证。
+      await ensurePromptRuntime(sessionId);
+      const cleanup = sidecarRuntime.crashedTurnCleanup(sessionId);
+      if (cleanup) {
+        await cleanup;
+        await ensurePromptRuntime(sessionId);
+      }
+    },
     getAgentHostBridge: () => mainState.agentHostBridge,
     getBackendRouter: () => startupState.backendRouter,
     getNotificationViewingSessionId: () => mainState.notificationViewingSessionId,
@@ -1226,7 +1236,10 @@ app.on("browser-window-created", (_event, window) => {
     if (getMainWindow() === window) foregroundCacheWarming.observeWindow(window);
   });
 });
-void app.whenReady().then(() => foregroundCacheWarming.observePowerMonitor(powerMonitor));
+void app.whenReady().then(() => {
+  foregroundCacheWarming.observePowerMonitor(powerMonitor);
+  observePower(powerMonitor);
+});
 
 /**
  * Due autonomous goals (issue #1995). host-core decides what is due; this only

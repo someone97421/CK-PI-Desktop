@@ -157,8 +157,7 @@ function createTooltipController(pi) {
 function createSuggestionStore(pi) {
   const states = new Map();
   const listeners = new Set();
-  const timers = new Map();
-  const inFlight = new Set();
+  const watches = new Map();
   const lastCallBySession = new Map();
   let stopped = false;
 
@@ -171,13 +170,6 @@ function createSuggestionStore(pi) {
     return states.get(sessionId) ?? EMPTY_STATE;
   }
 
-  function clearTimer(sessionId) {
-    const timer = timers.get(sessionId);
-    if (timer) {
-      clearTimeout(timer);
-      timers.delete(sessionId);
-    }
-  }
 
   function matchesTarget(state, messageId, taskMessageIds) {
     if (!state?.anchorMessageId) return false;
@@ -210,74 +202,48 @@ function createSuggestionStore(pi) {
     emit();
   }
 
-  function clearLocal(sessionId) {
-    if (!sessionId) return;
-    clearTimer(sessionId);
-    set(sessionId, EMPTY_STATE);
-  }
+  // 每次挂载独占本次查询，旧气泡卸载或迟到的响应不能取消、覆盖新一轮。
+  function watch(sessionId, messageId, taskMessageIds) {
+    watches.get(sessionId)?.();
+    let timer;
+    let attempts = 0;
+    let polls = 0;
+    const cancel = () => {
+      clearTimeout(timer);
+      if (watches.get(sessionId) === cancel) watches.delete(sessionId);
+    };
+    watches.set(sessionId, cancel);
+    const active = () => !stopped && watches.get(sessionId) === cancel;
 
-  async function poll(sessionId, messageId, taskMessageIds, attempt = 0, generatingCount = 0) {
-    if (stopped || !sessionId || inFlight.has(sessionId)) return;
-    clearTimer(sessionId);
-
-    const lastAt = lastCallBySession.get(sessionId) ?? 0;
-    const wait = Math.max(0, CALL_GAP_MS - (Date.now() - lastAt));
-    if (wait > 0) {
-      timers.set(
-        sessionId,
-        setTimeout(() => {
-          void poll(sessionId, messageId, taskMessageIds, attempt, generatingCount);
-        }, wait),
-      );
-      return;
+    async function poll() {
+      if (!active()) return;
+      lastCallBySession.set(sessionId, Date.now());
+      try {
+        const next = await pi.dispatch("plugin.call", {
+          method: "suggestions.get",
+          args: { sessionId },
+        });
+        if (!active()) return;
+        set(sessionId, next);
+        if (next.status === "waiting" || next.status === "generating") {
+          if (polls >= MAX_GENERATING_POLLS) return;
+          attempts = 0;
+          timer = setTimeout(poll, polls++ < 12 ? GENERATING_POLL_MS : 2000);
+          return;
+        }
+        if (next.status === "ready" && matchesTarget(next, messageId, taskMessageIds)) return;
+      } catch {
+        // 短暂断连与首次加载共用有限重试，不把错误显示在对话中。
+      }
+      if (active() && attempts < INITIAL_RETRY_DELAYS_MS.length) {
+        timer = setTimeout(poll, INITIAL_RETRY_DELAYS_MS[attempts++]);
+      }
     }
 
-    inFlight.add(sessionId);
-    lastCallBySession.set(sessionId, Date.now());
-    try {
-      const response = await pi.dispatch("plugin.call", {
-        method: "suggestions.get",
-        args: { sessionId },
-      });
-      if (stopped) return;
-
-      const next = {
-        status: response?.status === "generating" || response?.status === "ready" ? response.status : "idle",
-        turnId: typeof response?.turnId === "string" ? response.turnId : null,
-        anchorMessageId: typeof response?.anchorMessageId === "string" ? response.anchorMessageId : null,
-        suggestions: Array.isArray(response?.suggestions)
-          ? response.suggestions.filter((item) => typeof item === "string" && item.trim())
-          : [],
-        updatedAt: typeof response?.updatedAt === "number" ? response.updatedAt : 0,
-      };
-      set(sessionId, next);
-
-      if (next.status === "generating" && generatingCount < MAX_GENERATING_POLLS) {
-        timers.set(
-          sessionId,
-          setTimeout(() => {
-            void poll(sessionId, messageId, taskMessageIds, attempt, generatingCount + 1);
-          }, GENERATING_POLL_MS),
-        );
-        return;
-      }
-
-      // A newly settled message may render slightly before `session:turnEnded` reaches main.
-      const matchedReady = next.status === "ready" && matchesTarget(next, messageId, taskMessageIds);
-      if (!matchedReady && attempt < INITIAL_RETRY_DELAYS_MS.length) {
-        const delay = INITIAL_RETRY_DELAYS_MS[attempt];
-        timers.set(
-          sessionId,
-          setTimeout(() => {
-            void poll(sessionId, messageId, taskMessageIds, attempt + 1, generatingCount);
-          }, delay),
-        );
-      }
-    } catch {
-      // Never surface background polling failures in the transcript UI.
-    } finally {
-      inFlight.delete(sessionId);
-    }
+    const wait = CALL_GAP_MS - (Date.now() - (lastCallBySession.get(sessionId) ?? 0));
+    if (wait > 0) timer = setTimeout(poll, wait);
+    else void poll();
+    return cancel;
   }
 
   function subscribe(listener) {
@@ -289,17 +255,15 @@ function createSuggestionStore(pi) {
 
   function stop() {
     stopped = true;
-    for (const timer of timers.values()) clearTimeout(timer);
-    timers.clear();
+    for (const cancel of watches.values()) cancel();
+    lastCallBySession.clear();
     listeners.clear();
     states.clear();
   }
 
   return {
     get,
-    poll,
-    clearLocal,
-    clearTimer,
+    watch,
     matchesTarget,
     subscribe,
     stop,
@@ -326,7 +290,7 @@ export function onLoad(pi) {
 
   function NextReplyBubbles({ messageId, sessionId, task }) {
     const anchorRef = useRef(null);
-    const [isLast, setIsLast] = useState(true);
+    const [isLast, setIsLast] = useState(false);
     const settled = Boolean(task?.settled);
     const taskIdsKey = Array.isArray(task?.messageIds) ? task.messageIds.join(",") : "";
 
@@ -344,7 +308,6 @@ export function onLoad(pi) {
         setIsLast(latest);
         if (!latest && sessionId) {
           tooltip.hide();
-          store.clearTimer(sessionId);
         }
       };
       checkPosition();
@@ -372,10 +335,7 @@ export function onLoad(pi) {
       ) {
         return;
       }
-      void store.poll(sessionId, messageId, ids, 0, 0);
-      return () => {
-        store.clearTimer(sessionId);
-      };
+      return store.watch(sessionId, messageId, ids);
     }, [sessionId, messageId, settled, isLast, taskIdsKey]);
 
     useEffect(() => {

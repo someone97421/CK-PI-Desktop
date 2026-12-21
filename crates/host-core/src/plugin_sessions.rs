@@ -1139,7 +1139,12 @@ fn truncate_chars(value: &str, limit: usize) -> (String, bool) {
     (result, truncated)
 }
 
-fn plugin_message(record: MessageRecord, content_limit: usize, imported: bool) -> Value {
+fn plugin_message(
+    record: MessageRecord,
+    content_limit: usize,
+    imported: bool,
+    include_turn_info: bool,
+) -> Value {
     let message = sessions::record_to_ui(record);
     let (content, content_truncated) = truncate_chars(&message.content, content_limit);
     let mut result = json!({
@@ -1154,6 +1159,22 @@ fn plugin_message(record: MessageRecord, content_limit: usize, imported: bool) -
     }
     if let Some(parent_id) = message.parent_tool_call_id {
         result["parentToolCallId"] = Value::String(parent_id);
+    }
+    if include_turn_info {
+        if let Some(parent_id) = message.nested_parent_tool_call_id {
+            result["nestedParentToolCallId"] = Value::String(parent_id);
+        }
+        if let Some(status) = message.status {
+            result["status"] = Value::String(status);
+        }
+        if let Some(id) = message.task_id {
+            result["turnId"] = Value::String(id);
+        }
+        // 终态摘要可能只在任务根上；运行中的旧快照不能覆盖终态。
+        if let Some(task) = message.task.filter(|task| task.status != "running") {
+            result["turnId"] = Value::String(task.id);
+            result["finalMessageId"] = json!(task.final_message_id);
+        }
     }
     if message.role == "tool" {
         result["tool"] = json!({
@@ -1210,6 +1231,7 @@ pub fn list_messages(
         return Err(invalid("order must be asc or desc"));
     }
     let offset = cursor_offset(params_value.get("cursor"))?;
+    let include_turn_info = params_value.get("includeTurnInfo").and_then(Value::as_bool) == Some(true);
     let mut records = transcripts::read_transcript(db.data_dir(), &session_id)?;
     if order == "desc" {
         records.reverse();
@@ -1221,7 +1243,7 @@ pub fn list_messages(
         records[offset..end]
             .iter()
             .cloned()
-            .map(|record| plugin_message(record, content_limit, row.imported))
+            .map(|record| plugin_message(record, content_limit, row.imported, include_turn_info))
             .collect::<Vec<_>>()
     };
     let next_cursor = (end < records.len()).then(|| end.to_string());
@@ -1567,6 +1589,29 @@ mod tests {
     use super::*;
     use crate::db::Database;
     use tempfile::tempdir;
+
+    #[test]
+    fn plugin_message_projects_turn_info_only_on_request() {
+        let record = MessageRecord {
+            id: "a".into(),
+            role: "assistant".into(),
+            tool_name: None,
+            is_error: false,
+            blocks: json!([{ "type": "text", "text": "完成" }]),
+            meta: Some(json!({
+                "taskId": "t", "status": "complete",
+                "task": { "id": "t", "status": "completed", "finalMessageId": "a" }
+            })),
+            created_at: "2026-12-21T00:00:00Z".into(),
+        };
+        let plain = plugin_message(record.clone(), 100, false, false);
+        assert!(plain.get("turnId").is_none());
+        assert!(plain.get("finalMessageId").is_none());
+        let detailed = plugin_message(record, 100, false, true);
+        assert_eq!(detailed["turnId"], "t");
+        assert_eq!(detailed["status"], "complete");
+        assert_eq!(detailed["finalMessageId"], "a");
+    }
 
     /// The ADR 0200 boundary: only sessions this plugin imported.
     fn own() -> SessionScope {

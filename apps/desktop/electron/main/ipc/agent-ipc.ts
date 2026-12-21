@@ -1222,7 +1222,10 @@ export function registerAgentIpc({
     }
   });
 
-  handle(IPC.invoke.subagentsList, async (req: { sessionId?: string } | string) => {
+  handle(IPC.invoke.subagentsList, async (req: { sessionId?: string; activeSessionIdsOnly?: boolean } | string) => {
+    if (typeof req !== "string" && req?.activeSessionIdsOnly === true) {
+      return sidecar ? sidecar.call("agent.listSubagents", { activeSessionIdsOnly: true }) : { sessionIds: [] };
+    }
     const sessionId = typeof req === "string" ? req : String(req?.sessionId ?? "").trim();
     if (!sessionId) throw new Error("sessionId required");
     if (sessionId.startsWith("native-pi:") || !sidecar) {

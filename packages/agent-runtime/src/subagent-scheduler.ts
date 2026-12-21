@@ -154,6 +154,10 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
     return count;
   }
 
+  activeSessionIds(): string[] {
+    return [...this.sessions.keys()].filter((id) => this.activeCount(id) > 0);
+  }
+
   hasActiveOrPending(sessionId: string): boolean {
     for (const entry of this.sessionBuckets(sessionId)) {
       this.sweepExpiredLeases(sessionId, entry);

@@ -99,7 +99,7 @@ async function withGroups(run) {
       lng: "en",
       resources: { en: { translation: catalogs.en } },
     });
-    const render = (sessions, collapsed) => {
+    const render = (sessions, collapsed, runningSessions = {}) => {
       const collapseKey = remoteProjectCollapseKey(project.key);
       Object.assign(useAppStore.getInitialState(), {
         projectCollapsed: collapsed ? { [collapseKey]: true } : {},
@@ -110,6 +110,7 @@ async function withGroups(run) {
           { i18n },
           createElement(RemoteProjectGroups, {
             groups: [{ project, sessions }],
+            runningSessions,
             renderSessions: (rows) =>
               rows.map((row) =>
                 createElement(
@@ -140,6 +141,14 @@ test("a host project group folds through the same disclosure a local group uses"
     assert.match(html, /class="sidebar-session-group-list"/);
     assert.match(html, /Remote work/);
     assert.doesNotMatch(html, /is-collapsed/);
+  });
+});
+
+test("折叠的远程项目按会话展示后台运行流光", async () => {
+  await withGroups(({ render }) => {
+    const row = session("s1", "Remote work");
+    assert.match(render([row], true, { [row.id]: true }), /has-running-sessions has-run-rail/);
+    assert.doesNotMatch(render([row], true, { other: true }), /has-run-rail/);
   });
 });
 

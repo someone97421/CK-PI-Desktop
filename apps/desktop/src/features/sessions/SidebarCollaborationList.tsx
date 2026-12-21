@@ -21,6 +21,7 @@ export type CollaborationRowParts = {
 };
 
 type RowProps = {
+  running: Readonly<Record<string, boolean>>;
   activeId: string | null;
   renderRow: (session: SessionSummary, parts?: CollaborationRowParts) => ReactNode;
   title: (title: string) => string;
@@ -120,6 +121,7 @@ function AttentionCount({
 function CollaborationGroup({
   parent,
   workers,
+  running,
   index,
   activeId,
   title,
@@ -130,7 +132,6 @@ function CollaborationGroup({
   const bodyId = useId();
   const listRef = useRef<HTMLDivElement>(null);
   const pending = useAppStore((s) => s.pendingPermissions);
-  const running = useAppStore((s) => s.runningSessions);
   const activeMember =
     activeId === parent.id || workers.some((worker) => worker.id === activeId) ? activeId : null;
   const [expandedByUser, setExpandedByUser] = useState(false);

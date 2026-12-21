@@ -72,67 +72,55 @@ function resolveThinkingLevel(requested, model) {
   return "off";
 }
 
-function clipText(value, limit) {
+function clipText(value, limit, keepEnd = false) {
   const trimmed = typeof value === "string" ? value.trim() : "";
   if (!trimmed) return "";
   const chars = Array.from(trimmed);
   if (chars.length <= limit) return trimmed;
-  return `${chars.slice(0, limit).join("")}…`;
+  return keepEnd ? `…${chars.slice(-limit).join("")}` : `${chars.slice(0, limit).join("")}…`;
 }
 
-/**
- * Extract the last `maxRounds` user-message + main-agent final-reply pairs.
- * Subagent rows (`parentToolCallId`), tool rows, and empty rows are ignored.
- * `messages` must be in chronological (`asc`) order.
- */
-function extractRounds(messages, maxRounds = DEFAULT_ROUNDS) {
-  const list = Array.isArray(messages) ? messages : [];
-  const rounds = [];
-  let current = null;
-  let anchorMessageId = null;
-
+// 同一用户请求可能经历多次自动续跑。每个执行轮只取最终正文，旧记录沿用最后一条回复。
+function extractRounds(messages, maxRounds = DEFAULT_ROUNDS, expectedTurnId) {
+  const list = (Array.isArray(messages) ? messages : []).filter(
+    (item) => item && !item.parentToolCallId && !item.nestedParentToolCallId,
+  );
+  const finals = new Map();
   for (const item of list) {
-    if (!item || typeof item !== "object") continue;
-    if (item.parentToolCallId) continue;
-    const role = item.role;
-    const text = typeof item.content === "string" ? item.content.trim() : "";
-    if (!text) continue;
+    if (item.turnId && item.finalMessageId !== undefined) finals.set(item.turnId, item.finalMessageId);
+  }
 
-    if (role === "user") {
-      if (current && current.assistant) {
-        rounds.push(current);
-        current = { user: text, assistant: "", assistantId: null };
-      } else if (current) {
-        current.user = `${current.user}\n${text}`;
-      } else {
-        current = { user: text, assistant: "", assistantId: null };
-      }
-    } else if (role === "assistant") {
-      const id = typeof item.id === "string" && item.id.trim() ? item.id.trim() : null;
-      if (id) anchorMessageId = id;
-      if (!current) {
-        current = { user: "", assistant: text, assistantId: id };
-      } else {
-        // Keep the latest non-empty main assistant reply as the round's final summary.
-        current.assistant = text;
-        current.assistantId = id;
-      }
+  const rounds = [];
+  let current;
+  for (const item of list) {
+    const text = typeof item.content === "string" ? item.content.trim() : "";
+    const user = item.role === "user";
+    if (!user) {
+      if (item.role !== "assistant" || !text || (item.status && item.status !== "complete")) continue;
+      if (finals.has(item.turnId) && finals.get(item.turnId) !== item.id) continue;
+    }
+    if (!current || (user && current.replies.size)) {
+      current = { user: "", replies: new Map() };
+      rounds.push(current);
+    }
+    if (user) {
+      current.user = [current.user, text].filter(Boolean).join("\n");
+    } else {
+      current.replies.set(item.turnId, { id: item.id, turnId: item.turnId, text });
     }
   }
 
-  if (current && (current.user || current.assistant)) {
-    rounds.push(current);
-  }
-
+  const last = current && Array.from(current.replies.values()).at(-1);
+  const matches = !expectedTurnId || !last?.turnId || last.turnId === expectedTurnId;
   const limit = clampInt(maxRounds, DEFAULT_ROUNDS, MIN_ROUNDS, MAX_ROUNDS);
-  const sliced = rounds.slice(-limit).map((round) => ({
-    user: clipText(round.user, MAX_USER_CHARS_PER_ROUND),
-    assistant: clipText(round.assistant, MAX_ASSISTANT_CHARS_PER_ROUND),
-  }));
-
   return {
-    rounds: sliced,
-    anchorMessageId,
+    anchorMessageId: matches ? last?.id ?? null : null,
+    rounds: rounds.slice(-limit).map(({ user, replies }) => {
+      const parts = Array.from(replies.values(), (reply) => reply.text);
+      // 多段回复超长时优先保留收尾结论。
+      const assistant = clipText(parts.join("\n\n"), MAX_ASSISTANT_CHARS_PER_ROUND, parts.length > 1);
+      return { user: clipText(user, MAX_USER_CHARS_PER_ROUND), assistant };
+    }),
   };
 }
 

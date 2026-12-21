@@ -180,6 +180,8 @@ before(async () => {
     useLiveSubagentsStore: liveSubagentsMod.useLiveSubagentsStore,
     loadLiveSubagents: liveSubagentsMod.loadLiveSubagents,
     syncLiveBackgroundTasks: liveSubagentsMod.syncLiveBackgroundTasks,
+    readLiveBackgroundTasks: liveSubagentsMod.readLiveBackgroundTasks,
+    reconnectBackgroundWork: liveSubagentsMod.reconnectBackgroundWork,
     ensureLiveSubagentsSubscribed: liveSubagentsMod.ensureLiveSubagentsSubscribed,
     useStops: subagentStopsMod.useStops,
     toolDisplay: toolDisplayMod,
@@ -1064,6 +1066,47 @@ describe("SubagentTranscriptTab cross-turn running & ComposerToolbar StopAllButt
 // 5b. Live subagents store initial load / race handling
 // ---------------------------------------------------------------------------
 describe("live subagents store initial load", () => {
+  test("重连补回未打开会话的子代理与命令，不让旧列表复活已结束的任务", async () => {
+    const saved = globalThis.window.piDesktop;
+    const reads = [];
+    let release;
+    const old = new Promise((resolve) => { release = resolve; });
+    let first = true;
+    globalThis.window.piDesktop = {
+      ...saved,
+      invoke: async (channel, query) => {
+        if (channel === IPC.invoke.backgroundTasksList) {
+          if (first) { first = false; return old; }
+          return { ok: true, data: { tasks: [
+            { sessionId: "gone", state: "stopped" }, { sessionId: "other", state: "running" },
+          ] } };
+        }
+        if (query.activeSessionIdsOnly) return { ok: true, data: { sessionIds: ["new", "still"] } };
+        reads.push(query.sessionId);
+        const status = query.sessionId === "gone" ? "completed" : "running";
+        return { ok: true, data: { subagents: [{ status }] } };
+      },
+    };
+    try {
+      modules.useLiveSubagentsStore.setState({
+        bySession: { gone: [{ status: "running" }], still: [{ status: "running" }], idle: [] },
+        runningBashBySession: { gone: 1 },
+      });
+      const earlier = modules.readLiveBackgroundTasks();
+      modules.reconnectBackgroundWork();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      release({ ok: true, data: { tasks: [{ sessionId: "gone", state: "running" }] } });
+      await earlier;
+      const state = modules.useLiveSubagentsStore.getState();
+      assert.deepEqual(reads.sort(), ["gone", "new", "still"]);
+      assert.equal(state.bySession.gone[0].status, "completed");
+      assert.equal(state.bySession.new[0].status, "running");
+      assert.deepEqual(state.runningBashBySession, { other: 1 });
+    } finally {
+      globalThis.window.piDesktop = saved;
+    }
+  });
+
   test("loads a session once on cache miss, coalesces concurrent loads, and force-refreshes", async () => {
     const saved = globalThis.window.piDesktop;
     const calls = [];

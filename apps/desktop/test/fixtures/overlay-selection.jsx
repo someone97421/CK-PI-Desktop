@@ -50,7 +50,7 @@ function HoverFixture() {
     <button id="hover-trigger" style={{ position: "fixed", top: 100, left: 100 }}
       onMouseEnter={(event) => hover.show({ session, target: event.currentTarget, temporary: true, space: "Temporary" })}
       onMouseLeave={hover.scheduleHide}>Hover session</button>
-    {hover.card && <SessionHoverCard card={hover.card} runningSessions={{}} pendingPermissions={{}}
+    {hover.card && <SessionHoverCard card={hover.card} runningSessions={{}} turnRunning={false} pendingPermissions={{}}
       refreshProject={async () => null} onOpenSession={async () => {}} keepVisible={hover.keepVisible} scheduleHide={hover.scheduleHide} registerDismissGuard={hover.registerDismissGuard} />}
   </>;
 }

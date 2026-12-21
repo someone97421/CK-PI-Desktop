@@ -61,6 +61,9 @@ export async function handleSubagentSchedulerRpc<T extends ScheduledDelegation>(
       return { handled: true, result: { pending, handled: [...result.stopped, ...pending] } };
     }
     case "agent.listSubagents": {
+      if (params.activeSessionIdsOnly === true) {
+        return { handled: true, result: { sessionIds: scheduler.activeSessionIds() } };
+      }
       const sessionId = String(params.sessionId ?? "");
       return {
         handled: true,

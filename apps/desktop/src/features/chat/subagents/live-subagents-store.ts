@@ -46,6 +46,7 @@ export const useLiveSubagentsStore = create<LiveSubagentsState>((set) => ({
 
 let subscribed = false;
 let backgroundTasksRequest = 0;
+let appliedBackgroundRequest = 0;
 let backgroundRetryTimer: ReturnType<typeof setTimeout> | undefined;
 let backgroundRetryAttempts = 0;
 const LOAD_RETRY_LIMIT = 5;
@@ -53,8 +54,9 @@ const LOAD_RETRY_BASE_MS = 500;
 const loadedSessions = new Set<string>();
 const sessionEpochs = new Map<string, number>();
 const loadsInFlight = new Map<string, Promise<void>>();
-const loadRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const loadRetryAttempts = new Map<string, number>();
+// null 对应活跃会话列表，其余键为单会话快照。
+const loadRetryTimers = new Map<string | null, ReturnType<typeof setTimeout>>();
+const loadRetryAttempts = new Map<string | null, number>();
 
 function bumpSessionEpoch(sessionId: string): number {
   const next = (sessionEpochs.get(sessionId) ?? 0) + 1;
@@ -62,14 +64,14 @@ function bumpSessionEpoch(sessionId: string): number {
   return next;
 }
 
-function clearLoadRetry(sessionId: string): void {
+function clearLoadRetry(sessionId: string | null): void {
   const timer = loadRetryTimers.get(sessionId);
   if (timer) clearTimeout(timer);
   loadRetryTimers.delete(sessionId);
   loadRetryAttempts.delete(sessionId);
 }
 
-function scheduleLoadRetry(sessionId: string): void {
+function scheduleLoadRetry(sessionId: string | null): void {
   if (loadRetryTimers.has(sessionId)) return;
   const attempts = loadRetryAttempts.get(sessionId) ?? 0;
   if (attempts >= LOAD_RETRY_LIMIT) return;
@@ -79,7 +81,8 @@ function scheduleLoadRetry(sessionId: string): void {
     sessionId,
     setTimeout(() => {
       loadRetryTimers.delete(sessionId);
-      loadLiveSubagents(sessionId, { force: true });
+      if (sessionId === null) syncActiveSubagentSessions();
+      else loadLiveSubagents(sessionId, { force: true });
     }, delay),
   );
 }
@@ -94,27 +97,26 @@ function scheduleBackgroundRetry(): void {
   }, delay);
 }
 
+// 任务面板轮询和全局事件共用同一写入口，迟到的旧列表不能复活已结束的命令。
+export async function readLiveBackgroundTasks() {
+  const request = ++backgroundTasksRequest;
+  const result = await api.backgroundTasksList();
+  if (!Array.isArray(result?.tasks)) throw new Error("后台任务列表无效");
+  if (request > appliedBackgroundRequest) {
+    appliedBackgroundRequest = request;
+    backgroundRetryAttempts = 0;
+    useLiveSubagentsStore.getState().syncRunningBashTasks(result.tasks);
+  }
+  return result;
+}
+
 /** Refresh running Bash counts for every session; transient failures retry with bounded backoff. */
 export function syncLiveBackgroundTasks(): void {
   if (backgroundRetryTimer) {
     clearTimeout(backgroundRetryTimer);
     backgroundRetryTimer = undefined;
   }
-  const request = ++backgroundTasksRequest;
-  void api
-    .backgroundTasksList()
-    .then((res) => {
-      if (request !== backgroundTasksRequest) return;
-      if (!Array.isArray(res?.tasks)) {
-        scheduleBackgroundRetry();
-        return;
-      }
-      backgroundRetryAttempts = 0;
-      useLiveSubagentsStore.getState().syncRunningBashTasks(res.tasks);
-    })
-    .catch(() => {
-      if (request === backgroundTasksRequest) scheduleBackgroundRetry();
-    });
+  void readLiveBackgroundTasks().catch(scheduleBackgroundRetry);
 }
 
 export function ensureLiveSubagentsSubscribed(): void {
@@ -211,14 +213,48 @@ export function useRunningSubagentKeys(sessionId: string | null | undefined) {
   }, [subagents]);
 }
 
-/**
- * App-root bootstrap: subscribe once, seed the background Bash count used by
- * "Stop all", and load the active session's live subagent snapshot on cache
- * miss even when TaskDock is not mounted (Goal runs, local tools hidden).
- */
+// 只补查调度器中活跃的会话，不逐条扫描侧栏历史。具体状态仍走带版本保护的单会话读取。
+function syncActiveSubagentSessions(refresh?: ReadonlySet<string>): void {
+  void api.activeSubagentSessions().then(({ sessionIds }) => {
+    if (!Array.isArray(sessionIds)) return scheduleLoadRetry(null);
+    clearLoadRetry(null);
+    for (const id of sessionIds) {
+      if (!refresh?.has(id)) loadLiveSubagents(id, { force: true });
+    }
+  }).catch(() => scheduleLoadRetry(null));
+}
+
+export function reconnectBackgroundWork(): void {
+  // 断线期间可能既错过了开始，也错过了结束；旧连接上的读取不能阻挡重新获取。
+  const refresh = new Set(loadsInFlight.keys());
+  for (const id of loadRetryAttempts.keys()) {
+    if (id !== null) refresh.add(id);
+    clearLoadRetry(id);
+  }
+  backgroundRetryAttempts = 0;
+  loadsInFlight.clear();
+  for (const [id, agents] of Object.entries(useLiveSubagentsStore.getState().bySession)) {
+    if (agents.some((agent) => agent.status === "running")) refresh.add(id);
+  }
+  for (const id of refresh) loadLiveSubagents(id, { force: true });
+  syncActiveSubagentSessions(refresh);
+  syncLiveBackgroundTasks();
+}
+
 export function useLiveSubagentsBootstrap(sessionId: string | null | undefined): void {
   useEffect(() => {
     ensureLiveSubagentsSubscribed();
+    syncActiveSubagentSessions();
+    window.addEventListener("pi-desktop:remote-reconnected", reconnectBackgroundWork);
+    const unsubscribe = api.onHostStatus((status) => {
+      if (status.ok && status.restarted) reconnectBackgroundWork();
+    });
+    return () => {
+      window.removeEventListener("pi-desktop:remote-reconnected", reconnectBackgroundWork);
+      unsubscribe();
+    };
+  }, []);
+  useEffect(() => {
     syncLiveBackgroundTasks();
     if (sessionId) loadLiveSubagents(sessionId);
   }, [sessionId]);

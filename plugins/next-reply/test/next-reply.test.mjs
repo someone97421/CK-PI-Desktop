@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 
 const require = createRequire(import.meta.url);
 const engine = require("../engine.cjs");
@@ -63,6 +65,30 @@ test("extractRounds keeps only last N user rounds and main-agent final replies",
     { user: "第二轮问题", assistant: "第二轮最终结论" },
     { user: "第三轮问题", assistant: "第三轮最终结论" },
   ]);
+});
+
+test("按用户请求合并各次续跑的最终回复，忽略过程、子代理和无正文的失败轮", () => {
+  const items = [
+    { id: "old", role: "assistant", content: "之前的回复" },
+    { id: "u", role: "user", content: "审查", turnId: "t1", finalMessageId: "a" },
+    { id: "step", role: "assistant", content: "先看看", turnId: "t1" },
+    { id: "a", role: "assistant", content: "已确认 A", turnId: "t1" },
+    { id: "tool", role: "tool", content: "TaskReport", turnId: "t2" },
+    { id: "sub", role: "assistant", content: "报告", parentToolCallId: "x" },
+    { id: "nested", role: "assistant", content: "报告", nestedParentToolCallId: "y" },
+    { id: "failed", role: "assistant", content: "未完成", turnId: "bad", finalMessageId: null },
+    { id: "step2", role: "assistant", content: "中间回复", turnId: "t2" },
+    { id: "b", role: "assistant", content: "已处理 B", turnId: "t2" },
+    { id: "c", role: "assistant", content: "验收完成", turnId: "t3", status: "complete" },
+  ];
+  assert.deepEqual(engine.extractRounds(items, 1, "t3"), {
+    anchorMessageId: "c",
+    rounds: [{ user: "审查", assistant: "已确认 A\n\n已处理 B\n\n验收完成" }],
+  });
+  assert.equal(engine.extractRounds(items, 1, "t4").anchorMessageId, null);
+  assert.equal(engine.extractRounds([...items, { role: "user", content: "再来" }]).anchorMessageId, null);
+  items[3].content = "很长".repeat(4000);
+  assert.match(engine.extractRounds(items, 1).rounds[0].assistant, /已处理 B\n\n验收完成$/);
 });
 
 test("buildSystemPrompt preserves structured JSON contract regardless of custom preference", () => {
@@ -155,8 +181,99 @@ test("plugin generates suggestions on turnEnded and clears them when user starts
 
   listeners.get("session:turnStarted")({ sessionId: "s1", turnId: "t2" });
   const cleared = await plugin.onRendererCall("suggestions.get", { sessionId: "s1" });
-  assert.equal(cleared.status, "idle");
+  assert.equal(cleared.status, "waiting");
   assert.deepEqual(cleared.suggestions, []);
 
+  const start = (turnId) => listeners.get("session:turnStarted")({ sessionId: "s1", turnId });
+  const end = (turnId, reason = "completed") => listeners.get("session:turnEnded")({ sessionId: "s1", turnId, reason });
+  const state = () => plugin.onRendererCall("suggestions.get", { sessionId: "s1" });
+  let pending = true;
+  let historyReads = 0;
+  pi.session.get = async ({ includeBackgroundWork }) => {
+    assert.equal(includeBackgroundWork, true);
+    return { hasPendingBackgroundWork: pending };
+  };
+  pi.session.listMessages = async ({ includeTurnInfo }) => {
+    assert.equal(includeTurnInfo, true);
+    historyReads++;
+    return { items: [
+      { id: "a4", turnId: "t4", role: "assistant", content: "收尾" },
+      { id: "a3", turnId: "t3", role: "assistant", content: "已处理 A" },
+      { id: "u2", turnId: "t2", role: "user", content: "请审查" },
+    ] };
+  };
+  await end("t2");
+  start("t3");
+  await end("t3");
+  assert.equal(historyReads, 0);
+  assert.equal(completeCalls.length, 1);
+  assert.equal((await state()).status, "idle");
+  pending = false;
+  start("t4");
+  await Promise.all([end("t4"), end("t4"), end("t3")]);
+  await end("t3", "aborted");
+  assert.equal(completeCalls.length, 2);
+  assert.match(completeCalls[1].messages[0].content, /已处理 A\n\n收尾/);
+  assert.equal((await state()).anchorMessageId, "a4");
+  start("t5");
+  const late = end("t5");
+  start("t6");
+  await late;
+  assert.equal((await state()).turnId, "t6");
+  await end("t6", "aborted");
+  start("t7");
+  await end("t7", "error");
+  assert.equal(historyReads, 1);
+  assert.equal(completeCalls.length, 2);
+  assert.equal((await state()).status, "idle");
+
   await plugin.onUnload();
+});
+
+test("旧查询迟到不影响新气泡；等待结算超过初次重试窗口仍可收到追问", async () => {
+  const source = readFileSync(new URL("../renderer/index.js", import.meta.url), "utf8");
+  const timers = new Set();
+  const createStore = runInNewContext(
+    source.replace(/^import .*?;/, "").replaceAll("export function", "function") + "\ncreateSuggestionStore",
+    {
+      Date: { now: () => 1000 },
+      setTimeout(fn) { timers.add(fn); return fn; },
+      clearTimeout(fn) { timers.delete(fn); },
+    },
+  );
+  let finishOld;
+  const old = new Promise((resolve) => { finishOld = resolve; });
+  let calls = 0;
+  const store = createStore({
+    dispatch() {
+      calls++;
+      if (calls === 1) return old;
+      if (calls <= 10) return { status: "waiting", turnId: "t2", suggestions: [] };
+      if (calls === 11) return { status: "generating", turnId: "t2", suggestions: [] };
+      if (calls > 12) return { status: "waiting", turnId: "t3", suggestions: [] };
+      return { status: "ready", anchorMessageId: "new", suggestions: ["继续"] };
+    },
+  });
+  const cancelOld = store.watch("s", "old", []);
+  store.watch("s", "new", []);
+  cancelOld();
+  for (let step = 0; step < 12 && timers.size; step++) {
+    const [next] = timers;
+    timers.delete(next);
+    await next();
+  }
+  finishOld({ status: "ready", anchorMessageId: "old", suggestions: ["过期"] });
+  await old;
+  await Promise.resolve();
+  assert.equal(store.get("s").anchorMessageId, "new");
+  assert.equal(timers.size, 0);
+  store.watch("s", "missing-end", []);
+  for (let step = 0; step < 150 && timers.size; step++) {
+    const [next] = timers;
+    timers.delete(next);
+    await next();
+  }
+  assert.equal(store.get("s").turnId, "t3");
+  assert.equal(timers.size, 0, "丢失结算事件不能导致无限查询");
+  store.stop();
 });

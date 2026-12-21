@@ -70,6 +70,7 @@ export type RegisterIpcDependencies = {
   traySessions: ReturnType<typeof createTraySessions>;
   taskbarUnreadBadge: ReturnType<typeof createTaskbarUnreadBadge>;
   getSidecar: () => AgentSidecar | null;
+  prepareLocalPrompt: (sessionId: string) => Promise<void>;
   subagentSnapshots: SubagentSnapshotStore;
   getAgentHostBridge: () => AgentHostBridge | null;
   /**
@@ -250,6 +251,8 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
   const ipcHandlers = new Map<string, (...args: any[]) => Promise<any>>();
   const handle = (channel: string, fn: (...args: any[]) => Promise<any>) => {
     const handler = async (...args: any[]) => {
+      // 远端路由已在外层分流。仅在首次派发前恢复，绝不重放已交给执行端的请求。
+      if (channel === IPC.invoke.agentPrompt) await dependencies.prepareLocalPrompt(args[0].sessionId);
       const result = await fn(...args);
       traySessions.observeInvoke(channel);
       taskbarUnreadBadge.observeInvoke(channel);
