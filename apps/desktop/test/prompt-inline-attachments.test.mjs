@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import fs, { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -21,6 +21,68 @@ async function fixture(t) {
   await writeFile(path, png);
   return { data, path };
 }
+
+test("@ 相对路径视频通过项目目录别名解析并保留原生媒体", async (t) => {
+  const { data } = await fixture(t);
+  const project = join(dirname(data), "项目 文件");
+  const alias = join(dirname(data), "映射目录");
+  await mkdir(project);
+  await symlink(project, alias, "junction");
+  const name = "recording-1.mp4";
+  await writeFile(join(project, name), "video");
+  const [prepared] = await preparePromptAttachments(data, sessionId, alias,
+    [{ kind: "file", path: name, name }], false, { supportsVideo: true }, `分析 @${name}`);
+  assert.equal(prepared.message.inlinePath, `@${name}`);
+  assert.equal(prepared.mediaRef.mimeType, "video/mp4");
+  assert.equal(await readFile(join(data, prepared.mediaRef.ref), "utf8"), "video");
+});
+
+test("Windows 映射盘和 UNC 项目用相同的系统路径格式解析根目录和 @ 视频", { skip: process.platform !== "win32" }, async (t) => {
+  const { data } = await fixture(t);
+  const project = join(dirname(data), "共享 目录");
+  const name = "recording-1.mp4";
+  await mkdir(project);
+  await writeFile(join(project, name), "video");
+  const roots = ["Y:/共享 目录", "//nas/share/共享 目录", "//?/UNC/nas/share/共享 目录"];
+  // 模拟系统把盘符和两种 UNC 别名解析到同一目录，不依赖测试机挂载 NAS。
+  const aliases = new Map();
+  for (const root of roots) {
+    const native = root.replaceAll("/", "\\");
+    aliases.set(native, project);
+    aliases.set(join(native, name), join(project, name));
+  }
+  const original = fs.realpath;
+  t.mock.method(fs, "realpath", async path => {
+    if (path.startsWith(data)) return original(path);
+    assert.ok(aliases.has(path), `未规范化的路径：${path}`);
+    return aliases.get(path);
+  });
+  for (const root of roots) {
+    const [prepared] = await preparePromptAttachments(data, sessionId, root,
+      [{ kind: "file", path: name, name }], false, { supportsVideo: true }, `@${name}`);
+    assert.equal(prepared.mediaRef.mimeType, "video/mp4");
+  }
+});
+
+test("@ 文件缺失、网络中断和目录访问失败不误报越界，真实越界仍拒绝", async (t) => {
+  const { data } = await fixture(t);
+  const project = join(dirname(data), "project");
+  const name = "clip.mp4";
+  await mkdir(project);
+  const prepare = (path) => preparePromptAttachments(data, sessionId, project, [{ kind: "file", name, path }], false);
+  await assert.rejects(prepare(name), { errorCode: "FILE_NOT_FOUND", message: /ENOENT/ });
+  await writeFile(join(dirname(project), name), "outside");
+  await assert.rejects(prepare(`../${name}`), { errorCode: "PATH_OUTSIDE_WORKSPACE" });
+  await writeFile(join(project, name), "inside");
+  const original = fs.realpath;
+  t.mock.method(fs, "realpath", async path => {
+    if (path === project) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    if (path === join(project, "offline.mp4")) throw Object.assign(new Error("offline"), { code: "ENETUNREACH" });
+    return original(path);
+  });
+  await assert.rejects(prepare(name), { errorCode: "EACCES", message: /denied/ });
+  await assert.rejects(prepare("offline.mp4"), { errorCode: "ENETUNREACH", message: /offline/ });
+});
 
 test("正文中的图片保存位置与可读取的媒体引用", async (t) => {
   const { data, path } = await fixture(t);

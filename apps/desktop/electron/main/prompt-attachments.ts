@@ -12,12 +12,10 @@ import {
   createReadStream,
   existsSync,
   mkdirSync,
-  realpathSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
-import { copyFile } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import fs from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { MediaStore, readImageHeader } from "@pi-desktop/agent-runtime/media-store";
 import { resolveComposerFileReference } from "./composer-file-references.ts";
 import {
@@ -85,6 +83,7 @@ const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
 };
 type PromptPath = {
   absolute: string;
+  size: number;
   root: "project" | "scratch" | "attachment" | "localMedia";
 };
 
@@ -98,15 +97,14 @@ export type PreparedPromptAttachment = {
 
 function pathInside(root: string, candidate: string): boolean {
   const child = relative(root, candidate);
-  return child === "" || (!child.startsWith("..") && !isAbsolute(child));
+  return child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);
 }
 
-function canonicalPath(path: string): string | undefined {
-  try {
-    return realpathSync(path);
-  } catch {
-    return undefined;
-  }
+function throwAttachmentAccessError(cause: NodeJS.ErrnoException): never {
+  const code = cause.code;
+  throw Object.assign(new Error(`无法访问附件：${cause.message}`, { cause }), {
+    errorCode: code === "ENOENT" || code === "ENOTDIR" ? ErrorCodes.FILE_NOT_FOUND : code ?? ErrorCodes.INTERNAL,
+  });
 }
 
 function promptMimeType(path: string, supplied?: string, name?: string): string {
@@ -134,13 +132,13 @@ function isImagePromptAttachment(
   );
 }
 
-function resolvePromptPath(
+async function resolvePromptPath(
   dataRoot: string,
   sessionId: string,
   projectPath: string | undefined,
   rawPath: string,
   projectKey?: string,
-): PromptPath | undefined {
+): Promise<PromptPath | undefined> {
   const trimmed = rawPath.trim();
   if (!trimmed) return undefined;
   const scratchRoot = join(dataRoot, "scratch", sessionId);
@@ -158,19 +156,27 @@ function resolvePromptPath(
         ? resolve(projectPath, trimmed)
         : undefined;
   if (!candidate) return undefined;
-  const realCandidate = canonicalPath(candidate);
-  if (!realCandidate) return undefined;
+  // 和工作区文件读取一样，两端先统一分隔符，再由系统解析映射盘、UNC 和目录链接。
+  const realCandidate = await fs.realpath(candidate).catch(throwAttachmentAccessError);
+  let rootError: NodeJS.ErrnoException | undefined;
   for (const entry of roots) {
-    const realRoot = canonicalPath(entry.path);
-    if (realRoot && pathInside(realRoot, realCandidate)) {
-      try {
-        if (!statSync(realCandidate).isFile()) return undefined;
-      } catch {
-        return undefined;
-      }
-      return { absolute: realCandidate, root: entry.root };
+    const root = resolve(entry.path);
+    let realRoot: string;
+    try {
+      realRoot = await fs.realpath(root);
+    } catch (cause) {
+      // 缓存目录可能尚未创建，其他项目根也可能离线；不能盖过真正匹配的根。
+      if (pathInside(root, candidate)) rootError ??= cause as NodeJS.ErrnoException;
+      continue;
     }
+    if (!pathInside(realRoot, realCandidate)) continue;
+    const info = await fs.stat(realCandidate).catch(throwAttachmentAccessError);
+    if (!info.isFile()) {
+      throw Object.assign(new Error(`附件不是普通文件：${rawPath}`), { errorCode: ErrorCodes.INVALID_ARGUMENT });
+    }
+    return { absolute: realCandidate, root: entry.root, size: info.size };
   }
+  if (rootError) throwAttachmentAccessError(rootError);
   return undefined;
 }
 
@@ -217,7 +223,7 @@ async function ensureAttachmentBlobFromFile(
   const target = join(root, hash);
   if (!existsSync(target)) {
     try {
-      await copyFile(source, target, fsConstants.COPYFILE_EXCL);
+      await fs.copyFile(source, target, fsConstants.COPYFILE_EXCL);
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
     }
@@ -238,7 +244,7 @@ async function fallbackPathForStoredAttachment(
   const target = join(root, `${createHash("sha256").update(source.absolute).digest("hex").slice(0, 12)}-${safeName}`);
   if (!existsSync(target)) {
     try {
-      await copyFile(source.absolute, target, fsConstants.COPYFILE_EXCL);
+      await fs.copyFile(source.absolute, target, fsConstants.COPYFILE_EXCL);
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
     }
@@ -304,8 +310,8 @@ export async function preparePromptAttachments(
       });
       continue;
     }
-    const source: PromptPath | undefined = file ? { absolute: file.path, root: "localMedia" }
-      : resolvePromptPath(dataRoot, sessionId, projectPath, attachment.path, projectKey);
+    const source: PromptPath | undefined = file ? { absolute: file.path, root: "localMedia", size: file.size }
+      : await resolvePromptPath(dataRoot, sessionId, projectPath, attachment.path, projectKey);
     if (!source) {
       throw Object.assign(new Error(`Attachment path is outside the session roots: ${attachment.path}`), {
         errorCode: ErrorCodes.PATH_OUTSIDE_WORKSPACE,
@@ -331,7 +337,7 @@ export async function preparePromptAttachments(
       continue;
     }
 
-    let size = statSync(source.absolute).size;
+    let size = source.size;
     const mediaEnabled = supportsMediaMime(mimeType, inputs);
     const audio = mimeType.startsWith("audio/");
     if (!mediaEnabled && supportsMediaMime(mimeType, enhancements)) {
