@@ -64,10 +64,7 @@ export function selectRetainedUserMessages(
 export function selectRetainedTurns(
   messages: AgentMessage[], active: boolean, turns: number | "auto", maxTokens: number,
 ): AgentMessage[] {
-  if (turns === 0) {
-    const current = active ? messages.findLast((m): m is UserMessage => m.role === "user") : undefined;
-    return current ? selectRetainedUserMessages([current], maxTokens) : [];
-  }
+  if (turns === 0 && !active) return [];
   const selected: AgentMessage[] = [];
   let remaining = maxTokens;
   let completed = 0;
@@ -80,6 +77,7 @@ export function selectRetainedTurns(
       continue;
     }
     if (message.role !== "user") continue;
+    if (turns === 0) return selectRetainedUserMessages([message], remaining);
     const user: UserMessage = { role: "user", content: userMessageTextForCheckpoint(message), timestamp: message.timestamp };
     const text = !active && last?.role === "assistant" && last.stopReason === "stop" &&
       !(Array.isArray(last.content) && last.content.some(block => block.type === "toolCall"))
