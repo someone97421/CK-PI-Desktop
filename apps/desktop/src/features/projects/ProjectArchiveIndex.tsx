@@ -91,7 +91,7 @@ export function ProjectArchiveIndex({
                   <button
                     type="button"
                     className="projects-row"
-                    title={project.remote?.path ?? project.path}
+                    title={project.remote?.path ?? project.directory}
                     aria-label={t("project.selectProject", { name: project.name })}
                     aria-expanded={open}
                     aria-current={open ? "true" : undefined}
@@ -115,7 +115,7 @@ export function ProjectArchiveIndex({
                         ) : null}
                       </span>
                       <span className="projects-name-path">
-                        {shortenPath(project.remote?.path ?? project.path)}
+                        {shortenPath(project.remote?.path ?? project.directory)}
                       </span>
                     </span>
                     <span className="projects-row-meta">

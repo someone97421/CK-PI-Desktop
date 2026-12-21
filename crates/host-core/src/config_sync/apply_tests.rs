@@ -404,3 +404,66 @@ fn apply_bundle_revalidates_instruction_file_before_overwrite_and_delete() -> Re
     assert_eq!(std::fs::read_to_string(&agents_path)?, "local-edit-2");
     Ok(())
 }
+
+#[test]
+fn same_folder_groups_round_trip_without_cross_writes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut st = AppState::open(dir.path())?;
+    let (mut config, _) = test_config_and_key()?;
+    let folder = dir.path().join("shared");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("AGENTS.md"), "shared")?;
+    let path = folder.canonicalize()?.to_string_lossy().into_owned();
+    let local = st.db.create_project_group("local", std::slice::from_ref(&path))?;
+    config.project_mappings.insert("project-group:a".into(), path.clone());
+    config.project_group_mappings.insert("project-group:b".into(), vec![path]);
+    let bundle = PendingBundle {
+        manifest: RevisionManifest {
+            format: REVISION_FORMAT.into(),
+            version: 1,
+            revision_id: "rev".into(),
+            parents: Vec::new(),
+            created_at: Utc::now().to_rfc3339(),
+            entities: Vec::new(),
+            resource_ids: Vec::new(),
+        },
+        local_before: None,
+        resources: BTreeMap::new(),
+        approvals: Vec::new(),
+        conflicts: Vec::new(),
+        journal_state: "applying".into(),
+        remote_revision_id: "rev".into(),
+    };
+    for name in ["a", "b"] {
+        let logical = format!("project-group:{name}");
+        let mut item = plugin_entity(&format!("memory:{logical}"), name, "1");
+        item.domain = domains::DOMAIN_MEMORY.into();
+        item.payload = json!({
+            "projectGroupLogicalId": logical,
+            "projectGroupName": name,
+            "memory": {"entries": [{"id": name, "title": name, "content": name}]},
+        });
+        apply_entity(&mut st, &mut config, &bundle, &item)?;
+        item.domain = domains::DOMAIN_INSTRUCTIONS.into();
+        item.entity_id = format!("project-group:source-{name}");
+        item.payload["content"] = json!(name);
+        apply_entity(&mut st, &mut config, &bundle, &item)?;
+    }
+    let overrides = identity_overrides(&config);
+    let memories = domains::capture_memory(&mut st, &overrides)?;
+    let instructions = domains::capture_instructions(&mut st, &overrides)?;
+    assert_eq!(memories.len(), 2);
+    assert_eq!(st.db.get_project_group_instructions(&local.id)?, "");
+    for name in ["a", "b"] {
+        let logical = format!("project-group:{name}");
+        assert!(memories.iter().any(|e| e.entity_id == format!("memory:{logical}")
+            && e.payload["memory"]["entries"][0]["id"] == name));
+        assert!(instructions.iter().any(|e| e.entity_id == format!("project-group:source-{name}")
+            && e.payload["projectGroupLogicalId"] == logical
+            && e.payload["content"] == name));
+    }
+    let files: Vec<_> = instructions.iter().filter(|e| e.payload["scope"] == "project").collect();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].payload.get("projectGroupLogicalId").is_none());
+    Ok(())
+}

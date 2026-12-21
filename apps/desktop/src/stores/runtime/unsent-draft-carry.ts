@@ -1,4 +1,5 @@
 import type { SessionSummary } from "@pi-desktop/shared";
+import { sessionProjectKey } from "../../lib/project-identity";
 import { api } from "../../lib/api";
 import { isRemoteSession } from "../../lib/remote-session-safety";
 import { sessionIsUnsentDraft } from "../../lib/session-create";
@@ -56,13 +57,13 @@ export async function carryUnsentDraftSession(
   const draft = activeUnsentDraftSession({ get, runtime });
   if (!draft) return false;
   const destination = normalizeProjectPath(projectPath);
-  if ((normalizeProjectPath(draft.projectPath) ?? null) === (destination ?? null)) return true;
+  if (normalizeProjectPath(sessionProjectKey(draft)) === destination) return true;
   try {
     const result = await api.moveSessionProject(draft.id, destination);
     set((state) => ({
       sessions: state.sessions.map((session) =>
         session.id === draft.id
-          ? { ...session, ...result.session, projectPath: result.session.projectPath ?? undefined }
+          ? { ...session, ...result.session, projectKey: result.session.projectKey, projectPath: result.session.projectPath ?? undefined }
           : session,
       ),
     }));

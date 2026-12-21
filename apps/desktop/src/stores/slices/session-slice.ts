@@ -1,3 +1,4 @@
+import { sessionProjectKey } from "../../lib/project-identity";
 import { configureSessionModel } from "../runtime/session-model-selection";
 import i18n from "i18next";
 import type {
@@ -331,7 +332,7 @@ export function createSessionSlice({
 
       const alignWorkspace = async (session?: SessionSummary | null) => {
         if (isRemoteSession(session)) return runtime.navigationIntentIsCurrent(intent);
-        const projectPath = session?.projectPath;
+        const projectPath = session && sessionProjectKey(session);
         if (projectPath) {
           if (
             !sessionMatchesProject(
@@ -713,14 +714,15 @@ export function createSessionSlice({
       if (!source) throw new Error(i18n.t("errors.sessionNotFound"));
       if (!sessionAllows(source, "canEditMessages")) return;
 
-      if (source.projectPath) {
+      const projectPath = sessionProjectKey(source);
+      if (projectPath) {
         if (
           !sessionMatchesProject(
             { projectPath: state.activeProjectPath },
-            source.projectPath,
+            projectPath,
           )
         ) {
-          const workspace = await get().activateProject(source.projectPath, {
+          const workspace = await get().activateProject(projectPath, {
             navigationIntent: intent,
             carryUnsentDraft: false,
           });

@@ -22,6 +22,19 @@ function session(overrides) {
   };
 }
 
+test("同目录项目按身份分组、发现新项目和隐藏归档项目置顶会话", () => {
+  const projectKey = "local-project:copy";
+  const original = session({ id: "a", projectPath: "/repo", pinned: true });
+  const copy = session({ id: "b", projectPath: "/repo", projectKey, pinned: true });
+  const sessions = [original, copy];
+  assert.deepEqual(groupSidebarSessions(sessions, "/repo").projectSessions, [original]);
+  assert.deepEqual(groupSidebarSessions(sessions, projectKey).projectSessions, [copy]);
+  assert.equal(sessionMatchesProject(copy, "/repo"), false);
+  assert.equal(sessionMatchesProject(copy, projectKey), true);
+  assert.deepEqual(projectPathsForNewSessions([original], sessions), [projectKey]);
+  assert.deepEqual(getGlobalPinnedSessions(sessions, {}, { "/repo": { archived: true } }, false), [copy]);
+});
+
 test("shows only the current project and path-less temporary sessions", () => {
   const groups = groupSidebarSessions(
     [

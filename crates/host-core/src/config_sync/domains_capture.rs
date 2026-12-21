@@ -63,7 +63,7 @@ fn capture_mcp(
     identities: &ProjectIdentityOverrides,
 ) -> Result<Vec<PortableEntity>> {
     let mut result = Vec::new();
-    let projects = st.db.list_projects()?;
+    let projects = st.db.project_directories()?;
     let mut targets: Vec<(CapabilityLevel, Option<String>)> = vec![(CapabilityLevel::Global, None)];
     targets.extend(
         projects
@@ -154,7 +154,7 @@ fn capture_skills(
 ) -> Result<(Vec<PortableEntity>, ResourceMap)> {
     let mut result = Vec::new();
     let mut resources = BTreeMap::new();
-    let projects = st.db.list_projects()?;
+    let projects = st.db.project_directories()?;
     let mut targets: Vec<(CapabilityLevel, Option<String>)> = vec![(CapabilityLevel::Global, None)];
     targets.extend(
         projects
@@ -311,7 +311,7 @@ pub(crate) fn capture_memory(
     identities: &ProjectIdentityOverrides,
 ) -> Result<Vec<PortableEntity>> {
     let mut result = Vec::new();
-    for project in st.db.list_projects()? {
+    for project in st.db.project_directories()? {
         let memory = st.db.get_project_memory(&project.path)?;
         if memory.content.trim().is_empty() && memory.entries.is_none() {
             continue;
@@ -394,15 +394,22 @@ pub(crate) fn capture_instructions(
         if group.legacy {
             continue;
         }
-        let logical_id = project_group_logical_id(st, &group)?;
         let content = st.db.get_project_group_instructions(&group.id)?;
         if content.trim().is_empty() {
             continue;
         }
+        let logical_id = project_group_logical_id(st, &group)?;
+        let instruction_id = st.db.kv_get(GROUP_INSTRUCTION_IDS, &group.id)?
+            .map(serde_json::from_value::<String>)
+            .transpose()?
+            .unwrap_or_else(|| format!("project-group:{}", group.id));
+        if result.iter().any(|item| item.entity_id == instruction_id) {
+            anyhow::bail!("CONFIG_SYNC_MAPPING_REQUIRED: duplicate group instruction identity");
+        }
         let group_name = group.name.clone();
         result.push(entity(
             DOMAIN_INSTRUCTIONS,
-            format!("project-group:{}", group.id),
+            instruction_id,
             group_name,
             json!({
                 "projectGroupLogicalId": logical_id,
@@ -415,7 +422,7 @@ pub(crate) fn capture_instructions(
             Vec::new(),
         ));
     }
-    for project in st.db.list_projects()? {
+    for project in st.db.project_directories()? {
         let path = Path::new(&project.path).join("AGENTS.md");
         let Some(content) = read_instruction_file(&path)? else {
             continue;

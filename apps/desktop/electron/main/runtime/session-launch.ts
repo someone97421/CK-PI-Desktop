@@ -635,7 +635,7 @@ export function createSessionLaunchRuntime({
             instructions?: string;
             memory?: { content?: string };
           } | null;
-        }>("project.group.context", { path: projectPath });
+        }>("project.group.context", { sessionId });
         const groupRoots = result.context?.roots ?? [];
         // An isolated session's root is its worktree; the group's other roots
         // are outside it and are not advertised (ADR 0329).
@@ -665,7 +665,7 @@ export function createSessionLaunchRuntime({
         if (!result.context) {
           const legacy = await runtimeState.host!.call<{
             memory?: { content?: string };
-          }>("project.memory.get", { path: projectPath });
+          }>("project.memory.get", { path: session.projectKey ?? projectPath });
           const content = legacy.memory?.content?.trim();
           if (content) projectMemory = content;
         }
@@ -674,7 +674,7 @@ export function createSessionLaunchRuntime({
         try {
           const legacy = await runtimeState.host!.call<{
             memory?: { content?: string };
-          }>("project.memory.get", { path: projectPath });
+          }>("project.memory.get", { path: session.projectKey ?? projectPath });
           const content = legacy.memory?.content?.trim();
           if (content) projectMemory = content;
         } catch {

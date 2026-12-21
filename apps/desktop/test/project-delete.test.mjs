@@ -239,7 +239,7 @@ test("the menu item arms first and only a live task reaches the dialog", () => {
 
   assert.match(requestBlock(projectsSource), /sessionsForProjectDelete\(project\)/);
   assert.match(dialogProps(projectsSource), /runningSessionIds=\{deleteSessions/);
-  assert.match(dialogProps(sidebarSource), /normalizeProjectPath\(session\.projectPath\) === deleteProjectFor\.key/);
+  assert.match(dialogProps(sidebarSource), /normalizeProjectPath\(sessionProjectKey\(session\)\) === deleteProjectFor\.key/);
   assert.match(requestBlock(sidebarSource), /setDeleteProjectFor\(entry\)/);
 });
 
@@ -385,7 +385,7 @@ test("Settings ProjectsPage deletes multi-folder project groups and refreshes du
   assert.match(dialogProps(projectsSource), /deleteGroup: deletesProjectGroup\(deleteFor\)/);
   assert.match(projectsSource, /projectDeletionPaths\(project, durableProjects\);\s+return sessions\.filter/);
   assert.match(projectsSource, /deleteFor \? sessionsForProjectDelete\(deleteFor\) : \[\]/);
-  assert.match(projectsSource, /group\.id !== project\.groupId && normalizeProjectPath\(group\.primaryPath\) !== removedKey/);
+  assert.match(projectsSource, /group\.id !== project\.groupId && normalizeProjectPath\(group\.projectKey \?\? group\.primaryPath\) !== removedKey/);
   assert.match(projectsSource, /setDurableProjects\(\(current\) =>/);
   assert.match(projectsSource, /setDurableRefreshNonce\(\(nonce\) => nonce \+ 1\)/);
 });

@@ -3,6 +3,7 @@ import type { RemoteWorkspace } from "@pi-desktop/shared";
 export type RecentProject = {
   remote?: RemoteWorkspace;
   path: string;
+  directory?: string;
   name: string;
   branch?: string;
   openedAt: number;
@@ -43,6 +44,7 @@ export function loadRecentProjects(): RecentProject[] {
 export function rememberProject(input: {
   remote?: RemoteWorkspace;
   path: string;
+  directory?: string;
   name: string;
   branch?: string | null;
 }): RecentProject[] {
@@ -51,6 +53,7 @@ export function rememberProject(input: {
   list.unshift({
     ...(input.remote ? { remote: input.remote } : {}),
     path: input.path,
+    ...(input.directory ? { directory: input.directory } : {}),
     name: input.name,
     branch: input.branch || undefined,
     openedAt: Date.now(),

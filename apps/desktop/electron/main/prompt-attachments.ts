@@ -139,6 +139,7 @@ function resolvePromptPath(
   sessionId: string,
   projectPath: string | undefined,
   rawPath: string,
+  projectKey?: string,
 ): PromptPath | undefined {
   const trimmed = rawPath.trim();
   if (!trimmed) return undefined;
@@ -147,7 +148,7 @@ function resolvePromptPath(
   const roots: Array<{ path: string; root: PromptPath["root"] }> = [
     { path: scratchRoot, root: "scratch" },
     { path: attachmentRoot, root: "attachment" },
-    ...projectFolderPaths(projectPath ?? null).map(path => ({ path, root: "project" as const })),
+    ...projectFolderPaths(projectPath ?? null, projectKey).map(path => ({ path, root: "project" as const })),
   ];
   const candidate = isAbsolute(trimmed)
     ? resolve(trimmed)
@@ -255,6 +256,7 @@ export async function preparePromptAttachments(
   promptContent = "",
   enhanceAudio = false,
   enhanceVideo = false,
+  projectKey?: string,
 ): Promise<PreparedPromptAttachment[]> {
   const prepared: PreparedPromptAttachment[] = [];
   const inputs = { ...mediaCapabilities, supportsVision };
@@ -275,7 +277,7 @@ export async function preparePromptAttachments(
         });
       }
       const lineRange = parseFileLineRange(attachment.lineRange);
-      if (!lineRange || attachment.kind !== "file" || !fileLinePathInProject(attachment.path, projectPath ?? null)) {
+      if (!lineRange || attachment.kind !== "file" || !fileLinePathInProject(attachment.path, projectPath ?? null, undefined, projectKey)) {
         throw Object.assign(new Error("Invalid file line reference for the session project"), {
           errorCode: ErrorCodes.INVALID_ARGUMENT,
         });
@@ -303,7 +305,7 @@ export async function preparePromptAttachments(
       continue;
     }
     const source: PromptPath | undefined = file ? { absolute: file.path, root: "localMedia" }
-      : resolvePromptPath(dataRoot, sessionId, projectPath, attachment.path);
+      : resolvePromptPath(dataRoot, sessionId, projectPath, attachment.path, projectKey);
     if (!source) {
       throw Object.assign(new Error(`Attachment path is outside the session roots: ${attachment.path}`), {
         errorCode: ErrorCodes.PATH_OUTSIDE_WORKSPACE,

@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -8,13 +7,6 @@ use super::{rpc_err, JsonRpcError};
 use crate::state::AppState;
 
 pub(super) fn group_error(error: anyhow::Error) -> JsonRpcError {
-    if let Some(conflict) = error.downcast_ref::<crate::db::ProjectPrimaryConflict>() {
-        return JsonRpcError {
-            code: 1008,
-            message: error.to_string(),
-            data: Some(json!({ "errorCode": "CONFLICT", "ownerName": conflict.owner_name })),
-        };
-    }
     rpc_err(1002, error.to_string(), "INVALID_PARAMS")
 }
 
@@ -87,19 +79,10 @@ pub(super) async fn update(
         .map(|value| value.as_str().ok_or_else(|| rpc_err(1002, "instructions must be text", "INVALID_PARAMS")))
         .transpose()?;
     let mut st = state.lock().await;
-    // The active project's id survives an explicit relocation while its
-    // stored path changes; detect that to follow it with the workspace.
-    let active_project = match st.workspace.path.as_deref() {
-        Some(path) => st
-            .db
-            .project_id_at_path(path)
-            .and_then(|id| match id {
-                Some(id) => Ok(st.db.project_path(id)?.map(|path| (id, path))),
-                None => Ok(None),
-            })
-            .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?,
-        None => None,
-    };
+    let active = st.workspace.project_key.as_deref().or(st.workspace.path.as_deref())
+        .map(|key| st.db.primary_group_for_path(key))
+        .transpose().map_err(group_error)?.flatten()
+        .is_some_and(|group| group.id == group_id);
     let mut relocated_sessions = Vec::new();
     let group = st
         .db
@@ -119,22 +102,13 @@ pub(super) async fn update(
     for id in relocated_sessions {
         st.hashline.drop_session(&id);
     }
-    if let Some((id, before)) = active_project {
-        let relocated = st
-            .db
-            .project_path(id)
-            .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
-            .filter(|after| after != &before && group.roots.iter().any(|root| &root.path == after));
-        if let Some(path) = relocated {
-            let ws = st.workspace.set(PathBuf::from(&path));
-            let pid = st
-                .db
-                .ensure_project(&ws.path, true)
-                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
-            st.db
-                .kv_set("app", "currentProjectId", &json!(pid))
-                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
-        }
+    if active {
+        let pid = st.db.ensure_project(group.identity(), true)
+            .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+        st.db.kv_set("app", "currentProjectId", &json!(pid))
+            .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+        let workspace = st.workspace.set_group(&group);
+        return Ok(json!({ "group": group, "workspace": workspace }));
     }
     Ok(json!({ "group": group }))
 }

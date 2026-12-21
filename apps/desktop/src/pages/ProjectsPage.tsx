@@ -40,6 +40,8 @@ import {
   neighborPath,
   nextArchiveOpenPath,
   projectDeletionPaths,
+  projectKeyOf,
+  sessionProjectKey,
   type ProjectIndexItem,
   type SessionIndexRecord,
   type SortMode,
@@ -56,13 +58,14 @@ function deletesProjectGroup(project: ProjectDeleteTarget): boolean {
 export function ProjectsPage() {
   const { t, i18n } = useTranslation();
   const workspace = useAppStore((s) => s.workspace);
+  const workspaceKey = workspace && projectKeyOf(workspace);
   const openProjectPaths = useAppStore((s) => s.openProjectPaths);
   const projectMeta = useAppStore((s) => s.projectMeta);
   const openProject = useAppStore((s) => s.openProject);
   const activateProject = useAppStore((s) => s.activateProject);
   const clearProject = useAppStore((s) => s.clearProject);
   const closeProject = useAppStore((s) => s.closeProject);
-  const renameProject = useAppStore((s) => s.renameProject);
+  const applyProjectEdit = useAppStore((s) => s.applyProjectEdit);
   const toggleProjectPinned = useAppStore((s) => s.toggleProjectPinned);
   const archiveProject = useAppStore((s) => s.archiveProject);
   const deleteProjectAction = useAppStore((s) => s.deleteProject);
@@ -183,7 +186,7 @@ export function ProjectsPage() {
     try {
       const key = normalizeProjectPath(path);
       const archived = Boolean(key && projectMeta[key]?.archived);
-      if (normalizeProjectPath(workspace?.path) === normalizeProjectPath(path)) {
+      if (normalizeProjectPath(workspaceKey) === key) {
         if (archived) restoreProject(path);
         setPage("chat");
         return true;
@@ -217,7 +220,7 @@ export function ProjectsPage() {
   const openProjectSession = async (path: string, sessionId: string) => {
     if (!(await activate(path))) return;
     if (
-      normalizeProjectPath(useAppStore.getState().workspace?.path) !==
+      normalizeProjectPath(useAppStore.getState().activeProjectPath) !==
       normalizeProjectPath(path)
     ) {
       return;
@@ -235,7 +238,7 @@ export function ProjectsPage() {
   const finishProjectDelete = (project: ProjectDeleteTarget) => {
     const removedKey = normalizeProjectPath(project.path);
     setDurableProjects((current) => current.filter((group) =>
-      group.id !== project.groupId && normalizeProjectPath(group.primaryPath) !== removedKey,
+      group.id !== project.groupId && normalizeProjectPath(group.projectKey ?? group.primaryPath) !== removedKey,
     ));
     setOpenPath((current) => normalizeProjectPath(current) === removedKey ? null : current);
     setDeleteFor(null);
@@ -247,7 +250,7 @@ export function ProjectsPage() {
   const sessionsForProjectDelete = (project: ProjectDeleteTarget) => {
     if (project.legacy && hasRootRemovalConflict(project.path, durableProjects)) return [];
     const paths = projectDeletionPaths(project, durableProjects);
-    return sessions.filter((session) => paths.has(normalizeProjectPath(session.projectPath) ?? ""));
+    return sessions.filter((session) => paths.has(normalizeProjectPath(sessionProjectKey(session)) ?? ""));
   };
 
   /** 首次点击标记删除，二次点击删除空闲项目或确认停止运行中的会话。 */
@@ -282,7 +285,7 @@ export function ProjectsPage() {
     }
     try {
       const projectKey = normalizeProjectPath(project.path);
-      const isActive = normalizeProjectPath(workspace?.path) === projectKey;
+      const isActive = normalizeProjectPath(workspaceKey) === projectKey;
       if (isActive) {
         const fallbackPath = [...openProjectPaths]
           .reverse()
@@ -332,7 +335,7 @@ export function ProjectsPage() {
   const menuOpen = Boolean(project && menuFor === project.path);
   const selectedActive =
     project != null &&
-    normalizeProjectPath(workspace?.path) === normalizeProjectPath(project.path);
+    normalizeProjectPath(workspaceKey) === normalizeProjectPath(project.path);
   const selectedRetained =
     project != null &&
     openProjectPaths.some(
@@ -478,7 +481,7 @@ export function ProjectsPage() {
           <ProjectArchiveIndex
             groups={groups}
             openPath={openPath}
-            workspacePath={workspace?.path}
+            workspacePath={workspaceKey ?? undefined}
             openProjectPaths={openProjectPaths}
             locale={locale}
             sessionCounts={sessionCounts}
@@ -715,16 +718,11 @@ export function ProjectsPage() {
         <ProjectEditDialog
           project={editProjectFor}
           onClose={() => setEditProjectFor(null)}
-          onSaved={(group) => {
-            renameProject(group.primaryPath, group.name);
-            // Promoting another folder to primary moves the group's identity,
-            // while the row that is still open keeps the same display name.
-            if (
-              normalizeProjectPath(editProjectFor.path) !==
-              normalizeProjectPath(group.primaryPath)
-            ) {
-              renameProject(editProjectFor.path, group.name);
-            }
+          onSaved={(group, previous) => {
+            const key = group.projectKey ?? group.primaryPath;
+            applyProjectEdit(previous, group);
+            setRecents(loadRecentProjects());
+            setOpenPath(key);
             setDurableProjects((current) =>
               current.map((item) =>
                 item.id === group.id || item.id === editProjectFor.groupId ? group : item,

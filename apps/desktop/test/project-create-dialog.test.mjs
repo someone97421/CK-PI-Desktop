@@ -73,13 +73,11 @@ test("project creation creates one logical group with a primary workspace", () =
   assert.match(store, /createProjectFromFolders: async \(\{ name, folders, primaryPath \}\)/);
   assert.match(store, /const orderedFolders = \[/);
   assert.match(store, /api\.createProjectGroup\(normalizedName, orderedFolders\)/);
-  assert.match(store, /const \{ groups \} = await api\.listProjectGroups\(\)/);
-  assert.match(store, /normalizeProjectPath\(group\.primaryPath\) === selectedPath/);
-  assert.match(store, /const existingPrimary = existing\.primaryPath \|\| orderedFolders\[0\]/);
-  assert.match(store, /get\(\)\.activateProject\(existingPrimary/);
-  assert.match(store, /created\.group\.primaryPath/);
+  assert.doesNotMatch(store, /get\(\)\.activateProject\(existingPrimary/);
+  assert.match(store, /const groupKey = created\.group\.projectKey \?\? created\.group\.primaryPath/);
+  assert.match(store, /get\(\)\.activateProject\(groupKey/);
   assert.doesNotMatch(store, /for \(const path of orderedFolders\)/);
-  assert.match(store, /get\(\)\.renameProject\(groupPrimary, normalizedName\)/);
+  assert.match(store, /get\(\)\.renameProject\(groupKey, normalizedName\)/);
   assert.match(
     store,
     /set\(\{\s*createProjectDialogOpen: false,\s*createProjectDialogRemoteHostKey: undefined,\s*onboarding,\s*page: "chat"\s*\}\)/,

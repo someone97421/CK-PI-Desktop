@@ -5,6 +5,7 @@ import {
   type SessionSummary,
 } from "@pi-desktop/shared";
 import { isRemoteSession } from "./remote-session-safety.ts";
+import { sessionProjectKey } from "./project-identity.ts";
 import { normalizeProjectPath, sessionArchived, sessionPinned } from "./sidebar-session-groups.ts";
 import type { SessionMeta } from "./sidebar-preferences";
 
@@ -55,7 +56,7 @@ export function projectSessionCollaborationSidebarRows(
     const creator = index.get(session.id)?.createdBySession;
     if (!creator || creator.available === false) continue;
     const parent = visible.get(creator.sessionId);
-    if (!parent || normalizeProjectPath(parent.projectPath) !== normalizeProjectPath(session.projectPath)) continue;
+    if (!parent || normalizeProjectPath(sessionProjectKey(parent)) !== normalizeProjectPath(sessionProjectKey(session))) continue;
     const hostParent = index.get(parent.id);
     if (!hostParent || hostParent.createdBySession) continue;
     const confirmed = hostParent.createdSessions?.some((ref) =>

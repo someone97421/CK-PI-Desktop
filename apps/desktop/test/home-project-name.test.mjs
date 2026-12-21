@@ -90,6 +90,18 @@ test("the empty home names the project even before its first session exists", as
   assert.match(opened.title, /title="\/work\/demo-app"/);
   assert.doesNotMatch(opened.title, /What can I help you build\?/);
 
+  const projectKey = "local-project:copy";
+  const copy = render({
+    activeSessionId: "s2",
+    sessions: [{ id: "s2", title: "New task", projectPath: "/work/demo-app", projectKey }],
+    workspace: { path: "/work/demo-app", name: "Demo App" },
+    activeProjectPath: projectKey,
+    projectMeta: { [projectKey]: { name: "Second project" } },
+  });
+  assert.match(copy.title, /switch project: Second project/i);
+  assert.match(copy.title, /title="\/work\/demo-app"/);
+  assert.doesNotMatch(copy.title, /local-project:|Demo App/);
+
   // Without a project name the hero still names the folder it opened.
   const unnamed = render({ workspace: { path: "/work/demo-app" } });
   assert.equal(unnamed.kind, "project");

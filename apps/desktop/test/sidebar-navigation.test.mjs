@@ -301,7 +301,7 @@ test("sidebar action icons stay quiet until their toolbar or row is hovered", ()
 
 test("project rows expose folder actions and full-path hover", () => {
   assert.match(sidebarSource, /id: "open-project-folder"/);
-  assert.match(sidebarSource, /api\.openProjectFolder\(entry\.path\)/);
+  assert.match(sidebarSource, /api\.openProjectFolder\(entry\.directory\)/);
   assert.doesNotMatch(sidebarSource, /data-action="edit-project-instructions"/);
   assert.doesNotMatch(sidebarSource, /<ProjectInstructionsDialog/);
   assert.doesNotMatch(sidebarSource, /data-action="open-session-folder"/);

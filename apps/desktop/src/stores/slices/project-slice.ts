@@ -6,6 +6,7 @@ import { forgetSessionContextVisibility } from "../../features/chat/context/cont
 import i18n from "i18next";
 import type { ProjectWorkspace } from "@pi-desktop/shared";
 import { api } from "../../lib/api";
+import { projectKeyOf, sessionProjectKey } from "../../lib/project-identity";
 import {
   rememberProject,
   renameRecentProject,
@@ -108,39 +109,17 @@ async function createNamedProjectGroup(
     ),
   ];
   const intent = runtime.beginNavigationIntent();
-  // Closing a project only removes it from the sidebar. Its host-owned group
-  // remains durable, so choosing that one folder again means reopen the group
-  // instead of trying to create a duplicate owner for the same path.
-  if (orderedFolders.length === 1) {
-    const { groups } = await api.listProjectGroups();
-    if (!runtime.navigationIntentIsCurrent(intent)) return;
-    const selectedPath = normalizeProjectPath(orderedFolders[0]);
-    const existing = groups.find((group) =>
-      normalizeProjectPath(group.primaryPath) === selectedPath,
-    );
-    if (existing) {
-      const existingPrimary = existing.primaryPath || orderedFolders[0];
-      const workspace = await get().activateProject(existingPrimary, {
-        navigationIntent: intent,
-      });
-      if (!workspace || !runtime.navigationIntentIsCurrent(intent)) return;
-      const onboarding = await api.getOnboarding();
-      if (!runtime.navigationIntentIsCurrent(intent)) return;
-      set({ createProjectDialogOpen: false, createProjectDialogRemoteHostKey: undefined, onboarding, page: "chat" });
-      return;
-    }
-  }
   const created = await api.createProjectGroup(normalizedName, orderedFolders);
   if (!runtime.navigationIntentIsCurrent(intent)) return;
-  const groupPrimary = created.group.primaryPath || primary;
-  const workspace = await get().activateProject(groupPrimary, {
+  const groupKey = created.group.projectKey ?? created.group.primaryPath;
+  const workspace = await get().activateProject(groupKey, {
     navigationIntent: intent,
   });
   if (!workspace || !runtime.navigationIntentIsCurrent(intent)) return;
   // Keep the existing renderer-local metadata in sync so the sidebar can
   // render the group name immediately; the host group is authoritative on
   // the next archive refresh and for agent context.
-  get().renameProject(groupPrimary, normalizedName);
+  get().renameProject(groupKey, normalizedName);
   const onboarding = await api.getOnboarding();
   if (!runtime.navigationIntentIsCurrent(intent)) return;
   set({ createProjectDialogOpen: false, createProjectDialogRemoteHostKey: undefined, onboarding, page: "chat" });
@@ -273,6 +252,7 @@ export function createProjectSlice({
   | "archiveProject"
   | "toggleProjectPinned"
   | "renameProject"
+  | "applyProjectEdit"
   | "toggleProjectArchived"
   | "restoreProject"
   | "restoreProjects"
@@ -295,18 +275,18 @@ export function createProjectSlice({
         ? withProjectDisplayName(result.workspace, get().projectMeta)
         : null;
       if (!workspace?.path) return null;
+      const projectKey = projectKeyOf(workspace);
       const switchesVisibleProject =
         normalizeProjectPath(get().activeProjectPath) !==
-        normalizeProjectPath(workspace.path);
-      // An unsent New Task is the same conversation in any project: carry that
-      // slot, and with it the composer draft, into the project being opened
-      // instead of dropping the active session for a different one.
+        normalizeProjectPath(projectKey);
+      // 同目录的独立项目各自保留草稿，其他目录仍沿用原有的新任务转交逻辑。
       const carried =
         switchesVisibleProject &&
         !preserveConversation &&
         !workspace.remote &&
+        normalizeProjectPath(get().workspace?.path) !== normalizeProjectPath(workspace.path) &&
         opts?.carryUnsentDraft !== false &&
-        (await carryUnsentDraftSession({ get, set, runtime }, workspace.path));
+        (await carryUnsentDraftSession({ get, set, runtime }, projectKey));
       if (!runtime.navigationIntentIsCurrent(intent)) return null;
       if (switchesVisibleProject && !preserveConversation) {
         get().resetWorkPanelContext();
@@ -315,12 +295,12 @@ export function createProjectSlice({
       set((state) => {
         const openProjectPaths = promoteProjectPath(
           state.openProjectPaths,
-          workspace.path,
+          projectKey,
         );
         const openProjects = upsertWorkspace(state.openProjects, workspace);
         return {
           workspace,
-          activeProjectPath: workspace.path,
+          activeProjectPath: projectKey,
           openProjectPaths,
           openProjects,
           page: "chat" as const,
@@ -336,12 +316,13 @@ export function createProjectSlice({
       });
       rememberProject({
         ...(workspace.remote ? { remote: workspace.remote } : {}),
-        path: workspace.path,
+        path: projectKey,
+        directory: workspace.projectKey ? workspace.path : undefined,
         name: workspace.name || workspace.path,
         branch: workspace.branch,
       });
-      if (projectIsArchived(workspace.path, get().projectMeta)) {
-        get().restoreProject(workspace.path);
+      if (projectIsArchived(projectKey, get().projectMeta)) {
+        get().restoreProject(projectKey);
       } else {
         persistCurrentSidebar(get);
       }
@@ -358,7 +339,7 @@ export function createProjectSlice({
         : null;
       if (
         !workspace?.path ||
-        normalizeProjectPath(workspace.path) !== requestedKey
+        normalizeProjectPath(projectKeyOf(workspace)) !== requestedKey
       ) {
         return null;
       }
@@ -394,7 +375,7 @@ export function createProjectSlice({
       set((current) => ({
         openProjectPaths: removeProjectPath(current.openProjectPaths, path),
         openProjects: current.openProjects.filter(
-          (project) => normalizeProjectPath(project.path) !== key,
+          (project) => normalizeProjectPath(projectKeyOf(project)) !== key,
         ),
       }));
       persistCurrentSidebar(get);
@@ -406,7 +387,7 @@ export function createProjectSlice({
       const result = await api.cloneProject(url);
       if (!runtime.navigationIntentIsCurrent(intent)) return null;
       if (result.canceled || !result.workspace?.path) return null;
-      return get().activateProject(result.workspace.path, {
+      return get().activateProject(projectKeyOf(result.workspace), {
         navigationIntent: intent,
       });
     },
@@ -495,15 +476,19 @@ export function createProjectSlice({
       const deletedKeys = collectDeletedProjectKeys(result.removedPaths);
       const deletedSet = new Set(deletedKeys);
       const removedSessionIds = get()
-        .sessions.filter((session) => deletedSet.has(normalizeProjectPath(session.projectPath) ?? ""))
+        .sessions.filter((session) => deletedSet.has(normalizeProjectPath(sessionProjectKey(session)) ?? ""))
         .map((session) => session.id);
       for (const id of removedSessionIds) {
         clearLocalSessionState({ get, set, runtime, withoutRecordKey }, id);
       }
       set((state) => {
         const projectMeta = { ...state.projectMeta };
-        for (const deletedKey of deletedKeys) delete projectMeta[deletedKey];
-        return { projectMeta };
+        const projectCollapsed = { ...state.projectCollapsed };
+        for (const deletedKey of deletedKeys) {
+          delete projectMeta[deletedKey];
+          delete projectCollapsed[deletedKey];
+        }
+        return { projectMeta, projectCollapsed };
       });
       clearRecentProjectPaths(deletedKeys);
       await closeDeletedProjectPaths({ get, set, runtime }, deletedKeys);
@@ -549,7 +534,7 @@ export function createProjectSlice({
       const session = state.sessions.find((item) => item.id === id);
       if (!id || !session || !destinationKey) return false;
       if (state.runningSessions[id]) return false;
-      if (normalizeProjectPath(session.projectPath) === destinationKey) return true;
+      if (normalizeProjectPath(sessionProjectKey(session)) === destinationKey) return true;
       if (
         !state.openProjectPaths.some(
           (path) => normalizeProjectPath(path) === destinationKey,
@@ -557,12 +542,17 @@ export function createProjectSlice({
       ) {
         return false;
       }
+      const intent = state.activeSessionId === id && !state.selectingSessionId
+        ? runtime.beginNavigationIntent() : undefined;
       const result = await api.moveSessionProject(id, projectPath);
       set((current) => ({
         sessions: current.sessions.map((item) =>
-          item.id === id ? { ...item, ...result.session } : item,
+          item.id === id ? { ...item, ...result.session, projectKey: result.session.projectKey } : item,
         ),
       }));
+      if (intent !== undefined && runtime.navigationIntentIsCurrent(intent) && get().activeSessionId === id) {
+        await get().selectSession(id, { navigationIntent: intent, record: false });
+      }
       return true;
     },
 
@@ -701,6 +691,43 @@ export function createProjectSlice({
       persistCurrentSidebar(get);
     },
 
+    applyProjectEdit: (previous, updated) => {
+      const oldKey = previous.projectKey ?? previous.primaryPath;
+      const key = updated.projectKey ?? updated.primaryPath;
+      if (previous.primaryPath !== updated.primaryPath) {
+        const old = normalizeProjectPath(oldKey)!;
+        const next = normalizeProjectPath(key)!;
+        const matches = (value?: string | null) => normalizeProjectPath(value) === old;
+        const workspace = { path: updated.primaryPath, projectKey: updated.projectKey, name: updated.name };
+        set((state) => {
+          const projectMeta = { ...state.projectMeta };
+          const projectCollapsed = { ...state.projectCollapsed };
+          if (old !== next) {
+            projectMeta[next] = { ...projectMeta[old], ...projectMeta[next] };
+            delete projectMeta[old];
+            delete projectCollapsed[old];
+            if (projectMeta[next].collapsed) projectCollapsed[next] = true;
+          }
+          const open = state.openProjectPaths.some(matches);
+          return {
+            projectMeta, projectCollapsed,
+            openProjectPaths: [...new Set(state.openProjectPaths.map((path) => matches(path) ? key : path))],
+            openProjects: open ? upsertWorkspace(state.openProjects.filter((p) => !matches(projectKeyOf(p))), workspace) : state.openProjects,
+            ...(matches(state.activeProjectPath) ? { workspace, activeProjectPath: key } : {}),
+            // 共享主目录时，宿主已将原项目的会话绑定到独立身份。
+            sessions: updated.projectKey ? state.sessions.map((session) => matches(sessionProjectKey(session))
+              ? { ...session, projectPath: updated.primaryPath, projectKey: updated.projectKey } : session) : state.sessions,
+          };
+        });
+        if (old !== next) clearRecentProjectPaths([old]);
+        if (get().openProjectPaths.includes(key)) {
+          rememberProject({ path: key, name: updated.name, directory: updated.primaryPath });
+        }
+        void get().refreshSessions();
+      }
+      get().renameProject(key, updated.name);
+    },
+
     renameProject: (path, name) => {
       const key = normalizeProjectPath(path);
       if (!key) return;
@@ -714,12 +741,12 @@ export function createProjectSlice({
           [key]: { ...(state.projectMeta[key] || {}), name: normalizedName },
         },
         openProjects: state.openProjects.map((project) =>
-          normalizeProjectPath(project.path) === key
+          normalizeProjectPath(projectKeyOf(project)) === key
             ? { ...project, name: normalizedName }
             : project,
         ),
         workspace:
-          state.workspace && normalizeProjectPath(state.workspace.path) === key
+          state.workspace && normalizeProjectPath(projectKeyOf(state.workspace)) === key
             ? { ...state.workspace, name: normalizedName }
             : state.workspace,
       }));
@@ -841,7 +868,7 @@ export function createProjectSlice({
     getSortedProjects: () => {
       const state = get();
       const projects = state.openProjects.filter(
-        (project) => !projectIsArchived(project.path, state.projectMeta),
+        (project) => !projectIsArchived(projectKeyOf(project), state.projectMeta),
       );
       return sortProjects(projects, state.projectMeta, state.projectSort);
     },

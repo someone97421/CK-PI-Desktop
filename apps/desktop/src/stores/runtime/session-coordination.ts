@@ -330,7 +330,7 @@ export function createSessionCoordination({
     const projectPath =
       options && "projectPath" in options
         ? options.projectPath
-        : state.workspace?.path ?? null;
+        : state.activeProjectPath ?? null;
     const draftConfig =
       options && "draftConfiguration" in options
         ? options.draftConfiguration
@@ -417,7 +417,7 @@ export function createSessionCoordination({
     }
     const draftScoped = !state.workspace?.path && !!state.draftSessionId;
     const scopeKey = runtime.newSessionScopeKey(draftScoped
-      ? `draft:${state.draftSessionId}` : state.workspace?.path ?? null);
+      ? `draft:${state.draftSessionId}` : state.activeProjectPath ?? null);
     const pending = runtime.pendingNewSessionRequests.get(scopeKey);
     if (pending) {
       const pendingId = await pending;

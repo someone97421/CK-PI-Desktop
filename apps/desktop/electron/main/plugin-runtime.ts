@@ -120,7 +120,6 @@ import {
   type PluginServiceStatus,
   type PluginSettingDefinition,
   type PluginComposerTransformMeta,
-  type PluginWorkspaceInfo,
   BUILTIN_SPEECH_PROTOCOL_IDS,
   DEFAULT_FONT_SCALE,
   isBrowserAction,
@@ -143,7 +142,7 @@ import {
 } from "./plugin-theme-assets.js";
 import { McpServerClient, type McpServerClientOptions } from "./plugin-mcp";
 import { PluginToolInvocations, type PluginToolInvocation } from "./plugin-tool-invocations";
-import { pluginWorkspaceForCall, pluginWorkspacePath } from "./plugin-workspace-context";
+import { pluginWorkspaceForCall, pluginWorkspacePath, type PluginWorkspaceServices } from "./plugin-workspace-context";
 import { McpCallRegistry } from "./mcp-call-registry";
 import {
   RendererCallRelay,
@@ -361,17 +360,9 @@ export type PluginDesktopConsentRequest = {
 
 export type { PluginDesktopConsentAnswer };
 
-export type PluginHostServices = {
-  getWorkspacePath: () => string | null;
-  /**
-   * The workspace plus the project group behind it, when the caller can supply
-   * it. Additive: `workspace.get` falls back to `getWorkspacePath` alone.
-   */
-  getWorkspaceInfo?: (workspacePath?: string | null) => PluginWorkspaceInfo | null;
+export type PluginHostServices = PluginWorkspaceServices & {
   /** 已登记项目的只读元数据；宿主不可用时返回空列表。 */
   listProjects?: () => Promise<PluginProjectInfo[]>;
-  /** 工具所属会话的有效工作目录；支持宿主异步解析 isolated 和临时目录。 */
-  getWorkspacePathForSession?: (sessionId: string) => string | null | Promise<string | null>;
   readRemoteWorkspaceFiles?: PluginRemoteFilesRead;
   /** The set of `contributes.agentExtensions` modules changed (load/unload). */
   agentExtensionsChanged?: () => void;

@@ -1,7 +1,9 @@
 import type { SessionSummary } from "@pi-desktop/shared";
+import { sessionProjectKey } from "./project-identity.ts";
 
 export type SessionProject = {
   path: string;
+  directory?: string;
   name: string;
   updatedAt: number;
 };
@@ -22,14 +24,15 @@ export function collectSessionProjects(sessions: SessionSummary[]): SessionProje
   const projects = new Map<string, SessionProject>();
 
   for (const session of sessions) {
-    const normalizedPath = normalizedProjectKey(session.projectPath);
+    const normalizedPath = normalizedProjectKey(sessionProjectKey(session));
     if (!normalizedPath || !session.projectPath) continue;
 
     const updatedAt = Date.parse(session.updatedAt);
     const existing = projects.get(normalizedPath);
     if (!existing) {
       projects.set(normalizedPath, {
-        path: session.projectPath,
+        path: session.projectKey ?? session.projectPath,
+        ...(session.projectKey ? { directory: session.projectPath } : {}),
         name: projectName(session.projectPath),
         updatedAt: Number.isFinite(updatedAt) ? updatedAt : 0,
       });

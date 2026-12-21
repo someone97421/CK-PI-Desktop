@@ -37,7 +37,7 @@ import {
 } from "../plugin-agent-complete";
 import type { LegacyPromptEnhancementSettings } from "../plugin-prompt-enhancement-migration";
 import { createFsConsentService } from "../plugin-fs-consent";
-import { pluginWorkspaceInfo, projectFolderPaths } from "../workspace-roots";
+import { currentProjectKey, pluginWorkspaceInfo, projectFolderPaths } from "../workspace-roots";
 import { createDesktopConsentService } from "../plugin-desktop-consent";
 import { PluginRuntime, resolveInsidePlugin } from "../plugin-runtime";
 import { createSpeechService } from "./speech-service";
@@ -654,11 +654,23 @@ export function createPluginServices({
     projectFor: (sessionId) => sessionProjects.get(sessionId),
     inProject: pluginActiveInProject,
     providers: (inScope) => plugins.modelContextProviders(inScope),
-    projectId: async (projectPath) => {
+    projectId: async (projectPath, sessionId) => {
       try {
-        const result = await getHost()?.call<{ projects: ProjectRecord[] }>("projects.list", undefined, 100);
+        const host = getHost();
+        if (!host) return undefined;
+        const result = await host.call<{ projects: ProjectRecord[] }>("projects.list", undefined, 100);
         const path = normalizeProjectPath(projectPath);
-        const project = result?.projects.find((entry) => normalizeProjectPath(entry.path) === path);
+        const candidates = result.projects.filter((entry) => normalizeProjectPath(entry.path) === path);
+        // 插件启用范围按目录判断，但传给模型上下文的 ID 必须属于工具所在的会话。
+        let key: string | undefined;
+        if (candidates.some((entry) => entry.projectKey)) {
+          const { session } = await host.call<{ session?: { projectKey?: string; projectPath?: string } }>(
+            "session.get", { id: sessionId, messageLimit: 1, contentLimit: 1 }, 100,
+          );
+          if (!session?.projectPath) return undefined;
+          key = session.projectKey;
+        }
+        const project = candidates.find((entry) => entry.projectKey === key);
         return project ? String(project.id) : undefined;
       } catch {
         // Project identity is advisory; the independent scope gate still applies.
@@ -856,14 +868,14 @@ export function createPluginServices({
       const visibleWorkspace = getWorkspacePath();
       if (!sessionId) return [...new Set([
         ...(visibleWorkspace ? [visibleWorkspace] : []),
-        ...projectFolderPaths(visibleWorkspace),
+        ...projectFolderPaths(visibleWorkspace, currentProjectKey()),
       ])];
       const host = getHost();
       if (!host) throw new Error("Browser preview host is unavailable.");
       const workspace = await resolveSessionWorkspace(host, sessionId);
       return [...new Set([
         workspace.path,
-        ...(workspace.project && !workspace.isolated ? projectFolderPaths(workspace.path) : []),
+        ...(workspace.project && !workspace.isolated ? projectFolderPaths(workspace.path, workspace.projectKey) : []),
         join(dataDir, "scratch", sessionId),
       ])];
     },
@@ -891,7 +903,9 @@ export function createPluginServices({
      * `workspace:changed` event both expose the open project's folder roots
      * (ADR 0252) instead of the bare primary path.
      */
-    getWorkspaceInfo: (path = getWorkspacePath()) => pluginWorkspaceInfo(path),
+    getWorkspaceInfo: (path, projectKey) => path === undefined
+      ? pluginWorkspaceInfo(getWorkspacePath(), currentProjectKey())
+      : pluginWorkspaceInfo(path, projectKey),
     listProjects: createPluginProjectLister(getHost, (operation) => {
       logger.app("plugin", "warn", "plugin.projects.unavailable", {
         code: "HOST_UNAVAILABLE", data: { operation },
@@ -902,7 +916,7 @@ export function createPluginServices({
     getWorkspacePathForSession: async (sessionId) => {
       const host = getHost();
       if (!host) throw new Error("Plugin workspace host is unavailable.");
-      return (await resolveSessionWorkspace(host, sessionId)).path;
+      return resolveSessionWorkspace(host, sessionId);
     },
     agentExtensionsChanged: () =>
       sendToRenderer(IPC.event.pluginChanged, { reason: "agentExtensions" }),

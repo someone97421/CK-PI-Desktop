@@ -54,6 +54,58 @@ fn mapped_project_path(config: &StoredConfig, payload: &Value) -> Result<Option<
     Ok(paths.into_iter().next())
 }
 
+fn mapped_group_id(
+    st: &mut AppState,
+    config: &StoredConfig,
+    entity: &PortableEntity,
+) -> Result<Option<String>> {
+    let logical_id = entity.payload["projectGroupLogicalId"]
+        .as_str()
+        .ok_or_else(|| anyhow!("CONFIG_SYNC_MAPPING_REQUIRED: missing project group identity"))?;
+    let paths = mapped_project_paths(config, &entity.payload)?
+        .ok_or_else(|| anyhow!("CONFIG_SYNC_MAPPING_REQUIRED: project group needs a folder"))?;
+    let primary = crate::db::canonical_project_path(&paths[0])
+        .ok_or_else(|| anyhow!("CONFIG_SYNC_MAPPING_REQUIRED: invalid project folder"))?;
+    let groups = st.db.list_project_groups()?;
+    let mut identities = domains::group_identities(st)?;
+    let mut bound = identities.iter().filter(|(_, id)| *id == logical_id);
+    if let Some((local_id, _)) = bound.next() {
+        if bound.next().is_some() {
+            bail!("CONFIG_SYNC_MAPPING_REQUIRED: duplicate project group identity");
+        }
+        if let Some(group) = groups.iter().find(|g| &g.id == local_id && !g.legacy) {
+            if group.primary_path != primary {
+                bail!("CONFIG_SYNC_MAPPING_REQUIRED: project group folder changed");
+            }
+            return Ok(Some(group.id.clone()));
+        }
+    }
+    if entity.deleted {
+        return Ok(None);
+    }
+
+    // 旧映射只有目录，只有两端均唯一且本地组尚未绑定时才可复用。
+    let mut owners = groups.iter().filter(|g| !g.legacy && g.primary_path == primary);
+    let previous = owners.next().filter(|g| {
+        owners.next().is_none()
+            && !identities.contains_key(&g.id)
+            && !identities.values().any(|id| id == logical_id)
+            && identity_overrides(config).unique_group(&paths[0]) == Some(logical_id)
+    });
+    let group_id = if let Some(group) = previous {
+        group.id.clone()
+    } else {
+        let name = entity.payload["projectGroupName"]
+            .as_str()
+            .unwrap_or("Imported project");
+        st.db.create_project_group(name, &paths)?.id
+    };
+    identities.retain(|_, id| id.as_str() != logical_id);
+    identities.insert(group_id.clone(), logical_id.to_owned());
+    domains::save_group_identities(st, &identities)?;
+    Ok(Some(group_id))
+}
+
 fn required_resource(bundle: &PendingBundle, entity: &PortableEntity) -> Result<String> {
     let id = entity
         .resource_ids
@@ -316,9 +368,6 @@ fn apply_entity(
         return Ok(());
     }
     if entity.domain == domains::DOMAIN_MEMORY {
-        let Some(paths) = mapped_project_paths(config, &entity.payload)? else {
-            bail!("CONFIG_SYNC_MAPPING_REQUIRED: project memory needs a local folder");
-        };
         let group_logical_id = entity
             .payload
             .get("projectGroupLogicalId")
@@ -326,25 +375,8 @@ fn apply_entity(
         let is_group_memory =
             group_logical_id.is_some() && entity.payload.get("projectRootPosition").is_none();
         if is_group_memory {
-            let group = st
-                .db
-                .primary_group_for_path(&paths[0])?
-                .filter(|group| !group.legacy);
-            let group_id = if let Some(group) = group {
-                group.id
-            } else if entity.deleted {
-                if let Some(group) = st.db.primary_group_for_path(&paths[0])? {
-                    st.db.delete_project_memory(&group.primary_path)?;
-                }
+            let Some(group_id) = mapped_group_id(st, config, entity)? else {
                 return Ok(());
-            } else {
-                let name = entity
-                    .payload
-                    .get("projectGroupName")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Imported project")
-                    .to_string();
-                st.db.create_project_group(&name, &paths)?.id
             };
             if entity.deleted {
                 st.db.set_project_group_memory(&group_id, &json!([]))?;
@@ -454,28 +486,15 @@ fn apply_entity(
             }
             bail!("CONFIG_SYNC_INVALID: unsupported instruction scope");
         }
-        let paths = mapped_project_paths(config, &entity.payload)?;
-        let group_id = if let Some(paths) = paths {
-            if let Some(group) = st
-                .db
-                .primary_group_for_path(&paths[0])?
-                .filter(|group| !group.legacy)
-            {
-                group.id
-            } else if entity.deleted {
-                return Ok(());
-            } else {
-                let name = entity
-                    .payload
-                    .get("projectGroupName")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Imported project")
-                    .to_string();
-                st.db.create_project_group(&name, &paths)?.id
-            }
-        } else {
-            bail!("CONFIG_SYNC_MAPPING_REQUIRED: project instructions need a group")
+        let Some(group_id) = mapped_group_id(st, config, entity)? else {
+            return Ok(());
         };
+        // 旧版指令实体键使用来源设备的组 UUID，回传时必须沿用原键。
+        st.db.kv_set(
+            domains::GROUP_INSTRUCTION_IDS,
+            &group_id,
+            &json!(logical_entity_key(entity).1),
+        )?;
         st.db.set_project_group_instructions(
             &group_id,
             if entity.deleted {

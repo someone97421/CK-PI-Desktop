@@ -123,12 +123,14 @@ pub(crate) fn search_in_project(
                 )),
                 p.name, COALESCE(matched.count, 0),
                 (pi_search_contains(s.title, ?1) OR pi_search_contains(p.name, ?1)
-                 OR pi_search_contains(p.path, ?1)) AS metadata_match,
+                 OR pi_search_contains(COALESCE(json_extract(g.value_json, '$.primaryPath'), p.path), ?1)) AS metadata_match,
                 (SELECT json_extract(value_json, '$') FROM kv
                  WHERE ns = 'session-workspace' AND key = s.id) AS temporary_workspace_path,
                 EXISTS (SELECT 1 FROM task_runs r WHERE r.session_id = s.id) AS scheduled_run,
-                s.fast_mode
+                s.fast_mode, json_extract(g.value_json, '$.primaryPath') AS local_directory
          FROM sessions s LEFT JOIN projects p ON p.id = s.project_id
+         LEFT JOIN kv g ON g.ns = 'projectGroups' AND p.path GLOB 'local-project:*'
+            AND g.key = substr(p.path, length('local-project:') + 1)
          LEFT JOIN matched ON matched.session_id = s.id
          WHERE s.deleted_at IS NULL AND (matched.count > 0 OR metadata_match)
            AND (?5 IS NULL OR s.project_id = ?5)

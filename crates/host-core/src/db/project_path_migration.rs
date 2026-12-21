@@ -36,7 +36,7 @@ pub(super) fn reconcile_project_paths(conn: &Connection, target: Option<&str>) -
     }
     let mut groups = BTreeMap::<String, Vec<(i64, String)>>::new();
     for (id, path) in rows {
-        if path.starts_with(REMOTE_PROJECT_PREFIX) {
+        if path.starts_with(REMOTE_PROJECT_PREFIX) || path.starts_with(LOCAL_PROJECT_PREFIX) {
             continue;
         }
         let Some(normalized) = normalize_project_path(&path) else {

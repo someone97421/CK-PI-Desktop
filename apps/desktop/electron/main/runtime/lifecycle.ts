@@ -32,7 +32,7 @@ export type RuntimeLifecycleDependencies = {
   drainApprovedPlanExecutions: () => Promise<void>;
   applyNetworkProxyFromAppSettings: (settings: unknown) => Promise<unknown>;
   plugins: PluginRuntime;
-  setCurrentWorkspacePath: (path: string | null) => void;
+  setCurrentWorkspacePath: (path: string | null, projectKey?: string) => void;
   rememberPluginScopes: (
     list: Array<{ id?: string; scope?: ActivationScope }>,
   ) => void;
@@ -331,9 +331,9 @@ export function createRuntimeLifecycle({
     });
     try {
       const workspace = await runtimeState.host!.call<{
-        workspace: { path?: string } | null;
+        workspace: { path: string; projectKey?: string } | null;
       }>("workspace.get");
-      setCurrentWorkspacePath(workspace.workspace?.path ?? null);
+      setCurrentWorkspacePath(workspace.workspace?.path ?? null, workspace.workspace?.projectKey);
     } catch {
       setCurrentWorkspacePath(null);
     }

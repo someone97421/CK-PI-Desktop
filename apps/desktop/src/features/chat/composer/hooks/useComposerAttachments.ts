@@ -123,7 +123,7 @@ export function useComposerAttachments({
     const state = useAppStore.getState();
     const session = state.sessions.find(item => item.id === activeSessionId);
     const workspace = session ? session.projectPath ?? session.temporaryWorkspacePath
-      : state.draftSessionKind === "temporary" ? state.draftTemporaryWorkspacePath : state.activeProjectPath;
+      : state.draftSessionKind === "temporary" ? state.draftTemporaryWorkspacePath : state.workspace?.path;
     if (isInputBlocked || state.activeSessionId !== activeSessionId || !workspace ||
         normalizeProjectPath(reference.workspace) !== normalizeProjectPath(workspace)) return false;
     const owner = activeSessionId ?? "";
@@ -379,7 +379,7 @@ export function useComposerAttachments({
       let sourceValue = readEditorValue(editor);
       const sourceSessionId = activeSessionId;
       const sourceDraftKey = draftKey;
-      const sourceWorkspacePath = useAppStore.getState().workspace?.path ?? "";
+      const sourceProjectKey = useAppStore.getState().activeProjectPath;
       const sourceDraftId = useAppStore.getState().draftSessionId ?? null;
       let previousReferences = snapshotReferences(sourceSessionId ?? "");
       const sourceRevision = readComposerDraftRevision(sourceDraftKey);
@@ -391,7 +391,7 @@ export function useComposerAttachments({
         const draftChanged = () => {
           if (sourceSessionId) return false;
           const current = useAppStore.getState();
-          return Boolean(current.activeSessionId) || (current.workspace?.path ?? "") !== sourceWorkspacePath ||
+          return Boolean(current.activeSessionId) || current.activeProjectPath !== sourceProjectKey ||
             (current.draftSessionId ?? null) !== sourceDraftId;
         };
         if (!native && mixedText && !isLargeTextPaste) {
@@ -640,7 +640,7 @@ export function useComposerAttachments({
         ...snapshotReferences(activeSessionId).map(item => createFileReference(item.path, item.name, activeSessionId, item)),
         createFileReference(file.path, file.name, activeSessionId, { ...file, token }),
       ];
-      writeComposerDraft(draftKey, { text, fileReferences: references.map(draftFileReference) }, projectPath);
+      writeComposerDraft(draftKey, { text, fileReferences: references.map(draftFileReference) }, useAppStore.getState().workspace?.path);
       draft.applyEditorDraft(text, references, caret + token.length);
       editor.focus();
     } catch (error) {
@@ -698,7 +698,7 @@ export function useComposerAttachments({
         createFileReference(file.path, file.name, sessionId, { ...file, token }),
       ];
       const value = source.slice(0, caret) + token + source.slice(caret);
-      writeComposerDraft(draftKey, { text: value, fileReferences: references.map(draftFileReference) }, projectPath ?? undefined);
+      writeComposerDraft(draftKey, { text: value, fileReferences: references.map(draftFileReference) }, state.workspace?.path);
       draft.applyEditorDraft(value, references, caret + token.length);
       editor.focus();
       return "added";

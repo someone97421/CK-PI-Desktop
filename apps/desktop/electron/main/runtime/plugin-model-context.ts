@@ -20,7 +20,7 @@ export function createPluginModelContext(deps: {
   projectFor: (sessionId: string) => string | null | undefined;
   inProject: (pluginId: string, projectPath: string | null) => boolean;
   providers: (inScope: (pluginId: string) => boolean) => ContextProvider[];
-  projectId: (projectPath: string) => Promise<string | undefined>;
+  projectId: (projectPath: string, sessionId: string) => Promise<string | undefined>;
 }) {
   const turns = new Map<string, FrozenTurn>();
   const end = (sessionId: string, turnId: string) => {
@@ -47,7 +47,7 @@ export function createPluginModelContext(deps: {
         deps.inProject(pluginId, projectPath);
       const providers = deps.providers(inScope);
       const context = (async () => {
-        const projectId = providers.length && projectPath ? await deps.projectId(projectPath) : undefined;
+        const projectId = providers.length && projectPath ? await deps.projectId(projectPath, sessionId) : undefined;
         const input: PluginModelContextInput = {
           sessionId, turnId,
           ...(projectId ? { projectId } : {}),

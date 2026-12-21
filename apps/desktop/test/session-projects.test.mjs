@@ -14,6 +14,18 @@ function session(overrides) {
   };
 }
 
+test("同目录项目保留各自身份和真实目录名", () => {
+  const projectKey = "local-project:copy";
+  const projects = collectSessionProjects([
+    session({ id: "a", projectPath: "/work/repo" }),
+    session({ id: "b", projectPath: "/work/repo", projectKey }),
+  ]);
+  assert.equal(projects.length, 2);
+  const copy = projects.find(project => project.path === projectKey);
+  assert.equal(copy.directory, "/work/repo");
+  assert.equal(copy.name, "repo");
+});
+
 test("creates one project directory entry per imported session path", () => {
   const projects = collectSessionProjects([
     session({ id: "alpha-old", projectPath: "/work/alpha" }),

@@ -234,7 +234,7 @@ export function useComposerDraft({
     deletedReferencesRef.current.clear();
     // Observe every transition, including A -> B -> A in one React batch.
     return useAppStore.subscribe((state, previous) => {
-      if ((state.workspace?.path ?? "") !== (previous.workspace?.path ?? "")) {
+      if (state.activeProjectPath !== previous.activeProjectPath || state.workspace?.path !== previous.workspace?.path) {
         deletedReferencesRef.current.clear();
       }
     });

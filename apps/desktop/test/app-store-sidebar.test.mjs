@@ -30,7 +30,7 @@ test("opening an archived project restores its sidebar visibility", () => {
     setProjectIndex,
   );
   const restoreIndex = activationBlock.indexOf(
-    "get().restoreProject(workspace.path)",
+    "get().restoreProject(projectKey)",
   );
   const restoreBlock = projectSliceSource.match(
     /restoreProject: \(path\) => \{[\s\S]*?persistCurrentSidebar\(get\);\s*\},/,
@@ -47,7 +47,7 @@ test("opening an archived project restores its sidebar visibility", () => {
   );
   assert.match(
     activationBlock,
-    /if \(projectIsArchived\(workspace\.path, get\(\)\.projectMeta\)\)\s*\{\s*get\(\)\.restoreProject\(workspace\.path\);\s*\}/,
+    /if \(projectIsArchived\(projectKey, get\(\)\.projectMeta\)\)\s*\{\s*get\(\)\.restoreProject\(projectKey\);\s*\}/,
   );
   assert.match(restoreBlock, /archived:\s*false/);
 });
@@ -71,11 +71,11 @@ test("sidebar hover refreshes the active project branch without activating a pro
     /refreshProject: async[\s\S]*?\n    openProjectPath:/,
   )?.[0] ?? "";
   assert.match(refreshBlock, /api\.getProject\(\)/);
-  assert.match(refreshBlock, /normalizeProjectPath\(workspace\.path\) !== requestedKey/);
+  assert.match(refreshBlock, /normalizeProjectPath\(projectKeyOf\(workspace\)\) !== requestedKey/);
   assert.match(refreshBlock, /normalizeProjectPath\(state\.activeProjectPath\) !== requestedKey/);
   assert.match(refreshBlock, /openProjects: upsertWorkspace\(state\.openProjects, workspace\)/);
 
-  assert.match(hoverSource, /refreshProject\(session\.projectPath \?\? ""\)/);
+  assert.match(hoverSource, /refreshProject\(session\.projectKey \?\? session\.projectPath \?\? ""\)/);
   assert.match(hoverSource, /current && target\.isConnected && workspace/);
   assert.match(hoverSource, /setProject\(\{ space: workspace\.name, branch: workspace\.branch \}\)/);
   assert.match(sidebarSource, /branch: entry\?\.branch/);

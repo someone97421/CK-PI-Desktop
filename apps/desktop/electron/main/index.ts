@@ -39,6 +39,8 @@ import {
 } from "@pi-desktop/shared";
 import { AgentExtensionBridge } from "./agent-extensions";
 import {
+  currentProjectKey,
+  setCurrentProjectKey,
   knownProjectGroups,
   pluginWorkspaceInfo,
   refreshProjectGroups,
@@ -525,11 +527,11 @@ function broadcastPluginPanelEvent(event: string, payload: unknown): void {
   }
 }
 
-function setCurrentWorkspacePath(path: string | null): void {
-  const previous = currentWorkspacePath();
+function setCurrentWorkspacePath(path: string | null, projectKey?: string): void {
+  if (currentWorkspacePath() === path && currentProjectKey() === projectKey) return;
   (globalThis as { __piWorkspacePath?: string | null }).__piWorkspacePath = path;
-  if (previous === path) return;
-  const payload = pluginWorkspaceInfo(path);
+  setCurrentProjectKey(projectKey);
+  const payload = pluginWorkspaceInfo(path, projectKey);
   broadcastPluginPanelEvent("workspace:changed", payload);
   plugins.broadcastEvent("workspace:changed", [payload]);
   // The group snapshot starts cold, so this first push can only carry the bare
@@ -539,7 +541,7 @@ function setCurrentWorkspacePath(path: string | null): void {
   if (knownProjectGroups() === null) {
     void refreshProjectGroups(mainState.host).then((changed) => {
       if (!changed) return;
-      const enriched = pluginWorkspaceInfo(currentWorkspacePath());
+      const enriched = pluginWorkspaceInfo(currentWorkspacePath(), currentProjectKey());
       broadcastPluginPanelEvent("workspace:changed", enriched);
       plugins.broadcastEvent("workspace:changed", [enriched]);
     });

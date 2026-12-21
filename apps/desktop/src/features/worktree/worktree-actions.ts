@@ -129,10 +129,10 @@ export async function syncIsolatedSession(sessionId: string, t: TFunction): Prom
  * when uncommitted project changes stay behind (PRD R2b), then create the
  * session. Failures are reported as toasts in the user's language.
  */
-export async function createIsolatedSession(projectPath: string, t: TFunction): Promise<void> {
+export async function createIsolatedSession(projectPath: string, t: TFunction, directory = projectPath): Promise<void> {
   const { newSession, showToast } = useAppStore.getState();
   try {
-    const probe = await api.probeWorktree(projectPath);
+    const probe = await api.probeWorktree(directory);
     if (!probe.available) {
       showToast(worktreeErrorMessage({ code: probe.errorCode, message: probe.message }, t), {
         variant: "error",

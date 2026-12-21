@@ -23,12 +23,7 @@ pub const MAX_PROJECT_GROUP_INSTRUCTIONS_BYTES: usize = 32 * 1024;
 
 pub const REMOTE_PROJECT_PREFIX: &str = "remote-project:";
 
-#[derive(Debug, thiserror::Error)]
-#[error("folder is already the primary root of project {owner_name}: {path}")]
-pub(crate) struct ProjectPrimaryConflict {
-    pub owner_name: String,
-    pub path: String,
-}
+pub const LOCAL_PROJECT_PREFIX: &str = "local-project:";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -65,6 +60,9 @@ pub struct ProjectGroupRoot {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectGroupRecord {
     pub id: String,
+    // 已有项目保留路径身份，共用主目录的新项目独立绑定 projects 行。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
     pub name: String,
     pub primary_path: String,
     pub roots: Vec<ProjectGroupRoot>,
@@ -79,6 +77,12 @@ pub struct ProjectGroupRecord {
     pub detached_paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteWorkspace>,
+}
+
+impl ProjectGroupRecord {
+    pub fn identity(&self) -> &str {
+        self.project_key.as_deref().unwrap_or(&self.primary_path)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,6 +107,11 @@ fn group_from_value(raw: &str) -> Result<ProjectGroupRecord> {
     if group.roots[0].path != group.primary_path {
         return Err(anyhow!("project group primary root must be first"));
     }
+    if let Some(key) = &group.project_key {
+        if group.remote.is_some() || key != &format!("{LOCAL_PROJECT_PREFIX}{}", group.id) {
+            return Err(anyhow!("invalid local project identity"));
+        }
+    }
     if let Some(remote) = &group.remote {
         remote.validate()?;
         if group.primary_path != format!("{REMOTE_PROJECT_PREFIX}{}", group.id)
@@ -118,6 +127,7 @@ fn group_from_value(raw: &str) -> Result<ProjectGroupRecord> {
 
 fn legacy_group(project: &ProjectRecord) -> ProjectGroupRecord {
     ProjectGroupRecord {
+        project_key: None,
         id: format!("legacy:{}", project.path),
         name: project.name.clone(),
         primary_path: project.path.clone(),
@@ -137,6 +147,25 @@ fn legacy_group(project: &ProjectRecord) -> ProjectGroupRecord {
 }
 
 impl Database {
+    pub(crate) fn local_project_for_key(&self, key: &str) -> Result<Option<ProjectGroupRecord>> {
+        let Some(id) = key.strip_prefix(LOCAL_PROJECT_PREFIX) else {
+            return Ok(None);
+        };
+        let group = self.group_by_id(id)?
+            .filter(|group| group.project_key.as_deref() == Some(key))
+            .ok_or_else(|| anyhow!("local project not found"))?;
+        Ok(Some(group))
+    }
+
+    fn create_local_identity(&self, id: &str, name: &str) -> Result<String> {
+        let key = format!("{LOCAL_PROJECT_PREFIX}{id}");
+        self.conn.execute(
+            "INSERT INTO projects(path,name,created_at,last_opened_at) VALUES(?1,?2,?3,?3)",
+            params![key, name, now_ms()],
+        )?;
+        Ok(key)
+    }
+
     pub fn remote_workspace_for_path(&self, path: &str) -> Result<Option<RemoteWorkspace>> {
         if !path.starts_with(REMOTE_PROJECT_PREFIX) {
             return Ok(None);
@@ -174,6 +203,7 @@ impl Database {
         let primary_path = format!("{REMOTE_PROJECT_PREFIX}{id}");
         let now = now_ms();
         let group = ProjectGroupRecord {
+            project_key: None,
             id,
             name: name.to_string(),
             primary_path: primary_path.clone(),
@@ -228,7 +258,9 @@ impl Database {
                 let path = canonical_project_path(&root.path)
                     .ok_or_else(|| anyhow!("project group root path must not be blank"))?;
                 root.path = path.clone();
-                used_paths.insert(path);
+                if root.position != 0 || group.project_key.is_none() {
+                    used_paths.insert(path);
+                }
             }
             group.primary_path = group.roots[0].path.clone();
             for path in &group.detached_paths {
@@ -239,7 +271,7 @@ impl Database {
             groups.push(group);
         }
         for project in projects {
-            if !used_paths.contains(&project.path) {
+            if project.project_key.is_none() && !used_paths.contains(&project.path) {
                 groups.push(legacy_group(&project));
             }
         }
@@ -266,7 +298,7 @@ impl Database {
         groups: &'a [ProjectGroupRecord],
         path: &str,
     ) -> Result<Option<&'a ProjectGroupRecord>> {
-        let mut owners = groups.iter().filter(|group| group.primary_path == path);
+        let mut owners = groups.iter().filter(|group| group.identity() == path);
         let owner = owners.next();
         if owners.next().is_some() {
             return Err(anyhow!(
@@ -288,7 +320,7 @@ impl Database {
         }
         let mut members = groups
             .iter()
-            .filter(|group| group.roots.iter().any(|root| root.path == path));
+            .filter(|group| group.roots.iter().skip(1).any(|root| root.path == path));
         Ok(members.next().filter(|_| members.next().is_none()))
     }
 
@@ -303,32 +335,17 @@ impl Database {
         Ok(Self::primary_or_unique_member_group(&groups, &canonical)?.cloned())
     }
 
-    pub(crate) fn ensure_primary_available(
-        groups: &[ProjectGroupRecord],
-        path: &str,
-        group_id: Option<&str>,
-    ) -> Result<()> {
-        if let Some(owner) = Self::primary_owner(groups, path)? {
-            if !owner.legacy && Some(owner.id.as_str()) != group_id {
-                return Err(ProjectPrimaryConflict {
-                    owner_name: owner.name.clone(),
-                    path: path.to_string(),
-                }
-                .into());
-            }
-        }
-        Ok(())
+    fn needs_local_identity(groups: &[ProjectGroupRecord], path: &str, id: &str) -> bool {
+        groups.iter().any(|group| group.id != id && group.identity() == path)
     }
 
     // 在借用前固定旧项目的归属。普通副目录加入后也可能有会话，不能在读取时猜测。
     fn prepare_group_roots(
         &self,
-        primary: &str,
         secondary: &[String],
         current_id: Option<&str>,
     ) -> Result<Vec<ProjectGroupRecord>> {
         let mut groups = self.list_project_groups()?;
-        Self::ensure_primary_available(&groups, primary, current_id)?;
         for group in &mut groups {
             if !group.legacy
                 || Some(group.id.as_str()) == current_id
@@ -383,7 +400,10 @@ impl Database {
             .first()
             .ok_or_else(|| anyhow!("project group requires at least one folder"))?;
         let transaction = self.conn.unchecked_transaction()?;
-        self.prepare_group_roots(primary, &canonical_paths[1..], None)?;
+        let groups = self.prepare_group_roots(&canonical_paths[1..], None)?;
+        let id = Uuid::new_v4().to_string();
+        let project_key = Self::needs_local_identity(&groups, primary, &id)
+            .then(|| self.create_local_identity(&id, name)).transpose()?;
 
         let now = now_ms();
         let roots = canonical_paths
@@ -395,11 +415,12 @@ impl Database {
                 position: position as i64,
             })
             .collect::<Vec<_>>();
-        for path in &canonical_paths {
+        for path in canonical_paths.iter().skip(usize::from(project_key.is_some())) {
             self.ensure_project(path, false)?;
         }
         let group = ProjectGroupRecord {
-            id: Uuid::new_v4().to_string(),
+            id,
+            project_key,
             name: name.to_string(),
             primary_path: primary.clone(),
             roots,
@@ -504,9 +525,20 @@ impl Database {
         };
         let mut ordered = vec![primary.clone()];
         ordered.extend(selected.into_iter().filter(|path| path != &primary));
-        let other_roots: std::collections::HashSet<_> = self
-            .prepare_group_roots(&primary, &ordered[1..], Some(&current.id))?
-            .into_iter()
+        let groups = self.prepare_group_roots(&ordered[1..], Some(&current.id))?;
+        let id = if current.legacy { Uuid::new_v4().to_string() } else { current.id.clone() };
+        let mut project_key = current.project_key.clone();
+        if project_key.is_none() && Self::needs_local_identity(&groups, &primary, &current.id) {
+            let key = self.create_local_identity(&id, name)?;
+            // 提升共享目录时只能迁移本组原有会话，不能接管目标目录的数据。
+            self.conn.execute(
+                "UPDATE sessions SET project_id = (SELECT id FROM projects WHERE path = ?1)
+                 WHERE project_id = (SELECT id FROM projects WHERE path = ?2)",
+                params![key, current_primary],
+            )?;
+            project_key = Some(key);
+        }
+        let other_roots: std::collections::HashSet<_> = groups.into_iter()
             .filter(|group| !group.legacy && group.id != current.id)
             .flat_map(|group| group.roots.into_iter().map(|root| root.path))
             .collect();
@@ -520,7 +552,8 @@ impl Database {
         // An edit that leaves one root is an explicit relocation only when the
         // project being replaced no longer exists on disk; replacing a folder
         // that still exists keeps the detach semantics below (#2469).
-        let relocation_source = if ordered.len() != 1 || !Path::new(&primary).is_dir() {
+        let relocation_source = if project_key.is_some() || other_roots.contains(&current_primary)
+            || ordered.len() != 1 || !Path::new(&primary).is_dir() {
             None
         } else if current.roots.len() == 1 {
             // One-save repair: the sole root is swapped for its replacement.
@@ -576,12 +609,12 @@ impl Database {
         if let Some(source) = relocation_source.as_deref() {
             relocate_project_path(&self.conn, source, &primary)?;
         } else {
-            for path in &ordered {
+            for path in ordered.iter().skip(usize::from(project_key.is_some())) {
                 self.ensure_project(path, false)?;
             }
         }
 
-        if current.legacy && ordered.len() == 1 && !instructions.is_some_and(|content| !content.is_empty()) {
+        if current.legacy && project_key.is_none() && ordered.len() == 1 && !instructions.is_some_and(|content| !content.is_empty()) {
             self.conn
                 .prepare_cached("UPDATE projects SET name = ?1 WHERE path = ?2")?
                 .execute(params![name, primary])?;
@@ -616,11 +649,8 @@ impl Database {
         detached_paths.retain(|path| !ordered.iter().any(|candidate| candidate == path));
 
         let group = ProjectGroupRecord {
-            id: if current.legacy {
-                Uuid::new_v4().to_string()
-            } else {
-                current.id
-            },
+            id,
+            project_key,
             name: name.to_string(),
             primary_path: primary,
             roots,
@@ -632,7 +662,12 @@ impl Database {
             detached_paths,
             remote: None,
         };
-        if current.legacy {
+        if current.legacy && group.project_key.is_some() {
+            // 旧项目改用共享主目录时，只继承它原有的记忆，不能读取目标项目的记忆。
+            if let Some(memory) = self.kv_get(PROJECT_MEMORY_NAMESPACE, &current_primary)? {
+                self.kv_set(GROUP_MEMORY_NAMESPACE, &group.id, &memory)?;
+            }
+        } else if current.legacy {
             // 只继承本项目的路径记忆，借用目录的独立记忆留在所属组。
             let mut merged_entries = Vec::new();
             for (root_index, path) in ordered.iter().enumerate() {
@@ -696,7 +731,11 @@ impl Database {
         if current.legacy {
             return Ok(Some(current));
         }
-        let target = canonical_project_path(path).unwrap_or_else(|| path.to_string());
+        let target = if current.project_key.as_deref() == Some(path) {
+            current.primary_path.clone()
+        } else {
+            canonical_project_path(path).unwrap_or_else(|| path.to_string())
+        };
         let Some(removed) = current
             .roots
             .iter()
@@ -721,7 +760,6 @@ impl Database {
         }
         // The primary moves to the first remaining root when it is removed.
         let primary = if current.primary_path == removed {
-            Self::ensure_primary_available(&groups, &remaining[0], Some(&current.id))?;
             remaining[0].clone()
         } else {
             current.primary_path.clone()
@@ -744,7 +782,13 @@ impl Database {
                 position: position as i64,
             })
             .collect::<Vec<_>>();
+        let project_key = if current.project_key.is_none() && Self::needs_local_identity(&groups, &primary, &current.id) {
+            Some(self.create_local_identity(&current.id, &current.name)?)
+        } else {
+            current.project_key
+        };
         let group = ProjectGroupRecord {
+            project_key,
             id: current.id,
             name: current.name,
             primary_path: primary,

@@ -59,16 +59,16 @@ export const SessionContextToggle = memo(function SessionContextToggle() {
       eligibleId ? state.sessions.find(item => item.id === eligibleId) : undefined,
     [eligibleId],
   ));
-  const workspace = useAppStore(state => state.workspace?.path);
+  const workspace = useAppStore(state => state.workspace?.projectKey ?? state.workspace?.path);
   const { i18n } = useTranslation();
   // Wait for cross-project workspace alignment so we never mount twice or fetch
   // the previous project's commit history into the newly selected session.
   const workspaceAligned = !session?.projectPath || !workspace ||
-    sameProjectPath(session.projectPath, workspace);
+    sameProjectPath(session.projectKey ?? session.projectPath, workspace);
   if (!supportsSessionContext(session) || !workspaceAligned || pane?.sessionId !== session.id) {
     return null;
   }
-  const ownerKey = JSON.stringify([session.id, session.projectPath ?? workspace ?? "", i18n.language]);
+  const ownerKey = JSON.stringify([session.id, session.projectKey ?? session.projectPath ?? workspace ?? "", i18n.language]);
   return <OwnedToggle key={ownerKey} ownerKey={ownerKey} session={session} pane={pane.element} />;
 });
 

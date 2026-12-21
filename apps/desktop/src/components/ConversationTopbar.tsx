@@ -214,12 +214,13 @@ export function ConversationTopbar({
    */
   const sessionProjectPath = remoteSession ? null : activeSession?.projectPath;
   const projectKey = sessionProjectPath
-    ? normalizeProjectPath(sessionProjectPath)
+    ? normalizeProjectPath(activeSession?.projectKey ?? sessionProjectPath)
     : null;
   const project = remoteSession
     ? activeSession?.remoteWorkspaceLabel?.trim() || null
     : projectKey
-      ? projectMeta[projectKey]?.name?.trim() || projectName(sessionProjectPath)
+      ? projectMeta[projectKey]?.name?.trim() || projectName(sessionProjectPath,
+          normalizeProjectPath(workspace?.projectKey ?? workspace?.path) === projectKey ? workspace?.name : undefined)
       : activeSession
         ? null
         : projectName(workspace?.path, workspace?.name);

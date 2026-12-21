@@ -1598,7 +1598,7 @@ fn resolve_persisted_project_workspace(
 }
 
 enum SessionToolWorkspace {
-    Project(String),
+    Project(String, Option<crate::db::ProjectGroupRecord>),
     Standalone(String),
 }
 
@@ -1607,7 +1607,7 @@ fn resolve_tool_workspace(
     session_id: &str,
 ) -> Result<Option<String>, JsonRpcError> {
     Ok(Some(match session_tool_workspace(state, session_id)? {
-        SessionToolWorkspace::Project(path) | SessionToolWorkspace::Standalone(path) => path,
+        SessionToolWorkspace::Project(path, _) | SessionToolWorkspace::Standalone(path) => path,
     }))
 }
 
@@ -1630,13 +1630,14 @@ fn session_tool_workspace(
             }
             if let Some(project_path) = summary.project_path {
                 if !project_path.starts_with(crate::db::REMOTE_PROJECT_PREFIX) {
-                    if let Some(group) = state.db.session_project_group_for_path(&project_path)
+                    let key = summary.project_key.as_deref().unwrap_or(&project_path);
+                    if let Some(group) = state.db.session_project_group_for_path(key)
                         .map_err(|error| rpc_err(1000, error.to_string(), "INTERNAL"))?
                     {
-                        return Ok(SessionToolWorkspace::Project(group.primary_path));
+                        return Ok(SessionToolWorkspace::Project(group.primary_path.clone(), Some(group)));
                     }
                 }
-                return Ok(SessionToolWorkspace::Project(project_path));
+                return Ok(SessionToolWorkspace::Project(project_path, None));
             }
             if let Some(path) = summary.temporary_workspace_path {
                 return Ok(SessionToolWorkspace::Standalone(path));
@@ -1667,8 +1668,8 @@ fn resolve_tool_workspace_for_call(
     session_id: &str,
     args: &Value,
 ) -> Result<Option<String>, JsonRpcError> {
-    let primary = match session_tool_workspace(state, session_id)? {
-        SessionToolWorkspace::Project(path) => path,
+    let (primary, group) = match session_tool_workspace(state, session_id)? {
+        SessionToolWorkspace::Project(path, group) => (path, group),
         SessionToolWorkspace::Standalone(path) => return Ok(Some(path)),
     };
     let primary_path = primary.as_str();
@@ -1686,10 +1687,6 @@ fn resolve_tool_workspace_for_call(
     if !Path::new(raw_path).is_absolute() {
         return Ok(Some(primary));
     }
-    let group = state
-        .db
-        .session_project_group_for_path(primary_path)
-        .map_err(|error| rpc_err(1000, error.to_string(), "INTERNAL"))?;
     // Resolve the spelling before containment. macOS can expose the same
     // directory as `/var` and `/private/var`, while the database stores the
     // canonical spelling. Non-existent leaves are still supported by the
@@ -2225,9 +2222,9 @@ pub(crate) async fn handle_request(
                 if let Some(pid) = pid {
                     if let Ok(Some(path)) = st.db.project_path(pid) {
                         if !path.is_empty() {
-                            if path.starts_with(crate::db::REMOTE_PROJECT_PREFIX) {
+                            if path.starts_with(crate::db::REMOTE_PROJECT_PREFIX) || path.starts_with(crate::db::LOCAL_PROJECT_PREFIX) {
                                 if let Ok(Some(group)) = st.db.primary_group_for_path(&path) {
-                                    st.workspace.set_remote(&group);
+                                    st.workspace.set_group(&group);
                                 }
                             } else {
                                 st.workspace.set(PathBuf::from(path));
@@ -2379,7 +2376,7 @@ pub(crate) async fn handle_request(
             let path = if let Some(session_id) = params.get("sessionId").and_then(Value::as_str) {
                 sessions::session_summary(&st.db, session_id)
                     .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
-                    .and_then(|session| session.project_path)
+                    .and_then(|session| session.project_key.or(session.project_path))
             } else {
                 Some(params.get("path").and_then(Value::as_str)
                     .ok_or_else(|| rpc_err(1002, "path required", "INVALID_PARAMS"))?
@@ -2452,20 +2449,20 @@ pub(crate) async fn handle_request(
                 .ok_or_else(|| rpc_err(1002, "path required", "INVALID_PARAMS"))?;
             let mut st = state.lock().await;
             st.hashline.drop_all();
-            let ws = if path.starts_with(crate::db::REMOTE_PROJECT_PREFIX) {
+            let ws = if path.starts_with(crate::db::REMOTE_PROJECT_PREFIX) || path.starts_with(crate::db::LOCAL_PROJECT_PREFIX) {
                 let group = st
                     .db
                     .primary_group_for_path(path)
                     .map_err(|e| rpc_err(1002, e.to_string(), "INVALID_PARAMS"))?
-                    .filter(|group| group.remote.is_some())
-                    .ok_or_else(|| rpc_err(1007, "remote project not found", "NOT_FOUND"))?;
-                st.workspace.set_remote(&group)
+                    .filter(|group| group.remote.is_some() || group.project_key.is_some())
+                    .ok_or_else(|| rpc_err(1007, "project not found", "NOT_FOUND"))?;
+                st.workspace.set_group(&group)
             } else {
                 st.workspace.set(PathBuf::from(path))
             };
             let pid = st
                 .db
-                .ensure_project(&ws.path, true)
+                .ensure_project(ws.project_key.as_deref().unwrap_or(&ws.path), true)
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             st.db
                 .kv_set("app", "currentProjectId", &json!(pid))
@@ -2894,7 +2891,7 @@ pub(crate) async fn handle_request(
                 params.get("modeSnapshot"),
             )
             .map_err(modes_rpc::error)?;
-            let Some(project) = isolated_project else {
+            let Some(_) = isolated_project else {
                 let session = remote_tools::decorate_session(
                     &st.db,
                     serde_json::to_value(session)
@@ -2903,7 +2900,9 @@ pub(crate) async fn handle_request(
                 return Ok(json!({ "session": session }));
             };
             drop(st);
-            let created = worktree_rpc::isolate_new_session(&state, &session.id, &project).await?;
+            let project = session.project_path.as_deref()
+                .ok_or_else(|| rpc_err(1002, "project required", "INVALID_PARAMS"))?;
+            let created = worktree_rpc::isolate_new_session(&state, &session.id, project).await?;
             let st = state.lock().await;
             let session = sessions::session_summary(&st.db, &session.id)
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?

@@ -1,12 +1,12 @@
 import type { HostProcess } from "../host-process";
 
-type SessionWorkspace = { projectPath?: string | null; temporaryWorkspacePath?: string | null; worktree?: unknown };
+type SessionWorkspace = { projectKey?: string; projectPath?: string | null; temporaryWorkspacePath?: string | null; worktree?: unknown };
 
 export async function resolveSessionWorkspace(
   host: Pick<HostProcess, "call">,
   sessionId: string,
   session?: SessionWorkspace,
-): Promise<{ path: string; project: boolean; isolated?: boolean; parent?: string }> {
+): Promise<{ path: string; projectKey?: string; project: boolean; isolated?: boolean; parent?: string }> {
   session ??= (await host.call<{ session?: SessionWorkspace }>(
     "session.get", { id: sessionId, messageLimit: 1, contentLimit: 1 },
   )).session;
@@ -20,7 +20,7 @@ export async function resolveSessionWorkspace(
     return { path, project: true, isolated: true, ...(parent ? { parent } : {}) };
   }
   const path = session.projectPath?.trim() || session.temporaryWorkspacePath?.trim();
-  if (path) return { path, project: !!session.projectPath?.trim() };
+  if (path) return { path, project: !!session.projectPath?.trim(), ...(session.projectKey ? { projectKey: session.projectKey } : {}) };
   const scratch = await host.call<{ path: string }>("session.getScratchPath", { sessionId });
   return { path: scratch.path, project: false };
 }

@@ -137,10 +137,10 @@ export function SearchDialog({ open, onClose }: { open: boolean; onClose: () => 
   const projectNames = useMemo(() => {
     const names = new Map<string, string>();
     for (const project of openProjects) {
-      const key = normalizeProjectPath(project.path);
+      const key = normalizeProjectPath(project.projectKey ?? project.path);
       if (key && project.name?.trim()) names.set(key, project.name.trim());
     }
-    const wsKey = normalizeProjectPath(workspace?.path);
+    const wsKey = normalizeProjectPath(workspace?.projectKey ?? workspace?.path);
     if (wsKey && workspace?.name?.trim() && !names.has(wsKey)) {
       names.set(wsKey, workspace.name.trim());
     }
@@ -162,12 +162,12 @@ export function SearchDialog({ open, onClose }: { open: boolean; onClose: () => 
       // Recents view keeps the sidebar's default: archived stays hidden
       // until the user actually searches for it.
       if (archived && !q) continue;
-      const projectKey = normalizeProjectPath(session.projectPath);
+      const projectKey = normalizeProjectPath(session.projectKey ?? session.projectPath);
       const hit = q ? hits.get(session.id) : undefined;
       const projectLabel =
         hit?.projectName ||
         (projectKey
-          ? (projectNames.get(projectKey) ?? projectBasename(projectKey))
+          ? (projectNames.get(projectKey) ?? projectBasename(session.projectPath ?? ""))
           : t("nav.temporarySessions"));
       candidates.push({ session, archived, projectLabel, hit });
     }

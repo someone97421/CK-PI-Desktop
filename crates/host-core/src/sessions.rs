@@ -146,6 +146,8 @@ pub struct SessionSummary {
     pub message_count: i64,
     pub project_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temporary_workspace_path: Option<String>,
     pub model_id: Option<String>,
     pub provider_id: Option<String>,
@@ -171,6 +173,12 @@ pub struct SessionSummary {
     /// session. Filled in by the list and single-summary reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<crate::session_worktrees::lifecycle::WorktreeSummary>,
+}
+
+impl SessionSummary {
+    pub(crate) fn project_identity(&self) -> Option<&str> {
+        self.project_key.as_deref().or(self.project_path.as_deref())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1486,16 +1494,24 @@ const SUMMARY_SELECT: &str =
             (SELECT json_extract(value_json, '$') FROM kv
              WHERE ns = 'session-workspace' AND key = s.id) AS temporary_workspace_path,
             EXISTS (SELECT 1 FROM task_runs r WHERE r.session_id = s.id) AS scheduled_run,
-            s.fast_mode
+            s.fast_mode, json_extract(g.value_json, '$.primaryPath') AS local_directory
      FROM sessions s LEFT JOIN projects p ON p.id = s.project_id
+     LEFT JOIN kv g ON g.ns = 'projectGroups' AND p.path GLOB 'local-project:*'
+        AND g.key = substr(p.path, length('local-project:') + 1)
      WHERE s.deleted_at IS NULL";
 
 pub(crate) fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
+    let identity: Option<String> = row.get(3)?;
+    let (project_path, project_key) = match row.get::<_, Option<String>>("local_directory")? {
+        Some(directory) => (Some(directory), identity),
+        None => (identity, None),
+    };
     Ok(SessionSummary {
         id: row.get(0)?,
         title: row.get(1)?,
         message_count: row.get(2)?,
-        project_path: row.get(3)?,
+        project_path,
+        project_key,
         temporary_workspace_path: row.get("temporary_workspace_path")?,
         model_id: row.get(4)?,
         provider_id: row.get(5)?,
@@ -1673,9 +1689,9 @@ pub fn create_session_with_mode_snapshot(
         Some(path) => Some(db.ensure_project(path, false)?),
         None => None,
     };
-    let project_path = match project_id {
-        Some(id) => db.project_path(id)?,
-        None => None,
+    let (project_path, project_key) = match project_id.map(|id| db.get_project(id)).transpose()?.flatten() {
+        Some(project) => (Some(project.path), project.project_key),
+        None => (None, None),
     };
     let temporary_workspace_path = if project_path.is_none() {
         temporary_workspace_path
@@ -1726,6 +1742,7 @@ pub fn create_session_with_mode_snapshot(
         title,
         message_count: 0,
         project_path,
+        project_key,
         temporary_workspace_path,
         model_id,
         provider_id,
@@ -2451,6 +2468,7 @@ pub fn fork_session_with_display_window(
         title,
         message_count: records.len() as i64,
         project_path: source.summary.project_path,
+        project_key: source.summary.project_key,
         temporary_workspace_path: source.summary.temporary_workspace_path,
         model_id: source.summary.model_id,
         provider_id: source.summary.provider_id,
@@ -4821,8 +4839,7 @@ pub fn import_session(
     let indexed = (|| -> Result<()> {
         let tx = conn.unchecked_transaction()?;
         let project_id = match summary
-            .project_path
-            .as_deref()
+            .project_identity()
             .filter(|path| !path.trim().is_empty())
         {
             Some(path) => Some(db.ensure_project(path, false)?),
@@ -6554,6 +6571,7 @@ mod tests {
             title: "Imported".into(),
             message_count: 1,
             project_path: Some("/tmp/proj".into()),
+            project_key: None,
             temporary_workspace_path: None,
             model_id: None,
             provider_id: None,
@@ -6609,6 +6627,7 @@ mod tests {
             title: "Imported".into(),
             message_count: 0,
             project_path: Some("/tmp/project/".into()),
+            project_key: None,
             temporary_workspace_path: None,
             model_id: None,
             provider_id: None,
@@ -8099,6 +8118,7 @@ mod tests {
             title: "Thinking".into(),
             message_count: 0,
             project_path: None,
+            project_key: None,
             temporary_workspace_path: None,
             model_id: None,
             provider_id: None,

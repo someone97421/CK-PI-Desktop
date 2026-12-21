@@ -97,13 +97,13 @@ export async function addFileLinesFromView(
   return { ok: true };
 }
 
-export function fileLinePathInProject(path: string, projectPath: string | null, canonicalPath?: string): boolean {
+export function fileLinePathInProject(path: string, projectPath: string | null, canonicalPath?: string, projectKey?: string): boolean {
   if (typeof path !== "string" || !isAbsolute(path) || path.length > 4096 || /[\0\r\n]/.test(path)) return false;
   const canonical = (value: string) => {
     try { return realpathSync(value); } catch { return value; }
   };
   const target = canonicalPath ?? canonical(path);
-  return projectFolderPaths(projectPath).some(root => {
+  return projectFolderPaths(projectPath, projectKey).some(root => {
     const contains = (base: string, candidate: string) => {
       const child = relative(base, candidate);
       return child !== "" && child !== ".." && !/^\.\.[/\\]/.test(child) && !isAbsolute(child);

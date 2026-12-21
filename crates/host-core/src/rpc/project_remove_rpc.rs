@@ -13,8 +13,8 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
-use super::{drop_session_side_data, project_group_rpc::group_error, rpc_err, JsonRpcError};
-use crate::db::{canonical_project_path, Database, ProjectPrimaryConflict};
+use super::{drop_session_side_data, rpc_err, JsonRpcError};
+use crate::db::{canonical_project_path, Database};
 use crate::sessions;
 use crate::state::AppState;
 
@@ -45,7 +45,7 @@ pub(super) async fn handle(
         let canonical = canonical_project_path(&primary_path).unwrap_or_else(|| primary_path.clone());
         let group = Database::primary_or_unique_member_group(&groups, &canonical)
             .map_err(|error| rpc_err(1000, error.to_string(), "INTERNAL"))?;
-        let could_delete = group.is_some_and(|group| !delete_group || group.primary_path == canonical);
+        let could_delete = group.is_some_and(|group| !delete_group || group.identity() == canonical);
         if !could_delete
             && groups.iter().any(|group| group.roots.iter().any(|root| root.path == canonical))
         {
@@ -56,13 +56,6 @@ pub(super) async fn handle(
             });
         }
         let group = group.filter(|group| !group.legacy).cloned();
-        // 移除主目录会提升首个副目录，在中断任何任务之前先确定可以接任。
-        if let Some(owner) = group.as_ref().filter(|g| !delete_group && g.primary_path == canonical) {
-            if let Some(next) = owner.roots.get(1) {
-                Database::ensure_primary_available(&groups, &next.path, Some(&owner.id))
-                    .map_err(group_error)?;
-            }
-        }
 
         let mut target_paths = Vec::new();
         let mut seen_paths = HashSet::new();
@@ -79,8 +72,9 @@ pub(super) async fn handle(
                     .filter(|group| !group.legacy && group.id != stored_group.id)
                     .flat_map(|group| group.roots.iter().map(|root| root.path.as_str()))
                     .collect();
-                for root in &stored_group.roots {
-                    if root.path != stored_group.primary_path && other_roots.contains(root.path.as_str()) {
+                // 主项目行已按身份加入，真实主目录可能属于另一个项目。
+                for root in stored_group.roots.iter().skip(1) {
+                    if other_roots.contains(root.path.as_str()) {
                         continue;
                     }
                     let resolved = st
@@ -177,6 +171,7 @@ pub(super) async fn handle(
             .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
 
         let mut group_deleted = false;
+        let mut retained_key = None;
         if let Some(stored_group) = group {
             if delete_group || stored_group.roots.len() <= 1 {
                 st.db
@@ -184,15 +179,10 @@ pub(super) async fn handle(
                     .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
                 group_deleted = true;
             } else {
-                st.db
+                retained_key = st.db
                     .remove_project_from_group(&stored_group.id, &primary_path)
-                    .map_err(|error| {
-                        if error.is::<ProjectPrimaryConflict>() {
-                            group_error(error)
-                        } else {
-                            rpc_err(1000, error.to_string(), "INTERNAL")
-                        }
-                    })?;
+                    .map_err(|error| rpc_err(1000, error.to_string(), "INTERNAL"))?
+                    .and_then(|group| group.project_key);
             }
         }
 
@@ -214,6 +204,10 @@ pub(super) async fn handle(
 
         let mut removed = group_deleted;
         for target in &target_paths {
+            if retained_key.as_ref() == Some(target) {
+                removed = true;
+                continue;
+            }
             if st
                 .db
                 .delete_project(target)
@@ -258,6 +252,52 @@ mod tests {
     use crate::rpc::handle_request;
     use crate::sessions;
     use crate::state::AppState;
+
+    #[tokio::test]
+    async fn shared_primary_keeps_sessions_and_context_separate_in_either_delete_order() {
+        for remove_original in [false, true] {
+            let data = tempfile::tempdir().unwrap();
+            let folder = data.path().join("shared");
+            fs::create_dir(&folder).unwrap();
+            let path = crate::db::canonical_project_path(folder.to_str().unwrap()).unwrap();
+            let mut app = AppState::open(data.path()).unwrap();
+            app.handshook = true;
+            let mut items = Vec::new();
+            for name in ["original", "copy"] {
+                let group = app.db.create_project_group(name, std::slice::from_ref(&path)).unwrap();
+                app.db.set_project_group_instructions(&group.id, name).unwrap();
+                app.db.set_project_group_memory(&group.id, &json!([{
+                    "id": "entry", "title": "note", "content": name
+                }])).unwrap();
+                let session = sessions::create_session_with_options(&app.db, sessions::SessionCreateOptions {
+                    project_path: Some(group.identity().to_owned()),
+                    ..Default::default()
+                }).unwrap();
+                assert_eq!(session.project_path.as_deref(), Some(path.as_str()));
+                assert_eq!(session.project_key, group.project_key);
+                items.push((group, session.id));
+            }
+            let (removed, _) = items.remove(usize::from(!remove_original));
+            let (kept, session_id) = items.pop().unwrap();
+            let state = Arc::new(Mutex::new(app));
+            let call = |method, params| handle_request(state.clone(), method, params, mpsc::unbounded_channel().0);
+            let result = call("projects.remove", json!({ "path": removed.identity(), "deleteGroup": true })).await.unwrap();
+            assert_eq!(result["sessionsRemoved"], 1);
+            assert_eq!(result["removedPaths"], json!([removed.identity()]));
+            let list = call("session.list", json!({})).await.unwrap();
+            assert_eq!(list["sessions"][0]["id"], session_id);
+            assert_eq!(list["sessions"][0]["projectPath"], path);
+            let result = call("project.group.context", json!({ "sessionId": session_id })).await.unwrap();
+            assert_eq!(result["context"]["groupId"], kept.id);
+            assert_eq!(result["context"]["instructions"], kept.name);
+            assert_eq!(result["context"]["memory"]["entries"][0]["content"], kept.name);
+            let ws = call("workspace.set", json!({ "path": kept.identity() })).await.unwrap();
+            assert_eq!(ws["workspace"]["path"], path);
+            assert_eq!(ws["workspace"]["projectKey"], json!(kept.project_key));
+            assert_eq!(state.lock().await.db.list_project_groups().unwrap().len(), 1);
+            assert!(folder.is_dir());
+        }
+    }
 
     #[tokio::test]
     async fn projects_remove_delete_group_removes_all_roots_and_sessions() {
@@ -445,16 +485,6 @@ mod tests {
         .await
         .expect("another project's primary is allowed as a secondary root");
 
-        let conflict = call(
-            "project.group.update",
-            json!({
-                "groupId": borrower_id, "name": "A borrower", "folders": [borrower, owner, shared],
-                "primary": owner,
-            }),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(conflict.data.unwrap()["ownerName"], "Z owner");
         let context = call("project.group.context", json!({ "path": owner }))
             .await
             .unwrap();
@@ -532,10 +562,6 @@ mod tests {
             .unwrap_err();
         assert_eq!(ambiguous.data.unwrap()["reason"], "SHARED_ROOT");
 
-        let implicit_promotion = call("projects.remove", json!({ "path": borrower }))
-            .await
-            .unwrap_err();
-        assert_eq!(implicit_promotion.data.unwrap()["ownerName"], "Z owner");
 
         call("session.beginTurn", json!({ "sessionId": owner_session }))
             .await
@@ -568,8 +594,11 @@ mod tests {
             }),
         )
         .await
-        .unwrap_err();
-        assert_eq!(duplicate.data.unwrap()["ownerName"], "Z owner");
+        .unwrap();
+        assert_eq!(duplicate["group"]["primaryPath"], *owner);
+        assert!(duplicate["group"]["projectKey"].as_str().unwrap().starts_with("local-project:"));
+        call("projects.remove", json!({ "path": duplicate["group"]["projectKey"], "deleteGroup": true }))
+            .await.unwrap();
 
         let new_owner = call(
             "project.group.create",

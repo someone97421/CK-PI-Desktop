@@ -1,4 +1,5 @@
-import type { ProjectWorkspace, SessionSort } from "@pi-desktop/shared";
+import type { ProjectGroupRecord, ProjectWorkspace, SessionSort } from "@pi-desktop/shared";
+import { projectKeyOf } from "./project-identity.ts";
 export type { SessionSort } from "@pi-desktop/shared";
 export { sortSessions, sessionIsPinned, sessionIsArchived } from "@pi-desktop/shared";
 
@@ -246,7 +247,7 @@ function validPreferences(value: unknown): value is SidebarPreferences {
 export async function restoreSidebarPreferences(port: {
   read: () => Promise<unknown>;
   write: (value: SidebarPreferences) => Promise<void>;
-  listProjects: () => Promise<{ projects: Array<{ path: string }> }>;
+  listProjects: () => Promise<{ projects: Array<{ path: string; projectKey?: string }> }>;
 }): Promise<SidebarPreferences | null> {
   mirrorSidebar = undefined;
   const revision = sidebarRevision;
@@ -262,7 +263,7 @@ export async function restoreSidebarPreferences(port: {
   } else if (!validPreferences(local)) {
     const { projects } = await port.listProjects();
     if (revision !== sidebarRevision) restored = latestSidebar ?? loadSidebarPreferences();
-    else restored.openProjectPaths = cleanPaths(projects.map(project => project.path));
+    else restored.openProjectPaths = cleanPaths(projects.map(projectKeyOf));
   }
   // Queue the recovered snapshot before enabling mutation writes.
   try { await port.write(restored); } catch { /* Recovery still restores the visible list. */ }
@@ -274,14 +275,23 @@ export async function restoreSidebarPreferences(port: {
   return restored;
 }
 
-export function sidebarPreferencesState(preferences: SidebarPreferences) {
+export function sidebarPreferencesState(
+  preferences: SidebarPreferences,
+  groups: readonly ProjectGroupRecord[] = [],
+) {
+  const byKey = new Map(groups.map(group => [group.projectKey, group]));
   return {
     ...preferences,
     sessionView: { ...preferences.sessionView, sortBy: preferences.sessionView.sort, showArchived: preferences.sessionView.archived },
-    openProjects: preferences.openProjectPaths.map(path => {
-      const project = projectWorkspaceFromPath(path);
+    openProjects: preferences.openProjectPaths.flatMap((path): ProjectWorkspace[] => {
       const name = preferences.projectMeta[normalizeProjectPath(path) ?? ""]?.name;
-      return name ? { ...project, name } : project;
+      // 身份键不是目录，等宿主提供真实主目录再创建工作区。
+      if (path.startsWith("local-project:")) {
+        const group = byKey.get(path);
+        return group ? [{ path: group.primaryPath, projectKey: path, name: name ?? group.name }] : [];
+      }
+      const project = projectWorkspaceFromPath(path);
+      return [name ? { ...project, name } : project];
     }),
     projectCollapsed: Object.fromEntries(Object.entries(preferences.projectMeta)
       .filter(([, meta]) => meta.collapsed === true).map(([path]) => [path, true])),
@@ -309,7 +319,7 @@ export function projectIsCollapsed(path: string, meta: Record<string, ProjectMet
   return !!key && meta[key]?.collapsed === true;
 }
 
-export type SidebarProject = Pick<ProjectWorkspace, "path" | "name" | "branch"> & {
+export type SidebarProject = Pick<ProjectWorkspace, "path" | "projectKey" | "name" | "branch"> & {
   openedAt?: number;
   createdAt?: number;
 };
@@ -331,10 +341,10 @@ export function sortProjects<T extends SidebarProject>(
   sort: ProjectSort = "recent",
 ): T[] {
   return [...projects].sort((a, b) => {
-    const pinned = Number(projectIsPinned(b.path, meta)) - Number(projectIsPinned(a.path, meta));
+    const pinned = Number(projectIsPinned(projectKeyOf(b), meta)) - Number(projectIsPinned(projectKeyOf(a), meta));
     if (pinned) return pinned;
-    const ak = normalizeProjectPath(a.path) || a.path;
-    const bk = normalizeProjectPath(b.path) || b.path;
+    const ak = normalizeProjectPath(projectKeyOf(a)) || a.path;
+    const bk = normalizeProjectPath(projectKeyOf(b)) || b.path;
     if (sort === "name") {
       const byName = (a.name || a.path).localeCompare(b.name || b.path, undefined, {
         sensitivity: "base",
@@ -369,6 +379,7 @@ export type SwitcherProject = {
   name: string;
   pinned: boolean;
   openedAt?: number;
+  directory?: string;
 };
 
 export function switcherProjectName(
@@ -386,8 +397,8 @@ export function switcherProjectName(
  */
 export function listSwitcherProjects(input: {
   openProjectPaths: readonly string[];
-  openProjects: readonly { path: string; name?: string }[];
-  workspace?: { path?: string | null; name?: string | null } | null;
+  openProjects: readonly { path: string; projectKey?: string; name?: string }[];
+  workspace?: { path?: string | null; projectKey?: string; name?: string | null } | null;
   projectMeta: Record<string, ProjectMeta>;
   projectSort: ProjectSort;
 }): SwitcherProject[] {
@@ -396,6 +407,7 @@ export function listSwitcherProjects(input: {
     rawPath: string | null | undefined,
     name?: string | null,
     openedAt?: number,
+    directory?: string,
   ) => {
     const trimmed = rawPath?.trim();
     const key = normalizeProjectPath(trimmed);
@@ -409,6 +421,7 @@ export function listSwitcherProjects(input: {
     );
     if (existing) {
       existing.name = display;
+      if (directory) existing.directory = directory;
       existing.pinned ||= projectIsPinned(trimmed, input.projectMeta);
       if (typeof openedAt === "number") {
         existing.openedAt = Math.max(existing.openedAt ?? 0, openedAt);
@@ -418,6 +431,7 @@ export function listSwitcherProjects(input: {
     byKey.set(key, {
       key,
       path: trimmed,
+      ...(directory ? { directory } : {}),
       name: display,
       pinned: projectIsPinned(trimmed, input.projectMeta),
       openedAt,
@@ -426,15 +440,16 @@ export function listSwitcherProjects(input: {
 
   for (const [index, path] of input.openProjectPaths.entries()) {
     const record = input.openProjects.find(
-      (project) => normalizeProjectPath(project.path) === normalizeProjectPath(path),
+      (project) => normalizeProjectPath(projectKeyOf(project)) === normalizeProjectPath(path),
     );
-    add(path, record?.name, index + 1);
+    add(path, record?.name, index + 1, record?.projectKey ? record.path : undefined);
   }
   if (input.workspace?.path) {
     add(
-      input.workspace.path,
+      input.workspace.projectKey ?? input.workspace.path,
       input.workspace.name,
       input.openProjectPaths.length + 1,
+      input.workspace.projectKey ? input.workspace.path : undefined,
     );
   }
 
@@ -450,6 +465,6 @@ export function filterSwitcherProjects(
   return projects.filter(
     (project) =>
       project.name.toLocaleLowerCase().includes(needle) ||
-      project.path.toLocaleLowerCase().includes(needle),
+      (project.directory ?? project.path).toLocaleLowerCase().includes(needle),
   );
 }

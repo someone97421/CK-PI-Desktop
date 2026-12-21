@@ -30,6 +30,7 @@ type ReferencedSession = {
   id?: string;
   title?: string;
   projectPath?: string;
+  projectKey?: string;
   temporaryWorkspacePath?: string;
   messages?: ReferencedMessage[];
 };
@@ -77,7 +78,8 @@ function canonicalProject(path: string | undefined): string {
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
-function referenceScope(session: Pick<ReferencedSession, "projectPath" | "temporaryWorkspacePath">): string {
+function referenceScope(session: Pick<ReferencedSession, "projectPath" | "projectKey" | "temporaryWorkspacePath">): string {
+  if (session.projectKey) return session.projectKey;
   return session.projectPath?.trim()
     ? `project:${canonicalProject(session.projectPath)}`
     : `temporary:${canonicalProject(session.temporaryWorkspacePath)}`;
@@ -93,6 +95,7 @@ export async function resolveSessionReferences({
   logger,
   sessionId,
   projectPath,
+  projectKey,
   temporaryWorkspacePath,
   content,
 }: {
@@ -100,6 +103,7 @@ export async function resolveSessionReferences({
   logger: Pick<Logger, "app">;
   sessionId: string;
   projectPath?: string;
+  projectKey?: string;
   temporaryWorkspacePath?: string;
   content: string;
 }): Promise<MessageAttachment[]> {
@@ -121,7 +125,7 @@ export async function resolveSessionReferences({
         });
         continue;
       }
-      if (referenceScope(referenced) !== referenceScope({ projectPath, temporaryWorkspacePath })) {
+      if (referenceScope(referenced) !== referenceScope({ projectPath, projectKey, temporaryWorkspacePath })) {
         logger.app("session", "warn", "session reference outside this project was skipped", {
           sessionId,
           data: id,

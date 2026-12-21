@@ -174,7 +174,7 @@ test("one row click opens that row's card and closes the open one", () => {
   assert.equal(nextArchiveOpenPath(null, "/a"), "/a");
 });
 
-test("a shared root contributes to search and counts while its owner keeps the session rows", () => {
+test("共享目录可按路径搜索，会话标题与数量只归属于主项目", () => {
   const owner = {
     id: "owner", name: "Owner", primaryPath: "/shared", lastOpenedAt: 0,
     roots: [{ path: "/shared", name: "Shared", position: 0 }],
@@ -197,8 +197,8 @@ test("a shared root contributes to search and counts while its owner keeps the s
     const borrowerItem = items.find((item) => item.groupId === borrower.id);
     assert.equal(ownerItem.openedAt, 50);
     assert.equal(borrowerItem.openedAt, 0);
-    assert.equal(countProjectSessions(items, sessions).get("/borrower"), 1);
-    assert.equal(filterArchiveItems(items, sessions, "Find this conversation").length, 2);
+    assert.equal(countProjectSessions(items, sessions).get("/borrower"), 0);
+    assert.deepEqual(filterArchiveItems(items, sessions, "Find this conversation"), [ownerItem]);
     assert.equal(filterArchiveItems(items, [], "/shared").length, 2);
     const owned = projectDeletionPaths(ownerItem, durableProjects);
     const borrowed = projectDeletionPaths(borrowerItem, durableProjects);
@@ -227,6 +227,41 @@ test("group deletion keeps secondary roots shared by multiple projects even with
     id: "owner", primaryPath: "/shared", roots: [root("/shared", 0)],
   }];
   assert.equal(hasRootRemovalConflict("/shared", withOwner), false);
-  assert.equal(hasRootRemovalConflict("/target", withOwner), true);
-  assert.equal(hasRootRemovalConflict("/other", withOwner), true);
+  assert.equal(hasRootRemovalConflict("/target", withOwner), false);
+  assert.equal(hasRootRemovalConflict("/other", withOwner), false);
+});
+
+test("同一目录的项目独立合并、计数、搜索、归档和删除", () => {
+  const projectKey = "local-project:19cb2746-01c4-4ad3-8b16-95705a3f7a8a";
+  const original = { id: "a", primaryPath: "/repo", name: "原项目", lastOpenedAt: 2,
+    roots: [{ path: "/repo", name: "repo", position: 0 }] };
+  const duplicate = { ...original, id: "b", projectKey, name: "新项目" };
+  const sessions = [
+    { id: "a1", title: "原会话", projectPath: "/repo" },
+    { id: "b1", title: "新会话", projectPath: "/repo", projectKey },
+  ];
+  const durableProjects = [duplicate, original];
+  const items = buildProjectIndex({ durableProjects,
+    recents: [{ path: projectKey, directory: "/repo", openedAt: 5 }],
+    sessionProjects: [{ path: projectKey, directory: "/repo", updatedAt: 7 }],
+    workspace: { path: "/repo", projectKey }, projectMeta: { [projectKey]: { archived: true, name: "改名" } },
+  });
+  assert.equal(items.length, 2);
+  const [copy, first] = items;
+  assert.equal(copy.path, projectKey);
+  assert.equal(copy.directory, "/repo");
+  assert.equal(copy.name, "改名");
+  assert.equal(copy.archived, true);
+  assert.equal(first.name, "原项目");
+  assert.equal(first.openedAt, 2);
+  assert.equal(first.archived, false);
+  assert.equal(projectGroupForPath(durableProjects, "/repo"), original);
+  assert.equal(projectGroupForPath(durableProjects, projectKey), duplicate);
+  assert.equal(projectGroupForPath([duplicate], "/repo"), undefined);
+  assert.deepEqual([...projectDeletionPaths(copy, [duplicate])], [projectKey]);
+  assert.deepEqual([...projectDeletionPaths(first, durableProjects)], ["/repo"]);
+  assert.deepEqual([...countProjectSessions(items, sessions)], [[projectKey, 1], ["/repo", 1]]);
+  assert.deepEqual(filterArchiveItems(items, sessions, "新会话"), [copy]);
+  assert.deepEqual(filterArchiveItems(items, sessions, projectKey), []);
+  assert.deepEqual(displayedProjectSessions(sessions, copy, "").displayed, [sessions[1]]);
 });

@@ -1650,9 +1650,45 @@ fn project_group_roundtrips_roots_and_shared_context() {
         .rename_project_group(&group.id, "Renamed workspace")
         .unwrap();
     assert_eq!(renamed.name, "Renamed workspace");
-    assert!(db
-        .create_project_group("Duplicate", &[first.to_string_lossy().into()])
-        .is_err());
+    let duplicate = db.create_project_group("Duplicate", &[first.to_string_lossy().into()]).unwrap();
+    assert_ne!(duplicate.identity(), group.identity());
+    assert_eq!(duplicate.primary_path, canonical_first);
+    let context = db.project_group_context_for_path(duplicate.identity()).unwrap().unwrap();
+    assert_eq!(context.group_id, duplicate.id);
+    assert!(context.memory.content.is_empty());
+    assert!(context.instructions.is_empty());
+    assert_eq!(context.roots.len(), 1);
+    assert_eq!(db.list_project_groups().unwrap().len(), 2);
+    assert_eq!(db.list_projects().unwrap().iter().filter(|p| p.path == canonical_first).count(), 2);
+    drop(db);
+    let db = Database::open(&dir.path().join("pi.sqlite")).unwrap();
+    assert_eq!(db.primary_group_for_path(&canonical_first).unwrap().unwrap().id, group.id);
+    assert_eq!(db.primary_group_for_path(duplicate.identity()).unwrap().unwrap().id, duplicate.id);
+}
+
+#[test]
+fn promoting_a_shared_legacy_folder_keeps_the_original_memory_and_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("pi.sqlite")).unwrap();
+    let make = |name: &str| {
+        let folder = dir.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        let path = canonical_project_path(folder.to_str().unwrap()).unwrap();
+        let session = crate::sessions::create_session(&db, None, None, None, None, Some(path.clone())).unwrap();
+        db.set_project_memory(&path, name).unwrap();
+        (path, session.id)
+    };
+    let (a, first) = make("one");
+    let (b, second) = make("two");
+    let old = db.primary_group_for_path(&b).unwrap().unwrap();
+    let promoted = db.update_project_group(&old.id, "two", std::slice::from_ref(&a), Some(&a)).unwrap();
+    assert_eq!(db.get_project_group_memory(&promoted.id).unwrap().content, "two");
+    assert_eq!(db.get_project_memory(&a).unwrap().content, "one");
+    assert_eq!(db.project_session_ids(&a).unwrap(), vec![first]);
+    assert_eq!(db.project_session_ids(promoted.identity()).unwrap(), vec![second.clone()]);
+    let session = crate::sessions::session_summary(&db, &second).unwrap().unwrap();
+    assert_eq!(session.project_key, promoted.project_key);
+    assert_eq!(session.project_path, Some(a));
 }
 
 #[test]

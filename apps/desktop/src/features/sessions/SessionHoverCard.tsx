@@ -117,7 +117,7 @@ export function SessionHoverCard({
   useEffect(() => {
     if (card.temporary) return;
     let current = true;
-    void refreshProject(session.projectPath ?? "").then((workspace) => {
+    void refreshProject(session.projectKey ?? session.projectPath ?? "").then((workspace) => {
       if (current && target.isConnected && workspace) {
         setProject({ space: workspace.name, branch: workspace.branch });
       }
@@ -125,7 +125,7 @@ export function SessionHoverCard({
       // The cached project label and branch remain useful when this optional read fails.
     });
     return () => { current = false; };
-  }, [card.temporary, refreshProject, session.projectPath, target]);
+  }, [card.temporary, refreshProject, session.projectKey, session.projectPath, target]);
 
   useLayoutEffect(() => {
     const element = elementRef.current;

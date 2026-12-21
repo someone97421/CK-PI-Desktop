@@ -281,17 +281,19 @@ export function registerAgentIpc({
     // The inline text the user's draft carried decides both what the message
     // shows and where each image block sits in the prompt.
     const steerContent = mcpExpansion?.expanded ?? req.content;
+    const session = await host.call<{ session?: { messages?: UiMessage[]; projectKey?: string; projectPath?: string; temporaryWorkspacePath?: string } }>("session.get", {
+      id: req.sessionId, messageLimit: 1, contentLimit: 1,
+    });
     const prepared = await preparePromptAttachments(
       dataDir, req.sessionId, localProjectPath, req.attachments ?? [],
       context.supportsVision, context, steerContent, context.enhanceAudio, context.enhanceVideo,
+      session.session?.projectKey,
     );
     await enhanceAttachments(sidecar, prepared, req.sessionId, req.expectedTurnId, req.content);
-    const session = await host.call<{ session?: { messages?: UiMessage[]; projectPath?: string; temporaryWorkspacePath?: string } }>("session.get", {
-      id: req.sessionId, messageLimit: 1, contentLimit: 1,
-    });
     const sessionReferences = await resolveSessionReferences({
       host, logger, sessionId: req.sessionId,
       projectPath: session.session?.projectPath,
+      projectKey: session.session?.projectKey,
       temporaryWorkspacePath: session.session?.temporaryWorkspacePath,
       content: req.content,
     });
@@ -717,6 +719,7 @@ export function registerAgentIpc({
         promptContent,
         Boolean(launch.sidecarParams.audioEnhancement),
         Boolean(launch.sidecarParams.videoEnhancement),
+        session.projectKey,
       );
       await enhanceAttachments(sidecar, preparedAttachments, req.sessionId, durableTurnId, req.content,
         launch.sidecarParams.audioEnhancement, launch.sidecarParams.videoEnhancement);
@@ -735,6 +738,7 @@ export function registerAgentIpc({
       host,
       logger,
       sessionId: req.sessionId,
+      projectKey: session.projectKey,
       projectPath:
         typeof session.projectPath === "string" && session.projectPath.trim()
           ? session.projectPath.trim()

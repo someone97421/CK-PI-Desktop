@@ -5,6 +5,8 @@ use super::*;
 pub struct ProjectRecord {
     pub id: i64,
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
     pub name: String,
     pub pinned: bool,
     pub created_at: i64,

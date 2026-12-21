@@ -1,3 +1,4 @@
+import { projectKeyOf } from "../../lib/project-identity";
 import type {
   AgentPromptAttachment,
   AppError,
@@ -224,9 +225,9 @@ export function upsertWorkspace(
   projects: ProjectWorkspace[],
   workspace: ProjectWorkspace,
 ): ProjectWorkspace[] {
-  const key = normalizeProjectPath(workspace.path);
+  const key = normalizeProjectPath(projectKeyOf(workspace));
   if (!key) return projects;
-  const index = projects.findIndex((item) => normalizeProjectPath(item.path) === key);
+  const index = projects.findIndex((item) => normalizeProjectPath(projectKeyOf(item)) === key);
   if (index < 0) return [...projects, workspace];
   const next = projects.slice();
   next[index] = { ...next[index], ...workspace };
@@ -237,7 +238,7 @@ export function withProjectDisplayName(
   workspace: ProjectWorkspace,
   projectMeta: Record<string, ProjectMeta>,
 ): ProjectWorkspace {
-  const key = normalizeProjectPath(workspace.path);
+  const key = normalizeProjectPath(projectKeyOf(workspace));
   const name = key ? projectMeta[key]?.name : undefined;
   return name ? { ...workspace, name } : workspace;
 }

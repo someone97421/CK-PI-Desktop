@@ -20,6 +20,7 @@ import {
 export type ProjectEditTarget = {
   name: string;
   path: string;
+  directory?: string;
   groupId?: string;
   roots?: ProjectGroupRoot[];
   legacy?: boolean;
@@ -51,7 +52,7 @@ export function ProjectEditDialog({
 }: {
   project: ProjectEditTarget;
   onClose: () => void;
-  onSaved: (group: ProjectGroupRecord) => void;
+  onSaved: (group: ProjectGroupRecord, previous: ProjectGroupRecord) => void;
   onError: (error: unknown) => void;
 }) {
   useBlockingOverlay();
@@ -61,11 +62,12 @@ export function ProjectEditDialog({
   const [name, setName] = useState(project.name);
   const [instructions, setInstructions] = useState("");
   const [savedInstructions, setSavedInstructions] = useState("");
+  const directory = project.directory ?? project.roots?.[0]?.path ?? project.path;
   const [folders, setFolders] = useState<string[]>(
     project.roots?.slice().sort((a, b) => a.position - b.position).map((root) => root.path) ??
-      [project.path],
+      [directory],
   );
-  const [primaryPath, setPrimaryPath] = useState(project.path);
+  const [primaryPath, setPrimaryPath] = useState(directory);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [folderPickerBusy, setFolderPickerBusy] = useState(false);
@@ -194,7 +196,7 @@ export function ProjectEditDialog({
         group.id, trimmedName, folders, primaryPath,
         content === savedInstructions.trim() ? undefined : content,
       );
-      onSaved(result.group);
+      onSaved(result.group, group);
       onClose();
     } catch (error) {
       onError(localizeProjectGroupError(error, t));
@@ -331,7 +333,7 @@ export function ProjectEditDialog({
                   {orderedFolders.map((path) => {
                     const primary = samePath(path, primaryPath);
                     const displayPath = group?.remote?.path ?? path;
-                    const owner = otherGroups.find((candidate) => samePath(candidate.primaryPath, path));
+                    const owners = otherGroups.filter((candidate) => samePath(candidate.primaryPath, path));
                     const borrowers = otherGroups.filter((candidate) =>
                       candidate.roots.some((root) => root.position > 0 && samePath(root.path, path)),
                     );
@@ -347,9 +349,11 @@ export function ProjectEditDialog({
                         <span className="project-create-folder-copy" title={displayPath}>
                           <span className="project-create-folder-name">{folderName(displayPath)}</span>
                           <span className="project-create-folder-path">{group?.remote ? displayPath : folderParent(displayPath)}</span>
-                          {owner ? (
+                          {owners.length > 0 ? (
                             <span className="project-edit-folder-membership">
-                              {t("project.sharedPrimaryFolder", { name: owner.name })}
+                              {t("project.sharedPrimaryFolder", {
+                                name: new Intl.ListFormat(i18n.resolvedLanguage).format(owners.map(({ name }) => name)),
+                              })}
                             </span>
                           ) : null}
                           {borrowers.length > 0 ? (

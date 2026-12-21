@@ -22,6 +22,7 @@ import type {
   PluginTheme,
   PluginViewMeta,
   ProjectWorkspace,
+  ProjectGroupRecord,
   ProviderPublic,
   ReviewRollbackResult,
   SessionSummary,
@@ -363,6 +364,7 @@ export type AppState = {
   setSessionView: (view: Partial<SessionView> | boolean) => void;
   setShowArchived: (show: boolean) => void;
   renameProject: (path: string, name: string) => void;
+  applyProjectEdit: (previous: ProjectGroupRecord, updated: ProjectGroupRecord) => void;
   toggleProjectPinned: (path: string, pinned?: boolean) => void;
   toggleProjectArchived: (path: string) => void;
   restoreProject: (path: string) => void;

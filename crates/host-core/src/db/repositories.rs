@@ -42,7 +42,7 @@ pub(crate) fn normalize_project_path(path: &str) -> Option<String> {
 /// directory exists (matching `WorkspaceState::set`), then normalize
 /// separators/trailing slashes.
 pub(crate) fn canonical_project_path(path: &str) -> Option<String> {
-    if path.starts_with(super::REMOTE_PROJECT_PREFIX) {
+    if path.starts_with(super::REMOTE_PROJECT_PREFIX) || path.starts_with(super::LOCAL_PROJECT_PREFIX) {
         return normalize_project_path(path);
     }
     let canonical = std::path::Path::new(path).canonicalize().ok().map(|p| {
@@ -441,7 +441,7 @@ impl Database {
     /// exists on disk (matching `WorkspaceState::set`) so symlinked spellings
     /// of the same directory share one row.
     pub fn ensure_project(&self, path: &str, touch: bool) -> Result<i64> {
-        if path.starts_with(super::REMOTE_PROJECT_PREFIX) {
+        if path.starts_with(super::REMOTE_PROJECT_PREFIX) || self.local_project_for_key(path)?.is_some() {
             self.remote_workspace_for_path(path)?;
             let id = self.conn.query_row(
                 "SELECT id FROM projects WHERE path = ?1",
@@ -471,44 +471,44 @@ impl Database {
         Ok(rows.next()?.map(|r| r.get(0)).transpose()?)
     }
 
-    pub fn get_project(&self, id: i64) -> Result<Option<ProjectRecord>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id, path, name, pinned, created_at, last_opened_at
-         FROM projects
-         WHERE id = ?1",
-        )?;
-        stmt.query_row(params![id], |row| {
-            Ok(ProjectRecord {
-                id: row.get(0)?,
-                path: row.get(1)?,
-                name: row.get(2)?,
-                pinned: row.get(3)?,
-                created_at: row.get(4)?,
-                last_opened_at: row.get(5)?,
-            })
+    const PROJECT_SELECT: &'static str =
+        "SELECT p.id, COALESCE(json_extract(g.value_json, '$.primaryPath'), p.path),
+                COALESCE(json_extract(g.value_json, '$.name'), p.name),
+                p.pinned, p.created_at, p.last_opened_at, json_extract(g.value_json, '$.projectKey')
+         FROM projects p LEFT JOIN kv g ON g.ns = 'projectGroups' AND p.path GLOB 'local-project:*'
+            AND g.key = substr(p.path, length('local-project:') + 1)";
+
+    fn project_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRecord> {
+        Ok(ProjectRecord {
+            id: row.get(0)?,
+            path: row.get(1)?,
+            name: row.get(2)?,
+            pinned: row.get(3)?,
+            created_at: row.get(4)?,
+            last_opened_at: row.get(5)?,
+            project_key: row.get(6)?,
         })
-        .optional()
-        .map_err(Into::into)
+    }
+
+    pub fn get_project(&self, id: i64) -> Result<Option<ProjectRecord>> {
+        let sql = format!("{} WHERE p.id = ?1", Self::PROJECT_SELECT);
+        self.conn.prepare_cached(&sql)?.query_row(params![id], Self::project_from_row)
+            .optional().map_err(Into::into)
     }
 
     pub fn list_projects(&self) -> Result<Vec<ProjectRecord>> {
         super::project_path_migration::reconcile_project_paths(&self.conn, None)?;
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id, path, name, pinned, created_at, last_opened_at
-         FROM projects
-         ORDER BY pinned DESC, last_opened_at DESC, name COLLATE NOCASE",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(ProjectRecord {
-                id: row.get(0)?,
-                path: row.get(1)?,
-                name: row.get(2)?,
-                pinned: row.get(3)?,
-                created_at: row.get(4)?,
-                last_opened_at: row.get(5)?,
-            })
-        })?;
+        let sql = format!("{} ORDER BY p.pinned DESC, p.last_opened_at DESC, p.name COLLATE NOCASE", Self::PROJECT_SELECT);
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map([], Self::project_from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub(crate) fn project_directories(&self) -> Result<Vec<ProjectRecord>> {
+        let mut projects = self.list_projects()?;
+        let mut seen = std::collections::HashSet::new();
+        projects.retain(|project| seen.insert(project.path.clone()));
+        Ok(projects)
     }
 
     /// Session ids attached to a project row, including sessions already

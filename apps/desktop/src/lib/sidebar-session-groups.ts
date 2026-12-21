@@ -1,4 +1,5 @@
 import type { SessionSummary } from "@pi-desktop/shared";
+import { sessionProjectKey } from "./project-identity.ts";
 import { isRemoteSession } from "./remote-session-safety.ts";
 import type { ProjectMeta, SessionMeta } from "./sidebar-preferences";
 
@@ -17,24 +18,24 @@ export function normalizeProjectPath(projectPath?: string | null): string | null
 }
 
 export function sessionMatchesProject(
-  session: Pick<SessionSummary, "projectPath"> & Partial<Pick<SessionSummary, "source" | "id">>,
+  session: Pick<SessionSummary, "projectPath" | "projectKey"> & Partial<Pick<SessionSummary, "source" | "id">>,
   projectPath?: string | null,
 ): boolean {
   if (session.source === "remote" || session.id?.startsWith("remote:")) return false;
-  return normalizeProjectPath(session.projectPath) === normalizeProjectPath(projectPath);
+  return normalizeProjectPath(sessionProjectKey(session)) === normalizeProjectPath(projectPath);
 }
 
 /** Return normalized project paths belonging to sessions added by a refresh. */
 export function projectPathsForNewSessions(
   previousSessions: readonly Pick<SessionSummary, "id">[],
-  nextSessions: readonly (Pick<SessionSummary, "id" | "projectPath"> & Partial<Pick<SessionSummary, "source">>)[],
+  nextSessions: readonly (Pick<SessionSummary, "id" | "projectPath" | "projectKey"> & Partial<Pick<SessionSummary, "source">>)[],
 ): string[] {
   const previousIds = new Set(previousSessions.map((session) => session.id));
   const paths = new Set<string>();
   for (const session of nextSessions) {
     if (isRemoteSession(session)) continue;
     if (previousIds.has(session.id)) continue;
-    const path = normalizeProjectPath(session.projectPath);
+    const path = normalizeProjectPath(sessionProjectKey(session));
     if (path) paths.add(path);
   }
   return [...paths];
@@ -52,11 +53,11 @@ export function groupSidebarSessions(
   return {
     projectSessions: normalizedProjectPath
       ? sessions.filter(
-          (session) => normalizeProjectPath(session.projectPath) === normalizedProjectPath,
+          (session) => normalizeProjectPath(sessionProjectKey(session)) === normalizedProjectPath,
         )
       : [],
     temporarySessions: sessions.filter(
-      (session) => normalizeProjectPath(session.projectPath) === null,
+      (session) => normalizeProjectPath(sessionProjectKey(session)) === null,
     ),
   };
 }
@@ -78,8 +79,9 @@ export function getGlobalPinnedSessions(
 ): SessionSummary[] {
   return sessions.filter((session) => {
     if (!sessionPinned(session, sessionMeta[session.id])) return false;
-    const path = normalizeProjectPath(session.projectPath);
-    const project = path ? (projectMeta[path] ?? projectMeta[session.projectPath!]) : undefined;
+    const key = sessionProjectKey(session);
+    const path = normalizeProjectPath(key);
+    const project = path && key ? (projectMeta[path] ?? projectMeta[key]) : undefined;
     return (
       showArchived || (!sessionArchived(session, sessionMeta[session.id]) && !project?.archived)
     );

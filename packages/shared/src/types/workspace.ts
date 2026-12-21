@@ -22,6 +22,8 @@ export type NotificationListResult = {
 export type RemoteWorkspace = { hostKey: string; path: string };
 
 export type ProjectWorkspace = {
+  /** 独立项目身份；文件访问仍使用 path。 */
+  projectKey?: string;
   remote?: RemoteWorkspace;
   path: string;
   name: string;
@@ -30,6 +32,7 @@ export type ProjectWorkspace = {
 };
 
 export type ProjectRecord = {
+  projectKey?: string;
   id: number;
   path: string;
   name: string;
@@ -45,6 +48,8 @@ export type ProjectGroupRoot = {
 };
 
 export type ProjectGroupRecord = {
+  /** 缺省时沿用 primaryPath 作为历史项目身份。 */
+  projectKey?: string;
   remote?: RemoteWorkspace;
   id: string;
   name: string;

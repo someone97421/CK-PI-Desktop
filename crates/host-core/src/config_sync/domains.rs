@@ -117,6 +117,7 @@ pub(crate) const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
 const PROJECT_IDENTITY_NAMESPACE: &str = "configSyncIdentities";
 const PROJECT_IDENTITY_KEY: &str = "projects";
 const PROJECT_GROUP_IDENTITY_KEY: &str = "groups";
+pub(crate) const GROUP_INSTRUCTION_IDS: &str = "config-sync-group-instruction-ids";
 
 pub const ALL_DOMAINS: [&str; 9] = [
     DOMAIN_APPLICATION,
@@ -408,7 +409,7 @@ impl CategorySelection {
 #[derive(Debug, Clone, Default)]
 pub struct ProjectIdentityOverrides {
     pub project_ids: BTreeMap<String, String>,
-    pub group_ids: BTreeMap<String, String>,
+    group_ids: BTreeMap<String, Option<String>>,
 }
 
 impl ProjectIdentityOverrides {
@@ -418,20 +419,37 @@ impl ProjectIdentityOverrides {
     ) -> Self {
         let mut overrides = Self::default();
         for (logical_id, path) in project_mappings {
+            if logical_id.starts_with("project-group:") {
+                overrides.add_group(path, logical_id);
+                continue;
+            }
             overrides
                 .project_ids
                 .insert(path.clone(), logical_id.clone());
         }
         for (logical_id, paths) in project_group_mappings {
-            // Only the first mapped root identifies the group. A secondary
-            // may be another group's primary on this device.
             if let Some(primary) = paths.first() {
-                overrides
-                    .group_ids
-                    .insert(primary.clone(), logical_id.clone());
+                overrides.add_group(primary, logical_id);
             }
         }
         overrides
+    }
+
+    pub(crate) fn unique_group(&self, primary: &str) -> Option<&str> {
+        self.group_ids.get(&crate::db::canonical_project_path(primary)?)?.as_deref()
+    }
+
+    fn add_group(&mut self, primary: &str, logical_id: &str) {
+        // 同一目录映射到多个组时，不按遍历顺序选择其中一个。
+        let Some(path) = crate::db::canonical_project_path(primary) else { return };
+        self.group_ids
+            .entry(path)
+            .and_modify(|id| {
+                if id.as_deref() != Some(logical_id) {
+                    *id = None;
+                }
+            })
+            .or_insert_with(|| Some(logical_id.to_owned()));
     }
 }
 
@@ -529,6 +547,24 @@ fn project_logical_id(path: &str) -> String {
     stable_id("project-path", path)
 }
 
+pub(crate) fn group_identities(st: &AppState) -> Result<BTreeMap<String, String>> {
+    Ok(st.db.kv_get(PROJECT_IDENTITY_NAMESPACE, PROJECT_GROUP_IDENTITY_KEY)?
+        .map(serde_json::from_value)
+        .transpose()?
+        .unwrap_or_default())
+}
+
+pub(crate) fn save_group_identities(
+    st: &AppState,
+    identities: &BTreeMap<String, String>,
+) -> Result<()> {
+    st.db.kv_set(
+        PROJECT_IDENTITY_NAMESPACE,
+        PROJECT_GROUP_IDENTITY_KEY,
+        &serde_json::to_value(identities)?,
+    )
+}
+
 fn project_group_logical_id(
     st: &mut AppState,
     group: &crate::db::ProjectGroupRecord,
@@ -536,22 +572,16 @@ fn project_group_logical_id(
     if group.legacy {
         return Ok(project_logical_id(&group.primary_path));
     }
-    let mut identities = st
-        .db
-        .kv_get(PROJECT_IDENTITY_NAMESPACE, PROJECT_GROUP_IDENTITY_KEY)?
-        .map(serde_json::from_value::<BTreeMap<String, String>>)
-        .transpose()?
-        .unwrap_or_default();
+    let mut identities = group_identities(st)?;
     if let Some(identity) = identities.get(&group.id) {
+        if identities.values().filter(|id| *id == identity).count() > 1 {
+            anyhow::bail!("CONFIG_SYNC_MAPPING_REQUIRED: duplicate project group identity");
+        }
         return Ok(identity.clone());
     }
     let identity = format!("project-group:{}", Uuid::new_v4());
     identities.insert(group.id.clone(), identity.clone());
-    st.db.kv_set(
-        PROJECT_IDENTITY_NAMESPACE,
-        PROJECT_GROUP_IDENTITY_KEY,
-        &serde_json::to_value(identities)?,
-    )?;
+    save_group_identities(st, &identities)?;
     Ok(identity)
 }
 
@@ -594,15 +624,29 @@ fn project_scope(
         .unwrap_or(project_identity_for_path(st, path)?);
     let groups = st.db.list_project_groups()?;
     let canonical = crate::db::canonical_project_path(path).unwrap_or_else(|| path.to_string());
-    let Some(group) = crate::db::Database::primary_or_unique_member_group(&groups, &canonical)?
-    else {
+    let mut owners = groups.iter().filter(|group| group.primary_path == canonical);
+    let group = match owners.next() {
+        Some(owner) => Some(owner).filter(|_| owners.next().is_none()),
+        None => {
+            let mut members = groups.iter().filter(|group| {
+                group.roots.iter().any(|root| root.path == canonical)
+            });
+            members.next().filter(|_| members.next().is_none())
+        }
+    };
+    let Some(group) = group else {
         return Ok((project_id, None, None));
     };
     if group.legacy {
         return Ok((project_id, None, None));
     }
-    let group_id = match overrides.group_ids.get(&group.primary_path).cloned() {
-        Some(group_id) => group_id,
+    let mapped = overrides.unique_group(&group.primary_path).filter(|_| {
+        !groups.iter().any(|other| {
+            other.id != group.id && other.primary_path == group.primary_path
+        })
+    });
+    let group_id = match mapped {
+        Some(group_id) => group_id.to_owned(),
         None => project_group_logical_id(st, group)?,
     };
     let root_position = group.roots.iter().position(|root| root.path == canonical);

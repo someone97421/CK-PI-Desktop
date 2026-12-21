@@ -84,10 +84,13 @@ export function HomeProjectSwitcher({
       ...(!remoteSession && temporaryLabel.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
         ? [{ key: TEMPORARY_PROJECT_KEY, name: temporaryLabel, title: temporaryLabel, temporary: true }]
         : []),
-      ...filterSwitcherProjects(projects, query).map((project) => ({ key: project.key, name: project.name,
-        title: openProjects.find((item) => item.path === project.path)?.remote?.path
-          ?? (workspace?.path === project.path ? workspace.remote?.path : undefined)
-          ?? project.path, localPath: project.path })),
+      ...filterSwitcherProjects(projects, query).map((project) => {
+        const record = workspace && normalizeProjectPath(workspace.projectKey ?? workspace.path) === project.key
+          ? workspace
+          : openProjects.find((item) => normalizeProjectPath(item.projectKey ?? item.path) === project.key);
+        return { key: project.key, name: project.name, title: record?.remote?.path ?? record?.path ?? project.name,
+          localPath: project.path };
+      }),
       ...(remoteProjectsVisible ? remoteCatalog.projects : []).filter((project) => `${project.label} ${project.hostLabel}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
         .map((project) => ({ key: `remote:${project.key}`, name: `${project.label} · ${project.hostLabel}`,
           title: `${project.label} · ${project.hostLabel}`, remoteProject: project })),
@@ -97,7 +100,7 @@ export function HomeProjectSwitcher({
   const activeKey = temporary ? TEMPORARY_PROJECT_KEY
     : remoteSession && activeSession?.remoteHostKey && activeSession.remoteProjectId
       ? `remote:${remoteProjectKey(activeSession.remoteHostKey, activeSession.remoteProjectId)}`
-      : normalizeProjectPath(activeProjectPath ?? path);
+      : normalizeProjectPath(activeProjectPath ?? workspace?.projectKey ?? path);
   const cloneTarget = parseGitCloneUrl(cloneUrl, {
     allowInsecureHttp: allowInsecureUserEndpoints(settings),
   });
@@ -154,14 +157,14 @@ export function HomeProjectSwitcher({
     setBusy(true);
     try {
       const previous = normalizeProjectPath(
-        useAppStore.getState().workspace?.path,
+        useAppStore.getState().activeProjectPath,
       );
       const workspace = await cloneProject(cloneTarget.url);
       if (!workspace?.path) return;
       close();
-      const nextKey = normalizeProjectPath(workspace.path);
+      const nextKey = normalizeProjectPath(workspace.projectKey ?? workspace.path);
       if (nextKey && nextKey !== previous) {
-        await newSession({ projectPath: workspace.path });
+        await newSession({ projectPath: workspace.projectKey ?? workspace.path });
       }
     } catch (error) {
       reportError(error);
@@ -178,10 +181,10 @@ export function HomeProjectSwitcher({
     setBusy(true);
     try {
       const previous = normalizeProjectPath(
-        useAppStore.getState().workspace?.path,
+        useAppStore.getState().activeProjectPath,
       );
       await openProject();
-      const nextPath = useAppStore.getState().workspace?.path;
+      const nextPath = useAppStore.getState().activeProjectPath;
       const nextKey = normalizeProjectPath(nextPath);
       if (nextPath && nextKey && nextKey !== previous) {
         await newSession({ projectPath: nextPath });

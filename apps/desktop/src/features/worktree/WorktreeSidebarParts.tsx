@@ -71,10 +71,12 @@ export function WorktreeBadge({
  */
 export function useWorktreeProjectMenuItems({
   projectPath,
+  directory,
   projectName,
   onDone,
 }: {
   projectPath: string;
+  directory: string;
   projectName: string;
   onDone: () => void;
 }): SidebarMenuActionItem[] {
@@ -95,13 +97,13 @@ export function useWorktreeProjectMenuItems({
     let current = true;
     setProbe({ projectPath, state: "checking" });
     api
-      .probeWorktree(projectPath)
+      .probeWorktree(directory)
       .then((result) => current && setProbe({ projectPath, state: result }))
       .catch(() => current && setProbe({ projectPath, state: "unknown" }));
     return () => {
       current = false;
     };
-  }, [projectPath]);
+  }, [projectPath, directory]);
   const probeState = probe.projectPath === projectPath ? probe.state : "checking";
   const { disabled, reason } = isolationAvailability(probeState, t);
   return [
@@ -115,7 +117,7 @@ export function useWorktreeProjectMenuItems({
       title: reason,
       onSelect: () => {
         onDone();
-        void createIsolatedSession(projectPath, t);
+        void createIsolatedSession(projectPath, t, directory);
       },
     }),
     sidebarMenuAction({
@@ -125,7 +127,7 @@ export function useWorktreeProjectMenuItems({
       title: t("worktree.setupCommand.menu"),
       onSelect: () => {
         onDone();
-        open({ kind: "setupCommand", projectPath, projectName });
+        open({ kind: "setupCommand", projectPath: directory, projectName });
       },
     }),
   ];

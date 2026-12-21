@@ -1,5 +1,6 @@
 import { memo, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { normalizeProjectPath } from "../lib/sidebar-preferences";
 import {
   messageHasTranscriptContent,
   vendorAccountOmitsSessionModel,
@@ -65,6 +66,7 @@ export const ChatSurface = memo(function ChatSurface({
   // reads its own session's flag.
   const isRunning = useAppStore((state) => state.isRunning);
   const workspace = useAppStore((state) => state.workspace);
+  const projectMeta = useAppStore((state) => state.projectMeta);
   const error = useAppStore((state) => state.error);
   const errorCode = useAppStore((state) => state.errorCode);
   const errorRetriable = useAppStore((state) => state.errorRetriable);
@@ -104,8 +106,12 @@ export const ChatSurface = memo(function ChatSurface({
     const path = activeSession
       ? activeSession.projectPath?.trim()
       : workspace?.path?.trim();
-    return path ? projectName(path, workspace?.name) : null;
-  }, [activeSession, workspace?.path, workspace?.name]);
+    if (!path) return null;
+    const workspaceKey = normalizeProjectPath(workspace?.projectKey ?? workspace?.path);
+    const key = activeSession ? normalizeProjectPath(activeSession.projectKey ?? path) : workspaceKey;
+    const name = key ? projectMeta[key]?.name : undefined;
+    return projectName(path, name ?? (key === workspaceKey ? workspace?.name : undefined));
+  }, [activeSession, workspace, projectMeta]);
   const isTemporarySession = Boolean(
     (activeSessionId && activeSession && !isRemoteSession(activeSession) && !activeSession.projectPath?.trim()) ||
       (!activeSessionId && !workspace?.path && draftSessionKind === "temporary"),
@@ -198,7 +204,7 @@ export const ChatSurface = memo(function ChatSurface({
                   {heroProject ? (
                     <>
                       {emptyTitleParts.before}
-                      <HomeProjectSwitcher name={heroProject} path={isRemoteSession(activeSession) ? null : workspace?.path || activeSession?.projectPath || null} />
+                      <HomeProjectSwitcher name={heroProject} path={isRemoteSession(activeSession) ? null : activeSession?.projectPath || workspace?.path || null} />
                       {emptyTitleParts.after}
                     </>
                   ) : isTemporarySession ? (

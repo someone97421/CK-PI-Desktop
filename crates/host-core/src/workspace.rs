@@ -26,6 +26,8 @@ pub(crate) fn simple_canonicalize(path: &Path) -> std::io::Result<PathBuf> {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct WorkspaceState {
+    #[serde(default, rename = "projectKey", skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
     pub path: Option<String>,
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -34,6 +36,8 @@ pub struct WorkspaceState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectWorkspace {
+    #[serde(default, rename = "projectKey", skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
     pub path: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -47,12 +51,14 @@ impl WorkspaceState {
                 path: path.clone(),
                 name: name.clone(),
                 remote: self.remote.clone(),
+                project_key: self.project_key.clone(),
             }),
             _ => None,
         }
     }
 
-    pub fn set_remote(&mut self, project: &crate::db::ProjectGroupRecord) -> ProjectWorkspace {
+    pub fn set_group(&mut self, project: &crate::db::ProjectGroupRecord) -> ProjectWorkspace {
+        self.project_key = project.project_key.clone();
         self.path = Some(project.primary_path.clone());
         self.name = Some(project.name.clone());
         self.remote = project.remote.clone();
@@ -60,6 +66,7 @@ impl WorkspaceState {
             path: project.primary_path.clone(),
             name: project.name.clone(),
             remote: project.remote.clone(),
+            project_key: project.project_key.clone(),
         }
     }
 
@@ -73,10 +80,12 @@ impl WorkspaceState {
             .to_string();
         let path_str = path.to_string_lossy().to_string();
         self.remote = None;
+        self.project_key = None;
         self.path = Some(path_str.clone());
         self.name = Some(name.clone());
         ProjectWorkspace {
             path: path_str,
+            project_key: None,
             name,
             remote: None,
         }
@@ -86,6 +95,7 @@ impl WorkspaceState {
         self.path = None;
         self.name = None;
         self.remote = None;
+        self.project_key = None;
     }
 }
 

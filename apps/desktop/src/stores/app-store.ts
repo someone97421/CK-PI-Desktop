@@ -23,7 +23,6 @@ import {
   latestSessionOutcomes,
 } from "../lib/sidebar-session-status";
 import {
-  projectWorkspaceFromPath,
   restoreSidebarPreferences,
   sidebarPreferencesState,
   saveSidebarPreferences,
@@ -49,7 +48,6 @@ import {
 } from "./slices/work-panel-slice";
 import {
   createInitialState,
-  initialSidebarPreferences,
 } from "./slices/initial-state";
 import { createAnnotationSlice } from "./slices/annotation-slice";
 import { createSideChatSlice } from "./slices/side-chat-slice";
@@ -252,7 +250,11 @@ export const useAppStore = create<AppState>((set, get) => {
         read: api.getSidebarPreferences, write: api.setSidebarPreferences, listProjects: api.listProjects,
       });
       if (generation !== bootstrapGeneration) return;
-      if (sidebar) set(sidebarPreferencesState(sidebar));
+      const preferences = sidebar ?? preferencesFromState(get());
+      const groups = preferences.openProjectPaths.some(path => path.startsWith("local-project:"))
+        ? (await api.listProjectGroups()).groups : [];
+      if (generation !== bootstrapGeneration) return;
+      set(sidebarPreferencesState(preferences, groups));
       const settingsRequest = api.getSettings().then(async (settingsRaw) => {
         let settings = settingsRaw
           ? {
@@ -335,15 +337,14 @@ export const useAppStore = create<AppState>((set, get) => {
         ? withProjectDisplayName(project.workspace, get().projectMeta)
         : null;
       const persistedPaths = get().openProjectPaths;
+      const activeProjectPath = currentWorkspace?.projectKey ?? currentWorkspace?.path;
       // Only explicitly retained tabs are restored. Historical sessions stay
       // available in Projects, but must not silently reopen a tab that was
       // intentionally closed.
-      const openProjectPaths = currentWorkspace?.path
-        ? promoteProjectPath(persistedPaths, currentWorkspace.path)
+      const openProjectPaths = activeProjectPath
+        ? promoteProjectPath(persistedPaths, activeProjectPath)
         : persistedPaths;
-      const openProjects = openProjectPaths.map((path) =>
-        withProjectDisplayName(projectWorkspaceFromPath(path), get().projectMeta),
-      );
+      const openProjects = get().openProjects;
       const hydratedProjects = currentWorkspace
         ? upsertWorkspace(openProjects, currentWorkspace)
         : openProjects;
@@ -392,7 +393,7 @@ export const useAppStore = create<AppState>((set, get) => {
         providers: providers.providers,
         providerModels: cachedProviderModels,
         workspace: currentWorkspace,
-        activeProjectPath: currentWorkspace?.path,
+        activeProjectPath,
         openProjectPaths,
         openProjects: hydratedProjects,
         onboarding,
@@ -419,9 +420,11 @@ export const useAppStore = create<AppState>((set, get) => {
         );
       }
       saveSidebarPreferences(preferencesFromState(get()));
-      if (currentWorkspace?.path) {
+      if (currentWorkspace && activeProjectPath) {
         rememberProject({
-          path: currentWorkspace.path,
+          path: activeProjectPath,
+          directory: currentWorkspace.projectKey ? currentWorkspace.path : undefined,
+          remote: currentWorkspace.remote,
           name: currentWorkspace.name || currentWorkspace.path,
           branch: currentWorkspace.branch,
         });

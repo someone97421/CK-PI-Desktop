@@ -29,7 +29,8 @@ export function createPluginProjectLister(
       return [...result.projects]
         .sort((left, right) => right.lastOpenedAt - left.lastOpenedAt || left.id - right.id)
         .map((project) => {
-          const group = groups.find((candidate) => candidate.primaryPath === project.path);
+          const key = project.projectKey ?? project.path;
+          const group = groups.find((candidate) => (candidate.projectKey ?? candidate.primaryPath) === key);
           const primaryName = group?.roots.find((root) => root.path === project.path)?.name ?? project.name;
           const roots = [...(group?.roots ?? [])]
             .sort((left, right) => left.position - right.position)

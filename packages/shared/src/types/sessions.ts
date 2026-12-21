@@ -34,6 +34,8 @@ export type SessionCapabilities = {
 };
 
 export type SessionSummary = {
+  /** 同目录项目的独立身份，不能用作工作目录。 */
+  projectKey?: string;
   remoteWorkspace?: RemoteWorkspace;
   id: string;
   /** Transcript authority. Omitted by older hosts and normalized to `desktop`. */

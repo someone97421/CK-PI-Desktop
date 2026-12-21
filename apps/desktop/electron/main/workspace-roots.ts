@@ -19,6 +19,15 @@ import type {
  */
 
 let groups: ProjectGroupRecord[] | null = null;
+let activeProjectKey: string | undefined;
+
+export function currentProjectKey(): string | undefined {
+  return activeProjectKey;
+}
+
+export function setCurrentProjectKey(projectKey?: string): void {
+  activeProjectKey = projectKey;
+}
 
 export function rememberProjectGroups(
   next: readonly ProjectGroupRecord[] | null,
@@ -60,17 +69,17 @@ export function workspaceRootsFor(
 ): Pick<PluginWorkspaceInfo, "projectId" | "roots"> {
   if (!path || !groups) return {};
   const wanted = comparable(path);
-  let group = groups.find((candidate) => comparable(candidate.primaryPath) === wanted);
+  let group = groups.find((candidate) => comparable(candidate.projectKey ?? candidate.primaryPath) === wanted);
   if (!group) {
     const members = groups.filter((candidate) =>
-      candidate.roots.some((root) => comparable(root.path) === wanted),
+      comparable(candidate.primaryPath) !== wanted && candidate.roots.some((root) => comparable(root.path) === wanted),
     );
     if (members.length > 1) return {};
     group = members[0];
   }
   if (!group && /^[a-z]:\/|^\/\//i.test(wanted)) {
     const key = wanted.toLowerCase();
-    const aliases = groups.filter((candidate) => comparable(candidate.primaryPath).toLowerCase() === key);
+    const aliases = groups.filter((candidate) => comparable(candidate.projectKey ?? candidate.primaryPath).toLowerCase() === key);
     if (aliases.length !== 1) return {};
     const primary = comparable(aliases[0].primaryPath);
     // Case-sensitive Windows directories can register both spellings.
@@ -94,10 +103,10 @@ export function workspaceRootsFor(
  * `path` itself as a single-folder project. Used where a caller needs the whole
  * containment family rather than the plugin-facing shape.
  */
-export function projectFolderPaths(path: string | null): string[] {
-  const { roots } = workspaceRootsFor(path);
+export function projectFolderPaths(path: string | null, projectKey?: string): string[] {
+  const { roots } = workspaceRootsFor(projectKey ?? path);
   if (roots && roots.length > 0) return roots.map((root) => root.path);
-  return path ? [path] : [];
+  return path && !path.startsWith("local-project:") ? [path] : [];
 }
 
 /** The slice of the host-process handle this module needs. */
@@ -136,7 +145,7 @@ export async function refreshProjectGroups(
  * place both the `workspace:changed` broadcast and `pi.workspace.get` read, so
  * the event payload and the pull can never disagree.
  */
-export function pluginWorkspaceInfo(path: string | null): PluginWorkspaceInfo | null {
+export function pluginWorkspaceInfo(path: string | null, projectKey?: string): PluginWorkspaceInfo | null {
   if (!path) return null;
   if (path.startsWith("remote-project:")) {
     const group = groups?.find((candidate) => candidate.primaryPath === path);
@@ -146,5 +155,5 @@ export function pluginWorkspaceInfo(path: string | null): PluginWorkspaceInfo | 
     };
   }
   const name = path.split(/[\\/]/).filter(Boolean).at(-1) || path;
-  return { path, name, ...workspaceRootsFor(path) };
+  return { path, name, ...workspaceRootsFor(projectKey ?? path) };
 }

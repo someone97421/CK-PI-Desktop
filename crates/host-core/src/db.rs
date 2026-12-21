@@ -48,7 +48,7 @@ pub(crate) use migrations::{
 pub(crate) use mode_runs_migration::MODE_RUNS_SCHEMA;
 pub(crate) use model::PlanWorkRow;
 pub use model::{Database, ProjectMemoryEntryRecord, ProjectMemoryRecord, ProjectRecord};
-pub(crate) use project_groups::ProjectPrimaryConflict;
+pub(crate) use project_groups::LOCAL_PROJECT_PREFIX;
 pub use project_groups::{
     ProjectGroupContextRecord, ProjectGroupRecord, ProjectGroupRoot, RemoteWorkspace,
     REMOTE_PROJECT_PREFIX,

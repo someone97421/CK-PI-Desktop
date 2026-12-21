@@ -1,3 +1,4 @@
+import { projectKeyOf } from "../../lib/project-identity";
 import { normalizeProjectPath } from "../../lib/sidebar-session-groups";
 import { removeRecentProject } from "../../lib/recent-projects";
 import type { AppState } from "../app-state";
@@ -68,14 +69,13 @@ export async function closeDeletedProjectPaths(
 ): Promise<void> {
   const keySet = new Set(keys);
   const state = get();
-  const activeMatches =
-    keySet.has(normalizeProjectPath(state.activeProjectPath) ?? "") ||
-    keySet.has(normalizeProjectPath(state.workspace?.path) ?? "");
+  const activeKey = state.activeProjectPath ?? (state.workspace && projectKeyOf(state.workspace));
   const isRemoved = (path: string) => keySet.has(normalizeProjectPath(path) ?? "");
+  const activeMatches = activeKey && isRemoved(activeKey);
   const remainingPaths = state.openProjectPaths.filter((path) => !isRemoved(path));
   set((current) => ({
     openProjectPaths: remainingPaths,
-    openProjects: current.openProjects.filter((project) => !isRemoved(project.path)),
+    openProjects: current.openProjects.filter((project) => !isRemoved(projectKeyOf(project))),
   }));
   if (activeMatches) {
     const intent = runtime.beginNavigationIntent();
