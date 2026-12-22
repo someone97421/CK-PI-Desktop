@@ -18,7 +18,7 @@ export function canUseFileLineView(loaded: LoadedPlugin | undefined): loaded is 
 
 export type FileManagerComposerContext = {
   plugins: Pick<PluginRuntime, "getLoaded">;
-  pluginViews: Pick<PluginViewHost, "isVisibleViewSender">;
+  pluginViews: Pick<PluginViewHost, "isVisibleViewSender"> & Partial<Pick<PluginViewHost, "workspacePathForSender">>;
   pluginSession: Pick<PluginSessionContext, "snapshot" | "getSelectionRevision">;
   pluginActiveInProject: (pluginId: string, projectPath: string | null) => boolean;
   getHost: () => Pick<HostProcess, "call"> | null;
@@ -37,11 +37,12 @@ export function fileManagerComposerTarget(
   const pluginId = "pi.file-manager";
   const loaded = bridge.plugins.getLoaded(pluginId);
   const selected = bridge.pluginSession.snapshot();
+  const viewRoot = senderId === undefined ? undefined : bridge.pluginViews.workspacePathForSender?.(senderId);
   if (
     !selected || !canUseFileLineView(loaded) ||
     !bridge.pluginViews.isVisibleViewSender(senderId, FILE_LINES_VIEW_KEY) ||
     !bridge.pluginActiveInProject(pluginId, selected.projectPath) ||
-    normalizeProjectPath(workspace) !== normalizeProjectPath(bridge.getWorkspacePath())
+    normalizeProjectPath(workspace) !== normalizeProjectPath(viewRoot === undefined ? bridge.getWorkspacePath() : viewRoot)
   ) return null;
   return { loaded, selected };
 }

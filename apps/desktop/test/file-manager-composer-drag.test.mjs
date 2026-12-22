@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, unlinkSync } from "node:fs";
 import { mkdtemp, mkdir, realpath, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { createFileManagerComposerDrag } from "../electron/main/file-manager-composer-drag.ts";
 import { resolveComposerFileReference } from "../electron/main/composer-file-references.ts";
@@ -81,6 +81,26 @@ test("the trusted File Manager drop yields a single reusable metadata-only file 
   assert.equal(await drop(token), null);
   assert.deepEqual(await resolveComposerFileReference(root, workspace, path, reference.localReference), reference);
   assert.deepEqual((await readdir(root)).sort(), ["composer-file-references", "outside.txt", "project"]);
+});
+
+test("会话目录拖入只绑定当前会话，临时工作区不依赖活动项目", async (t) => {
+  const f = await fixture(t);
+  const current = join(f.root, "scratch", f.active.sessionId, "report.txt");
+  const other = join(f.root, "scratch", "other", "report.txt");
+  for (const path of [current, other]) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, "fixture");
+  }
+  const file = await f.drop(f.begin(current));
+  assert.equal(file.path, current);
+  assert.equal(await f.drop(f.begin(other)), null);
+  await assert.rejects(resolveComposerFileReference(f.root, f.workspace, current, file.localReference, "other"));
+  assert.deepEqual(await resolveComposerFileReference(f.root, f.workspace, current, file.localReference, f.active.sessionId), file);
+  f.selection.setActiveSession({ ...f.active, projectPath: null });
+  f.setHostSession({ temporaryWorkspacePath: f.workspace });
+  assert.equal((await f.drop(f.begin(current))).path, current);
+  assert.equal((await f.drop(f.begin(f.path))).path, f.path);
+  assert.equal(await f.drop(f.begin(other)), null);
 });
 
 test("starting another file drag does not replace the first drag's token", async (t) => {

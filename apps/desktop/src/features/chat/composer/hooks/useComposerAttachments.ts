@@ -623,7 +623,7 @@ export function useComposerAttachments({
   const attachPluginFile = async (dragToken: string) => {
     const editor = draft.ref.current;
     const projectPath = useAppStore.getState().activeProjectPath;
-    if (!activeSessionId || !editor || !projectPath || !dragToken) return;
+    if (!activeSessionId || !editor || !dragToken) return;
     const isCurrent = () => {
       const state = useAppStore.getState();
       const target = pluginDropTarget.current;

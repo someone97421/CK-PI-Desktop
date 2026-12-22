@@ -458,8 +458,13 @@ describe("Expert Runtime Bridge — tools.execute routing, role isolation & runt
       baseTools: [], skillTool: (runtime as any).skillTool, turnId: "turn-main-1", mode: "agent",
       contractMode: false, execTool: (runtime as any).execPluginToolDef,
     });
+    const delegationId = "delegation-1";
+    (runtime as any).delegations.set(delegationId, {
+      delegationId, agentName: auditorSubagent.name, taskTurnId: "turn-main-1",
+    });
     const scoped = (runtime as any).scopeDelegateTools(
-      overlay.delegateTools, auditorSubagent, "delegation-1", undefined, undefined, undefined,
+      overlay.delegateTools, auditorSubagent, delegationId,
+      () => ({ supportsVision: false, supportsAudio: false, supportsVideo: false }),
     ) as Array<{ name: string; execute: (...args: any[]) => Promise<any> }>;
 
     const scopedAudit = scoped.find((t) => t.name === "expert_acme_rust_rust_reviewer_deep_audit")!;
@@ -479,6 +484,7 @@ describe("Expert Runtime Bridge — tools.execute routing, role isolation & runt
       permissionScope: "ask", expertRole: "auditor",
     }));
 
+    (runtime as any).delegations.delete(delegationId);
     await runtime.dispose();
   });
 

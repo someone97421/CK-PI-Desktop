@@ -79,7 +79,7 @@ import { type ContextResult, sessionContextCache } from "../runtime/frozen-plugi
 import type { PluginAppearance } from "../../shared/plugin-panel-chrome";
 
 import { addFileLinesFromView, canUseFileLineView, FILE_LINES_VIEW_KEY, fileLinePathInProject, type FileManagerComposerContext } from "../file-line-reference";
-import { createFileManagerComposerDrag } from "../file-manager-composer-drag";
+import { createFileManagerComposerDrag, isSessionDirectoryFile } from "../file-manager-composer-drag";
 import { PLUGIN_PANEL_COMPOSER_FILE_DRAG_CHANNEL } from "../../shared/plugin-panel-chrome";
 
 export type PluginServicesDependencies = {
@@ -239,7 +239,11 @@ export function createPluginServices({
             const result = await plugins.invokePanelBridge(pluginId, channel, { ...payload, workspacePath: root },
               { ...context, workspaceScope: workspace });
             if (!result || typeof result !== "object" || !("ok" in result) || !result.ok) return result;
-            if (!("path" in result) || typeof result.path !== "string" || !fileLinePathInProject(result.path, root)) {
+            const selected = pluginSession.snapshot();
+            if (!("path" in result) || typeof result.path !== "string" ||
+                (payload.sessionDirectory !== undefined
+                  ? !selected || !await isSessionDirectoryFile(dataDir, selected.sessionId, result.path)
+                  : !fileLinePathInProject(result.path, root, undefined, root === getWorkspacePath() ? currentProjectKey() : undefined))) {
               throw new Error("File outside the active workspace");
             }
             if (!visible() || pluginSession.getSelectionRevision() !== revision || plugins.getLoaded(pluginId) !== loaded) {
@@ -247,7 +251,7 @@ export function createPluginServices({
             }
             // 新任务没有会话 ID，仍由渲染端按当前草稿目录核对归属。
             sendToRenderer(IPC.event.composerFile, {
-              sessionId: pluginSession.snapshot()?.sessionId ?? null, workspace: root, path: result.path,
+              sessionId: selected?.sessionId ?? null, workspace: root, path: result.path,
             });
             return { ok: true };
           }
