@@ -50,7 +50,7 @@ function harness() {
   const html = readFileSync(new URL("../resources/plugins/pi.browser/views/browser.html", import.meta.url), "utf8");
   runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], {
     document: { documentElement: root, getElementById(id) {
-      if (!elements.has(id)) elements.set(id, { addEventListener() {}, setAttribute() {}, getBoundingClientRect: () => ({ x: 0, y: 36, width: 400, height: 300 }) });
+      if (!elements.has(id)) elements.set(id, { dataset: {}, addEventListener() {}, setAttribute() {}, getBoundingClientRect: () => ({ x: 0, y: 36, width: 400, height: 300 }) });
       return elements.get(id);
     } },
     window: { pluginBridge: { on: (name, fn) => callbacks.set(name, fn), invoke: async () => null }, matchMedia: () => ({ matches: !nativeTheme.shouldUseDarkColors }), addEventListener() {} },

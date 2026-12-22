@@ -691,7 +691,7 @@ export function registerWorkspaceIpc({
   const remoteFileWorkspace = (sessionId?: string) => remoteWorkspaceForFiles(getHost, sessionId, getSidecar);
   const remoteScope = (scope: FileWorkspaceScope) =>
     !scope.sessionId && "temporaryWorkspacePath" in scope ? Promise.resolve(null) : remoteFileWorkspace(scope.sessionId);
-  const readRemoteFiles = (remote: RemoteWorkspace, operation: WorkspaceFilesRequest["operation"], ref?: string, mimeType?: string) => {
+  const readRemoteFiles = (remote: RemoteWorkspace, operation: Exclude<WorkspaceFilesRequest["operation"], `skills.${string}`>, ref?: string, mimeType?: string) => {
     const boot = getActiveRemoteHostsBoot();
     if (!boot) throw new Error("remote hosts unavailable");
     return boot.workspaceFiles(remote.hostKey, { path: remote.path, operation, ...(ref ? { ref } : {}), ...(mimeType ? { mimeType } : {}) });

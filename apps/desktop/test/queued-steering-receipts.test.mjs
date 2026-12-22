@@ -31,10 +31,10 @@ test("accepted transfer retries the same echo after an outbox failure", () => wi
   const restored = new QueuedSteeringReceipts(dir, silent);
   const appends = [];
   let fail = true;
-  const journal = createQueuedSteeringJournal({ receipts: restored, outbox: { enqueue: async (entry) => {
+  const journal = createQueuedSteeringJournal({ receipts: restored, outbox: { enqueueAndConfirm: async (entry) => {
     appends.push(entry);
     if (fail) throw new Error("outbox unavailable");
-  } }, getHost: () => null });
+  } }, getHost: () => ({ call: async () => ({ contains: false }) }) });
   await assert.rejects(journal.settle(intent.queuedTurnId), /outbox unavailable/);
   assert.equal((await restored.get(intent.queuedTurnId)).state, "accepted");
   fail = false;
@@ -44,6 +44,20 @@ test("accepted transfer retries the same echo after an outbox failure", () => wi
   assert.equal(appends[1].message.taskId, "turn-1", "the replay keeps the owning turn");
   await journal.complete(intent.queuedTurnId);
   assert.deepEqual(await new QueuedSteeringReceipts(dir, silent).list(), []);
+}));
+
+test("已落盘的旧回执按会话和轮次对账，不重复补写", () => withDirectory(async (dir) => {
+  const receipts = new QueuedSteeringReceipts(dir, silent);
+  await receipts.begin(intent);
+  await receipts.accept(intent.queuedTurnId, { turnId: intent.expectedTurnId, message });
+  const journal = createQueuedSteeringJournal({ receipts, outbox: {}, getHost: () => ({
+    call: async (method, params) => {
+      assert.equal(method, "session.containsMessage");
+      assert.deepEqual(params, { id: intent.sessionId, messageId: message.id, turnId: intent.expectedTurnId });
+      return { contains: true };
+    },
+  }) });
+  await journal.settle(intent.queuedTurnId);
 }));
 
 test("corrupt receipts never look like a fresh queue", () => withDirectory(async (dir) => {

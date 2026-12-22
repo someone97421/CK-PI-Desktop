@@ -12,6 +12,7 @@ import { remoteWorkspaceForFiles } from "../remote/workspace-file-scope";
 import { createRemotePluginViewHandler } from "../remote-plugin-view";
 import { registerAgentExtensionIpc } from "../agent-extensions-ipc";
 import { readNpmPath, writeNpmPath } from "../npm-preferences";
+import type { SessionSkillScopes } from "../runtime/session-skill-scopes";
 import { registerAgentIpc } from "./agent-ipc";
 import { registerBackgroundTasksIpc } from "./background-tasks-ipc";
 import { registerAppIpc } from "./app-ipc";
@@ -27,11 +28,14 @@ import { registerPluginUiIpc } from "./plugin-ui-ipc";
 import { registerPluginLauncherIpc } from "./plugin-launcher-ipc";
 import { registerJevIpc } from "./jev-ipc";
 import { registerModesIpc } from "./modes-ipc";
+import { registerExpertsIpc } from "./experts-ipc";
+import type { ExpertServices } from "../experts";
 import type { ModeServices } from "../runtime/mode-services";
 import { registerProviderIpc } from "./provider-ipc";
 import { registerPiSyncIpc } from "./pi-sync-ipc";
 import { registerPullsIpc } from "./pulls-ipc";
 import { registerScheduledIpc } from "./scheduled-ipc";
+import { sessionForFiles } from "../remote/workspace-file-scope";
 import { registerSessionIpc } from "./session-ipc";
 import { registerSettingsIpc } from "./settings-ipc";
 import { registerComputerIpc } from "./computer-ipc";
@@ -46,7 +50,6 @@ import { registerWindowIpc } from "./window-ipc";
 import { registerWorktreeIpc } from "./worktree-ipc";
 import { createComposerTemplateLoader, registerWorkspaceIpc } from "./workspace-ipc";
 import { registerComposerIpc } from "./composer-ipc";
-import { createModeSkillRuntime } from "../runtime/mode-skills";
 import { registerBrowserReferenceIpc } from "./browser-reference-ipc";
 import { registerSpeechIpc } from "./speech-ipc";
 import { registerLiveVoiceIpc } from "./live-voice-ipc";
@@ -97,8 +100,11 @@ export type RegisterIpcDependencies = {
   disabledBuiltinSubagents: () => Promise<string[]>;
   disabledBuiltinSkills: () => Promise<string[]>;
   completionNoticeTurns: Set<string>;
+  /** The Skill sources each admitted turn published (ADR remote-project-skills). */
+  skillScopes: SessionSkillScopes;
   /** Mode definition catalog and staged run coordination (ADR mode-definitions). */
   modeServices: ModeServices;
+  expertServices?: ExpertServices;
   liveCallService?: LiveCallService;
   mcpOAuth?: McpOAuthManager;
   markLifecycleDialogRendererReady: (window: BrowserWindow) => boolean;
@@ -161,8 +167,8 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     completionNoticeTurns,
     isTurnDispatchable,
     sessionProjects,
+    skillScopes,
     persistenceOutbox,
-    queuedSteeringJournal,
     logger,
     plugins,
     localApps,
@@ -376,11 +382,16 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     forgetTranscriptRewriteHistory,
     stripWinLongPrefix,
     modeCatalog: dependencies.modeServices.catalog,
+    getExpertServices: () => dependencies.expertServices ?? null,
+    onSessionMoved: (id) => skillScopes.revoke(id),
     onSessionDeleted: (sessionId) => {
       pluginViews.closeContext({ sessionId });
       getAgentHostBridge()?.agentHost.forgetSession(sessionId);
       plugins.taskContinuations?.stop(sessionId);
+      void dependencies.expertServices?.instances.deactivateSession(sessionId).catch(() => undefined);
+      void dependencies.expertServices?.confirmations.cancelForSession(sessionId).catch(() => undefined);
       dependencies.continuationCircuitBreaker?.reset(sessionId);
+      skillScopes.revoke(sessionId);
     },
   });
   registerComputerIpc({ registrar, getHost, publishGrant: dependencies.publishComputerGrant });
@@ -439,7 +450,15 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     logger,
   });
   registerJevIpc({ registrar, logger });
-  registerModesIpc({ registrar, catalog: dependencies.modeServices.catalog, runs: dependencies.modeServices.runs, invalidateCacheWarming });
+  registerModesIpc({ registrar, catalog: dependencies.modeServices.catalog, runs: dependencies.modeServices.runs });
+  if (dependencies.expertServices) {
+    registerExpertsIpc({
+      registrar,
+      getHost,
+      registry: dependencies.expertServices.registry,
+      confirmations: dependencies.expertServices.confirmations,
+    });
+  }
   registerWorktreeIpc({
     registrar,
     getHost,
@@ -449,6 +468,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
   });
   const loadComposerTemplatesCached = createComposerTemplateLoader(logger);
   const composerCommandService = registerComposerIpc({
+    getComposerSession: (id) => sessionForFiles(getHost, id, getSidecar),
     registrar,
     userMcp,
     refreshUserMcp,
@@ -456,17 +476,9 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     agentExtensions,
     optionalWorkspaceRoot,
     activeUserSkills,
-    modeSkills: createModeSkillRuntime({ catalog: dependencies.modeServices.catalog, getHost }).catalog,
     disabledBuiltinSkills,
     pluginActiveInProject,
     loadComposerTemplatesCached,
-    sessionWorkspaceRoot: async (sessionId) => {
-      const host = getHost();
-      if (!host) throw new Error("host unavailable");
-      const result = await host.call("session.get", { id: sessionId, messageLimit: 1 }) as { session?: { projectPath?: string; temporaryWorkspacePath?: string } };
-      if (!result.session) throw new Error("session not found");
-      return result.session.projectPath ?? result.session.temporaryWorkspacePath ?? null;
-    },
   });
   registerWindowIpc({
     setTraySessionPreferences: traySessions.setPreferences,
@@ -549,11 +561,11 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     cancelSessionTools: (sessionId: string, reason?: string) => {
       plugins.cancelSessionTools(sessionId, reason);
       userMcp.cancelSessionCalls(sessionId);
+      dependencies.expertServices?.mcp.cancelSessionCalls(sessionId);
     },
     logger,
     agentExtensions,
     persistenceOutbox,
-    queuedSteeringJournal,
     dataDir,
     activeTurns,
     completionNoticeTurns,
@@ -577,8 +589,13 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     setNotificationViewingSessionId,
     optionalWorkspaceRoot,
     composerCommandService,
+    turnSkillSources: {
+      published: (sessionId, turnId) => skillScopes.published(sessionId, turnId),
+      current: (projectPath, binding) => activeUserSkills(projectPath, binding),
+    },
     loadComposerTemplatesCached,
     modeRuns: dependencies.modeServices.runs,
+    expertServices: dependencies.expertServices,
     continuationCircuitBreaker: dependencies.continuationCircuitBreaker,
     onBackgroundWorkDrained: dependencies.onBackgroundWorkDrained,
   });

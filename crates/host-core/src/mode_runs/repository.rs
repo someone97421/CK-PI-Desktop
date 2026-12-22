@@ -326,8 +326,10 @@ pub fn session_mode_row(
         .optional()?)
 }
 
-/// Startup recovery keeps durable elapsed time and excludes offline time.
-/// A blocked run remains waiting for the user after its claim is released.
+/// Startup recovery: neither claims nor an uncheckpointed running interval
+/// survive their process. Keep only durable elapsed time, discard the active
+/// anchor and pause even between turns, excluding all offline time. A blocked
+/// run keeps its durable user-only waiting state when its claim is released.
 pub fn release_stale_claims(conn: &Connection) -> Result<Vec<String>> {
     release_stale_claims_at(conn, now_ms())
 }

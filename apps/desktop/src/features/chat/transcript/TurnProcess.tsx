@@ -40,6 +40,8 @@ const LIVE_PHASE_KEYS: Partial<Record<AgentActivity["phase"], string>> = {
   retrying: "chat.processRunning",
   "waiting-tool-stop": "chat.waitingForToolStop",
   "waiting-subagents": "chat.processRunning",
+  "expert-checking": "chat.expertChecking",
+  "expert-revising": "chat.expertRevising",
 };
 
 /**
@@ -169,7 +171,7 @@ export function TurnProcess({
             <span className="tool-activity-count">{t("chat.processTools", { count: toolCount })}</span>
           </>
         ) : null}
-        {!open && <FoldedScriptEffects items={items} />}
+        {!disclosure.open && <FoldedScriptEffects items={items} />}
         <span className="tool-activity-caret" aria-hidden><IconChevronRight size={12} /></span>
       </button>
       <div
@@ -181,8 +183,12 @@ export function TurnProcess({
         aria-hidden={!disclosure.open}
         {...disclosure.bodyEvents}
       >
-        <DisclosureCollapseRail label={t("chat.collapseTurnProcess")} onCollapse={disclosure.collapse} />
-        <ScopeContext.Provider value={scope}>{children}</ScopeContext.Provider>
+        {disclosure.open ? (
+          <>
+            <DisclosureCollapseRail label={t("chat.collapseTurnProcess")} onCollapse={disclosure.collapse} />
+            <ScopeContext.Provider value={scope}>{children}</ScopeContext.Provider>
+          </>
+        ) : null}
       </div>
     </section>
   );

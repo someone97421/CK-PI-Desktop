@@ -261,11 +261,11 @@ export async function turnProcessProbe() {
       "user can expand completed progress",
     );
     render(mixed, false, null, "geometry");
-    const bash1Row = row("bash1");
-    const bash2Row = row("bash2");
+    const bash1Row = () => row("bash1");
+    const bash2Row = () => row("bash2");
     click(header());
     check(
-      visible(bash1Row) && visible(bash2Row),
+      visible(bash1Row()) && visible(bash2Row()),
       "opening the process reveals the Bash rows",
     );
     const completedGroupHeader = row("read")?.closest<HTMLElement>(
@@ -296,8 +296,8 @@ export async function turnProcessProbe() {
     const nestedHeader = container.querySelector<HTMLElement>(
       ".process-activity-group.grouped > .tool-activity-header",
     );
-    const bashHeader = bash1Row?.querySelector<HTMLElement>(".tool-row-header") ?? null;
-    const bashHead = bash1Row?.querySelector<HTMLElement>(".tool-row-head.is-run") ?? null;
+    const bashHeader = bash1Row()?.querySelector<HTMLElement>(".tool-row-header") ?? null;
+    const bashHead = bash1Row()?.querySelector<HTMLElement>(".tool-row-head.is-run") ?? null;
     const topIcon = topHeader?.querySelector(".tool-activity-icon") ?? null;
     const nestedIcon = nestedHeader?.querySelector(".tool-activity-icon") ?? null;
     const bashIcon = bashHeader?.querySelector(".tool-row-icon") ?? null;
@@ -578,13 +578,17 @@ export async function turnProcessProbe() {
         container.querySelectorAll(".turn-run-row").length === 0,
       "toggling command folding keeps one process and removes standalone rows",
     );
-    const foldedBash1 = row("bash1");
-    const foldedBash2 = row("bash2");
-    const foldedGroup = foldedBash1?.closest(".process-activity-group.grouped");
+    const foldedGroup = container.querySelector<HTMLElement>(".process-activity-group.grouped");
+    const foldedGroupHeader = foldedGroup?.querySelector<HTMLElement>(":scope > .tool-activity-header") ?? null;
     check(
-      foldedGroup !== null &&
-        foldedGroup === foldedBash2?.closest(".process-activity-group.grouped"),
-      "folded commands share one grouped activity ancestor",
+      foldedGroup !== null && foldedGroupHeader !== null && row("bash1") === null,
+      "folded commands share one folded group and mount no rows",
+    );
+    click(foldedGroupHeader);
+    check(
+      row("bash1")?.closest(".process-activity-group.grouped") === foldedGroup &&
+        row("bash2")?.closest(".process-activity-group.grouped") === foldedGroup,
+      "opening the shared group mounts both folded commands inside it",
     );
     check(
       foldedGroup?.contains(row("read") ?? null) === true &&
@@ -592,7 +596,7 @@ export async function turnProcessProbe() {
       "the shared group contains the surrounding tools",
     );
     check(
-      foldedGroup?.querySelector(".tool-activity-header") !== null,
+      foldedGroup?.querySelector(":scope > .tool-activity-header") === foldedGroupHeader,
       "the shared group keeps its group header",
     );
     check(
@@ -642,6 +646,20 @@ export async function turnProcessProbe() {
       null,
       "fully-folded-thinking-settlement",
     );
+    // The answer part owns the live tail, so the group holding the earlier
+    // reasoning starts folded and mounts no rows. Opening it restores each
+    // row's own default.
+    const earlierGroupHeaders = [...container.querySelectorAll<HTMLElement>(
+      ".process-activity-group.grouped > .tool-activity-header",
+    )];
+    check(
+      earlierGroupHeaders.length === 1 &&
+        earlierGroupHeaders[0]?.getAttribute("aria-expanded") === "false" &&
+        container.querySelector(".tool-row.thinking") === null &&
+        row("read") === null,
+      "the settled group holding earlier reasoning folds and mounts no rows",
+    );
+    click(earlierGroupHeaders[0] ?? null);
     const liveThinkingHeaders = [
       ...container.querySelectorAll<HTMLElement>(".tool-row.thinking .tool-row-header"),
     ];
@@ -656,6 +674,14 @@ export async function turnProcessProbe() {
       true,
       null,
       "fully-folded-thinking-live-tail",
+    );
+    const tailGroupHeaders = [...container.querySelectorAll<HTMLElement>(
+      ".process-activity-group.grouped > .tool-activity-header",
+    )];
+    check(
+      tailGroupHeaders.length > 0 &&
+        tailGroupHeaders.every((header) => header.getAttribute("aria-expanded") === "true"),
+      "the live tail group stays expanded and mounts its rows",
     );
     const tailThinkingHeaders = [
       ...container.querySelectorAll<HTMLElement>(".tool-row.thinking .tool-row-header"),
@@ -677,12 +703,12 @@ export async function turnProcessProbe() {
       "the completed process still starts closed",
     );
     click(processHeaders()[0] ?? null);
-    const settledThinkingHeaders = [
+    const settledThinkingHeaders = () => [
       ...container.querySelectorAll<HTMLElement>(".tool-row.thinking .tool-row-header"),
     ];
-    const settledThinkingGroupHeader = row("read")?.closest<HTMLElement>(
-      ".process-activity-group.grouped",
-    )?.querySelector<HTMLElement>(".tool-activity-header");
+    const settledThinkingGroupHeader = container.querySelector<HTMLElement>(
+      ".process-activity-group.grouped > .tool-activity-header",
+    );
     check(
       settledThinkingGroupHeader?.getAttribute("aria-expanded") === "true" &&
         settledThinkingHeaders.length === 2 &&
@@ -691,7 +717,7 @@ export async function turnProcessProbe() {
         visible(row("read")),
       "completed reasoning folds inside the open activity group",
     );
-    click(settledThinkingHeaders[0] ?? null);
+    click(settledThinkingHeaders()[0] ?? null);
     check(
       container.textContent?.includes("Earlier reasoning remains available.") === true,
       "a folded reasoning row opens on request",
@@ -710,10 +736,11 @@ export async function turnProcessProbe() {
       null,
       "large-completed-activity-group",
     );
-    const largeGroupHeader = row("large-group-0")?.closest<HTMLElement>(
-      ".process-activity-group.grouped",
-    )?.querySelector<HTMLElement>(".tool-activity-header");
+    check(row("large-group-0") === null, "a settled large group mounts no rows");
     click(processHeaders()[0] ?? null);
+    const largeGroupHeader = container.querySelector<HTMLElement>(
+      ".process-activity-group.grouped > .tool-activity-header",
+    );
     check(
       largeGroupHeader?.getAttribute("aria-expanded") === "true",
       "a settled group stays open whatever its size",

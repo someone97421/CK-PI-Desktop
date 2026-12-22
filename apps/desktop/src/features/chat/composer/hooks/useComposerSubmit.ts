@@ -26,6 +26,7 @@ type UseComposerSubmitOptions = {
   sendBlocked: boolean;
   localCommandsAllowed?: boolean;
   steeringAllowed?: boolean;
+  expertConfirmationPending?: boolean;
   invalidateComposerTransforms: () => void;
   pasting: boolean;
   activeFileReferences: ComposerFileReference[];
@@ -36,6 +37,8 @@ type UseComposerSubmitOptions = {
   /** This session's follow-ups; the steer shortcut promotes the first one. */
   queuedPrompts: readonly QueuedPrompt[];
   showToast: AppState["showToast"];
+  /** Convert bare `/plan` or `/goal` into the fixed row-1 col-1 task chip. */
+  onActivateTaskChip?: (taskKind: "plan" | "goal", override?: { value: string; cursor: number }) => void;
   /** Record an accepted submission for ArrowUp recall. */
   recordHistory?: (snapshot: ComposerDraftSnapshot, sessionId: string) => void;
   draft: Pick<
@@ -50,6 +53,8 @@ type UseComposerSubmitOptions = {
 
 export type ComposerSubmitController = { submit: (steering?: boolean) => Promise<void> };
 
+const inFlightSubmitKeys = new Set<string>();
+
 /**
  * Own send orchestration. It receives the draft controller as a narrow
  * dependency so command dispatch and optimistic draft clearing remain
@@ -63,6 +68,7 @@ export function useComposerSubmit({
   sendBlocked,
   localCommandsAllowed = true,
   steeringAllowed = true,
+  expertConfirmationPending = false,
   invalidateComposerTransforms,
   pasting,
   activeFileReferences,
@@ -72,6 +78,7 @@ export function useComposerSubmit({
   sendQueuedNow,
   queuedPrompts,
   showToast,
+  onActivateTaskChip,
   recordHistory,
   draft,
 }: UseComposerSubmitOptions): ComposerSubmitController {
@@ -91,12 +98,19 @@ export function useComposerSubmit({
     // the same promotion its own Send now button performs.
     const hasVoice = activeFileReferences.some(item => voiceDurationMs(item.name, item.mimeType));
     if (!serializedContent && !annotationsPending && !hasVoice) {
+      if (steering && expertConfirmationPending) {
+        showToast(t("errors.EXPERT_CONFIRMATION_PENDING"), { variant: "info" });
+        return;
+      }
       const waiting = steering && !sendBlocked ? nextSendableQueuedPrompt(queuedPrompts) : undefined;
       if (waiting) await sendQueuedNow(waiting.id);
       return;
     }
     if (sendBlocked || (steering && !steeringAllowed)) {
       if (pasting) showToast(t("chat.pasteInProgress"), { variant: "info" });
+      else if (steering && expertConfirmationPending) {
+        showToast(t("errors.EXPERT_CONFIRMATION_PENDING"), { variant: "info" });
+      }
       return;
     }
     invalidateComposerTransforms();
@@ -137,40 +151,61 @@ export function useComposerSubmit({
           const active = useAppStore.getState();
           if (!activeSessionId || active.activeSessionId !== activeSessionId || active.isRunning) return;
         }
-        const isModeCommand =
-          command.id === "builtin.mode.agent" ||
-          command.id === "builtin.mode.ptc" ||
-          command.id === "builtin.mode.plan" ||
-          command.id === "builtin.mode.goal";
-        if ((isModeCommand || isCompaction) && commandBody) {
+        const isTaskSlashCommand =
+          command.id === "builtin.task.plan" || command.id === "builtin.task.goal";
+        if (isTaskSlashCommand && !commandBody && onActivateTaskChip) {
+          onActivateTaskChip(command.id === "builtin.task.goal" ? "goal" : "plan", {
+            value: "",
+            cursor: 0,
+          });
+          return;
+        }
+        if ((isTaskSlashCommand || isCompaction) && commandBody) {
+          if (!modelReady) {
+            showToast(t("errors.MODEL_NOT_CONFIGURED"), { variant: "error" });
+            return;
+          }
           try {
             if (isCompaction) {
-              if (!modelReady) {
-                showToast(t("errors.MODEL_NOT_CONFIGURED"), { variant: "error" });
-                return;
-              }
               if (!(await useAppStore.getState().compactContext())) return;
               if (useAppStore.getState().activeSessionId !== activeSessionId) return;
-            } else {
-              await runPaletteCommand(command.id);
             }
+            const taskKind = command.id === "builtin.task.goal" ? "goal" : "plan";
             const visibleDraft = rawText.trim();
             const visibleCommandEnd = visibleDraft.search(/\s/);
             const visibleCommandBody =
               visibleCommandEnd === -1
                 ? ""
                 : visibleDraft.slice(visibleCommandEnd).trim();
+            const baseSnapshot = draft.draftSnapshot(visibleCommandBody);
+            const taskSnapshot: ComposerDraftSnapshot = isCompaction ? baseSnapshot : {
+              ...baseSnapshot,
+              fileReferences: [
+                {
+                  path: taskKind,
+                  name: taskKind === "goal" ? t("settings.modeGoal") : t("settings.modePlan"),
+                  kind: "task",
+                },
+                ...baseSnapshot.fileReferences.filter((ref) => ref.kind !== "task"),
+              ],
+            };
             const accepted = await sendPrompt(
               serializeInlineComposerFileReferences(
                 visibleCommandBody,
                 activeFileReferences,
               ),
-              draft.draftSnapshot(visibleCommandBody),
+              taskSnapshot,
               activeSessionId ?? undefined,
               captureAcceptedSession,
             );
-            if (accepted) draft.clearDraftForKey(submittedDraftKey, submittedDraftRevision, submittedDraft);
-            if (accepted) remember();
+            if (accepted) {
+              draft.clearDraftForKey(submittedDraftKey, submittedDraftRevision, submittedDraft);
+              if (!activeSessionId && acceptedSessionId) {
+                // 首发时草稿可能已迁移到会话，只清除与提交内容一致的快照。
+                draft.clearDraftForKey(acceptedSessionId, undefined, submittedDraft);
+              }
+              remember();
+            }
           } catch (error) {
             showToast(error instanceof Error ? error.message : String(error), {
               variant: "error",
@@ -229,5 +264,15 @@ export function useComposerSubmit({
     if (accepted) remember();
   };
 
-  return { submit };
+  const guardedSubmit = async (steering = false) => {
+    if (inFlightSubmitKeys.has(draftKey)) return;
+    inFlightSubmitKeys.add(draftKey);
+    try {
+      await submit(steering);
+    } finally {
+      inFlightSubmitKeys.delete(draftKey);
+    }
+  };
+
+  return { submit: guardedSubmit };
 }

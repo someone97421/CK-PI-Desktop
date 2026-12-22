@@ -35,11 +35,20 @@ export function isActivePlanExecution(
   );
 }
 
+export function isSessionInPlanDrafting(
+  session: Pick<SessionSummary, "mode" | "task"> | undefined | null,
+): boolean {
+  return (
+    session?.mode === "plan" ||
+    (session?.task?.kind === "plan" && session.task.phase !== "executing")
+  );
+}
+
 export function isLocalPlanRevisionSession(
   session: SessionSummary | undefined,
 ): session is SessionSummary {
   return globalThis.document?.documentElement.dataset.webRemote !== "true" &&
-    session?.mode === "plan" && session.source !== "pi-native" &&
+    !!session && isSessionInPlanDrafting(session) && session.source !== "pi-native" &&
     !isRemoteSession(session) && sessionAllows(session, "canPrompt");
 }
 

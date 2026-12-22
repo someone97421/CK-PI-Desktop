@@ -23,6 +23,9 @@ mod snapshot;
 
 pub use budget::validate_goal_budget_setting;
 pub(crate) use engine::{control_in, user_control};
+pub(crate) use repository::open_run as open_run_conn;
+pub(crate) use engine::{start_goal, reset_goal_input};
+pub(crate) use budget::goal_budget_from_settings;
 pub use engine::{
     claim_turn, configure_session_mode, control, open_run, prepare_session_mode, recover, resolve,
     settle_turn, start, store_session_snapshot, update, verify_gate_command, PreparedMode,

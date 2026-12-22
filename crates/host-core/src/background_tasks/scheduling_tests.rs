@@ -97,15 +97,14 @@ impl RpcFixture {
     }
 
     async fn spawn_daemon(&self, session_id: &str, turn_id: &str, command: &str) -> String {
-        spawn_background_task_with_env(
+        spawn_background_task_with_continuation(
             &self.state,
             session_id,
             command,
             tools::shell::default_shell_id(),
             &self.root,
             None,
-            &[],
-            Some(turn_id),
+            Launch { source_turn: Some(turn_id), ..Default::default() },
         )
         .await
         .unwrap()

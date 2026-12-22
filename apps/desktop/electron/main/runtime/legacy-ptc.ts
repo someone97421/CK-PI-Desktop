@@ -1,7 +1,4 @@
-import type { ModeDefinition, ModeRunResult } from "@pi-desktop/shared";
-import type { ModeSkillCatalog } from "./mode-skills";
-
-export type ModeReader = { call<T>(method: string, params?: unknown): Promise<T> };
+import type { ModeRunResult } from "@pi-desktop/shared";
 
 export function hasSavedPtcMode({ run, ptcSnapshot }: ModeRunResult): boolean {
   if (ptcSnapshot !== undefined && (!ptcSnapshot || ptcSnapshot.id !== "ptc" ||
@@ -11,22 +8,11 @@ export function hasSavedPtcMode({ run, ptcSnapshot }: ModeRunResult): boolean {
   return ptcSnapshot !== undefined || run?.modeId === "ptc";
 }
 
+/** 已有会话只读取持久化快照，不再加载用户目录下的模式包。 */
 export async function legacyPtcResources(
-  host: ModeReader | null | undefined,
-  catalog: ModeSkillCatalog | undefined,
-  mode: string,
-  sessionId?: string,
-): Promise<{ state: ModeRunResult; bundle: ModeDefinition["bundle"]; skills?: ModeSkillCatalog } | undefined> {
-  if (mode !== "ptc" || !sessionId) return undefined;
-  if (!host) throw new Error("无法读取旧 PTC 会话");
+  host: { call<T>(method: string, params?: unknown): Promise<T> }, mode: string, sessionId: string,
+): Promise<ModeRunResult | undefined> {
+  if (mode !== "ptc") return undefined;
   const state = await host.call<ModeRunResult>("modes.get", { sessionId, includePtcSnapshot: true });
-  if (!hasSavedPtcMode(state)) return undefined;
-  const saved = state.ptcSnapshot;
-  if (saved && saved.bundle === undefined) return { state, bundle: undefined };
-  const match = saved && await catalog?.legacyPtcBundle?.(saved);
-  if (!match) return { state, bundle: { subagents: [], includeGlobalSubagents: false, disabledSkills: [] } };
-  return {
-    state, bundle: match.bundle,
-    skills: { definition: async () => ({ bundle: match.bundle }), skillsDirectory: match.skillsDirectory },
-  };
+  return hasSavedPtcMode(state) ? state : undefined;
 }

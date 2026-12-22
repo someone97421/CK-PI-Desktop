@@ -1,17 +1,18 @@
 import type { ProjectGroupRecord, RemoteWorkspace } from "@pi-desktop/shared";
 
 type FileHost = { call<T>(method: string, input?: unknown): Promise<T> };
+type FileSession = { projectPath?: string; temporaryWorkspacePath?: string; remoteWorkspace?: RemoteWorkspace; worktree?: unknown };
 
 export async function sessionForFiles(
   getHost: () => FileHost | null,
   sessionId: string,
   getSidecar?: () => FileHost | null,
-): Promise<{ projectPath?: string; worktree?: unknown }> {
+): Promise<FileSession> {
   const native = sessionId.startsWith("native-pi:");
   const getOwner = native ? getSidecar : getHost;
   const owner = getOwner?.();
   if (!owner) throw Object.assign(new Error("session source unavailable"), { errorCode: "HOST_UNAVAILABLE" });
-  const { session } = await owner.call<{ session?: { projectPath?: string; worktree?: unknown } }>(
+  const { session } = await owner.call<{ session?: FileSession }>(
     native ? "native.session.get" : "session.get", { id: sessionId, messageLimit: 1 },
   );
   if (getOwner?.() !== owner) throw Object.assign(new Error("session source replaced"), { errorCode: "HOST_UNAVAILABLE" });

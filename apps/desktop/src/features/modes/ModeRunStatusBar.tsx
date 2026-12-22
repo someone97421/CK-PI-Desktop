@@ -10,7 +10,6 @@ import {
 import { Badge, Button, TooltipButton } from "../../components/ui";
 import { useAppStore } from "../../stores/app-store";
 import { modesApi, type ModeRunControlResult } from "./modes-api";
-import { useModesStore } from "./modes-store";
 import { useSessionModeRun } from "./use-session-mode-run";
 import { applyRunUpdate, refreshModeRun } from "./modes-sync";
 import { modeDisplayLabel } from "./mode-picker-model";
@@ -49,7 +48,6 @@ export function ModeRunStatusBar({ sessionId }: { sessionId: string }) {
 
 export function ModeRunStatusPanel({ run }: { run: ModeRun }) {
   const { t } = useTranslation();
-  const catalog = useModesStore((state) => state.catalog);
   const showToast = useAppStore((state) => state.showToast);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
@@ -59,7 +57,7 @@ export function ModeRunStatusPanel({ run }: { run: ModeRun }) {
   const stateKey = modeRunStateKey(run);
   const controls = modeRunControls(run);
   const rounds = modeRunRounds(run);
-  const label = modeDisplayLabel(t, run.modeId, catalog);
+  const label = modeDisplayLabel(t, run.modeId);
 
   // A new revision is a new decision point: an armed Stop does not carry over.
   useEffect(() => setConfirm(null), [run.revision]);

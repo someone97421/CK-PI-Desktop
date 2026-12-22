@@ -9,7 +9,6 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import type {
-  Mode,
   PermissionMode,
 } from "@pi-desktop/shared";
 import {
@@ -26,7 +25,7 @@ import {
 import { useAppStore } from "../stores/app-store";
 import { sessionWorkspacePath } from "../lib/session-workspace";
 import { latestTurnContextInspector } from "../lib/latest-turn-context";
-import { isActivePlanExecution, pendingRevisionPlan } from "../lib/plan-mode-state";
+import { isActivePlanExecution, isSessionInPlanDrafting, pendingRevisionPlan } from "../lib/plan-mode-state";
 import { headAsk, queuedAskCount } from "../lib/pending-asks";
 import type { QueuedPrompt } from "../lib/queued-prompts";
 import { composerModelDisplayName, sameComposerModelId } from "../lib/composer-models";
@@ -36,10 +35,13 @@ import {
 } from "../lib/session-thinking";
 import { ComposerAutocomplete } from "./ComposerAutocomplete";
 import { AskToolCard } from "./AskToolCard";
-import { PlanApprovalBar } from "./PlanApprovalBar";
+import { ExitWritingPlan, PlanApprovalBar } from "./PlanApprovalBar";
 import { TaskDock } from "./TaskDock";
 import { ModeRunStatusBar } from "../features/modes/ModeRunStatusBar";
-import { GoalBar } from "../features/goals/GoalBar";
+import { GoalBar, useSessionGoal } from "../features/goals/GoalBar";
+import { ExpertUnavailableBanner } from "../features/experts/ExpertUnavailableBanner";
+import { ExpertConfirmationCard } from "../features/experts/ExpertConfirmationCard";
+import { useComposerExpertState } from "../features/experts/useComposerExpertState";
 import {
   isPermissionMode,
   isThinkingLevel,
@@ -51,6 +53,8 @@ import { editorSelectionRange } from "../features/chat/composer/editor";
 import { useComposerAttachments } from "../features/chat/composer/hooks/useComposerAttachments";
 import { useComposerCompletions } from "../features/chat/composer/hooks/useComposerCompletions";
 import { useComposerDraft } from "../features/chat/composer/hooks/useComposerDraft";
+import { useComposerTaskChip } from "../features/chat/composer/hooks/useComposerTaskChip";
+import { stripTaskChipFromDraft } from "../features/chat/composer/task-chip";
 import { useComposerInputHistory } from "../features/chat/composer/hooks/useComposerInputHistory";
 import { usePluginComposerBridge } from "../features/chat/composer/hooks/usePluginComposerBridge";
 import { useComposerSuggestion } from "../features/chat/composer/hooks/useComposerSuggestion";
@@ -220,6 +224,8 @@ export function Composer({
       : EMPTY_QUEUED_PROMPTS,
   );
 
+  const durableGoal = useSessionGoal(localToolsAllowed && !nativeSession && !remoteSession ? activeSessionId : null);
+  const [plusOpen, setPlusOpen] = useState(false);
   const [modeOpen, setModeOpen] = useState(false);
   const [permissionOpen, setPermissionOpen] = useState(false);
   const composerTransformInvalidateRef = useRef<() => void>(() => {});
@@ -271,6 +277,11 @@ export function Composer({
     insertNewlineInEditor,
     handleInput,
   } = draft;
+  const taskChip = useComposerTaskChip({
+    draft,
+    t,
+    invalidateComposerTransforms,
+  });
   const inputHistory = useComposerInputHistory({
     draftKey,
     referenceSessionId,
@@ -281,6 +292,7 @@ export function Composer({
     settings?.largePasteThreshold,
   );
   const attachments = useComposerAttachments({
+    invalidateComposerTransforms,
     inputBlocked: approvalBlocksInput || nativeSession,
     attachmentsAllowed,
     activeSessionId,
@@ -385,14 +397,27 @@ export function Composer({
       : compactHintText;
   const placeholderRotationKey = `${variant}-${composerPlaceholder.compactIndex}-${placeholderText}`;
 
-  const activeSession = sessions.find((session) => session.id === activeSessionId);
+  const activeSession = activeSessionSummary;
   const draftConfiguration = useAppStore((s) => s.draftConfiguration);
-  const mode: Mode = activeSession
-    ? activeSession.mode
-    : (draftConfiguration?.mode ?? settings?.defaultMode ?? "agent");
+  const {
+    activeExpertConfirmation,
+    expertConfirmationPending,
+    expertUnavailable,
+    allowedBaseModes,
+    mode,
+    sessionTaskKind,
+  } = useComposerExpertState({
+    activeSessionId,
+    activeSession,
+    durableGoal,
+    draftMode: draftConfiguration?.mode,
+    defaultMode: settings?.defaultMode,
+  });
   // Only the builtin Plan negotiates a proposal; Goal runs as a staged mode.
   const planningLive =
-    isRunning && planningState === "planning" && mode === "plan";
+    isRunning &&
+    planningState === "planning" &&
+    (mode === "plan" || isSessionInPlanDrafting(activeSession));
   // Permission mode (D115/D132): inherited sessions still resolve through the
   // global setting, but the composer presents only the effective mode.
   const globalPermissionMode: PermissionMode =
@@ -493,13 +518,14 @@ export function Composer({
     JSON.stringify([provider?.id, modelId, provider?.apiStyle, target?.provider.id, target?.model.id, target?.provider.apiStyle, target?.model.maxInlineAudioMB, target?.uploadsRecording]),
     target?.model.maxInlineAudioMB, !!target?.uploadsRecording, submittingDrafts.current);
   const enterToSend = settings?.enterToSend ?? true;
-  // Chips occupy sentinel characters, which `trim()` preserves. Keep the
-  // explicit reference check for migrated drafts and annotations as content.
+  const nonTaskReferences = activeFileReferences.filter((reference) => reference.kind !== "task");
+  const draftBodyWithoutTaskChip = stripTaskChipFromDraft(value, activeFileReferences).value;
   const hasDraftContent =
-    Boolean(value.trim() || activeFileReferences.length) || (!revisionPlan && hasAnnotations);
+    Boolean(draftBodyWithoutTaskChip.trim() || nonTaskReferences.length) || (!revisionPlan && hasAnnotations);
 
   useEffect(() => {
     if (!controlsBlocked) return;
+    setPlusOpen(false);
     setModeOpen(false);
     setPermissionOpen(false);
   }, [controlsBlocked]);
@@ -535,9 +561,10 @@ export function Composer({
     activeSessionId,
     modelReady,
     invalidateComposerTransforms,
-    sendBlocked,
-    localCommandsAllowed: localToolsAllowed && !approvalPending,
-    steeringAllowed: sessionAllows(capabilitySession, "canSteer"),
+    sendBlocked: sendBlocked || expertUnavailable,
+    localCommandsAllowed: localToolsAllowed && !approvalPending && !expertUnavailable,
+    steeringAllowed: sessionAllows(capabilitySession, "canSteer") && !expertConfirmationPending,
+    expertConfirmationPending,
     pasting,
     activeFileReferences,
     t,
@@ -548,6 +575,7 @@ export function Composer({
     sendQueuedNow,
     queuedPrompts,
     showToast,
+    onActivateTaskChip: taskChip.activateTaskChip,
     recordHistory: inputHistory.record,
     draft: {
       ref,
@@ -586,6 +614,7 @@ export function Composer({
     applyEditorDraft,
     handleInput,
     invalidateComposerTransforms,
+    onActivateTaskChip: taskChip.activateTaskChip,
   });
 
   // Plugin draft and attachment actions reach this composer while it takes input.
@@ -624,13 +653,23 @@ export function Composer({
       <div className="composer-stack">
         {activeSessionId && localToolsAllowed ? <TaskDock sessionId={activeSessionId} /> : null}
         {activeSessionId && (localToolsAllowed && !nativeSession && !remoteSession
-          ? <GoalBar sessionId={activeSessionId} />
+          ? <GoalBar sessionId={activeSessionId} goal={durableGoal} />
           : <ModeRunStatusBar sessionId={activeSessionId} />)}
         {planCheckpoint?.status === "pending" ? (
           <PlanApprovalBar proposal={planCheckpoint} />
+        ) : activeSessionId && !runActive && localToolsAllowed && activeSession?.task?.kind === "plan" && activeSession.task.phase === "writing" ? (
+          <ExitWritingPlan key={activeSessionId} sessionId={activeSessionId} />
         ) : null}
         {pendingAsk ? (
           <AskToolCard key={pendingAsk.requestId} request={pendingAsk} queued={queuedAsks} />
+        ) : null}
+        <ExpertUnavailableBanner t={t} sessionId={activeSessionId} />
+        {activeExpertConfirmation ? (
+          <ExpertConfirmationCard
+            key={activeExpertConfirmation.confirmationId}
+            t={t}
+            confirmation={activeExpertConfirmation}
+          />
         ) : null}
         {nativeReadOnly ? (
           <div className="composer-status" role="status">
@@ -700,6 +739,7 @@ export function Composer({
               completions.handleInput(source, caret, composing);
             }}
             onHistoryNavigate={inputHistory.navigate}
+            onBackspaceLeadingTaskChip={taskChip.handleBackspaceLeadingTaskChip}
             onCompositionStart={() => setComposing(true)}
             onCompositionEnd={(event) => {
               setComposing(false);
@@ -727,6 +767,11 @@ export function Composer({
             modelId={modelId}
             thinkingLevel={thinkingLevel}
             composerPermissionMode={composerPermissionMode}
+            plusOpen={plusOpen}
+            setPlusOpen={setPlusOpen}
+            activeTaskKind={taskChip.activeTaskKind}
+            sessionTaskKind={sessionTaskKind}
+            onToggleTaskChip={taskChip.toggleTaskChip}
             modeOpen={modeOpen}
             setModeOpen={setModeOpen}
             permissionOpen={permissionOpen}
@@ -740,6 +785,10 @@ export function Composer({
             }}
             attachmentsAllowed={attachmentsAllowed}
             workSessionId={activeSessionId}
+            boundExpert={activeSession?.expert ?? null}
+            allowedBaseModes={allowedBaseModes}
+            projectPath={activeSession?.projectPath ?? workspacePath}
+            remoteWorkspace={usesRemoteWorkspace(activeSessionSummary, activeSessionId, workspaceRemote)}
             stopAllowed={sessionAllows(capabilitySession, "canStop")}
             pasting={pasting}
             pickAndAttach={pickAndAttach}
@@ -753,7 +802,7 @@ export function Composer({
             value={value}
             modelReady={modelReady}
             revisingPlan={Boolean(revisionPlan)}
-            sendBlocked={sendBlocked}
+            sendBlocked={sendBlocked || expertUnavailable}
             composerTransforms={composerTransforms}
             activeTransformKey={composerTransformController.activeTransformKey}
             undoTransform={composerTransformController.undo?.transform ?? null}

@@ -26,6 +26,27 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_session_todo_active
 /// Same DDL as the fresh schema, exposed for the v20 -> v21 migration.
 pub(crate) const SESSION_TODO_DDL: &str = session_todo_ddl!();
 
+// 同版本的外部新库可能没有回答版本索引，启动时也按相同定义补齐。
+macro_rules! message_revisions_ddl {
+    () => {
+        r#"
+CREATE TABLE IF NOT EXISTS message_revisions (
+  id              TEXT PRIMARY KEY,
+  session_id      TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  root_user_id    TEXT NOT NULL,
+  revision_index  INTEGER NOT NULL,
+  is_active       INTEGER NOT NULL DEFAULT 0,
+  message_count   INTEGER NOT NULL DEFAULT 0,
+  created_at      INTEGER NOT NULL,
+  UNIQUE (session_id, root_user_id, revision_index)
+);
+CREATE INDEX IF NOT EXISTS idx_message_revisions_root
+  ON message_revisions(session_id, root_user_id, revision_index);
+"#
+    };
+}
+pub(super) const MESSAGE_REVISIONS_DDL: &str = message_revisions_ddl!();
+
 pub(crate) const SCHEMA_LATEST: &str = concat!(
     r#"
 CREATE TABLE kv (
@@ -165,6 +186,8 @@ CREATE TABLE turn_queue (
   permission_mode  TEXT NOT NULL,
   position         INTEGER NOT NULL,
   priority         INTEGER,
+  steer_attempted  INTEGER,
+  steering_message_id TEXT,
   voice_origin_json TEXT,
   created_at       INTEGER NOT NULL
 );
@@ -244,18 +267,9 @@ CREATE TABLE artifacts (
 ) WITHOUT ROWID;
 CREATE INDEX idx_artifacts_time ON artifacts(updated_at DESC);
 
-CREATE TABLE message_revisions (
-  id              TEXT PRIMARY KEY,
-  session_id      TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-  root_user_id    TEXT NOT NULL,
-  revision_index  INTEGER NOT NULL,
-  is_active       INTEGER NOT NULL DEFAULT 0,
-  message_count   INTEGER NOT NULL DEFAULT 0,
-  created_at      INTEGER NOT NULL,
-  UNIQUE (session_id, root_user_id, revision_index)
-);
-CREATE INDEX idx_message_revisions_root
-  ON message_revisions(session_id, root_user_id, revision_index);
+"#,
+    message_revisions_ddl!(),
+    r#"
 
 CREATE TABLE scheduled_tasks (
   id          TEXT PRIMARY KEY,

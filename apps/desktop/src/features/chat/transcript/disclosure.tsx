@@ -2,7 +2,6 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
@@ -14,6 +13,7 @@ import {
 import { useDisclosureAnchorNotifier } from "../../../lib/disclosure-anchor-context";
 import { transcriptDisclosureChoices, type TranscriptDisclosureChoice } from "../../../lib/transcript-reading-position";
 import { ScopeContext, type DisclosureScopeValue } from "./disclosure-scope";
+import { useReadingHold } from "./reading-hold";
 
 type Choice = TranscriptDisclosureChoice;
 
@@ -71,54 +71,6 @@ export function disclosureKey(kind: string, ...ids: string[]) {
   return JSON.stringify([kind, ...ids]);
 }
 
-/**
- * Whether a reader is still inside these levels.
- *
- * Keyboard focus anywhere in the level - including the title of a row nested
- * under it - and an active text selection both count: an automatic close must
- * never hide content the reader is using.
- */
-function ownsReadingPosition(...levels: Array<HTMLElement | null>): boolean {
-  const active = document.activeElement;
-  if (levels.some((level) => Boolean(level && active && level.contains(active)))) return true;
-  const selection = window.getSelection();
-  return Boolean(selection && !selection.isCollapsed && levels.some((level) => Boolean(
-    level && (level.contains(selection.anchorNode) || level.contains(selection.focusNode)),
-  )));
-}
-
-/*
- * One listener set for every disclosure in the transcript. Each level only
- * re-reads its own DOM, so a focus or selection change costs a handful of
- * `contains` checks instead of one listener pair per row, and a level can never
- * miss the event that releases its hold because its effect had not run yet.
- */
-const readingSyncs = new Set<() => void>();
-/** Levels currently held open by a reader; only these can need a release. */
-const readingHolders = new Set<object>();
-let readingHubInstalled = false;
-
-function installReadingHub() {
-  if (readingHubInstalled || typeof document === "undefined") return;
-  readingHubInstalled = true;
-  const syncAll = () => {
-    for (const sync of [...readingSyncs]) sync();
-  };
-  // Typing in the composer fires selectionchange on every keystroke. A
-  // collapsed caret can only claim a level through focus (handled by
-  // focusin), so while no level is held it has nothing to recompute.
-  const syncSelection = () => {
-    if (readingHolders.size === 0) {
-      const selection = window.getSelection();
-      if (!selection || selection.isCollapsed) return;
-    }
-    syncAll();
-  };
-  document.addEventListener("focusin", syncAll);
-  document.addEventListener("selectionchange", syncSelection);
-  window.addEventListener("pointerup", syncAll);
-}
-
 export function useAutomaticDisclosure<Title extends HTMLElement = HTMLButtonElement>(
   automaticOpen: boolean,
   revealRequest?: number,
@@ -139,57 +91,31 @@ export function useAutomaticDisclosure<Title extends HTMLElement = HTMLButtonEle
   const notifyAnchor = useDisclosureAnchorNotifier();
 
   /*
-   * Reading protection is transient state, never a disclosure choice. It is
-   * derived from the DOM: focus or a selection inside the level defers an
-   * automatic close, and leaving the level hands control straight back to the
-   * automatic default. Recording those moments as choices is what used to
-   * disable automatic folding for the rest of the pane's life.
+   * Reading protection is transient state, never a disclosure choice.
+   * Recording those moments as choices is what used to disable automatic
+   * folding for the rest of the pane's life.
    */
-  const [reading, setReading] = useState(false);
+  const { reading, ownsReading, claimReading, holdReading } = useReadingHold(bodyRef);
 
-  // A pending reveal is the derived default, so the first paint (and SSR)
-  // already shows the row the transcript search asked to open.
-  const derivedOpen = revealRequest !== undefined && choice?.revealRequest !== revealRequest
-    ? true
-    : automaticOpen;
+  // A pending reveal outranks even an explicit close, during render: closed
+  // levels do not mount their content, and the transcript search looks for its
+  // row in the same commit that carries the request.
+  const pendingReveal = revealRequest !== undefined && choice?.revealRequest !== revealRequest;
+  const derivedOpen = pendingReveal || automaticOpen;
   // An explicit choice is authoritative. Without one, a reader inside the level
   // defers an automatic close without changing what the default would be.
-  const requestedOpen = choice ? choice.open : (derivedOpen || reading);
+  const requestedOpen = pendingReveal || (choice ? choice.open : (derivedOpen || reading));
   const open = requestedOpen && scope.visible;
 
   const currentOpen = useRef(open);
   currentOpen.current = open;
 
-  const ownsReading = useCallback(
-    () => ownsReadingPosition(bodyRef.current),
-    [],
-  );
-  // Holder bookkeeping is synchronous with the DOM check, so a release event
-  // right after a claim is never skipped by the hub's fast path.
-  const [holder] = useState(() => ({}));
-  const syncReading = useCallback(() => {
-    const owns = ownsReadingPosition(bodyRef.current);
-    if (owns) readingHolders.add(holder);
-    else readingHolders.delete(holder);
-    setReading(owns);
-  }, [holder]);
-
-  useEffect(() => {
-    installReadingHub();
-    readingSyncs.add(syncReading);
-    return () => {
-      readingSyncs.delete(syncReading);
-      readingHolders.delete(holder);
-    };
-  }, [holder, syncReading]);
-
   // The claim goes to the level that owns this one, not to the root: reading a
   // row inside a process disclosure has to keep that process open too.
   const claim = useCallback(() => {
-    installReadingHub();
-    syncReading();
+    claimReading();
     scope.claim();
-  }, [scope.claim, syncReading]);
+  }, [claimReading, scope.claim]);
 
   // A revealed path stays open: the reader asked for that content, and closing
   // the search must not take it away again.
@@ -206,15 +132,17 @@ export function useAutomaticDisclosure<Title extends HTMLElement = HTMLButtonEle
 
   // Completion must not hide keyboard focus or an active text selection. The
   // reader can arrive without the pointer/focus events above (find in page,
-  // restored selection), so the transition checks the DOM itself.
+  // restored selection), so the transition checks the DOM itself. The check
+  // runs during render, before the commit drops the content: an automatic
+  // close unmounts what it hides, so a post-commit check would already have
+  // lost the focused node.
   const previousDerived = useRef(derivedOpen);
+  if (!choice && previousDerived.current && !derivedOpen && !reading && ownsReading()) {
+    holdReading();
+  }
   useLayoutEffect(() => {
-    if (!choice && previousDerived.current && !derivedOpen && ownsReading()) {
-      readingHolders.add(holder);
-      setReading(true);
-    }
     previousDerived.current = derivedOpen;
-  }, [choice, derivedOpen, holder, ownsReading]);
+  }, [derivedOpen]);
 
   const setManualOpen = useCallback((next: boolean) => {
     scope.claim();

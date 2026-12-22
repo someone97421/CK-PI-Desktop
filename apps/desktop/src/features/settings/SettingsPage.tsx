@@ -45,7 +45,6 @@ import {
   IconSparkles,
   IconCloudDown,
   IconMic,
-  IconWorkflow,
 } from "../../components/icons";
 import { Badge, Button, cx } from "../../components/ui";
 import { ModelConfigPage } from "../../components/settings/ModelConfigPage";
@@ -70,7 +69,6 @@ import { SessionImportPanel } from "./imports/SessionImportPanel";
 import { DeveloperSection } from "./developer-sections";
 import { PluginScenicThemesDestination } from "../../components/settings/PluginScenicThemesDestination";
 import { ConfigSyncPage } from "../../components/settings/ConfigSyncPage";
-import { ModesSettingsPage } from "../modes/ModesSettingsPage";
 import {
   getCompactSettingsNavigation,
   parseCompactSettingsTarget,
@@ -278,7 +276,6 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
       mcp: <IconServer size={14} />,
       subagents: <IconBot size={14} />,
       import: <IconDownload size={14} />,
-      modes: <IconWorkflow size={14} />,
       projects: <IconArchive size={14} />,
       sync: <IconCloudDown size={14} />,
       remoteHosts: <IconGlobe size={14} />,
@@ -524,7 +521,6 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
 
           {tab === "subagents" && <AgentSubagentsPage />}
 
-          {tab === "modes" && <ModesSettingsPage />}
 
           {tab === "instructions" && <AgentInstructionsSection />}
 

@@ -164,6 +164,7 @@ const { MessageRow } = load(new URL("../src/features/chat/transcript/MessageRow.
   "./ActionBarSlots": { ActionSlotSide: () => null },
   "./SessionMessageOrigin": { SessionMessageOrigin: () => null },
   "./extra-attachments": { getExtraMessageAttachments },
+  "../../experts/experts-store": { useExpertsStore: (selector) => selector({ resolutions: {} }) },
   "./context": { TranscriptReadOnlyContext: React.createContext(false), useActiveSessionTitle: () => "Title" },
   "../../../lib/selection-quote": { selectionMarkdownWithinRow: () => "" },
   "../../../lib/response-annotations": { requestTextWithoutAnnotations: (text) => text },

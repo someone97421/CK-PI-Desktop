@@ -20,7 +20,7 @@ function render(locale = "en") {
   const timers = [];
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, {
-      id, disabled: false, hidden: false, value: "", textContent: "", title: "",
+      id, dataset: {}, disabled: false, hidden: false, value: "", textContent: "", title: "",
       handlers: new Map(),
       addEventListener(name, fn) { this.handlers.set(name, fn); },
       setAttribute(name, value) { this[name] = value; },
@@ -75,7 +75,8 @@ function render(locale = "en") {
   const pendingTimers = () => timers.filter(Boolean).map((timer) => timer.delay);
   const runTimers = () => { for (const timer of timers.splice(0)) timer?.fn(); };
   const named = (name) => calls.filter((call) => call.name === name).map((call) => JSON.parse(JSON.stringify(call.payload ?? null)));
-  return { calls, ui, click, paint, next, pressEscape, pendingTimers, runTimers, element, named };
+  const ready = request => callbacks.get("browser:pickReady")({ request, ready: true });
+  return { calls, ui, click, paint, next, pressEscape, pendingTimers, runTimers, element, named, ready };
 }
 
 const page = { sessionId: "s1", tabId: "t1", url: "https://fixture.invalid/", isLoading: false };
@@ -93,16 +94,21 @@ test("the picker sits beside Open externally and needs a started page", async ()
   assert.equal(chrome.element("pick")["aria-label"], "Select an element");
   chrome.paint({ sessionId: "s1", tabId: "t1", url: null });
   assert.equal(chrome.ui().pickDisabled, true);
+  chrome.paint({ ...page, isLoading: true });
+  assert.equal(chrome.ui().pickDisabled, true);
   chrome.paint(page);
   assert.equal(chrome.ui().pickDisabled, false);
 });
 
-test("the address bar comes back only when the Composer confirms the attachment", async () => {
+test("clicking an element adds it to the chat and gives the address bar back at once", async () => {
   const chrome = render();
   await settled();
   chrome.paint(page);
   chrome.click("pick");
-  assert.deepEqual(chrome.named("browser.pickElement"), [{ sessionId: "s1", tabId: "t1" }]);
+  assert.deepEqual(chrome.named("browser.pickElement"), [{ sessionId: "s1", tabId: "t1", request: 1 }]);
+  assert.equal(chrome.ui().status, "Preparing element selection…");
+  chrome.ready(1);
+  chrome.paint({ ...page, isLoading: true });
   assert.deepEqual(chrome.ui(), {
     pickDisabled: false, pressed: "true", addressHidden: true, barHidden: false,
     status: "Click an element on the page · Esc to cancel", dismiss: "Cancel",
@@ -111,6 +117,8 @@ test("the address bar comes back only when the Composer confirms the attachment"
 
   chrome.next("browser.pickElement").resolve({ status: "added" });
   await settled();
+  assert.deepEqual(chrome.ui(), { ...idle, pickDisabled: true });
+  chrome.paint(page);
   assert.deepEqual(chrome.ui(), idle, "no confirmation bar is left to close");
   assert.deepEqual(chrome.pendingTimers(), []);
   assert.deepEqual(chrome.named("browser.cancelElementPick"), []);
@@ -119,28 +127,17 @@ test("the address bar comes back only when the Composer confirms the attachment"
   assert.equal(chrome.named("browser.pickElement").length, 2, "the picker is ready for the next element");
 });
 
-test("a guest cancellation is reported instead of looking like a successful add", async () => {
-  const chrome = render("zh-CN");
-  await settled();
-  chrome.paint(page);
-  chrome.click("pick");
-  chrome.next("browser.pickElement").resolve({ status: "cancelled" });
-  await settled();
-  assert.equal(chrome.ui().status, "已取消元素选取");
-  assert.equal(chrome.ui().dismiss, "关闭");
-  chrome.click("pick-cancel");
-  assert.equal(chrome.ui().barHidden, true);
-  assert.deepEqual(chrome.named("browser.cancelElementPick"), []);
-});
-
 test("a refused add stays visible until closed", async () => {
   const chrome = render();
   await settled();
   chrome.paint(page);
   chrome.click("pick");
+  chrome.paint({ ...page, isLoading: true });
   chrome.next("browser.pickElement").reject(new Error("moved"));
   await settled();
   assert.equal(chrome.ui().status, "Could not add the element to the chat");
+  assert.equal(chrome.ui().pickDisabled, true);
+  chrome.paint(page);
   assert.equal(chrome.ui().pressed, "false");
   assert.equal(chrome.ui().dismiss, "Close");
   chrome.click("pick-cancel");
@@ -157,19 +154,18 @@ test("Escape, Cancel, the picker button, and a page switch cancel; late replies 
   chrome.click("pick");
   const stale = chrome.next("browser.pickElement");
   assert.equal(chrome.pressEscape().prevented, true);
-  assert.equal(chrome.ui().status, "Cancelling element selection…");
+  assert.equal(chrome.ui().barHidden, true);
   assert.equal(cancels(), 1);
   chrome.click("pick");
   stale.reject(new Error("cancelled late"));
   await settled();
+  chrome.ready(1);
+  assert.equal(chrome.ui().status, "Preparing element selection…");
+  chrome.ready(3);
   assert.equal(chrome.ui().status, "Click an element on the page · Esc to cancel",
     "a reply to a cancelled pick must not touch the current one");
   chrome.click("pick-cancel");
   assert.equal(cancels(), 2);
-  chrome.next("browser.pickElement").resolve({ status: "cancelled" });
-  await settled();
-  assert.equal(chrome.ui().status, "Element selection cancelled");
-  assert.equal(chrome.pressEscape().prevented, true, "Escape dismisses the cancellation message");
   assert.equal(chrome.pressEscape().prevented, false, "Escape is left alone when not picking");
 
   chrome.click("pick");
@@ -178,10 +174,7 @@ test("Escape, Cancel, the picker button, and a page switch cancel; late replies 
   chrome.click("pick");
   chrome.paint({ ...page, sessionId: "s2" });
   assert.equal(cancels(), 4);
-  chrome.next("browser.pickElement").resolve({ status: "cancelled" });
-  chrome.next("browser.pickElement").resolve({ status: "cancelled" });
-  await settled();
-  assert.equal(chrome.ui().status, "Element selection cancelled");
+  assert.equal(chrome.ui().barHidden, true);
 });
 
 test("the pick bar speaks the chrome's language", async () => {
@@ -190,6 +183,7 @@ test("the pick bar speaks the chrome's language", async () => {
   chrome.paint(page);
   assert.equal(chrome.element("pick").title, "选择页面元素");
   chrome.click("pick");
+  chrome.ready(1);
   assert.equal(chrome.ui().status, "点击页面中的元素 · Esc 取消");
   assert.equal(chrome.ui().dismiss, "取消");
   chrome.next("browser.pickElement").reject(new Error("hidden"));

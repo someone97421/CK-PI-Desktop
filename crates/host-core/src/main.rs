@@ -28,13 +28,18 @@ mod rpc;
 mod scheduled;
 mod scratch;
 mod secrets;
+mod session_artifacts;
 mod session_collaboration;
+mod session_experts;
 mod session_goals;
 mod session_search;
 mod session_worktrees;
 mod sessions;
 mod skill_roots;
+#[cfg(any(windows, test))]
+mod ssh_askpass;
 mod state;
+mod task_slot;
 mod todos;
 mod tool_budget;
 mod tools;
@@ -59,6 +64,10 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    if std::env::var_os("PI_DESKTOP_SSH_ASKPASS_PIPE").is_some() {
+        return ssh_askpass::run().await;
+    }
     if std::env::args().any(|arg| arg == tools::INTERNAL_TOOL_RUNNER_FLAG) {
         let exit_code = match tools::run_internal_tool_runner().await {
             Ok(exit_code) => exit_code,
@@ -115,6 +124,8 @@ async fn main() -> anyhow::Result<()> {
             // (D671): live transcripts still reference their cards.
             visualizations::sweep(&data_dir, &live);
             review::sweep(&data_dir, &live);
+            session_artifacts::sweep(&st.db, &live);
+            tools::hashline::sweep(&data_dir, &live);
         }
     }
     // Drop half-created worktrees, mark vanished ones, repair links after a

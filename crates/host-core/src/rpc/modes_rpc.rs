@@ -12,8 +12,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, Mutex};
 
 use super::{emit_notification, remote_tools, resolve_tool_workspace, rpc_err, JsonRpcError};
-use crate::mode_runs::{self, GateExecution, ModeRun, PreparedMode, RunState, SessionParams};
-use crate::session_goals::{self, GoalStatus};
+use crate::mode_runs::{self, GateExecution, ModeRun, PreparedMode, SessionParams};
 use crate::state::AppState;
 use crate::tools::ToolsExecuteParams;
 
@@ -26,6 +25,9 @@ fn parse<T: DeserializeOwned>(value: Value) -> Result<T, JsonRpcError> {
 pub(super) fn error(error: anyhow::Error) -> JsonRpcError {
     let message = error.to_string();
     let code = message.split(':').next().unwrap_or_default().trim();
+    if code == crate::task_slot::TASK_SLOT_OCCUPIED_CODE {
+        return super::experts_rpc::task_slot_occupied_err(message);
+    }
     if (code.starts_with("MODE_") || code.starts_with("GOAL_"))
         && code.chars().all(|ch| ch.is_ascii_uppercase() || ch == '_')
     {
@@ -98,11 +100,35 @@ pub(super) async fn handle(
             }
             return Ok(result);
         }
-        "modes.start" => {
-            let p: mode_runs::StartParams = parse(params)?;
+        "modes.start" | "modes.startGoal" => {
+            let p: mode_runs::StartParams = parse(params.clone())?;
             let workspace = local_workspace(st, &p.session_id)?;
-            let result = mode_runs::start(&st.db, &workspace, p).map_err(error)?;
+            let result = if method == "modes.startGoal" {
+                use crate::session_experts::SessionTaskSlot;
+                let slot = crate::task_slot::read_slot(st.db.conn(), &p.session_id).map_err(error)?;
+                if matches!(slot, SessionTaskSlot::Plan { .. })
+                    || (!p.bind_existing_goal && matches!(slot, SessionTaskSlot::Goal { .. }))
+                {
+                    return Err(rpc_err(
+                        crate::task_slot::TASK_SLOT_OCCUPIED_RPC_CODE,
+                        "Task slot is occupied",
+                        crate::task_slot::TASK_SLOT_OCCUPIED_CODE,
+                    ));
+                }
+                let value = params
+                    .get("modeSnapshot")
+                    .ok_or_else(|| error(crate::mode_runs::mode_error("MODE_SNAPSHOT_REQUIRED")))?;
+                mode_runs::start_goal(&st.db, &workspace, p, value)
+            } else {
+                mode_runs::start(&st.db, &workspace, p)
+            }
+            .map_err(error)?;
             (result.wire(), result.changed.then_some(result.run))
+        }
+        "modes.resetGoalInput" => {
+            let p: SessionParams = parse(params)?;
+            mode_runs::reset_goal_input(&st.db, &p.session_id).map_err(error)?;
+            return Ok(json!({ "ok": true }));
         }
         "modes.claimTurn" => {
             let result = mode_runs::claim_turn(&st.db, parse(params)?).map_err(error)?;
@@ -154,41 +180,38 @@ pub(super) async fn handle(
             ))
         }
     };
-    let changed_goal = match (&changed, method) {
-        (Some(run), "modes.start" | "modes.settleTurn" | "modes.update" | "modes.userControl") => {
-            session_goals::goal_for_run(st.db.conn(), run).map_err(error)?
-        }
-        (Some(run), "modes.resolve") if run.state == RunState::Finished => {
-            session_goals::goal_for_run(st.db.conn(), run)
-                .map_err(error)?
-                .filter(|goal| goal.status == GoalStatus::Achieved)
-        }
-        _ => None,
+    let goal_change = if let Some(run) = changed.as_ref().filter(|run| run.mode_id == "goal") {
+        let goal = crate::session_goals::read_goal(&st.db, &run.session_id).map_err(error)?;
+        let task = crate::task_slot::read_slot(st.db.conn(), &run.session_id).map_err(error)?;
+        Some((run.session_id.clone(), goal, task))
+    } else {
+        None
     };
-    let cleared_goal = changed
-        .as_ref()
-        .filter(|r| method == "modes.userControl" && r.mode_id == "goal" && changed_goal.is_none())
-        .map(|r| r.session_id.clone());
     drop(guard);
     if let Some(run) = changed {
         notify(tx, &run).await;
     }
-    if let Some(goal) = changed_goal {
-        super::goals_rpc::notify(tx, &goal.session_id, Some(&goal)).await;
-    } else if let Some(session_id) = cleared_goal {
-        super::goals_rpc::notify(tx, &session_id, None).await;
+    if let Some((session_id, goal, task)) = goal_change {
+        emit_notification(tx, "task.changed", json!({ "sessionId": session_id, "task": task })).await;
+        super::goals_rpc::notify(tx, &session_id, goal.as_ref()).await;
     }
     Ok(response)
 }
 
-/// Validate `session.configure`'s mode and optional `modeSnapshot`, and
-/// store the snapshot so the session row can reference it.
+pub(super) fn check_session_mode(mode: &str) -> Result<(), JsonRpcError> {
+    if !crate::sessions::is_builtin_mode(mode) && mode != "chat" {
+        return Err(rpc_err(1002, "自定义模式已退役", "MODE_RETIRED"));
+    }
+    Ok(())
+}
+
 pub(super) fn prepare_configure(
     st: &AppState,
     session_id: &str,
     mode: &str,
     params: &Value,
 ) -> Result<PreparedMode, JsonRpcError> {
+    check_session_mode(mode)?;
     let prepared =
         mode_runs::prepare_session_mode(&st.db, session_id, mode, params.get("modeSnapshot"))
             .map_err(error)?;

@@ -72,13 +72,13 @@ import {
 } from "./temporary-workspace";
 import { createHostRuntime } from "./runtime/host";
 import { createSidecarRuntime } from "./runtime/sidecar";
-import { createModeSkillRuntime } from "./runtime/mode-skills";
 import { createComputerCursorOverlay } from "./computer-use/cursor-overlay";
 import { createForegroundCacheWarming } from "./runtime/foreground-cache-warming";
 import { createEventPersistence } from "./runtime/event-persistence";
 import { createPlanRuntime } from "./runtime/plans";
 import { createModeServices } from "./runtime/mode-services";
 import { createGoalResumptions } from "./runtime/goal-resumptions";
+import { createExpertServices, type ExpertServices } from "./experts";
 import { createRuntimeLifecycle } from "./runtime/lifecycle";
 import {
   createProviderCatalogRuntime,
@@ -228,6 +228,12 @@ installMainProcessErrorHandlers({
 
 const persistenceOutbox = new PersistenceOutbox(dataDir, (level, message, data) => {
   logger.app("persistence", level, message, { data });
+}, {
+  onSteeringAppendSettled: (sessionId) => {
+    void mainState.agentHostBridge?.agentHost.retryPendingQueueAttachment(sessionId).catch((error) => {
+      logger.app("persistence", "warn", "queue attachment reconciliation failed", { sessionId, data: String(error) });
+    });
+  },
 });
 const queuedSteeringReceipts = new QueuedSteeringReceipts(dataDir, (level, message, data) => {
   logger.app("persistence", level, message, { data });
@@ -417,8 +423,7 @@ const pluginServices = createPluginServices({
   vendorOAuth,
 });
 const {
-  plugins,
-  userMcp,
+  plugins, userMcp,
   mcpOAuth,
   pluginScopes,
   sessionProjects,
@@ -448,6 +453,7 @@ const {
 } = providerCatalogRuntime;
 
 const createdSessionLaunchRuntime = createSessionLaunchRuntime({
+  getExpertServices: () => expertServices,
   runtimeState,
   logger,
   userMcp,
@@ -458,7 +464,6 @@ const createdSessionLaunchRuntime = createSessionLaunchRuntime({
   modelsDevCatalog,
   getWorkspacePath: currentWorkspacePath,
   resolveModeDefinition: (mode) => modeServices.catalog.definition(mode),
-  getModeCatalog: () => modeServices.catalog,
   pluginActiveInProject,
   bindingForModel,
   effectiveSubagentModelConfig,
@@ -738,7 +743,6 @@ const pendingExecutionFinishes = new Map<
   { status: PlanExecutionFinishStatus; errorCode?: string }
 >();
 const inFlightExecutionFinishes = new Set<string>();
-/** sessionId → scheduled task_run id awaiting completion. */
 const scheduledRunsBySession = new Map<string, string>();
 /** Preserve tool metadata until the result is persisted at tool_end. Subagent
  * calls also carry their attribution, which is what lets a permission request
@@ -871,7 +875,6 @@ const modeServices = createModeServices({
   getHost,
   getAgentHostBridge: () => mainState.agentHostBridge,
   getSidecar,
-  sendToRenderer,
   logger,
   isQuitting: () => mainState.quitting,
   hasPendingBackgroundWork,
@@ -911,6 +914,8 @@ const planRuntime = createPlanRuntime({
     }
   },
   onTurnEnded: (sessionId, turnId, end) => modeServices.runs.settleTurn(sessionId, turnId, end),
+  onTurnStarted: (sessionId, turnId) => expertServices?.instances.markTurnStarted(sessionId, turnId),
+  onTurnFinalized: (sessionId, turnId) => expertServices?.instances.markTurnEnded(sessionId, turnId),
   hasPendingBackgroundWork,
 });
 const {
@@ -958,6 +963,7 @@ function publishComputerGrant(grant: ComputerGrantView | null): void {
   if (!grant || grant.state !== "active") computerCursorOverlay.close();
 }
 
+let expertServices: ExpertServices | undefined;
 const sidecarRuntime = createSidecarRuntime({
   computerCursorOverlay,
   publishComputerGrant,
@@ -989,14 +995,20 @@ const sidecarRuntime = createSidecarRuntime({
   browserHost,
   plugins,
   sessionProjects,
+  skillScopes: createdSessionLaunchRuntime.skillScopes,
   loadUserSkillBody,
-  loadModeSkillBody: createModeSkillRuntime({ catalog: modeServices.catalog, getHost }).loadForSession,
   activeUserSkills,
   disabledBuiltinSkills,
   pluginActiveInProject,
   currentNetworkProxy,
+  getExpertServices: () => expertServices,
 });
 emitAgentEvent = sidecarRuntime.emitAgentEvent;
+expertServices = createExpertServices({
+  plugins, getHost, pluginActiveInProject, emitAgentEvent, logger, dataDir,
+  onExpertsChanged: (payload) => sendToRenderer(IPC.event.expertsChanged, payload),
+});
+pluginServices.setExpertHooks({ handleStateCall: expertServices.handleStateBrokerCall, onPluginUnload: (pluginId) => { void expertServices?.instances.evictPlugin(pluginId); } });
 const { startSidecar } = sidecarRuntime;
 sessionCoordination.taskTranscript.setPublisher(async (sessionId, turnId, message, echo, taskFinalMessage) => {
   if (echo) emitAgentEvent({
@@ -1012,6 +1024,7 @@ sessionCoordination.taskTranscript.setPublisher(async (sessionId, turnId, messag
 });
 
 const { startHost } = createHostRuntime({
+  onArtifactsChanged: pluginServices.announceArtifactsChanged,
   onBackgroundTasksChanged: backgroundContinuations.wake,
   runtimeState,
   dataDir,
@@ -1022,6 +1035,7 @@ const { startHost } = createHostRuntime({
   sessionProjects,
   plugins,
   userMcp,
+  expertServices,
   pluginActiveInProject,
   sendToRenderer,
   settleModeReturn: (sessionId, run) => modeServices.runs.settleReturn(sessionId, run),
@@ -1123,9 +1137,9 @@ function registerIpc() {
     getTurnFinalization: (id: string, turn: string) => sessionCoordination.turnFinalizations.get(sessionCoordination.planSubmissionTurnKey(id, turn)),
     isTurnDispatchable,
     sessionProjects,
+    skillScopes: createdSessionLaunchRuntime.skillScopes,
     persistenceOutbox,
     subagentSnapshots,
-    queuedSteeringJournal,
     logger,
     plugins,
     localApps,
@@ -1214,13 +1228,11 @@ function registerIpc() {
     getPluginPanelTheme: () => mainState.pluginPanelTheme,
     isDeveloperMode: () => mainState.developerMode,
     sendToRenderer,
+    expertServices,
   });
 }
 
-// Default hardening for every web contents Electron creates, applied before
-// the owning surface can wire its own handlers (which replace these). A new
-// window that forgets to set a window-open handler therefore denies popups
-// and cannot attach a <webview> instead of inheriting Chromium's defaults.
+// Default hardening for every web contents Electron creates.
 app.on("web-contents-created", (_event, contents) => {
   const send = contents.send.bind(contents);
   contents.send = (channel: string, ...args: unknown[]) => {
@@ -1228,9 +1240,7 @@ app.on("web-contents-created", (_event, contents) => {
     send(channel, ...args);
   };
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
-  contents.on("will-attach-webview", (event) => {
-    event.preventDefault();
-  });
+  contents.on("will-attach-webview", (event) => { event.preventDefault(); });
 });
 
 app.on("browser-window-created", (_event, window) => {
@@ -1243,11 +1253,7 @@ void app.whenReady().then(() => {
   observePower(powerMonitor);
 });
 
-/**
- * Due autonomous goals (issue #1995). host-core decides what is due; this only
- * starts the turn through the same admission a user turn uses, from the
- * scheduled runner's tick so the app keeps a single timer.
- */
+app.once("will-quit", () => { void expertServices?.dispose(); });
 const goalResumptions = createGoalResumptions({
   getHost,
   startContinuation: modeServices.runs.resumeGoalContinuation,
@@ -1257,6 +1263,7 @@ const goalResumptions = createGoalResumptions({
 
 registerApplicationStartup({
   queuedSteeringJournal,
+  hasPendingTranscriptMessage: (sessionId, messageId) => persistenceOutbox.hasPendingMessage(sessionId, messageId),
   hasSingleInstanceLock,
   state: startupState,
   dataDir,
@@ -1319,8 +1326,7 @@ registerShutdownHandlers({
   inflightCheckpointer,
   flushEventPersistence: eventPersistence.flush,
   pluginPanels,
-  plugins,
-  userMcp,
+  plugins, userMcp,
   mcpOAuth,
   browserHost,
   pluginViews,

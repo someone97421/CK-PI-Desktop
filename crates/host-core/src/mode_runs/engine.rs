@@ -12,7 +12,7 @@ use rusqlite::Connection;
 use serde_json::Value;
 
 use super::artifacts;
-use super::budget::{self, RunBudget};
+use super::budget::RunBudget;
 use super::model::{
     ClaimParams, ClaimResult, ContinueResult, ControlAction, ControlParams, ModeRun, Origin,
     ResolveAction, ResolveParams, RunState, SettleParams, StartParams, TurnOutcome, UpdateParams,
@@ -22,10 +22,9 @@ use super::repository::{self, GateRecord};
 use super::snapshot::{self, ModeDefinition, Snapshot};
 use super::{mode_error, mode_error_detail};
 use crate::db::{now_ms, Database};
-use crate::session_goals;
 
 /// The builtin Goal mode id.
-pub(super) const GOAL_MODE_ID: &str = "goal";
+pub(super) use super::budget::GOAL_MODE_ID;
 
 /// Where a passed stage leads.
 pub(super) enum Transition {
@@ -102,6 +101,30 @@ pub fn open_run(db: &Database, session_id: &str) -> Result<Option<ModeRun>> {
 /// `modes.start`: open a run of the session's staged mode for the user turn
 /// that started it. `workspace` receives template artifacts.
 pub fn start(db: &Database, workspace: &Path, params: StartParams) -> Result<ClaimResult> {
+    start_with_snapshot(db, workspace, params, None)
+}
+
+/// An explicit queued Goal starts independently from the input preference.
+pub fn start_goal(
+    db: &Database,
+    workspace: &Path,
+    params: StartParams,
+    value: &Value,
+) -> Result<ClaimResult> {
+    start_with_snapshot(
+        db,
+        workspace,
+        params,
+        Some(snapshot::validate(value, GOAL_MODE_ID)?),
+    )
+}
+
+fn start_with_snapshot(
+    db: &Database,
+    workspace: &Path,
+    params: StartParams,
+    explicit: Option<Snapshot>,
+) -> Result<ClaimResult> {
     require_text(&params.turn_id, "turnId")?;
     if params.input.len() > MAX_TEXT_BYTES {
         return Err(invalid_argument("input is too long"));
@@ -109,12 +132,19 @@ pub fn start(db: &Database, workspace: &Path, params: StartParams) -> Result<Cla
     let conn = db.conn();
     let (mode, hash) = repository::session_mode_row(conn, &params.session_id)?
         .ok_or_else(|| mode_error("MODE_SESSION_NOT_FOUND"))?;
-    let snapshot = match hash {
-        Some(hash) => snapshot::load(conn, &hash)?,
-        None => None,
-    }
-    .filter(|snapshot| snapshot.definition.id == mode && snapshot.definition.is_staged())
-    .ok_or_else(|| mode_error("MODE_NOT_STAGED"))?;
+    let explicit_goal_start = explicit.is_some();
+    // An explicit Goal turn normally replaces the durable Goal, unless the
+    // caller is starting the first run for a Goal already occupying the slot.
+    let replace_goal = explicit_goal_start && !params.bind_existing_goal;
+    let snapshot = match explicit {
+        Some(snapshot) => snapshot,
+        None => match hash {
+            Some(hash) => snapshot::load(conn, &hash)?,
+            None => None,
+        }
+        .filter(|snapshot| snapshot.definition.id == mode && snapshot.definition.is_staged())
+        .ok_or_else(|| mode_error("MODE_NOT_STAGED"))?,
+    };
     if !snapshot.definition.is_staged() {
         return Err(mode_error("MODE_NOT_STAGED"));
     }
@@ -122,15 +152,42 @@ pub fn start(db: &Database, workspace: &Path, params: StartParams) -> Result<Cla
         return Err(mode_error("MODE_RUN_ACTIVE"));
     }
     let definition = &snapshot.definition;
-    let budget = if definition.id == GOAL_MODE_ID {
-        budget::goal_budget_from_settings(db.get_setting("app")?.as_ref())
+    // A persistent, editable Goal budget wins over the shipped default when
+    // resuming an existing Goal. Zero token budget is preserved as a strict
+    // zero cap; new Goals have no durable row yet and use the snapshot default.
+    let saved_goal_budget = if definition.id == GOAL_MODE_ID && !replace_goal {
+        crate::session_goals::read_goal(db, &params.session_id)?
+            .filter(|goal| {
+                matches!(
+                    goal.status,
+                    crate::session_goals::GoalStatus::Active
+                        | crate::session_goals::GoalStatus::Paused
+                )
+            })
+            .map(|goal| RunBudget {
+                max_turns: goal
+                    .max_turns
+                    .map(|limit| limit.saturating_sub(goal.turns_used).max(0)),
+                max_tokens: goal
+                    .max_tokens
+                    .map(|limit| limit.saturating_sub(goal.tokens_used).max(0)),
+            })
     } else {
         None
-    }
-    .unwrap_or(RunBudget {
+    };
+    let persistent = saved_goal_budget.is_some();
+    let saved_goal_budget = if definition.id == GOAL_MODE_ID && !persistent {
+        super::budget::goal_budget_from_settings(db.get_setting("app")?.as_ref())
+    } else {
+        saved_goal_budget
+    };
+    let budget = saved_goal_budget.unwrap_or(RunBudget {
         max_turns: definition.budget.max_turns,
         max_tokens: definition.budget.max_tokens,
     });
+    if persistent && (budget.max_turns == Some(0) || budget.max_tokens == Some(0)) {
+        return Err(mode_error("MODE_BUDGET_EXHAUSTED"));
+    }
     let first = definition
         .stages
         .first()
@@ -147,7 +204,7 @@ pub fn start(db: &Database, workspace: &Path, params: StartParams) -> Result<Cla
         })
         .collect();
     let now = now_ms();
-    let mut run = ModeRun {
+    let run = ModeRun {
         id,
         session_id: params.session_id,
         mode_id: definition.id.clone(),
@@ -179,24 +236,28 @@ pub fn start(db: &Database, workspace: &Path, params: StartParams) -> Result<Cla
         finished_at: None,
     };
     let tx = conn.unchecked_transaction()?;
+    if definition.id == GOAL_MODE_ID {
+        crate::task_slot::ensure_no_plan(&tx, &run.session_id)?;
+    }
     snapshot::store(&tx, &snapshot)?;
-    let existing = if run.mode_id == GOAL_MODE_ID {
-        session_goals::read_goal(db, &run.session_id)?
+    repository::insert(&tx, &run)?;
+    if definition.id == GOAL_MODE_ID {
+        if replace_goal {
+            crate::session_goals::replace_goal_for_run(&tx, &run)?;
+        } else if crate::session_goals::read_goal_conn(&tx, &run.session_id)?.is_some() {
+            crate::session_goals::bind_goal_run(&tx, &run)?;
+        } else if params.bind_existing_goal {
+            return Err(mode_error("MODE_GOAL_NOT_FOUND"));
+        }
+    }
+    let goal_contract = if definition.id == GOAL_MODE_ID {
+        crate::session_goals::read_goal_conn(&tx, &run.session_id)?
+            .map(|g| (g.acceptance, g.acceptance_revision))
     } else {
         None
     };
-    if let Some(goal) = existing.as_ref().filter(|goal| !goal.status.is_terminal()) {
-        run.max_turns = goal.max_turns.map(|max| (max - goal.turns_used).max(0));
-        run.max_tokens = goal.max_tokens.map(|max| (max - goal.tokens_used).max(0));
-    }
-    repository::insert(&tx, &run)?;
-    if run.mode_id == GOAL_MODE_ID {
-        session_goals::bind_new_run(&tx, &run, params.persistent_goal, existing)?;
-        if !session_goals::goal_allows_run(&tx, &run)? {
-            return Err(mode_error("MODE_GOAL_NOT_RUNNABLE"));
-        }
-    }
-    let goal = session_goals::goal_for_run(&tx, &run)?;
+    let goal_acceptance = goal_contract.as_ref().and_then(|v| v.0.clone());
+    let goal_acceptance_revision = goal_contract.map(|v| v.1);
     tx.commit()?;
     if let Err(error) = artifacts::seed_templates(workspace, definition, &run.artifact_paths) {
         // The run is valid without its templates; the agent writes the file.
@@ -204,24 +265,24 @@ pub fn start(db: &Database, workspace: &Path, params: StartParams) -> Result<Cla
     }
     Ok(ClaimResult {
         claimed: true,
-        goal_acceptance_revision: goal.as_ref().map(|g| g.acceptance_revision),
-        goal_acceptance: goal.and_then(|g| g.acceptance),
         run,
         entered_stage: true,
         definition: Some(snapshot.value),
         changed: true,
+        goal_acceptance,
+        goal_acceptance_revision,
     })
 }
 
 fn not_claimed(run: ModeRun) -> ClaimResult {
     ClaimResult {
         claimed: false,
-        goal_acceptance: None,
-        goal_acceptance_revision: None,
         run,
         entered_stage: false,
         definition: None,
         changed: false,
+        goal_acceptance: None,
+        goal_acceptance_revision: None,
     }
 }
 
@@ -231,19 +292,33 @@ pub fn claim_turn(db: &Database, params: ClaimParams) -> Result<ClaimResult> {
     require_text(&params.turn_id, "turnId")?;
     let conn = db.conn();
     let (mut run, snapshot) = load_run(conn, &params.session_id, &params.run_id)?;
-    if !session_goals::goal_allows_run(conn, &run)? {
-        return Ok(not_claimed(run));
+    if run.mode_id == GOAL_MODE_ID {
+        if let Some(goal) = crate::session_goals::read_goal(db, &run.session_id)? {
+            if goal.status != crate::session_goals::GoalStatus::Active || run.state == RunState::Paused
+                || goal.last_run_id.as_deref() != Some(&run.id)
+                || run.budget_exhausted()
+            {
+                return Ok(not_claimed(run));
+            }
+        }
     }
     if run.claimed_by(&params.turn_id) && run.state == RunState::Running {
-        let goal = session_goals::goal_for_run(conn, &run)?;
+        let goal_contract = if run.mode_id == GOAL_MODE_ID {
+            crate::session_goals::read_goal(db, &run.session_id)?
+                .map(|g| (g.acceptance, g.acceptance_revision))
+        } else {
+            None
+        };
+        let goal_acceptance = goal_contract.as_ref().and_then(|v| v.0.clone());
+        let goal_acceptance_revision = goal_contract.map(|v| v.1);
         return Ok(ClaimResult {
             claimed: true,
-            goal_acceptance_revision: goal.as_ref().map(|g| g.acceptance_revision),
-            goal_acceptance: goal.and_then(|g| g.acceptance),
             run,
             entered_stage: false,
             definition: Some(snapshot.value),
             changed: false,
+            goal_acceptance,
+            goal_acceptance_revision,
         });
     }
     if !run.state.is_open()
@@ -266,9 +341,6 @@ pub fn claim_turn(db: &Database, params: ClaimParams) -> Result<ClaimResult> {
             }
         }
         Origin::User => {
-            if run.state == RunState::Paused && session_goals::goal_for_run(conn, &run)?.is_some() {
-                return Ok(not_claimed(run));
-            }
             match (run.state, run.wait_reason) {
                 (RunState::Waiting, Some(WaitReason::Approval)) => {
                     // A message instead of a decision rejects the ask gate.
@@ -309,16 +381,23 @@ pub fn claim_turn(db: &Database, params: ClaimParams) -> Result<ClaimResult> {
         )?;
     }
     repository::save(&tx, &mut run)?;
-    let goal = session_goals::goal_for_run(&tx, &run)?;
+    let goal_contract = if run.mode_id == GOAL_MODE_ID {
+        crate::session_goals::read_goal_conn(&tx, &run.session_id)?
+            .map(|g| (g.acceptance, g.acceptance_revision))
+    } else {
+        None
+    };
+    let goal_acceptance = goal_contract.as_ref().and_then(|v| v.0.clone());
+    let goal_acceptance_revision = goal_contract.map(|v| v.1);
     tx.commit()?;
     Ok(ClaimResult {
         claimed: true,
-        goal_acceptance_revision: goal.as_ref().map(|g| g.acceptance_revision),
-        goal_acceptance: goal.and_then(|g| g.acceptance),
         run,
         entered_stage,
         definition: Some(snapshot.value),
         changed: true,
+        goal_acceptance,
+        goal_acceptance_revision,
     })
 }
 
@@ -361,9 +440,7 @@ pub fn settle_turn(db: &Database, params: SettleParams) -> Result<ContinueResult
             _ if run.wait_reason == Some(WaitReason::Blocked) => {}
             TurnOutcome::Aborted => run.set_state(RunState::Paused),
             TurnOutcome::Error => {
-                if run.state != RunState::Paused {
-                    run.set_waiting(WaitReason::Error);
-                }
+                run.set_waiting(WaitReason::Error);
                 let error = params.error.as_deref().unwrap_or("the turn failed");
                 run.last_error = Some(super::model::tail(error, 2_000));
             }
@@ -391,19 +468,24 @@ pub fn settle_turn(db: &Database, params: SettleParams) -> Result<ContinueResult
         run.clear_claim();
     }
     let tx = conn.unchecked_transaction()?;
-    let now = now_ms();
-    repository::save_at(&tx, &mut run, now)?;
-    if run.mode_id == GOAL_MODE_ID {
-        let exhausted = session_goals::settle_goal_run(&tx, &run)?;
-        if exhausted && run.state.is_open() && run.state != RunState::BudgetExhausted {
-            run.set_state(RunState::BudgetExhausted);
-            repository::save_at(&tx, &mut run, now)?;
-        }
-        if exhausted || continue_run && !session_goals::goal_allows_run(&tx, &run)? {
-            continue_run = false;
+    if run.mode_id == GOAL_MODE_ID && run.state.is_open() {
+        if let Some(goal) = crate::session_goals::read_goal_conn(&tx, &run.session_id)? {
+            if goal.status.is_terminal() || goal.last_run_id.as_deref() != Some(&run.id) {
+                finish(&mut run, RunState::Stopped);
+                continue_run = false;
+            } else if run.budget_exhausted()
+                && run.state == RunState::Paused
+                && goal.next_due_at.is_some()
+            {
+                run.set_state(RunState::BudgetExhausted);
+            }
         }
     }
+    repository::save(&tx, &mut run)?;
     apply_finish(&tx, &run, definition)?;
+    if run.mode_id == GOAL_MODE_ID {
+        crate::session_goals::sync_goal_run_settlement(&tx, &run)?;
+    }
     tx.commit()?;
     Ok(ContinueResult {
         run,
@@ -429,27 +511,36 @@ fn unchanged(run: ModeRun) -> ContinueResult {
 
 /// `modes.control`: user pause / resume / stop.
 pub fn control(db: &Database, params: ControlParams) -> Result<ContinueResult> {
-    apply_control(db, params, false)
-}
-
-pub(crate) fn user_control(db: &Database, params: ControlParams) -> Result<ContinueResult> {
-    apply_control(db, params, true)
-}
-
-fn apply_control(db: &Database, params: ControlParams, user: bool) -> Result<ContinueResult> {
     let tx = db.conn().unchecked_transaction()?;
-    let result = control_in(&tx, params, user)?;
+    let pause = params.action == ControlAction::Pause;
+    let result = control_in(&tx, params)?;
+    if pause && result.changed && result.run.mode_id == GOAL_MODE_ID {
+        crate::session_goals::pause_goal_run(&tx, &result.run)?;
+    }
     tx.commit()?;
     Ok(result)
 }
 
-pub(crate) fn control_in(conn: &Connection, params: ControlParams, user: bool) -> Result<ContinueResult> {
+pub(crate) fn user_control(db: &Database, params: ControlParams) -> Result<ContinueResult> {
+    if !matches!(params.action, ControlAction::Stop | ControlAction::Remove) {
+        return control(db, params);
+    }
+    let tx = db.conn().unchecked_transaction()?;
+    let remove = params.action == ControlAction::Remove;
+    let result = control_in(&tx, params)?;
+    if result.run.mode_id == GOAL_MODE_ID {
+        crate::session_goals::close_bound_goal(&tx, &result.run, remove)?;
+    }
+    tx.commit()?;
+    Ok(result)
+}
+
+pub(crate) fn control_in(conn: &Connection, params: ControlParams) -> Result<ContinueResult> {
     let (mut run, snapshot) = load_run(conn, &params.session_id, &params.run_id)?;
     check_revision(&run, params.expected_revision)?;
     if !run.state.is_open() {
         return Err(mode_error("MODE_RUN_CLOSED"));
     }
-    let goal_changed = user && session_goals::user_control_for_run(conn, &run, &params.action)?;
     let mut continue_run = false;
     match params.action {
         // The current turn runs to its end; only Host continuation stops.
@@ -457,26 +548,31 @@ pub(crate) fn control_in(conn: &Connection, params: ControlParams, user: bool) -
             RunState::Running | RunState::Waiting | RunState::BudgetExhausted => {
                 run.set_state(RunState::Paused)
             }
-            _ if goal_changed => (),
             _ => return Ok(unchanged(run)),
         },
+        ControlAction::Resume
+            if run.mode_id == GOAL_MODE_ID
+                && crate::session_goals::read_goal_conn(conn, &run.session_id)?.is_some()
+                && run.budget_exhausted() =>
+        {
+            return Err(mode_error("MODE_BUDGET_EXHAUSTED"));
+        }
         ControlAction::Resume => match (run.state, run.wait_reason) {
             (RunState::Paused | RunState::BudgetExhausted, _)
             | (RunState::Waiting, Some(WaitReason::Blocked)) => {
-                if !session_goals::goal_allows_run(conn, &run)? {
-                    return Err(mode_error("MODE_GOAL_NOT_RUNNABLE"));
-                }
                 run.completion_report = None;
                 run.set_state(RunState::Running);
                 continue_run = run.active_turn_id.is_none();
             }
-            _ if goal_changed => (),
             _ => return Ok(unchanged(run)),
         },
         ControlAction::Stop | ControlAction::Remove => finish(&mut run, RunState::Stopped),
     }
     repository::save(conn, &mut run)?;
     apply_finish(conn, &run, &snapshot.definition)?;
+    if run.mode_id == GOAL_MODE_ID && params.action != ControlAction::Pause {
+        crate::session_goals::sync_goal_run_settlement(conn, &run)?;
+    }
     Ok(ContinueResult {
         run,
         continue_run,
@@ -491,7 +587,22 @@ pub fn update(db: &Database, params: UpdateParams) -> Result<ContinueResult> {
         require_text(input, "input")?;
     }
     if let Some(budget) = &params.budget {
-        budget.validate().map_err(invalid_argument)?;
+        let (run, _) = load_run(db.conn(), &params.session_id, &params.run_id)?;
+        if run.mode_id == GOAL_MODE_ID {
+            if budget
+                .max_turns
+                .is_some_and(|turns| !(1..=snapshot::MAX_TURNS).contains(&turns))
+                || budget
+                    .max_tokens
+                    .is_some_and(|tokens| !(0..=MAX_SAFE_INTEGER).contains(&tokens))
+            {
+                return Err(invalid_argument(
+                    "Goal budget is outside its supported range",
+                ));
+            }
+        } else {
+            budget.validate().map_err(invalid_argument)?;
+        }
     }
     let conn = db.conn();
     let (mut run, _) = load_run(conn, &params.session_id, &params.run_id)?;
@@ -499,12 +610,24 @@ pub fn update(db: &Database, params: UpdateParams) -> Result<ContinueResult> {
     if !run.state.is_open() {
         return Err(mode_error("MODE_RUN_CLOSED"));
     }
+    if run.mode_id == GOAL_MODE_ID {
+        if let Some(goal) = crate::session_goals::read_goal(db, &run.session_id)?
+            .filter(|g| g.last_run_id.as_deref() == Some(&run.id))
+        {
+            let turns = goal.turns_used - goal.run_base_turns;
+            let tokens = goal.tokens_used - goal.run_base_tokens;
+            crate::session_goals::update_goal(
+                db, &run.session_id, goal.revision, params.input.as_deref(), None,
+                params.budget.map(|b| b.max_turns.map(|n| n.saturating_add(turns).clamp(1, snapshot::MAX_TURNS))),
+                params.budget.map(|b| b.max_tokens.map(|n| n.saturating_add(tokens).clamp(0, MAX_SAFE_INTEGER))),
+            )?;
+            let updated = repository::owned(conn, &run.session_id, &run.id)?;
+            return Ok(ContinueResult { changed: updated.revision != run.revision, run: updated, continue_run: false });
+        }
+    }
     let mut changed = false;
     if let Some(input) = params.input.filter(|input| *input != run.input) {
         run.input = input;
-        if run.mode_id == GOAL_MODE_ID {
-            run.invalidate_goal_review();
-        }
         changed = true;
     }
     if let Some(budget) = params.budget {
@@ -519,10 +642,7 @@ pub fn update(db: &Database, params: UpdateParams) -> Result<ContinueResult> {
     if !changed {
         return Ok(unchanged(run));
     }
-    let tx = conn.unchecked_transaction()?;
-    session_goals::edit_from_run(&tx, &mut run)?;
-    repository::save(&tx, &mut run)?;
-    tx.commit()?;
+    repository::save(conn, &mut run)?;
     Ok(ContinueResult {
         run,
         continue_run: false,
@@ -545,14 +665,14 @@ pub fn resolve(db: &Database, params: ResolveParams) -> Result<ContinueResult> {
         .unwrap_or(0);
     let stage_id = run.stage_id.clone();
     let approved = params.action == ResolveAction::Approve;
-    let held = run.active_turn_id.is_some();
     let mut continue_run = false;
     if approved {
         if let Transition::Advanced(_) = pass_transition(&mut run, definition) {
             // A turn still holding the claim continues from its own
             // settlement; otherwise Main starts the next turn now.
-            run.advanced_in_turn = held;
-            continue_run = !held;
+            let claimed = run.active_turn_id.is_some();
+            run.advanced_in_turn = claimed;
+            continue_run = !claimed;
         }
     } else {
         run.set_waiting(WaitReason::TurnEnd);
@@ -571,15 +691,8 @@ pub fn resolve(db: &Database, params: ResolveParams) -> Result<ContinueResult> {
         },
     )?;
     repository::save(&tx, &mut run)?;
-    if run.mode_id == GOAL_MODE_ID {
-        if !held && run.state == RunState::Finished {
-            session_goals::settle_goal_run(&tx, &run)?;
-        }
-        if continue_run && !session_goals::goal_allows_run(&tx, &run)? {
-            continue_run = false;
-        }
-    }
     apply_finish(&tx, &run, definition)?;
+    crate::session_goals::sync_goal_run_settlement(&tx, &run)?;
     tx.commit()?;
     Ok(ContinueResult {
         run,
@@ -591,7 +704,14 @@ pub fn resolve(db: &Database, params: ResolveParams) -> Result<ContinueResult> {
 /// Startup recovery: claims die with the process that held them. Runs pause
 /// unless already blocked waiting for the user; nothing is replayed.
 pub fn recover(db: &Database) -> Result<usize> {
-    Ok(repository::release_stale_claims(db.conn())?.len())
+    let tx = db.conn().unchecked_transaction()?;
+    let ids = repository::release_stale_claims(&tx)?;
+    for id in &ids {
+        let run = repository::by_id(&tx, id)?;
+        crate::session_goals::sync_goal_run_settlement(&tx, &run)?;
+    }
+    tx.commit()?;
+    Ok(ids.len())
 }
 
 /// Verify a `tools.execute` Bash call that claims to run a pending `run`
@@ -669,7 +789,7 @@ pub fn prepare_session_mode(
     };
     let mut pause = None;
     if let Some(run) = repository::open_run(db.conn(), session_id)? {
-        if run.mode_id != mode {
+        if run.mode_id != mode && !(run.mode_id == GOAL_MODE_ID && crate::sessions::is_agent_like_mode(&mode)) {
             if snapshot
                 .as_ref()
                 .is_some_and(|snapshot| snapshot.definition.is_staged())
@@ -701,4 +821,9 @@ pub fn configure_session_mode(db: &Database, prepared: PreparedMode) -> Result<O
     run.set_state(RunState::Paused);
     repository::save(db.conn(), &mut run)?;
     Ok(Some(run))
+}
+
+/// Compare-and-reset only the builtin Goal input preference, never model or permission.
+pub fn reset_goal_input(db: &Database, session_id: &str) -> Result<()> {
+    repository::return_session_mode(db.conn(), session_id, GOAL_MODE_ID, "agent")
 }

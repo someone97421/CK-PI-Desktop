@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { register } from "node:module";
 import { fileURLToPath } from "node:url";
+import { SCHEMA_VERSION } from "../packages/shared/dist/protocol.js";
 import { loadModeDefinitions, parseUserModeDocument } from "../packages/agent-runtime/dist/mode-definitions.js";
 import { Host, resolveHostBinary } from "./e2e/host.mjs";
 import { beginTurn, endTurn } from "./e2e/session.mjs";
@@ -154,9 +155,7 @@ async function resumeLegacyRuns(host, scenario, workspace, runs, legacySessionId
 const legacyBinary = process.env.PI_DESKTOP_LEGACY_HOST_BIN;
 if (legacyBinary) {
   register(new URL("../apps/desktop/test/helpers/ts-import-hooks.mjs", import.meta.url));
-  const { createModeCatalogService, readUserModeDocuments } = await import("../apps/desktop/electron/main/runtime/mode-catalog.ts");
   const { legacyPtcResources } = await import("../apps/desktop/electron/main/runtime/legacy-ptc.ts");
-  const { createModeSkillRuntime } = await import("../apps/desktop/electron/main/runtime/mode-skills.ts");
   const { registerComposerIpc } = await import("../apps/desktop/electron/main/ipc/composer-ipc.ts");
   const scenario = fs.mkdtempSync(path.join(scratch, "legacy-ptc-"));
   const data = path.join(scenario, "data");
@@ -180,7 +179,12 @@ if (legacyBinary) {
     fs.writeFileSync(path.join(folder, "prompt.md"), "Legacy mode.");
     fs.writeFileSync(path.join(folder, "reader.md"), "---\nname: reader\ndescription: Read only.\ntools: [Read]\n---\nReview only.");
     fs.writeFileSync(path.join(folder, "skills", "check.md"), "---\nname: check\ndescription: Verify.\n---\nCheck this.");
-    const [document] = await readUserModeDocuments(dir);
+    // 只为旧 Host 构造迁移前的快照，不调用已退役的桌面模式包加载器。
+    const file = name => ({ path: name, text: fs.readFileSync(path.join(folder, name), "utf8") });
+    const document = {
+      dirName: "ptc", filePath: path.join(folder, "mode.yaml"), source: "", templates: {},
+      bundle: { source: file("mode.yaml").text, prompt: file("prompt.md"), subagents: [file("reader.md")] },
+    };
     const parsed = parseUserModeDocument(document, { source: "user", fallbackName: "ptc" });
     assert.ok(parsed.ok, JSON.stringify(parsed.errors));
     const bundled = (await legacy.call("session.create", { mode: "ptc", modeSnapshot: parsed.definition })).session;
@@ -234,29 +238,25 @@ if (legacyBinary) {
     assert.equal(await modeOf(custom.id), "ptc");
     assert.equal((await current.call("settings.get")).defaultMode, "ptc");
     assert.equal((await current.call("settings.get")).codemodeEnabled, false);
-    const catalog = createModeCatalogService({ dir });
-    const resources = await legacyPtcResources(current, catalog, "ptc", bundled.id);
-    assert.deepEqual(resources.bundle.subagents.map(role => role.name), ["reader"]);
-    assert.equal(resources.bundle.includeGlobalSubagents, false);
-    const skills = createModeSkillRuntime({ catalog, getHost: () => current });
+    const resources = await legacyPtcResources(current, "ptc", bundled.id);
+    assert.deepEqual(resources.ptcSnapshot, parsed.definition);
+    assert.equal(await legacyPtcResources(current, "ptc", fresh.id), undefined);
     const handlers = new Map();
     registerComposerIpc({
       registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
       plugins: { listLoaded: () => [], getSkills: () => [], getCommands: () => [] },
       agentExtensions: { allCommands: () => [] }, optionalWorkspaceRoot: async () => workspace,
-      activeUserSkills: async () => [], modeSkills: skills.catalog, pluginActiveInProject: () => true,
+      getComposerSession: async id => (await current.call("session.get", { id, messageLimit: 1 })).session,
+      activeUserSkills: async () => [], pluginActiveInProject: () => true,
       loadComposerTemplatesCached: async () => [],
     });
     const menu = async sessionId => (await handlers.get("pi-desktop/composer/commands")({ mode: "ptc", sessionId }))
       .commands.filter(command => command.skillId?.startsWith("mode:"));
-    const [entry] = await menu(bundled.id);
-    assert.equal(entry.skillId, "mode:ptc/check");
-    assert.equal((await skills.loadForSession(entry.skillId, bundled.id)).body, "Check this.");
+    assert.deepEqual(await menu(bundled.id), []);
     assert.deepEqual(await menu(fresh.id), []);
-    await assert.rejects(skills.loadForSession(entry.skillId, fresh.id));
     fs.renameSync(folder, path.join(scenario, "moved-mode"));
-    assert.deepEqual((await legacyPtcResources(current, catalog, "ptc", bundled.id)).bundle.subagents, []);
-    await assert.rejects(skills.loadForSession(entry.skillId, bundled.id));
+    assert.deepEqual(await legacyPtcResources(current, "ptc", bundled.id), resources);
+    assert.deepEqual(await menu(bundled.id), []);
     await resumeLegacyRuns(current, scenario, workspace, [
       { original: staged, codemodeEnabled: true },
       { original: stagedOptOut, codemodeEnabled: false },
@@ -283,10 +283,10 @@ if (legacyBinary) {
     });
     assert.ifError(refused.error);
     assert.notEqual(refused.status, 0);
-    assert.ok(refused.stderr.includes(`database schema version 40 is newer than supported ${legacyVersion}`));
-    for (let version = legacyVersion; version <= 40; version += 1) {
+    assert.ok(refused.stderr.includes(`database schema version ${SCHEMA_VERSION} is newer than supported ${legacyVersion}`));
+    for (let version = legacyVersion; version <= SCHEMA_VERSION; version += 1) {
       const before = version < 40;
-      const source = before ? `${file}.v${version}.bak` : copy;
+      const source = version < SCHEMA_VERSION ? `${file}.v${version}.bak` : copy;
       const check = new DatabaseSync(source, { readOnly: true });
       try {
         assert.equal(check.prepare("PRAGMA user_version").get().user_version, version);
@@ -300,7 +300,7 @@ if (legacyBinary) {
         const row = check.prepare("SELECT mode, mode_snapshot_hash FROM sessions WHERE id=?");
         assert.equal(row.get(old.id).mode, before ? "ptc" : "plan");
         assert.ok(row.get(custom.id).mode_snapshot_hash);
-        assert.equal(row.get(fresh.id)?.mode, before ? undefined : "ptc");
+        assert.equal(row.get(fresh.id)?.mode, version < SCHEMA_VERSION ? undefined : "ptc");
         const runHash = check.prepare("SELECT snapshot_hash FROM mode_runs WHERE id=?").get(returning.id).snapshot_hash;
         const target = check.prepare("SELECT json FROM mode_snapshots WHERE hash=?");
         assert.equal(JSON.parse(target.get(damaged.snapshotHash).json).permission, "invalid");
@@ -330,7 +330,7 @@ if (legacyBinary) {
       assert.equal((await restored.call("modes.get", { sessionId: returning.sessionId })).run.id, returning.id);
     } finally { await restored.stop(); }
     assert.equal(digest(backup), checksum);
-    console.log(`PASS v${legacyVersion} to v40: legacy PTC, JSON import, context cache, isolated damage, backup restore, restart and downgrade refusal.`);
+    console.log(`PASS v${legacyVersion} to v${SCHEMA_VERSION}: legacy PTC, JSON import, context cache, isolated damage, backup restore, restart and downgrade refusal.`);
   } finally {
     await legacy.stop();
     await current.stop();
@@ -355,7 +355,7 @@ for (const [version, constrained] of [[31, true], [32, false], [32, true]]) {
     await host.stop();
     db = new DatabaseSync(file);
     const currentVersion = db.prepare("PRAGMA user_version").get().user_version;
-    assert(currentVersion >= 33);
+    assert.equal(currentVersion, SCHEMA_VERSION);
     db.exec("PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON; BEGIN;");
     if (constrained) {
       const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='sessions'").get().sql;

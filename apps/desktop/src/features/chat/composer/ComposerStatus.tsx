@@ -10,6 +10,7 @@ import {
 import type { ComposerDropItem } from "../../../lib/composer-drop";
 import {
   isPendingQueuedPrompt,
+  isPromotedQueuedPrompt,
   type QueuedPrompt,
   type QueuedPromptDirection,
 } from "../../../lib/queued-prompts";
@@ -56,83 +57,94 @@ export function ComposerStatus({
               requestTextWithoutAnnotations(item.content).trim() ||
               item.draft.fileReferences.map((reference) => reference.name).join(", ") ||
               t("chat.queuedPromptEmpty");
-            const saving = isPendingQueuedPrompt(item);
-            const pending = saving || item.sendPending === true;
-            // Send now locks only while its own request is in flight: a row the
-            // Host already promoted locally must not stay locked, and neither
-            // must a row whose steering request just finished.
-            const sendNowLocked = approvalPending || pending;
-            const actionLocked = approvalPending || pending;
-            const editOrMoveLocked = actionLocked || item.priority !== undefined;
+            const promoted = isPromotedQueuedPrompt(item);
+            const deliveryUncertain = item.deliveryUncertain === true;
+            const pending = isPendingQueuedPrompt(item);
+            const remoteReadOnly = item.sessionId.startsWith("remote:");
+            const actionsLocked = promoted || deliveryUncertain || pending;
+            const sendNowLocked = approvalPending || actionsLocked;
+            // Pending rows have no Host id. Promoted rows keep their order,
+            // and the Host decides whether cancellation wins delivery.
             const actionLabel = (action: string) =>
-              saving ? `${action} · ${t("common.saving")}` :
-              item.sendPending ? `${action} · ${t("chat.sendNowPending")}` : action;
+              promoted || deliveryUncertain
+                ? `${action} · ${t(deliveryUncertain ? "chat.sendNowUncertain" : "chat.sendNowPending")}`
+                : pending
+                  ? `${action} · ${t("common.saving")}`
+                  : action;
             return (
               <div
                 key={item.id}
                 className="composer-queued-prompt"
                 role="listitem"
                 data-testid="queued-prompt"
-                data-priority={item.priority !== undefined ? "true" : "false"}
+                data-priority={promoted ? "true" : "false"}
               >
                 <span className="composer-queued-prompt-text" title={label}>
                   {label}
                 </span>
-                <TooltipButton
-                  type="button"
-                  className="composer-queued-prompt-action composer-queued-prompt-move-up"
-                  tooltip={actionLabel(t("chat.moveQueuedPromptUp"))}
-                  ariaLabel={actionLabel(t("chat.moveQueuedPromptUp"))}
-                  disabled={editOrMoveLocked}
-                  aria-disabled={editOrMoveLocked}
-                  onClick={() => void moveQueuedPrompt(item.id, "up")}
-                >
-                  <IconArrowUp size={13} aria-hidden />
-                </TooltipButton>
-                <TooltipButton
-                  type="button"
-                  className="composer-queued-prompt-action composer-queued-prompt-move-down"
-                  tooltip={actionLabel(t("chat.moveQueuedPromptDown"))}
-                  ariaLabel={actionLabel(t("chat.moveQueuedPromptDown"))}
-                  disabled={editOrMoveLocked}
-                  aria-disabled={editOrMoveLocked}
-                  onClick={() => void moveQueuedPrompt(item.id, "down")}
-                >
-                  <IconArrowDown size={13} aria-hidden />
-                </TooltipButton>
-                <TooltipButton
-                  type="button"
-                  tooltip={actionLabel(t("chat.sendNow"))}
-                  ariaLabel={actionLabel(t("chat.sendNow"))}
-                  className="composer-queued-prompt-send-now"
-                  disabled={sendNowLocked}
-                  aria-disabled={sendNowLocked}
-                  onClick={() => void sendQueuedNow(item.id)}
-                >
-                  {saving ? t("common.saving") : pending ? t("chat.sendNowPending") : t("chat.sendNow")}
-                </TooltipButton>
-                <TooltipButton
-                  type="button"
-                  className="composer-queued-prompt-action composer-queued-prompt-edit"
-                  tooltip={actionLabel(t("chat.editQueuedPrompt"))}
-                  ariaLabel={actionLabel(t("chat.editQueuedPrompt"))}
-                  disabled={editOrMoveLocked}
-                  aria-disabled={editOrMoveLocked}
-                  onClick={() => editQueuedPrompt(item.id)}
-                >
-                  <IconPencil size={13} aria-hidden />
-                </TooltipButton>
-                <TooltipButton
-                  type="button"
-                  className="composer-queued-prompt-action composer-queued-prompt-remove"
-                  tooltip={actionLabel(t("chat.removeQueuedPrompt"))}
-                  ariaLabel={actionLabel(t("chat.removeQueuedPrompt"))}
-                  disabled={actionLocked}
-                  aria-disabled={actionLocked}
-                  onClick={() => removeQueuedPrompt(item.id)}
-                >
-                  <IconX size={13} aria-hidden />
-                </TooltipButton>
+                {remoteReadOnly ? null : (
+                  <>
+                    <TooltipButton
+                      type="button"
+                      className="composer-queued-prompt-action composer-queued-prompt-move-up"
+                      tooltip={actionLabel(t("chat.moveQueuedPromptUp"))}
+                      ariaLabel={actionLabel(t("chat.moveQueuedPromptUp"))}
+                      disabled={actionsLocked}
+                      aria-disabled={actionsLocked}
+                      onClick={() => void moveQueuedPrompt(item.id, "up")}
+                    >
+                      <IconArrowUp size={13} aria-hidden />
+                    </TooltipButton>
+                    <TooltipButton
+                      type="button"
+                      className="composer-queued-prompt-action composer-queued-prompt-move-down"
+                      tooltip={actionLabel(t("chat.moveQueuedPromptDown"))}
+                      ariaLabel={actionLabel(t("chat.moveQueuedPromptDown"))}
+                      disabled={actionsLocked}
+                      aria-disabled={actionsLocked}
+                      onClick={() => void moveQueuedPrompt(item.id, "down")}
+                    >
+                      <IconArrowDown size={13} aria-hidden />
+                    </TooltipButton>
+                    <TooltipButton
+                      type="button"
+                      className="composer-queued-prompt-send-now"
+                      tooltip={actionLabel(t("chat.sendNow"))}
+                      ariaLabel={actionLabel(t("chat.sendNow"))}
+                      disabled={sendNowLocked}
+                      aria-disabled={sendNowLocked}
+                      onClick={() => void sendQueuedNow(item.id)}
+                    >
+                      {promoted || deliveryUncertain
+                        ? t(deliveryUncertain ? "chat.sendNowUncertain" : "chat.sendNowPending")
+                        : pending
+                          ? t("common.saving")
+                          : t("chat.sendNow")}
+                    </TooltipButton>
+                    <TooltipButton
+                      type="button"
+                      className="composer-queued-prompt-action composer-queued-prompt-edit"
+                      tooltip={actionLabel(t("chat.editQueuedPrompt"))}
+                      ariaLabel={actionLabel(t("chat.editQueuedPrompt"))}
+                      disabled={actionsLocked}
+                      aria-disabled={actionsLocked}
+                      onClick={() => editQueuedPrompt(item.id)}
+                    >
+                      <IconPencil size={13} aria-hidden />
+                    </TooltipButton>
+                    <TooltipButton
+                      type="button"
+                      className="composer-queued-prompt-action composer-queued-prompt-remove"
+                      tooltip={pending ? actionLabel(t("chat.removeQueuedPrompt")) : t("chat.removeQueuedPrompt")}
+                      ariaLabel={pending ? actionLabel(t("chat.removeQueuedPrompt")) : t("chat.removeQueuedPrompt")}
+                      disabled={pending}
+                      aria-disabled={pending}
+                      onClick={() => removeQueuedPrompt(item.id)}
+                    >
+                      <IconX size={13} aria-hidden />
+                    </TooltipButton>
+                  </>
+                )}
               </div>
             );
           })}

@@ -1,5 +1,6 @@
 import type { UiMessage } from "@pi-desktop/shared";
 import { transcriptHasLayout } from "./transcript-scroll";
+import { transcriptBookmarkWindow } from "./transcript-window";
 
 export type TranscriptReadingPosition = {
   pinned: boolean;
@@ -132,7 +133,7 @@ export function captureTranscriptReadingPosition(
 ): TranscriptReadingPosition | undefined {
   if (!transcriptHasLayout(scroller)) return;
   const transcriptRevision = historical ? undefined : transcriptReadingRevision(messages);
-  if (pinned) return { pinned, offset: 0, scrollTop: scroller.scrollTop, windowSize, transcriptRevision };
+  if (pinned) return { pinned, offset: 0, scrollTop: scroller.scrollTop, windowSize: transcriptBookmarkWindow(pinned, windowSize), transcriptRevision };
   const viewport = scroller.getBoundingClientRect();
   // 优先锚定可见消息本身：翻页前插时回答组的首条消息会变，消息自身的身份与偏移不变。
   // 同时记录条目最外层行：过程抽屉折叠后内层行会卸载，书签恢复回退到外层行。

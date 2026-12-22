@@ -13,6 +13,7 @@ function render(locale) {
   const calls = [];
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, {
+      dataset: {},
       id, disabled: false, hidden: false, value: "", textContent: "", title: "",
       handlers: new Map(),
       addEventListener(name, fn) { this.handlers.set(name, fn); },

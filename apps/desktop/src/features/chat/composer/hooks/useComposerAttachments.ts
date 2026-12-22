@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { TFunction } from "i18next";
 import { ensureDraftSession, useAppStore } from "../../../../stores/app-store";
-import { COMPOSER_FILE_DRAG_TYPE, FILE_LINES_CLIPBOARD_TYPE, MAX_FILE_LINE_REFERENCES, browserElementFileName, parseFileLineReference, parseSessionLinks, sessionLinkSpans, type BrowserElementAttachmentRequest, type BrowserElementAttachmentResult, type FileLineReference } from "@pi-desktop/shared";
+import { COMPOSER_FILE_DRAG_TYPE, FILE_LINES_CLIPBOARD_TYPE, MAX_FILE_LINE_REFERENCES, browserElementFileName, parseFileLineReference, parseSessionLinks, sessionLinkSpans, type BrowserElementAttachment, type FileLineReference } from "@pi-desktop/shared";
 import { api } from "../../../../lib/api";
 import {
   HOME_DRAFT_KEY,
@@ -38,9 +38,10 @@ import {
 import type { ComposerDraftController } from "./useComposerDraft";
 import { copyChipSelection, pasteChipSelection } from "../chip-clipboard";
 import { normalizeProjectPath } from "../../../../lib/sidebar-session-groups";
-import { onComposerBrowserElement } from "../browser-element-attachment";
+import { onComposerBrowserElement, type SaveBrowserElement } from "../browser-element-attachment";
 
 type UseComposerAttachmentsOptions = {
+  invalidateComposerTransforms: () => void;
   inputBlocked: boolean;
   attachmentsAllowed?: boolean;
   activeSessionId: string | null | undefined;
@@ -91,6 +92,7 @@ export function useComposerAttachments({
   largePasteThreshold,
   largePasteAsFile = true,
   t,
+  invalidateComposerTransforms,
   draft,
 }: UseComposerAttachmentsOptions): ComposerAttachmentsController {
   const [pasting, setPasting] = useState(false);
@@ -99,8 +101,8 @@ export function useComposerAttachments({
   const [droppedDirectories, setDroppedDirectories] = useState<ComposerDropItem[]>([]);
   const attachmentInputBlocked = inputBlocked || !attachmentsAllowed;
   const isInputBlocked = attachmentInputBlocked || pasting;
-  const pluginDropTarget = useRef({ activeSessionId, draftKey, isInputBlocked, attachmentInputBlocked });
-  pluginDropTarget.current = { activeSessionId, draftKey, isInputBlocked, attachmentInputBlocked };
+  const pluginDropTarget = useRef({ activeSessionId, draftKey, isInputBlocked, largePasteAsFile });
+  pluginDropTarget.current = { activeSessionId, draftKey, isInputBlocked, largePasteAsFile };
 
   const snapshotReferences = (sourceSessionId: string) =>
     draft.snapshotReferences(sourceSessionId);
@@ -171,6 +173,7 @@ export function useComposerAttachments({
       // MIME/extension metadata after selection.
       const result = await api.pickFiles();
       if (result.canceled || !result.token) return;
+      if (pluginDropTarget.current.draftKey !== draftKey) return;
 
       const editor = draft.ref.current;
       const sourceValue = editor ? readEditorValue(editor) : draft.valueRef.current;
@@ -648,48 +651,28 @@ export function useComposerAttachments({
     }
   };
 
-  const attachBrowserElement = async (
-    { sessionId, markup, expiresAt }: BrowserElementAttachmentRequest,
-    signal: AbortSignal,
-  ): Promise<BrowserElementAttachmentResult> => {
-    if (signal.aborted || Date.now() >= expiresAt) return "cancelled";
+  /** A Browser element added from the work panel becomes an HTML file card at the caret (#2393). */
+  const attachBrowserElement = async ({ sessionId }: BrowserElementAttachment, save: SaveBrowserElement) => {
     const editor = draft.ref.current;
     const state = useAppStore.getState();
-    if (!editor || sessionId !== activeSessionId || state.activeSessionId !== sessionId) return "unavailable";
-    const unavailable = () => {
+    if (!editor || sessionId !== activeSessionId || state.activeSessionId !== sessionId) return false;
+    if (isInputBlocked || !largePasteAsFile) {
       state.showToast(t("chat.browserElementUnavailable"), { variant: "error" });
-      return "unavailable" as const;
-    };
-    if (isInputBlocked) return unavailable();
-
+      return false;
+    }
     const projectPath = state.activeProjectPath;
-    let selectionChanged = false;
-    const unsubscribe = useAppStore.subscribe(current => {
-      if (current.activeSessionId !== sessionId || current.activeProjectPath !== projectPath) selectionChanged = true;
-    });
+    const revision = readComposerDraftRevision(draftKey);
     const isCurrent = () => {
       const target = pluginDropTarget.current;
-      return !signal.aborted && Date.now() < expiresAt && !selectionChanged && draft.ref.current === editor &&
-        target.activeSessionId === sessionId && target.draftKey === draftKey;
+      const current = useAppStore.getState();
+      return !target.isInputBlocked && target.largePasteAsFile && readComposerDraftRevision(draftKey) === revision &&
+        draft.ref.current === editor && target.activeSessionId === sessionId && target.draftKey === draftKey &&
+        current.activeSessionId === sessionId && current.activeProjectPath === projectPath;
     };
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      unsubscribe();
-      signal.removeEventListener("abort", release);
-      setPasting(false);
-    };
-    signal.addEventListener("abort", release, { once: true });
-    setPasting(true);
     try {
       const name = browserElementFileName(t("chat.browserElementFileLabel"), new Date());
-      const data = new TextEncoder().encode(markup).buffer;
-      const { files: [file] } = await api.pasteFiles(sessionId, [{ name, mimeType: "text/html", data }]);
-      if (!isCurrent()) return "cancelled";
-      // This operation owns `pasting`; only recheck whether input itself was disabled.
-      if (pluginDropTarget.current.attachmentInputBlocked) return unavailable();
-      if (!file) throw new Error(t("chat.browserElementUnavailable"));
+      const file = await save(name);
+      if (!file || !isCurrent()) return false;
       const caret = editorSelectionRange(editor).end;
       const source = readEditorValue(editor);
       const token = nextChipToken();
@@ -698,21 +681,19 @@ export function useComposerAttachments({
         createFileReference(file.path, file.name, sessionId, { ...file, token }),
       ];
       const value = source.slice(0, caret) + token + source.slice(caret);
-      writeComposerDraft(draftKey, { text: value, fileReferences: references.map(draftFileReference) }, state.workspace?.path);
+      invalidateComposerTransforms();
+      writeComposerDraft(draftKey, { text: value, fileReferences: references.map(draftFileReference) }, projectPath ?? undefined);
       draft.applyEditorDraft(value, references, caret + token.length);
       editor.focus();
-      return "added";
+      return true;
     } catch (error) {
-      if (!isCurrent()) return "cancelled";
-      showErrorToast(error);
-      return "failed";
-    } finally {
-      release();
+      if (isCurrent()) showErrorToast(error);
+      return false;
     }
   };
   const browserElementInput = useRef(attachBrowserElement);
   browserElementInput.current = attachBrowserElement;
-  useEffect(() => onComposerBrowserElement((attachment, signal) => browserElementInput.current(attachment, signal)), []);
+  useEffect(() => onComposerBrowserElement((attachment, save) => browserElementInput.current(attachment, save)), []);
 
   const onComposerDragEnter = (event: ReactDragEvent<HTMLDivElement>) => {
     if (!hasComposerReferenceDrag(event.dataTransfer) && !hasComposerFileDrag(event.dataTransfer)) return;

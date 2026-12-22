@@ -40,8 +40,11 @@ test("both shipped locales provide guidance and runtime metric copy", () => {
   }
 });
 
-test("the slash hint keeps the core session command aliases available", () => {
-  for (const alias of ["new", "compact", "agent-mode", "ptc-mode", "plan-mode", "goal-mode"]) {
+test("the slash hint keeps the core task and session command aliases available", () => {
+  for (const alias of ["plan", "goal", "new", "compact", "fast"]) {
     assert.match(builtinCommands, new RegExp(`slash: "${alias}"`), alias);
+  }
+  for (const removed of ["agent-mode", "ptc-mode", "plan-mode", "goal-mode"]) {
+    assert.doesNotMatch(builtinCommands, new RegExp(`slash: "${removed}"`), removed);
   }
 });

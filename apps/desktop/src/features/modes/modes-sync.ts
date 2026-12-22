@@ -1,7 +1,7 @@
 import type { ModeRun } from "@pi-desktop/shared";
 import { useAppStore } from "../../stores/app-store";
 import { modesApi } from "./modes-api";
-import { applyModeRun, loadModeCatalog, loadModeRun, setModeCatalog } from "./modes-store";
+import { applyModeRun, loadModeRun } from "./modes-store";
 
 /**
  * Wiring between the mode IPC events and the modes store.
@@ -14,25 +14,12 @@ export function applyRunUpdate(sessionId: string, run: ModeRun | null): void {
   if (closed) void useAppStore.getState().refreshSessions().catch(() => undefined);
 }
 
-export function refreshModeCatalog(): Promise<void> {
-  return loadModeCatalog(modesApi.catalog);
-}
-
 /** Read one session's run; remote sessions have no staged runs (v1). */
 export function refreshModeRun(sessionId: string): Promise<void> {
   if (sessionId.startsWith("remote:")) return Promise.resolve();
   return loadModeRun(sessionId, modesApi.getRun);
 }
 
-/** Load the catalog once and follow both mode events until disposed. */
 export function startModesSync(): () => void {
-  const offCatalog = modesApi.onCatalogChanged(setModeCatalog);
-  const offRuns = modesApi.onRunChanged((event) => applyRunUpdate(event.sessionId, event.run));
-  void refreshModeCatalog().catch((error: unknown) => {
-    console.warn("[modes] catalog load failed", error);
-  });
-  return () => {
-    offCatalog();
-    offRuns();
-  };
+  return modesApi.onRunChanged((event) => applyRunUpdate(event.sessionId, event.run));
 }

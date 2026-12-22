@@ -3,6 +3,7 @@ mod background_jobs;
 mod computer_rpc;
 mod config_sync_rpc;
 mod context_strategy;
+mod experts_rpc;
 mod file_batches;
 mod gen_ui;
 mod goals_rpc;
@@ -18,10 +19,13 @@ mod review_actions_rpc;
 mod review_query_rpc;
 mod scheduled_rpc;
 mod scheduled_tools;
+mod session_artifacts_rpc;
 mod session_configuration;
 mod session_display;
 mod session_restore;
+mod session_scratch;
 mod session_turn_admission;
+mod skill_catalog;
 mod todos;
 mod window_corner_rpc;
 mod worktree_rpc;
@@ -930,12 +934,13 @@ fn permission_parent_param(params: &Value) -> Result<Option<String>, JsonRpcErro
 /// `session.delete` and `projects.remove` so removing a project cleans up
 /// exactly the same side data as deleting one session.
 fn drop_session_side_data(st: &mut AppState, id: &str) {
-    st.model_execution_turns.release_session(id);
     st.background_tasks.cancel_continuations(Some(id), None, None);
+    st.release_session_admissions(id);
     st.background_tasks.stop_session_running(id);
     scratch::retire_session_dir(&st.data_dir, id);
     visualizations::remove_session_dir(&st.data_dir, id);
     review::remove_session(&st.data_dir, id);
+    crate::session_artifacts::remove_session(&st.data_dir, id);
     st.hashline.drop_session(id);
 }
 
@@ -1003,8 +1008,8 @@ fn normalize_settings_value(mut value: Value) -> Value {
         object.remove("planApprovalPermissionMode");
         crate::config_sync::domains::remove_retired_application_settings(object);
         crate::config_sync::domains::migrate_provider_retry_count(object);
-        if object.get("defaultMode").and_then(Value::as_str) == Some("chat") {
-            object.insert("defaultMode".into(), Value::String("plan".into()));
+        if let Some(mode) = object.get_mut("defaultMode") {
+            *mode = json!(crate::session_experts::normalize_base_mode(mode.as_str()));
         }
         let defaults = json!({
             "defaultMode": "agent",
@@ -1396,6 +1401,7 @@ fn validate_settings_value(value: &Value) -> Result<(), JsonRpcError> {
         "infiniteProviderRetry",
         "keepAwakeWhileRunning",
         "foregroundCacheWarmingEnabled",
+        "sessionArtifactsEnabled",
     ] {
         if object.get(key).is_some_and(|value| !value.is_boolean()) {
             return Err(rpc_err(
@@ -1559,9 +1565,11 @@ fn shell_changed_result(
 
 fn plan_rpc_err(error: impl ToString) -> JsonRpcError {
     let message = error.to_string();
-    let error_code = message
-        .split_whitespace()
-        .next()
+    let token = message.split_whitespace().next();
+    if token == Some(crate::task_slot::TASK_SLOT_OCCUPIED_CODE) {
+        return experts_rpc::task_slot_occupied_err(message);
+    }
+    let error_code = token
         .filter(|code| code.starts_with("PLAN_"))
         .unwrap_or("PLAN_INTERNAL")
         .to_string();
@@ -1805,7 +1813,7 @@ fn resolve_plan_workspace_if_available(
 }
 
 /// Push one notification line to the caller's stream.
-fn send_notification(tx: &mpsc::UnboundedSender<String>, method: &str, params: Value) {
+pub(crate) fn send_notification(tx: &mpsc::UnboundedSender<String>, method: &str, params: Value) {
     let note = JsonRpcNotification {
         jsonrpc: "2.0",
         method: method.to_string(),
@@ -1887,22 +1895,8 @@ async fn execute_plugin_tool(
         let mut st = state.lock().await;
         st.plugin_execs.insert(execution_id.clone(), otx);
     }
-    emit_notification(
-        tx,
-        "plugins.execute",
-        json!({
-            "executionId": execution_id,
-            "sessionId": p.session_id,
-            "turnId": p.turn_id,
-            "toolCallId": p.tool_call_id,
-            "toolName": p.tool_name,
-            "ptcBinding": p.ptc_binding,
-            "args": p.args,
-            "mode": session_mode,
-            "planSafeActions": p.plan_safe_actions,
-        }),
-    )
-    .await;
+    let payload = experts_rpc::build_plugin_execute_payload(&execution_id, p, session_mode);
+    emit_notification(tx, "plugins.execute", payload).await;
 
     let outcome = tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), orx).await;
     let duration_ms = started.elapsed().as_millis() as u64;
@@ -2182,6 +2176,10 @@ pub(crate) async fn handle_request(
 
     if method.starts_with("modes.") {
         return modes_rpc::handle(state, &tx, method, params).await;
+    }
+
+    if method.starts_with("experts.") || method.starts_with("task.") {
+        return experts_rpc::handle(state, &tx, method, params).await;
     }
 
     match method {
@@ -2477,6 +2475,9 @@ pub(crate) async fn handle_request(
                 .kv_delete("app", "currentProjectId")
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             Ok(json!({ "ok": true }))
+        }
+        method if method.starts_with("sessionArtifacts.") => {
+            session_artifacts_rpc::handle(&state, method, params).await
         }
         "review.turns" | "review.changes" | "review.context" | "review.sessionFiles" => {
             review_query_rpc::handle(&state, method, params).await
@@ -2817,6 +2818,9 @@ pub(crate) async fn handle_request(
             Ok(json!({ "sessions": sessions }))
         }
         "session.create" => {
+            if let Some(mode) = params.get("mode").and_then(Value::as_str) {
+                modes_rpc::check_session_mode(mode)?;
+            }
             let thinking_level = thinking_level_param(&params)?;
             let fast_mode = fast_mode_param(&params)?.unwrap_or(false);
             let permission_parent = permission_parent_param(&params)?;
@@ -2856,7 +2860,11 @@ pub(crate) async fn handle_request(
             } else {
                 None
             };
-            let session = sessions::create_session_with_mode_snapshot(
+            let project_path_str = params.get("projectPath").and_then(|v| v.as_str());
+            let expert_binding =
+                crate::session_experts::parse_expert_binding_param(&params, project_path_str)
+                    .map_err(experts_rpc::map_err)?;
+            let mut session = sessions::create_session_with_mode_snapshot(
                 &st.db,
                 sessions::SessionCreateOptions {
                     draft_id: params.get("draftId").and_then(|v| v.as_str()).map(str::to_string),
@@ -2876,10 +2884,7 @@ pub(crate) async fn handle_request(
                         .get("modelId")
                         .and_then(|v| v.as_str())
                         .map(str::to_string),
-                    project_path: params
-                        .get("projectPath")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string),
+                    project_path: project_path_str.map(str::to_string),
                     temporary_workspace_path: params
                         .get("temporaryWorkspacePath")
                         .and_then(|v| v.as_str())
@@ -2891,6 +2896,12 @@ pub(crate) async fn handle_request(
                 params.get("modeSnapshot"),
             )
             .map_err(modes_rpc::error)?;
+            crate::session_experts::bind_created_session(
+                &st.db,
+                &mut session,
+                expert_binding.as_ref(),
+            )
+            .map_err(experts_rpc::map_err)?;
             let Some(_) = isolated_project else {
                 let session = remote_tools::decorate_session(
                     &st.db,
@@ -2956,6 +2967,8 @@ pub(crate) async fn handle_request(
                 ),
             };
             let st = state.lock().await;
+            crate::session_experts::ensure_move_project_allowed(&st.db, session_id, project_path)
+                .map_err(experts_rpc::map_err)?;
             // An isolated session's worktree belongs to its project's repository.
             let isolated = crate::session_worktrees::registry::for_owner(&st.db, session_id, None)
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
@@ -2989,9 +3002,9 @@ pub(crate) async fn handle_request(
         "contextStrategy.read"
         | "contextStrategy.validate"
         | "contextStrategy.write"
-        | "contextStrategy.history" => {
-            let st = state.lock().await;
-            context_strategy::handle(&st, method, &params)
+        | "contextStrategy.history"
+        | "plugin.sessionContext" => {
+            context_strategy::dispatch(&mut *state.lock().await, method, &params)
         }
         "session.restoreContext" => {
             let st = state.lock().await;
@@ -3012,6 +3025,10 @@ pub(crate) async fn handle_request(
         "session.historyPage" => {
             let st = state.lock().await;
             session_restore::history_page(&st.db, &params)
+        }
+        "session.containsMessage" => {
+            let st = state.lock().await;
+            session_restore::contains_message(&st.db, &params)
         }
         "todos.get" => {
             let session_id = params
@@ -3429,15 +3446,9 @@ pub(crate) async fn handle_request(
             .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             Ok(json!({ "messages": messages }))
         }
-        "session.getScratchPath" => {
-            let session_id = params
-                .get("sessionId")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| rpc_err(1002, "sessionId required", "INVALID_PARAMS"))?;
+        "session.getScratchPath" | "session.ensureScratchDirectory" => {
             let st = state.lock().await;
-            let path = scratch::session_dir(&st.data_dir, session_id)
-                .ok_or_else(|| rpc_err(1002, "invalid session id", "INVALID_PARAMS"))?;
-            Ok(json!({ "path": path.to_string_lossy() }))
+            session_scratch::resolve(&st, &params, method == "session.ensureScratchDirectory")
         }
 
         "session.import" => {
@@ -3760,6 +3771,20 @@ pub(crate) async fn handle_request(
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             Ok(json!({ "moved": moved }))
         }
+        "session.queueSteerAttempt" => {
+            let id = params
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| rpc_err(1002, "id required", "INVALID_PARAMS"))?;
+            let attempted = params
+                .get("attempted")
+                .and_then(|v| v.as_bool())
+                .ok_or_else(|| rpc_err(1002, "attempted required", "INVALID_PARAMS"))?;
+            let st = state.lock().await;
+            let updated = turn_queue::set_steer_attempted(&st.db, id, attempted)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            Ok(json!({ "updated": updated }))
+        }
 
         "notification.list" => {
             let unread_only = params
@@ -4071,6 +4096,9 @@ pub(crate) async fn handle_request(
             let action = params.get("action").and_then(|v| v.as_str()).unwrap_or("");
             let version = params.get("version").and_then(|v| v.as_i64());
             let target = params.get("targetPermissionMode").and_then(|v| v.as_str());
+            let ack_sha = params
+                .get("acknowledgeModifiedSha256")
+                .and_then(|v| v.as_str());
             let resolution = {
                 let guard = state.lock().await;
                 let st = &*guard;
@@ -4080,7 +4108,7 @@ pub(crate) async fn handle_request(
                     None
                 };
                 st.plans
-                    .resolve(
+                    .resolve_with_ack(
                         &st.db,
                         crate::plans::PlanResolveParams {
                             workspace_root: workspace.as_deref(),
@@ -4092,9 +4120,13 @@ pub(crate) async fn handle_request(
                             action,
                             target_permission_mode: target,
                         },
+                        ack_sha,
                     )
                     .map_err(plan_rpc_err)?
             };
+            if let Some(resp) = experts_rpc::plan_file_modified_response(&resolution) {
+                return Ok(resp);
+            }
             let state_name = if resolution.status == plans::STATUS_APPROVED {
                 "inactive"
             } else {
@@ -4512,21 +4544,10 @@ pub(crate) async fn handle_request(
                             command_shell_id.clone(),
                         )
                     } else {
-                        let reason = if external_path_permission {
-                            "Accesses a path outside the session workspace"
-                        } else {
-                            match p.tool_name.as_str() {
-                                "Write" | "Edit" => "Modifies files in your workspace",
-                                "Bash" => "Runs a shell command in your workspace",
-                                name if name.starts_with("mcp_") => {
-                                    "MCP server tool requires approval"
-                                }
-                                name if name.starts_with("plugin_") => {
-                                    "Plugin-provided tool requires approval"
-                                }
-                                _ => "High-risk tool requires approval",
-                            }
-                        };
+                        let reason = PermissionManager::approval_reason(
+                            &p.tool_name,
+                            external_path_permission,
+                        );
                         let (req, rx) = st.permissions.create_request_with_risk_and_shell(
                             crate::permissions::PermissionRequestParams {
                                 session_id: &p.session_id,
@@ -4645,12 +4666,7 @@ pub(crate) async fn handle_request(
                     } else if sessions::is_contract_mode(authorization.permission_mode())
                         && !PermissionManager::plan_mode_allows(&p.tool_name)
                     {
-                        match p.tool_name.as_str() {
-                            "Write" => "WRITE_DISABLED_IN_PLAN",
-                            "Edit" => "EDIT_DISABLED_IN_PLAN",
-                            name if name.starts_with("plugin_") => "PLUGIN_DISABLED_IN_PLAN",
-                            _ => "TOOL_DISABLED_IN_PLAN",
-                        }
+                        PermissionManager::contract_denial_code(&p.tool_name)
                     } else {
                         "TOOL_DENIED"
                     };
@@ -4954,6 +4970,9 @@ pub(crate) async fn handle_request(
                         cancellation,
                         output_tx: Some(tx.clone()),
                         extra_env: worktree_env.clone(),
+                        artifact_capture: crate::session_artifacts::Capture::bind(
+                            &state, &data_dir, &p, &tx,
+                        ),
                         run_in_background: p.run_in_background,
                         yield_after_initial_wait: p.yield_after_initial_wait
                             && !p.run_in_background
@@ -4967,14 +4986,23 @@ pub(crate) async fn handle_request(
                     });
                 }
 
-                let mut result = if p.tool_name == "TodoWrite" {
-                    // The checklist body owns its own trusted-transport checks,
-                    // the atomic write, and the after-commit notification.
+                let mut result = if session_artifacts_rpc::presents_file(&p) {
+                    let capture =
+                        crate::session_artifacts::Capture::bind(&state, &data_dir, &p, &tx)
+                            .filter(|_| !workspace_only && remote_workspace.is_none());
+                    session_artifacts_rpc::present(
+                        capture,
+                        &p,
+                        ws_path.as_deref(),
+                        scratch_path.as_deref(),
+                        visualization_path.as_deref(),
+                        external_path_permission,
+                        call_started,
+                    )
+                    .await
+                } else if p.tool_name == "TodoWrite" {
                     todos::execute_write(&state, &tx, &p, call_started).await?
                 } else if tools::is_desktop_dispatched(&p.tool_name) {
-                    // Plugin and MCP dispatch has its own bounded default, sized
-                    // to outlast Electron's budgets; command-shell timeout
-                    // semantics apply only to Bash.
                     execute_plugin_tool(
                         &state,
                         &tx,
@@ -5035,33 +5063,15 @@ pub(crate) async fn handle_request(
                     && result.content.get("state").and_then(Value::as_str) == Some("running")
                     && result.content.get("backgroundTaskId").and_then(Value::as_str).is_some();
 
-                if let Some(pending) = pending_review {
-                    if result.ok {
-                        match review::finalize_change(&pending) {
-                            Ok(change) => {
-                                if let Some(object) = result.content.as_object_mut() {
-                                    object.insert(
-                                        "review".to_string(),
-                                        serde_json::to_value(change).map_err(|error| {
-                                            rpc_err(1000, error.to_string(), "INTERNAL")
-                                        })?,
-                                    );
-                                }
-                            }
-                            Err(error) => {
-                                tracing::warn!(
-                                    session_id = %p.session_id,
-                                    tool_call_id = %p.tool_call_id,
-                                    error = %error,
-                                    "review snapshot finalization failed"
-                                );
-                                review::discard_change(pending);
-                            }
-                        }
-                    } else {
-                        review::discard_change(pending);
-                    }
-                }
+                session_artifacts_rpc::finalize_review(
+                    &state,
+                    &tx,
+                    &data_dir,
+                    &p,
+                    pending_review,
+                    &mut result,
+                )
+                .await?;
 
                 // ADR 0329: a session that resolved its merge conflict (or
                 // aborted the merge) drops its conflict badge before the turn
@@ -5661,21 +5671,12 @@ pub(crate) async fn handle_request(
             Ok(json!({ "server": server }))
         }
 
-        "skills.list" => {
-            let (level, project_path) = parse_capability_query(&params)?;
-            let mut st = state.lock().await;
-            let skills = st
-                .user_skills
-                .list(level, project_path.as_deref())
-                .map_err(skill_err)?;
-            Ok(json!({ "skills": skills }))
-        }
-        "skills.active" => {
-            let project_path = params.get("projectPath").and_then(Value::as_str);
-            let mut st = state.lock().await;
-            let skills = st.user_skills.active_for(project_path).map_err(skill_err)?;
-            Ok(json!({ "skills": skills }))
-        }
+        "skills.list"
+        | "skills.active"
+        | "skills.workspaceList"
+        | "skills.workspaceRead"
+        | "skills.remoteBinding"
+        | "skills.remoteCatalog" => skill_catalog::handle(state, method, params).await,
         "skills.disabledBuiltins" => {
             let st = state.lock().await;
             Ok(json!({ "disabled": st.user_skills.disabled_builtins() }))

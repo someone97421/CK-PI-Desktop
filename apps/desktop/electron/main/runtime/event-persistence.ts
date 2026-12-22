@@ -262,8 +262,7 @@ function persistAgentEvent(envelope: AgentEventEnvelope): UiMessage | undefined 
     return;
   }
   if (event.type === "agent_end") {
-    // A late terminal event must not close a newer turn, nor restate the
-    // regenerate branch archive below on its behalf.
+    // A late terminal event must not close a newer turn.
     if (isStaleTerminalEvent(envelope)) return;
     completionNoticeTurns.delete(envelope.turnId ?? turnId ?? "");
     const turnFinalization = finishTurn(envelope.sessionId, "completed", undefined, {
@@ -336,13 +335,25 @@ function persistAgentEvent(envelope: AgentEventEnvelope): UiMessage | undefined 
     if (preceding) steeringReplies.add(preceding.id);
     for (const message of [preceding, event.message]) {
       if (!message) continue;
-      void persistenceOutbox.enqueue({
+      const append = {
         key: `message:${envelope.sessionId}:${message.id}`,
         sessionId: envelope.sessionId,
         // 将事件的任务归属一并落盘，重载后仍按当前轮引导分组。
         message: { ...message, ...(taskId ? { taskId } : {}) },
         turnId: envelope.turnId ?? turnId,
-      }, () => runtimeState.host).catch((error) => {
+      };
+      const steering = message === event.message && event.message.steering;
+      const write = steering
+        ? persistenceOutbox.enqueueAndConfirm(append, () => runtimeState.host)
+        : persistenceOutbox.enqueue(append, () => runtimeState.host);
+      if (steering) {
+        trackWrite(write.then(() => emitAgentEvent({
+          ...envelope,
+          event: { type: "user_message_persisted", optimisticMessageId: message.id, message: append.message },
+        })));
+      }
+      void write.catch((error) => {
+        if (steering) void runtimeState.agentHostBridge?.failPromotedDeliveryPersistence(envelope.sessionId, message.id);
         logger.app("persistence", "warn", "steering transcript enqueue failed", {
           sessionId: envelope.sessionId, data: String(error),
         });

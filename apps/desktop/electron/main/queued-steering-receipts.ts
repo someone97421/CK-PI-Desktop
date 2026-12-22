@@ -230,8 +230,13 @@ export function createQueuedSteeringJournal(options: {
         // pending one is an unknown outcome and stays isolated.
         throw new Error(`no accepted steering receipt for ${queuedTurnId}`);
       }
-      // The same key as the live event path keeps a replay idempotent.
-      await outbox.enqueue(
+      const host = getHost();
+      if (!host) throw new Error("host unavailable");
+      const { contains } = await host.call<{ contains: boolean }>("session.containsMessage", {
+        id: receipt.sessionId, messageId: receipt.message.id, turnId: receipt.turnId,
+      });
+      if (contains) return;
+      await outbox.enqueueAndConfirm(
         {
           key: `message:${receipt.sessionId}:${receipt.message.id}`,
           sessionId: receipt.sessionId,

@@ -7,7 +7,7 @@ import type {
 } from "@pi-desktop/shared";
 import {
   migrateKeybindingOverrides,
-  normalizeBuiltinMode,
+  normalizeBaseMode,
   PROTOCOL_VERSION,
 } from "@pi-desktop/shared";
 import { api } from "../lib/api";
@@ -259,7 +259,7 @@ export const useAppStore = create<AppState>((set, get) => {
         let settings = settingsRaw
           ? {
               ...settingsRaw,
-              defaultMode: normalizeBuiltinMode(
+              defaultMode: normalizeBaseMode(
                 (settingsRaw as { defaultMode?: unknown }).defaultMode,
               ),
               // Persisted keybindings can still name the retired window ids

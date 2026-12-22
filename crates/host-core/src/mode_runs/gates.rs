@@ -229,6 +229,7 @@ fn persist(
     }
     repository::save(&tx, run)?;
     apply_finish(&tx, run, definition)?;
+    crate::session_goals::sync_goal_run_settlement(&tx, run)?;
     tx.commit()?;
     Ok(())
 }

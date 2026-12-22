@@ -98,7 +98,7 @@ export function createLiveWorkBridge(input: {
     sessionId: string,
     session: Record<string, unknown>,
     settings: unknown,
-    overrides: { providerId?: string; modelId?: string; thinkingLevel?: ThinkingLevel },
+    overrides: { providerId?: string; modelId?: string; thinkingLevel?: ThinkingLevel; registerSession?: false },
   ) => Promise<LaunchResult>;
   onOperation: (callId: string, update: LiveWorkOperationUpdate) => void;
   onAnnouncementPolicy?: (input: { callId: string; policy: "normal" | "silent" }) => void;
@@ -329,6 +329,8 @@ export function createLiveWorkBridge(input: {
           ...(typeof session.providerId === "string" ? { providerId: session.providerId } : {}),
           ...(typeof session.modelId === "string" ? { modelId: session.modelId } : {}),
           thinkingLevel: "off",
+          // The work session may be running a turn: never re-register its project.
+          registerSession: false,
         },
       );
       const provider = {

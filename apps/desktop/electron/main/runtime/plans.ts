@@ -75,6 +75,8 @@ export type PlanRuntimeDependencies = {
    * Every finalized turn, whether or not its durable end persisted. Mode runs
    * release their claim here so a failed persistence cannot strand a run.
    */
+  onTurnStarted?: (sessionId: string, turnId: string) => void;
+  onTurnFinalized?: (sessionId: string, turnId: string) => void;
   onTurnEnded?: (sessionId: string, turnId: string, end: { reason: TurnEndReason; usage?: MessageUsage; errorCode?: string }) => Promise<void>;
   hasPendingBackgroundWork?: (sessionId: string) => Promise<boolean>;
 };
@@ -104,6 +106,8 @@ export function createPlanRuntime({
   isQuitting,
   onTurnSettled,
   sessionConfiguration,
+  onTurnStarted,
+  onTurnFinalized,
   onTurnEnded,
   hasPendingBackgroundWork,
 }: PlanRuntimeDependencies): {
@@ -197,6 +201,7 @@ function finishTurn(
   if (!isActiveTurn(id, turnId)) {
     planSubmissionTurnIds.delete(finalizationKey);
     releaseTurnClaims(id, turnId);
+    onTurnFinalized?.(id, turnId);
     return Promise.resolve();
   }
 
@@ -323,6 +328,7 @@ function finishTurn(
       // has settled. Ownership is checked by identity, so this teardown can
       // never release a newer turn.
       if (activeTurns.get(id) === turnId) activeTurns.delete(id);
+      onTurnFinalized?.(id, turnId);
       planSubmissionTurnIds.delete(finalizationKey);
       // A host tool can finish shortly after the turn is aborted. Keep metadata
       // long enough for a late tool_end to persist a readable historical row,
@@ -533,7 +539,7 @@ async function dispatchApprovedPlan(rawExecution: unknown): Promise<void> {
       execution.sessionId,
       sessionResult.session,
       settings,
-      { mode: "agent" },
+      { mode: (sessionResult.session.baseMode ?? sessionResult.session.mode) === "ptc" ? "ptc" : "agent" },
     );
     const turn = await runtimeState.host.call<{ turnId: string }>("session.beginTurn", {
       sessionId: execution.sessionId,
@@ -544,7 +550,9 @@ async function dispatchApprovedPlan(rawExecution: unknown): Promise<void> {
     turnId = String(turn.turnId || "").trim();
     if (!turnId) throw new Error("execution turn was not created");
     activeTurns.set(execution.sessionId, turnId);
+    launch.publishSkillSources?.(turnId);
     coordination.recordTurnStart(execution.sessionId, turnId);
+    onTurnStarted?.(execution.sessionId, turnId);
     activeTurnUsages.delete(execution.sessionId);
     approvedExecutionIdsBySession.set(execution.sessionId, execution.id);
     approvedExecutionTurns.set(execution.id, {
@@ -556,7 +564,6 @@ async function dispatchApprovedPlan(rawExecution: unknown): Promise<void> {
       "agent.executeApprovedPlan",
       {
         ...launch.sidecarParams,
-        mode: "agent",
         turnId,
         execution,
       },

@@ -87,7 +87,8 @@ impl WaitReason {
     }
 }
 
-/// Who started the turn holding the claim.
+/// Who started the turn holding the claim. Custom Host-started modes are capped
+/// at `accept-edits`; builtin Goal keeps the selected session permission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Origin {
@@ -259,8 +260,9 @@ pub struct StartParams {
     pub session_id: String,
     pub input: String,
     pub turn_id: String,
+    /// Bind the new run to the session's existing Goal instead of replacing it.
     #[serde(default)]
-    pub persistent_goal: bool,
+    pub bind_existing_goal: bool,
 }
 
 #[derive(Debug, Deserialize)]

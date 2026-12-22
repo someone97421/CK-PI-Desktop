@@ -39,8 +39,6 @@ import { connectorQueueKey, markConnectorQueueRequest } from "./runtime/user-mes
 
 type IpcInvoke = (channel: string, args: readonly unknown[]) => Promise<unknown>;
 
-// Main-process only: a renderer cannot serialize this token over Electron IPC.
-export const QUEUED_STEERING_DURABILITY = Symbol("queued-steering-durability");
 
 type HostLike = {
   call<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
@@ -72,6 +70,7 @@ export type AgentHostBridgeOptions = {
    * is protected only inside the live process.
    */
   steeringJournal?: QueuedSteeringJournal;
+  hasPendingTranscriptMessage?: (sessionId: string, messageId: string) => Promise<boolean>;
 };
 
 /** The local desktop: the SSH-paired owner device of its own Host. */
@@ -80,6 +79,13 @@ export const DESKTOP_PRINCIPAL: Principal = {
   roles: ["owner"],
   pairedDevice: true,
 };
+
+/** In-process marker for queue delivery retries; renderer IPC cannot supply it. */
+export const TRUSTED_STEERING_DELIVERY: unique symbol = Symbol("pi-desktop.trustedSteeringDelivery");
+export const TRUSTED_AGENT_HOST_MESSAGE_ID: unique symbol = Symbol("pi-desktop.trustedAgentHostMessageId");
+/** Set when `agent.steer` failed after the sidecar may already have accepted it. */
+export const STEERING_OUTCOME_UNKNOWN: unique symbol = Symbol("pi-desktop.steeringOutcomeUnknown");
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Electron Main's adapter around the headless Agent Host module (rollout R1,
@@ -112,7 +118,11 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
           sessionId: request.sessionId,
           content: request.content,
           ...(dispatchId ? { sessionMessageId: dispatchId } : {}),
+          ...(request.startGoal !== undefined ? { startGoal: request.startGoal } : {}),
           ...(request.userMessageId ? { messageId: request.userMessageId } : {}),
+          ...(request.userMessageId && UUID_PATTERN.test(request.userMessageId)
+            ? { [TRUSTED_AGENT_HOST_MESSAGE_ID]: request.userMessageId }
+            : {}),
           ...(request.voiceOrigin ? { voiceOrigin: request.voiceOrigin } : {}),
           ...(request.attachments ? { attachments: request.attachments } : {}),
           ...(request.permissionCeiling ? { permissionMode: request.permissionCeiling } : {}),
@@ -166,28 +176,23 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
             sessionId: request.sessionId,
             expectedTurnId: request.turnId,
             content: request.content,
-            ...(request.userMessageId ? { messageId: request.userMessageId } : {}),
             ...(request.voiceOrigin ? { voiceOrigin: request.voiceOrigin } : {}),
             ...(request.attachments ? { attachments: request.attachments } : {}),
+            ...(request.deliveryId ? { [TRUSTED_STEERING_DELIVERY]: request.deliveryId } : {}),
           },
-          QUEUED_STEERING_DURABILITY,
-          request.queuedTurnId,
         ])) as { accepted?: boolean; turnId?: string } | undefined;
         return {
           accepted: result?.accepted === true,
           ...(result?.turnId ? { turnId: result.turnId } : {}),
         };
       } catch (error) {
-        // A queue transfer must be able to tell "the runtime proved it never
-        // accepted this input" (`steeringRejected` releases the entry) from an
-        // unknown outcome (which quarantines it). Swallowing the failure here
-        // would make an unknown result look like a release.
         options.log("warn", "agent host steer failed", {
           sessionId: request.sessionId,
           turnId: request.turnId,
           error: String(error),
         });
-        throw error;
+        if (error && typeof error === "object" && STEERING_OUTCOME_UNKNOWN in error) throw error;
+        return { accepted: false };
       }
     },
     async stop(sessionId: string) {
@@ -278,6 +283,7 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
     approvals,
     queueStore,
     onInputResolved: options.onInputResolved,
+    hasPendingTranscriptMessage: options.hasPendingTranscriptMessage,
     onQueueChange: (sessionId, entries) => {
       options.onQueueChange?.({ sessionId, entries: entries.map(toQueueSummary) });
     },
@@ -360,6 +366,11 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
 
   return {
     agentHost,
+    attach: (sessionId: string) => forIpc(() => agentHost.attach(DESKTOP_PRINCIPAL, {
+      sessionId, role: "owner", includeSnapshot: false,
+    })),
+    reserveTranscriptMessageId: agentHost.reserveTranscriptMessageId.bind(agentHost),
+    failPromotedDeliveryPersistence: agentHost.failPromotedDeliveryPersistence.bind(agentHost),
     startPluginContinuation(delivery: PluginTaskDelivery) {
       const principal = withPluginDelivery({ ...DESKTOP_PRINCIPAL }, delivery);
       return agentHost.startTurn(principal, {
@@ -565,6 +576,7 @@ function toQueueSummary(entry: QueueEntryView): QueuedTurnSummary {
     content: entry.content,
     ...(entry.sessionMessageId ? { sessionMessageId: entry.sessionMessageId } : {}),
     ...(entry.userMessageId ? { userMessageId: entry.userMessageId } : {}),
+    ...(entry.deliveryUncertain ? { deliveryUncertain: true } : {}),
     ...(entry.voiceOrigin ? { voiceOrigin: entry.voiceOrigin } : {}),
     ...(entry.attachments ? { attachments: entry.attachments } : {}),
     position: entry.turn.queuePosition ?? 0,

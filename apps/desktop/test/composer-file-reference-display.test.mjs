@@ -59,7 +59,7 @@ test("文件和目录均可选为引用，独立的箭头按钮进入目录", ()
     composer,
     /Boolean\(fileReference\.plugin\) \|\|[\s\S]*?fileReference\.kind === "session" \|\|[\s\S]*?isPersistedScratchReference\(fileReference\.path\)/,
   );
-  assert.match(composer, /kept = current\.filter\(survives\)/);
+  assert.match(composer, /const kept = references\.filter\(survives\)/);
   assert.doesNotMatch(
     composer,
     /current\.filter\(\(fileReference\) => Boolean\(fileReference\.token\)\)/,

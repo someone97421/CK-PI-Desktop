@@ -1,6 +1,8 @@
-import { FILE_HOSTING_SECRET_REFS } from "@pi-desktop/shared";
+import { FILE_HOSTING_SECRET_REFS, type AppSettings } from "@pi-desktop/shared";
 import { resolveSessionWorkspace } from "./session-workspace";
-import { IPC, type AgentEventEnvelope, type ComputerGrantView, type UiMessage, type AppSettings } from "@pi-desktop/shared";
+import type { SessionSkillScopes } from "./session-skill-scopes";
+import { userSkillsForSkillFailure } from "./skill-failure-catalog";
+import { IPC, type AgentEventEnvelope, type ComputerGrantView, type RemoteWorkspace, type UiMessage } from "@pi-desktop/shared";
 import {
   findSubagentProviderSource,
   modelConfigWithBinding,
@@ -37,6 +39,8 @@ import { createPluginSubagentControl } from "./plugin-subagent-control";
 import type { TaskTranscript } from "./task-transcript";
 import { formatSkillToolContent, type LoadedSkillDocument } from "../skill-document";
 import { currentSystemProxyRelayUrl } from "../network-proxy";
+import type { ExpertServices } from "../experts";
+import { clearActiveBackgroundSubagents, recordActiveBackgroundSubagents } from "./background-subagent-registry";
 
 export type SidecarRuntimeDependencies = {
   runtimeState: RuntimeState;
@@ -70,19 +74,24 @@ export type SidecarRuntimeDependencies = {
   modelsDevCatalog: ModelsDevCatalog;
   effectiveSubagentModelConfig: (...args: any[]) => any;
   browserHost: BrowserHost;
-  computerCursorOverlay: Pick<ComputerCursorOverlay, "apply">;
-  publishComputerGrant: (grant: ComputerGrantView | null) => void;
   plugins: PluginRuntime;
   sessionProjects: Map<string, string | null>;
+  skillScopes: Pick<SessionSkillScopes, "get" | "revokeAll">;
   loadUserSkillBody: (
     id: string,
     projectPath: string | null,
+    sessionId: string,
   ) => Promise<LoadedSkillDocument | null>;
-  activeUserSkills: (projectPath: string | undefined) => Promise<any[]>;
-  loadModeSkillBody?: (id: string, sessionId: string) => Promise<LoadedSkillDocument | null>;
+  activeUserSkills: (projectPath: string | undefined, remote?: RemoteWorkspace) => Promise<any[]>;
   disabledBuiltinSkills: () => Promise<string[]>;
   pluginActiveInProject: (pluginId: string, projectPath: string | null | undefined) => boolean;
   currentNetworkProxy: () => any;
+  /** The agent's drawn cursor. Visualization only (ADR 0342 §10). */
+  computerCursorOverlay: Pick<ComputerCursorOverlay, "apply">;
+  /** Push the live computer-use grant to the renderer's indicator. */
+  publishComputerGrant: (grant: ComputerGrantView | null) => void;
+  /** Session Expert runtime bridge, skill loader, and confirmation broker. */
+  getExpertServices?: () => ExpertServices | undefined;
 };
 
 export function createSidecarRuntime({
@@ -112,16 +121,17 @@ export function createSidecarRuntime({
   modelsDevCatalog,
   effectiveSubagentModelConfig,
   browserHost,
-  computerCursorOverlay,
-  publishComputerGrant,
   plugins,
   sessionProjects,
+  skillScopes,
   loadUserSkillBody,
   activeUserSkills,
-  loadModeSkillBody,
   disabledBuiltinSkills,
   pluginActiveInProject,
   currentNetworkProxy,
+  computerCursorOverlay,
+  publishComputerGrant,
+  getExpertServices,
 }: SidecarRuntimeDependencies): {
   emitAgentEvent: (envelope: AgentEventEnvelope) => void;
   wireSidecar: (sidecar: AgentSidecar) => void;
@@ -197,6 +207,9 @@ export function createSidecarRuntime({
     agentExtensions.cancelPrompts(sessionId);
     plugins.cancelSessionTools(sessionId, "Agent sidecar exited unexpectedly");
     const executionId = approvedExecutionIdsBySession.get(sessionId);
+    const expertSvc = getExpertServices?.();
+    expertSvc?.instances.cancelInFlight(sessionId);
+    await expertSvc?.confirmations.cancelForSession(sessionId).catch(() => undefined);
     if (runtimeState.host) {
       await runtimeState.host.call("plans.abort", { sessionId }).catch(() => undefined);
     }
@@ -250,6 +263,7 @@ export function createSidecarRuntime({
     }
     if (method === "subagent.statusChanged") {
       if (runtimeState.sidecar !== s) return;
+      recordActiveBackgroundSubagents(runtimeState, params);
       sendToRenderer(IPC.event.subagentsChanged, params);
       return;
     }
@@ -351,7 +365,9 @@ export function createSidecarRuntime({
     logger.flushChild("agent");
     const interruptedToolCalls = [...activeToolCalls.values()];
     activeToolCalls.clear();
+    clearActiveBackgroundSubagents(runtimeState);
     runtimeState.sidecar = null;
+    skillScopes.revokeAll();
     steeringReplies.clear();
     if (intentional || isQuitting()) return;
     for (const tool of interruptedToolCalls) {
@@ -477,6 +493,32 @@ export function createSidecarRuntime({
     s.setPluginModelContextReader((params) => runtimeState.sidecar === s && !isQuitting()
       ? readPluginModelContext(params) : Promise.resolve({ contributions: [], hasProviders: true }));
   }
+  s.setExpertBridge({
+    beforeTurnFinish: (params) => {
+      const svc = getExpertServices?.();
+      if (!svc) throw Object.assign(new Error("expert bridge unavailable"), { errorCode: "EXPERT_UNAVAILABLE" });
+      return svc.sidecarBridge.beforeTurnFinish(params);
+    },
+    requestConfirmation: (params) => {
+      const svc = getExpertServices?.();
+      if (!svc) throw Object.assign(new Error("expert bridge unavailable"), { errorCode: "EXPERT_UNAVAILABLE" });
+      return svc.sidecarBridge.requestConfirmation(params);
+    },
+    cancelConfirmation: (params) => {
+      const svc = getExpertServices?.();
+      if (!svc) return Promise.resolve({ ok: true });
+      return svc.confirmations
+        .cancelForSession(params.sessionId, params.confirmationId)
+        .then(() => ({ ok: true }));
+    },
+    executePrivateTool: (params) => {
+      const svc = getExpertServices?.();
+      if (!svc) throw Object.assign(new Error("expert bridge unavailable"), { errorCode: "EXPERT_UNAVAILABLE" });
+      return svc.sidecarBridge.executePrivateTool(params);
+    },
+  });
+  // The directory a session's file tools work in: its isolated worktree
+  // (ADR 0329), project, or host-owned scratch directory (ADR 0124).
   const sessionFileRoot = async (sessionId: string): Promise<string | null> => {
     const host = runtimeState.host;
     return host ? (await resolveSessionWorkspace(host, sessionId)).path : null;
@@ -738,7 +780,7 @@ export function createSidecarRuntime({
   // Plugin skills (D174): the model loads a declared skill document by id.
   // Served in main because the plugin runtime — and the plugin directories —
   // live here, not in host-core.
-  s.setLocalTool("Skill", async ({ args, sessionId }) => {
+  s.setLocalTool("Skill", async ({ args, sessionId, expertRole }) => {
     const id = String((args as { id?: unknown })?.id ?? "").trim();
     if (!id) {
       return {
@@ -750,22 +792,28 @@ export function createSidecarRuntime({
     const projectPath = sessionProjects.get(sessionId) ?? null;
     try {
       await assertBuiltinSkillEnabled(id, disabledBuiltinSkills);
-      // Bundled skills answer first; they are not owned by any plugin. A user
-      // skill is looked up next, and only then a plugin's — the ids cannot
-      // collide, since a plugin skill id always carries a `<pluginId>/` prefix.
+      const expertSkill = await getExpertServices?.()?.instances.loadExpertSkillBody(
+        id,
+        sessionId,
+        expertRole ?? "main",
+      );
       const skill: LoadedSkillDocument =
-        (await loadModeSkillBody?.(id, sessionId)) ??
+        expertSkill ??
         loadBuiltinSkillBody(id) ??
-        (await loadUserSkillBody(id, projectPath)) ??
+        (await loadUserSkillBody(id, projectPath, sessionId)) ??
         plugins.loadSkillBody(id);
       return {
         ok: true,
         content: formatSkillToolContent(skill),
       };
     } catch (error) {
-      const userIds = (await activeUserSkills(projectPath ?? undefined)).map(
-        (skill) => skill.id,
-      );
+      const userIds = (await userSkillsForSkillFailure({
+        sessionId,
+        projectPath,
+        skillScopes,
+        host: runtimeState.host,
+        activeUserSkills,
+      })).map((skill) => skill.id);
       const pluginIds = plugins
         .getSkills()
         .filter((skill) => pluginActiveInProject(skill.pluginId, projectPath))
@@ -809,7 +857,6 @@ export function createSidecarRuntime({
       sendToRenderer(IPC.event.pluginChanged,{ reason: "scaffold" });
     },
   });
-  // 配置完成前不向新请求发布进程，配置失败也不能遗留未受管的子进程。
   try {
     await s.call("sidecar.configure", {
       hostBinary: runtimeState.host?.binaryPath,
@@ -819,6 +866,7 @@ export function createSidecarRuntime({
     });
     if (isQuitting() || s.isClosed()) throw new Error("sidecar closed during configuration");
     if (runtimeState.host) s.setHost(runtimeState.host);
+    clearActiveBackgroundSubagents(runtimeState);
     runtimeState.sidecar = s;
   } catch (error) {
     external.close();

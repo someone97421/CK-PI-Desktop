@@ -1569,6 +1569,9 @@ mod package_sync;
 /// 技能包边界用例独立组织，并共用一个测试夹具。
 #[cfg(test)]
 mod package_tests;
+pub(crate) mod workspace;
+#[cfg(test)]
+mod workspace_tests;
 
 #[cfg(test)]
 mod tests {

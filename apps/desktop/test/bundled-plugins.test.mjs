@@ -27,7 +27,7 @@ test("the file view ships as an ordinary plugin, not a privileged one", () => {
   // re-validates both.
   assert.deepEqual(
     [...manifest.permissions].sort(),
-    ["fs.read", "shell.openExternal", "ui.contextCards", "ui.view"],
+    ["fs.read", "session.artifacts.preview", "session.artifacts.read", "shell.openExternal", "ui.contextCards", "ui.view"],
   );
   // The context-card contribution only exists because the permission is
   // declared, so the two cannot drift apart.
@@ -63,22 +63,27 @@ test("the file view is a sandboxed page over the public bridge", () => {
 });
 
 test("the file manager search panel remains readable in both themes", () => {
-  assert.match(
-    viewBundle,
-    /\.cm-editor \.cm-panel:is\(\.cm-search,\.cm-dialog\) \.cm-textfield\{[^}]*background:var\(--surface\);color:var\(--fg\);caret-color:var\(--fg\)/,
-  );
-  assert.match(
-    viewBundle,
-    /\.cm-editor \.cm-panel:is\(\.cm-search,\.cm-dialog\) \.cm-button\{[^}]*background:var\(--surface-hover\);color:var\(--fg\)/,
-  );
+  const fields = viewBundle.match(/\.cm-editor \.cm-panel:is\(\.cm-search,\s*\.cm-dialog\) \.cm-textfield\{([^}]+)\}/)?.[1];
+  const buttons = viewBundle.match(/\.cm-editor \.cm-panel:is\(\.cm-search,\s*\.cm-dialog\) \.cm-button\{([^}]+)\}/)?.[1];
+  assert.ok(fields?.includes("background:var(--surface)"));
+  assert.ok(fields?.includes("color:var(--fg)"));
+  assert.ok(fields?.includes("caret-color:var(--fg)"));
+  assert.ok(buttons?.includes("background:var(--surface-hover)"));
+  assert.ok(buttons?.includes("color:var(--fg)"));
 });
 
-test("the vendored copy stays traceable to the pinned source and Desktop asset", () => {
+test("the vendored copy stays traceable to its pinned upstream commit and Desktop patches", () => {
   assert.match(upstream, /github\.com\/Tioit-Wang\/pi-desktop-plugin-file-manager/);
-  assert.match(upstream, /插件源码提交 \| `f60a62b04e43223ad6cf99141205c0e0df1d9fee`/);
-  assert.match(upstream, /内置版本 \| `0\.14\.0-pi\.3`/);
-  assert.equal(manifest.version, "0.14.0-pi.3");
-  // 每个已记录的文件必须与实际交付资产匹配。
+  assert.match(upstream, /Source commit \| `14bdb838647c3b5821b4d3d85e376579d4f117b4`/);
+  assert.match(upstream, /Bundled version \| `0\.16\.0-pi\.1`/);
+  assert.equal(manifest.version, "0.16.0-pi.1");
+  for (const channel of ["session.artifacts.list", "session.artifacts.preview", "session:artifactsChanged"]) {
+    assert.ok(viewBundle.includes(channel), channel);
+  }
+  for (const marker of ["art-layout-switch", "artifactTreeView", "artifactListView"]) {
+    assert.ok(viewBundle.includes(marker), marker);
+  }
+  // Every upstream or locally rebuilt file hashes to its recorded value.
   for (const file of [
     "main.js",
     "git-batch.js",
@@ -88,6 +93,7 @@ test("the vendored copy stays traceable to the pinned source and Desktop asset",
     "README.md",
     "CHANGELOG.md",
     "views/index.html",
+    "views/composer-file.js",
     "views/assets/index.js",
     "views/assets/pdfjs-LICENSES.txt",
     "manifest.json",

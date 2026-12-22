@@ -122,8 +122,8 @@ fn run_gate(command: &str, retries: i64) -> Value {
 
 fn checks() -> Value {
     json!({
-        "version": 1, "id": "checks", "label": "Checks", "description": "", "permission": "agent",
-        "prompt": "", "source": "user", "artifacts": [],
+        "version": 1, "id": "goal", "label": "Checks", "description": "", "permission": "agent",
+        "prompt": "", "source": "builtin", "artifacts": [],
         "budget": { "maxTurns": 20, "maxTokens": null }, "returnTo": "agent",
         "stages": [
             { "id": "build", "permission": "agent", "exit": [run_gate(PASS, 0)], "next": "verify" },
@@ -139,11 +139,11 @@ fn error_code(error: &Value) -> &str {
 #[tokio::test]
 async fn run_gates_use_the_exit_code_tools_execute_recorded() {
     let mut h = Harness::new("agent");
-    h.configure("checks", Some(checks())).await.unwrap();
+    h.configure("goal", Some(checks())).await.unwrap();
     let started = h.start("t1").await;
     assert_eq!(started["claimed"], true);
     assert_eq!(started["enteredStage"], true);
-    assert_eq!(started["definition"]["id"], "checks");
+    assert_eq!(started["definition"]["id"], "goal");
     let run_id = started["run"]["id"].as_str().unwrap().to_string();
     let events = h.mode_events();
     assert_eq!(events.len(), 1);
@@ -227,8 +227,8 @@ async fn run_gates_use_the_exit_code_tools_execute_recorded() {
         .await
         .unwrap();
     assert_eq!(verify["status"], "run");
-    // Host-origin continuations use accept-edits even in an Auto session.
-    // Resolve the real permission request instead of leaving this test waiting.
+    // 将会话切到询问权限，验证后续命令沿用会话权限。
+    h.call("session.configure", json!({"id": h.session_id, "mode": "goal", "modeSnapshot": checks(), "permissionMode": "ask"})).await.unwrap();
     let state = h.state.clone();
     let tx = h.tx.clone();
     let shell = crate::tools::shell::default_shell_id();
@@ -298,7 +298,7 @@ async fn run_gates_use_the_exit_code_tools_execute_recorded() {
 }
 
 #[tokio::test]
-async fn host_started_turns_are_capped_at_accept_edits() {
+async fn retired_custom_modes_cannot_start_host_turns() {
     let h = Harness::new("agent");
     let def = json!({
         "version": 1, "id": "grind", "label": "Grind", "description": "", "permission": "agent",
@@ -306,63 +306,32 @@ async fn host_started_turns_are_capped_at_accept_edits() {
         "budget": { "maxTurns": 20, "maxTokens": null }, "returnTo": "agent",
         "stages": [{ "id": "work", "permission": "agent", "loop": true, "exit": [] }]
     });
-    h.configure("grind", Some(def)).await.unwrap();
-    let evaluate = || {
-        h.call(
-            "permissions.evaluate",
-            json!({ "sessionId": h.session_id, "toolName": "Bash", "args": { "command": "ls" } }),
-        )
-    };
-    let started = h.start("t1").await;
-    // A user turn keeps the session's `auto`.
-    assert!(!evaluate().await.unwrap()["decision"].is_null());
-    let run_id = started["run"]["id"].as_str().unwrap().to_string();
-    let settled = h
-        .call(
-            "modes.settleTurn",
-            json!({ "sessionId": h.session_id, "runId": run_id, "turnId": "t1", "tokens": 0, "outcome": "completed" }),
-        )
-        .await
-        .unwrap();
-    assert_eq!(settled["continue"], true);
-    let claimed = h
-        .call(
-            "modes.claimTurn",
-            json!({
-                "sessionId": h.session_id, "runId": run_id,
-                "expectedRevision": settled["run"]["revision"], "turnId": "t2", "origin": "host"
-            }),
-        )
-        .await
-        .unwrap();
-    assert_eq!(claimed["claimed"], true);
-    assert_eq!(claimed["run"]["activeOrigin"], "host");
-    // Nobody watches a continuation: Bash prompts again under accept-edits.
-    assert!(evaluate().await.unwrap()["decision"].is_null());
+    let error = h.configure("grind", Some(def)).await.unwrap_err();
+    assert_eq!(error_code(&error), "MODE_RETIRED");
 }
 
 #[tokio::test]
 async fn configure_validates_the_mode_snapshot() {
     let h = Harness::new("agent");
     let required = h.configure("custom", None).await.unwrap_err();
-    assert_eq!(error_code(&required), "MODE_SNAPSHOT_REQUIRED");
+    assert_eq!(error_code(&required), "MODE_RETIRED");
     assert_eq!(required["code"], 1002);
     let mut bad = checks();
     bad["stages"][0]["exit"][0]["timeoutMinutes"] = json!(600);
-    let invalid = h.configure("checks", Some(bad)).await.unwrap_err();
+    let invalid = h.configure("goal", Some(bad)).await.unwrap_err();
     assert_eq!(error_code(&invalid), "MODE_SNAPSHOT_INVALID");
     assert_eq!(invalid["code"], 1002);
     let mismatched = h.configure("other", Some(checks())).await.unwrap_err();
-    assert_eq!(error_code(&mismatched), "MODE_SNAPSHOT_INVALID");
+    assert_eq!(error_code(&mismatched), "MODE_RETIRED");
 
-    let configured = h.configure("checks", Some(checks())).await.unwrap();
-    assert_eq!(configured["session"]["mode"], "checks");
+    let configured = h.configure("goal", Some(checks())).await.unwrap();
+    assert_eq!(configured["session"]["mode"], "goal");
     let st = h.state.lock().await;
     assert_eq!(
         sessions::session_mode(&st.db, &h.session_id)
             .unwrap()
             .as_deref(),
-        Some("checks")
+        Some("goal")
     );
 }
 
@@ -404,7 +373,7 @@ async fn legacy_goal_activation_is_disabled() {
 #[tokio::test]
 async fn reopening_the_host_pauses_claimed_runs() {
     let h = Harness::new("agent");
-    h.configure("checks", Some(checks())).await.unwrap();
+    h.configure("goal", Some(checks())).await.unwrap();
     let started = h.start("t1").await;
     assert_eq!(started["run"]["state"], "running");
     let data_dir = h.data_dir.clone();
@@ -742,7 +711,7 @@ async fn resuming_a_goal_paused_mid_turn_asks_main_to_continue_it() {
 #[tokio::test]
 async fn completion_report_rpc_rejects_invalid_content_without_state_or_notifications() {
     let mut h = Harness::new("agent");
-    h.configure("checks", Some(checks())).await.unwrap();
+    h.configure("goal", Some(checks())).await.unwrap();
     let started = h.start("report-invalid").await;
     h.mode_events();
     for report in [
@@ -768,7 +737,7 @@ async fn completion_report_rpc_rejects_invalid_content_without_state_or_notifica
 #[tokio::test]
 async fn completion_report_rpc_completed_keeps_command_gate_and_blocked_settles_without_continue() {
     let mut h = Harness::new("agent");
-    h.configure("checks", Some(checks())).await.unwrap();
+    h.configure("goal", Some(checks())).await.unwrap();
     let started = h.start("report-turn").await;
     let run_id = started["run"]["id"].clone();
     let report = json!({"status":"completed", "outcomes":[{"criterion":"build", "outcome":"met", "evidence":"model claim"}], "remainingWork":[]});

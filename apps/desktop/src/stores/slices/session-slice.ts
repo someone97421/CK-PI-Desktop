@@ -1,5 +1,7 @@
 import { sessionProjectKey } from "../../lib/project-identity";
 import { configureSessionModel } from "../runtime/session-model-selection";
+import { normalizeBaseMode } from "@pi-desktop/shared";
+import { useExpertsStore } from "../../features/experts/experts-store";
 import i18n from "i18next";
 import type {
   Mode,
@@ -242,7 +244,7 @@ export function createSessionSlice({
             session.id === sessionId
               ? {
                   ...session,
-                  mode: modeAfterPlanningUpdate(durableMode, hostState, () =>
+                  mode: session.baseMode ?? modeAfterPlanningUpdate(durableMode, hostState, () =>
                     sessionModeForPlanningState(hostState, nextKind),
                     wasPending ? checkpoint : undefined,
                   ),
@@ -286,6 +288,7 @@ export function createSessionSlice({
         );
       }
       set({ selectingSessionId: id, page: "chat", temporaryDrafts: retainedTemporaryDrafts(stateAtStart) });
+      useExpertsStore.getState().leaveDraft();
       const outcomeAcknowledgement = get().acknowledgeSessionOutcome(id);
 
       const commitSelection = (
@@ -509,6 +512,9 @@ export function createSessionSlice({
         rememberSessionCompactions(id, detail.session);
         void get().restorePendingPlan(id);
         const selected = get().sessions.find((session) => session.id === id);
+        const boundExpert = selected?.expert ?? detail.session?.expert;
+        void useExpertsStore.getState().refreshSessionExpert(id, boundExpert);
+        if (boundExpert) void useExpertsStore.getState().refreshConfirmations(id);
         if (
           selected &&
           sessionAllows(selected, "canConfigureModel") &&
@@ -582,7 +588,7 @@ export function createSessionSlice({
       if (!explicitLocal && isRemoteSession(activeSession ?? (
         get().activeSessionId?.startsWith("remote:") ? { id: get().activeSessionId! } : undefined
       ))) throw new Error(i18n.t("remote:REMOTE_PROJECT_REQUIRED"));
-      const requestedProjectPath = options?.projectPath ?? null;
+      const requestedProjectPath = explicitLocal ? options?.projectPath ?? null : get().activeProjectPath ?? null;
       const stateAtStart = get();
       const explicitWorkspace = requestedProjectPath === null && !!options && "temporaryWorkspacePath" in options;
       const requestedDraftId = options?.draftId ?? (explicitWorkspace
@@ -609,7 +615,7 @@ export function createSessionSlice({
         });
         // A background append must not displace the selected composing slot (#2405).
         // An explicit temporary draft (including a selected folder) keeps its identity.
-        if (activeSession && !explicitWorkspace && !options?.draftId &&
+        if (requestedProjectPath === null && activeSession && !explicitWorkspace && !options?.draftId &&
           sessionMatchesProject(activeSession, requestedProjectPath) &&
           !sessionIsArchived(activeSession.id, state.sessionMeta) && reusable(activeSession, state)) {
           if (state.page === "chat") return activeSession.id;
@@ -661,6 +667,12 @@ export function createSessionSlice({
               navIndex: options?.record === false ? state.navIndex : nextStack.length - 1,
             };
           });
+          if (stateAtStart.draftSessionId !== get().draftSessionId) {
+            useExpertsStore.getState().setDraftExpert(null);
+          }
+          useExpertsStore.getState().openDraft({ kind: "temporary" }, {
+            defaultBaseMode: normalizeBaseMode(get().draftConfiguration?.mode ?? get().settings?.defaultMode),
+          });
           return null;
         }
 
@@ -678,17 +690,28 @@ export function createSessionSlice({
           if (!runtime.navigationIntentIsCurrent(intent)) return null;
           if (!workspace) throw new Error(i18n.t("errors.workspaceActivationFailed"));
         }
-        const latest = runtime.latestSessionInScope(
-          get().sessions,
-          requestedProjectPath,
-          get().sessionMeta,
-        );
-        if (latest && reusable(latest)) {
-          if (get().activeSessionId === latest.id && get().page === "chat") return latest.id;
-          await get().selectSession(latest.id, { navigationIntent: intent, record: options?.record });
-          return runtime.navigationIntentIsCurrent(intent) ? latest.id : null;
+        if (!get().workspace?.remote) {
+          const current = get();
+          const carried = current.sessions.find((row) => row.id === current.activeSessionId);
+          if (carried && stateAtStart.activeProjectPath !== requestedProjectPath &&
+              sessionMatchesProject(carried, requestedProjectPath) && reusable(carried, current)) return carried.id;
+          if (current.activeSessionId) {
+            runtime.cacheSessionTranscript(current.activeSessionId, current.messages, current.sessionHistory[current.activeSessionId]);
+          }
+          useExpertsStore.getState().openDraft({ kind: "project", projectPath: requestedProjectPath }, {
+            isolated, defaultBaseMode: normalizeBaseMode(current.settings?.defaultMode),
+          });
+          set({
+            ...switchWorkPanelSession(current, undefined),
+            ...clearSessionPanes(),
+            activeSessionId: undefined, selectingSessionId: undefined, messages: [], page: "chat", isRunning: false,
+            temporaryDrafts: retainedTemporaryDrafts(stateAtStart),
+            draftSessionId: null, draftSessionKind: null, draftTemporaryWorkspacePath: null,
+            draftConfiguration: current.activeSessionId || stateAtStart.activeProjectPath !== requestedProjectPath
+              ? null : current.draftConfiguration,
+          });
+          return null;
         }
-
         return await persistSessionAndSelect({
           intent,
           projectPath: requestedProjectPath,
@@ -778,9 +801,10 @@ export function createSessionSlice({
     configureActiveSession: async (config, targetSessionId) => {
       const sessionId = targetSessionId === undefined ? get().activeSessionId : targetSessionId;
       if (!sessionId) {
+        useExpertsStore.getState().setDraftBaseMode(normalizeBaseMode(config.mode));
         set((state) => ({
           draftConfiguration: {
-            mode: config.mode,
+            mode: normalizeBaseMode(config.mode),
             thinkingLevel: config.thinkingLevel,
             providerId: config.providerId ?? state.draftConfiguration?.providerId,
             modelId: config.modelId ?? state.draftConfiguration?.modelId,

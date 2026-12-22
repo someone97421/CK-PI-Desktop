@@ -7,6 +7,7 @@ import { ErrorCodes, IPC, type ActivationScope, type AgentCapabilityMove, type A
 import { isAgentLikeMode, isModeRunOpen, modePermissionFor, type ModeRunResult } from "@pi-desktop/shared";
 import { hasSavedPtcMode } from "../runtime/legacy-ptc";
 import { loadSubagentDefinitions, type UserSubagentDocument } from "@pi-desktop/agent-runtime";
+import { listRemoteProjectSkills } from "../remote/remote-workspace-skills";
 import { builtinSkillCatalog } from "../builtin-skills";
 import type { HostProcess } from "../host-process";
 import type { Logger } from "../logger";
@@ -20,6 +21,12 @@ import {
   type SkillMarketFailureKind,
 } from "../skill-market-scan";
 import type { IpcRegistrar } from "./types";
+
+function requireLocalSkillFiles(projectPath: unknown) {
+  if (typeof projectPath === "string" && projectPath.trim().startsWith("remote-project:")) {
+    throw new Error("Remote project skills are read-only");
+  }
+}
 
 export type SkillsIpcDependencies = {
   registrar: IpcRegistrar;
@@ -156,6 +163,9 @@ export function registerSkillsIpc({
 
   handle(IPC.invoke.skillList, async (query: Partial<AgentCapabilityQuery> = {}) => {
     if (!host) throw new Error("host unavailable");
+    if (query.level === "project" && query.projectPath?.trim().startsWith("remote-project:")) {
+      return { skills: await listRemoteProjectSkills(host, query.projectPath.trim()) };
+    }
     return host.call("skills.list", query);
   });
 
@@ -193,6 +203,7 @@ export function registerSkillsIpc({
 
   handle(IPC.invoke.skillCreate, async (skill: Record<string, unknown>) => {
     if (!host) throw new Error("host unavailable");
+    requireLocalSkillFiles(skill.projectPath);
     const res = await host.call("skills.create", { skill });
     sendToRenderer(IPC.event.pluginChanged,{ reason: "skill" });
     return res;
@@ -213,6 +224,7 @@ export function registerSkillsIpc({
     ) => {
       const currentHost = host;
       if (!currentHost) throw new Error("host unavailable");
+      requireLocalSkillFiles(query.projectPath);
       const { sourceKind, mode, ...rest } = query;
       if (sourceKind === "dir") {
         const dataDir = process.env.PI_DESKTOP_DATA_DIR ?? app.getPath("userData");
@@ -262,6 +274,7 @@ export function registerSkillsIpc({
     async (payload: { id: string } & Record<string, unknown>) => {
       if (!host) throw new Error("host unavailable");
       const { id, ...skill } = payload;
+      requireLocalSkillFiles(skill.projectPath);
       const res = await host.call("skills.update", { id, skill });
       sendToRenderer(IPC.event.pluginChanged,{ reason: "skill" });
       return res;
@@ -273,6 +286,7 @@ export function registerSkillsIpc({
     async (payload: string | ({ id: string } & Partial<AgentCapabilityQuery>)) => {
       if (!host) throw new Error("host unavailable");
       const request = typeof payload === "string" ? { id: payload } : payload;
+      requireLocalSkillFiles(request.projectPath);
       return host.call("skills.read", request);
     },
   );
@@ -282,6 +296,7 @@ export function registerSkillsIpc({
     async (payload: string | ({ id: string; path?: string } & Partial<AgentCapabilityQuery>)) => {
       if (!host) throw new Error("host unavailable");
       const request = typeof payload === "string" ? { id: payload } : payload;
+      requireLocalSkillFiles(request.projectPath);
       const res = await host.call("skills.remove", request);
       sendToRenderer(IPC.event.pluginChanged,{ reason: "skill" });
       return res;
@@ -292,6 +307,7 @@ export function registerSkillsIpc({
     IPC.invoke.skillSetEnabled,
     async (payload: { id: string; enabled: boolean } & Partial<AgentCapabilityQuery>) => {
       if (!host) throw new Error("host unavailable");
+      if (payload.level === "project") requireLocalSkillFiles(payload.projectPath);
       const res = await host.call("skills.setEnabled", payload);
       sendToRenderer(IPC.event.pluginChanged,{ reason: "skill" });
       return res;
@@ -316,6 +332,8 @@ export function registerSkillsIpc({
    */
   handle(IPC.invoke.skillTransfer, async (payload: AgentCapabilityMove) => {
     if (!host) throw new Error("host unavailable");
+    requireLocalSkillFiles(payload.from.projectPath);
+    requireLocalSkillFiles(payload.to.projectPath);
     const res = await host.call<{ skill: UserSkillRecord }>("skills.transfer", payload);
     sendToRenderer(IPC.event.pluginChanged,{ reason: "skill" });
     return res;
@@ -327,6 +345,7 @@ export function registerSkillsIpc({
     async (payload: string | ({ id: string } & Partial<AgentCapabilityQuery>)) => {
       if (!host) throw new Error("host unavailable");
       const request = typeof payload === "string" ? { id: payload } : payload;
+      requireLocalSkillFiles(request.projectPath);
       const { id, ...query } = request;
       const res = await host.call<{ skills: UserSkillRecord[] }>("skills.list", query);
       const documentPath = res.skills.find((skill) => skill.id === id)?.path;

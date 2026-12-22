@@ -7,6 +7,7 @@ import i18n from "i18next";
 import type { ProjectWorkspace } from "@pi-desktop/shared";
 import { api } from "../../lib/api";
 import { projectKeyOf, sessionProjectKey } from "../../lib/project-identity";
+import { useExpertsStore } from "../../features/experts/experts-store";
 import {
   rememberProject,
   renameRecentProject,
@@ -151,6 +152,7 @@ function clearLocalSessionState(
   runtime.sessionHistoryCache.delete(id);
   runtime.liveSessionTranscripts.delete(id);
   if (get().activeSessionId === id) get().resetWorkPanelContext();
+  useExpertsStore.getState().pruneSession(id);
   set((state) => {
     const sessionMeta = { ...state.sessionMeta };
     delete sessionMeta[id];
@@ -290,6 +292,9 @@ export function createProjectSlice({
       if (!runtime.navigationIntentIsCurrent(intent)) return null;
       if (switchesVisibleProject && !preserveConversation) {
         get().resetWorkPanelContext();
+        const experts = useExpertsStore.getState();
+        experts.setDraftExpert(null);
+        experts.setDraftScope({ kind: "project", projectPath: projectKey });
       }
 
       set((state) => {
@@ -440,7 +445,12 @@ export function createProjectSlice({
         providerId: source.providerId, modelId: source.modelId, thinkingLevel: source.thinkingLevel,
       } : null;
       if (draftId && source) scheduleHomeDraftAdopt(temporaryDraftKey(draftId), source.id);
-      if (!preserveConversation) get().resetWorkPanelContext();
+      if (!preserveConversation) {
+        get().resetWorkPanelContext();
+        const experts = useExpertsStore.getState();
+        experts.setDraftExpert(null);
+        experts.setDraftScope({ kind: "temporary" });
+      }
       set({
         workspace: null,
         activeProjectPath: undefined,

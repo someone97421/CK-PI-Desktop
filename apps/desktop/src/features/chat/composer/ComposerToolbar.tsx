@@ -6,14 +6,18 @@ import {
   keybindingDisplayParts,
   runElapsedMs,
   type RunTiming,
+  type ExpertBaseModePolicy,
   type Mode,
   type PermissionMode,
+  type SessionExpertBinding,
   type ShortcutPlatform,
   type SessionThinkingLevel,
   type PluginComposerTransformMeta,
 } from "@pi-desktop/shared";
 import { type AppState, useAppStore } from "../../../stores/app-store";
 import { ComposerModePicker } from "./ComposerModePicker";
+import { ComposerPlusMenu } from "./ComposerPlusMenu";
+import { ComposerExpertPicker } from "../../experts/ComposerExpertPicker";
 import { modeErrorMessage } from "../../modes/mode-run-model";
 import { ComposerPermissionPicker } from "./ComposerPermissionPicker";
 import { ComposerRemoteOptions } from "./ComposerRemoteOptions";
@@ -23,11 +27,11 @@ import { TooltipButton } from "../../../components/ui";
 import {
   IconArrowUp,
   IconNetwork,
-  IconPlus,
   IconSparkles,
   IconStop,
   IconUndo2,
 } from "../../../components/icons";
+import type { ComposerTaskKind } from "./task-chip";
 import { ComposerModelPicker } from "./ComposerModelPicker";
 import type { useComposerModelMenu } from "./hooks/useComposerModelMenu";
 import { useLiveSubagentsPassive, useLiveSubagentsStore } from "../subagents/live-subagents-store";
@@ -84,6 +88,11 @@ export type ComposerToolbarProps = {
   modelId?: string;
   thinkingLevel: SessionThinkingLevel;
   composerPermissionMode: Exclude<PermissionMode, "inherit">;
+  plusOpen: boolean;
+  setPlusOpen: Dispatch<SetStateAction<boolean>>;
+  activeTaskKind: ComposerTaskKind | null;
+  sessionTaskKind?: ComposerTaskKind | null;
+  onToggleTaskChip: (taskKind: ComposerTaskKind) => void;
   modeOpen: boolean;
   setModeOpen: Dispatch<SetStateAction<boolean>>;
   permissionOpen: boolean;
@@ -118,6 +127,10 @@ export type ComposerToolbarProps = {
   abort: AppState["abort"];
   voiceRecorder: React.ReactNode;
   submit: () => Promise<void>;
+  boundExpert?: SessionExpertBinding | null;
+  allowedBaseModes?: ExpertBaseModePolicy | null;
+  projectPath?: string | null;
+  remoteWorkspace?: boolean;
   /** 当前运行轮的开始时间（epoch 毫秒）；未知时胶囊自行以挂载时刻兜底。 */
   runStartedAt?: number;
   runTiming?: RunTiming;
@@ -180,6 +193,11 @@ export function ComposerToolbar({
   modelId,
   thinkingLevel,
   composerPermissionMode,
+  plusOpen,
+  setPlusOpen,
+  activeTaskKind,
+  sessionTaskKind,
+  onToggleTaskChip,
   modeOpen,
   setModeOpen,
   permissionOpen,
@@ -213,6 +231,10 @@ export function ComposerToolbar({
   abort,
   voiceRecorder,
   submit,
+  boundExpert,
+  allowedBaseModes,
+  projectPath,
+  remoteWorkspace,
   runStartedAt,
   runTiming,
 }: ComposerToolbarProps) {
@@ -236,22 +258,27 @@ export function ComposerToolbar({
   const controls = (
     <ToolbarScroll>
       <div className="composer-left">
-        <div className="composer-plus">
-          <TooltipButton
-            type="button"
-            className="icon-btn icon-btn-square"
-            tooltip={t("chat.addFiles")}
-            ariaLabel={t("chat.addFiles")}
-            disabled={(controlsBlocked && !revisingPlan) || pasting || !attachmentsAllowed}
-            onClick={() => {
-              setPermissionOpen(false);
-              setModeOpen(false);
-              void pickAndAttach();
-            }}
-          >
-            <IconPlus size={15} aria-hidden="true" />
-          </TooltipButton>
-        </div>
+        <ComposerPlusMenu
+          t={t}
+          open={plusOpen}
+          setOpen={setPlusOpen}
+          controlsBlocked={controlsBlocked && !revisingPlan}
+          attachmentsAllowed={attachmentsAllowed}
+          pasting={pasting}
+          runActive={runActive}
+          sessionId={workSessionId}
+          projectPath={projectPath}
+          remoteWorkspace={remoteWorkspace}
+          activeTaskKind={activeTaskKind}
+          sessionTaskKind={sessionTaskKind}
+          onCloseOtherMenus={() => {
+            modelMenu.setOpen(false);
+            setModeOpen(false);
+            setPermissionOpen(false);
+          }}
+          onUploadFiles={pickAndAttach}
+          onToggleTaskChip={onToggleTaskChip}
+        />
         {webRemote ? (
           <ComposerRemoteOptions
             t={t}
@@ -281,9 +308,11 @@ export function ComposerToolbar({
               planningLive={planningLive}
               open={modeOpen}
               setOpen={setModeOpen}
-              controlsBlocked={controlsBlocked}
+              controlsBlocked={controlsBlocked || runActive}
+              allowedBaseModes={allowedBaseModes}
               onCloseOtherMenus={() => {
                 modelMenu.setOpen(false);
+                setPlusOpen(false);
                 setPermissionOpen(false);
               }}
               onSelect={selectMode}
@@ -297,10 +326,19 @@ export function ComposerToolbar({
               controlsBlocked={controlsBlocked}
               onCloseOtherMenus={() => {
                 modelMenu.setOpen(false);
+                setPlusOpen(false);
                 setModeOpen(false);
               }}
               onSelect={selectPermission}
             />
+        <ComposerExpertPicker
+          t={t}
+          sessionId={workSessionId}
+          boundExpert={boundExpert}
+          projectPath={projectPath}
+          remoteWorkspace={remoteWorkspace}
+          controlsBlocked={controlsBlocked}
+        />
           </>
         )}
         {subagentToggle ? (
@@ -334,6 +372,7 @@ export function ComposerToolbar({
           selectedModelId={modelId}
           controlsBlocked={controlsBlocked}
           onCloseOtherMenus={() => {
+            setPlusOpen(false);
             setPermissionOpen(false);
             setModeOpen(false);
           }}
@@ -431,6 +470,7 @@ export function ComposerToolbar({
       </div>
     </div>
   );
+
 }
 
 function StopAllButton({

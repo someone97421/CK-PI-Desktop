@@ -237,11 +237,10 @@
           emptyBody: "Enter an address, or preview an HTML file from the conversation.",
           pick: "Select an element",
           picking: "Click an element on the page · Esc to cancel",
+          preparingPick: "Preparing element selection…",
           pickCancel: "Cancel",
           pickClose: "Close",
           pickFailed: "Could not add the element to the chat",
-          pickCancelled: "Element selection cancelled",
-          pickCancelling: "Cancelling element selection…",
         },
         zh: {
           back: "后退",
@@ -269,11 +268,10 @@
           emptyBody: "输入地址，或从对话预览 HTML 文件。",
           pick: "选择页面元素",
           picking: "点击页面中的元素 · Esc 取消",
+          preparingPick: "正在准备选择元素…",
           pickCancel: "取消",
           pickClose: "关闭",
           pickFailed: "无法把元素添加到对话",
-          pickCancelled: "已取消元素选取",
-          pickCancelling: "正在取消元素选取…",
         },
       };
       let navigationRequest = 0;
@@ -303,18 +301,23 @@
         forward.setAttribute("aria-label", t("forward"));
         external.title = t("external");
         external.setAttribute("aria-label", t("external"));
-        if (!syncingCookies && !syncCookies.dataset.state) updateSyncButtonTooltip();
         pick.title = t("pick");
         pick.setAttribute("aria-label", t("pick"));
         input.placeholder = t("placeholder");
         emptyTitle.textContent = t("emptyTitle");
         emptyBody.textContent = t("emptyBody");
+        if (!syncingCookies && !syncCookies.dataset.state) updateSyncButtonTooltip();
         renderPick();
       };
 
-      // Keep the picker open until the chat input confirms the attachment.
+      // Element picking (#2393): the host runs inspect mode on the guest page.
+      // Clicking an element is the choice: Main adds it to the chat as an HTML
+      // file card and the address bar comes back, so the bar only shows the
+      // prompt or a failure. `pickRequest` drops replies from an older pick.
       let pickRequest = 0;
       let pickPhase = "idle";
+      let pageLoading = false;
+      const selecting = () => pickPhase === "preparing" || pickPhase === "picking";
 
       function renderPick() {
         const active = pickPhase !== "idle";
@@ -322,14 +325,15 @@
         pickBar.hidden = !active;
         // The side panel is narrow; navigation yields its room to the pick status.
         for (const button of [back, forward, reload]) button.hidden = active;
-        pick.setAttribute("aria-pressed", String(pickPhase === "picking"));
-        pickCancel.textContent = t(pickPhase === "picking" || !active ? "pickCancel" : "pickClose");
-        const status = { picking: "picking", cancelling: "pickCancelling", cancelled: "pickCancelled", failed: "pickFailed" }[pickPhase];
-        pickStatus.textContent = status ? t(status) : "";
+        pick.setAttribute("aria-pressed", String(selecting()));
+        pickCancel.textContent = t(pickPhase === "failed" ? "pickClose" : "pickCancel");
+        pickStatus.textContent = pickPhase === "failed" ? t("pickFailed")
+          : pickPhase === "preparing" ? t("preparingPick") : pickPhase === "picking" ? t("picking") : "";
       }
 
       const setPickPhase = (phase) => {
         pickPhase = phase;
+        if (!selecting() && pageLoading) pick.disabled = true;
         renderPick();
       };
 
@@ -339,33 +343,25 @@
       };
 
       const cancelPick = () => {
-        if (pickPhase !== "picking") {
-          if (pickPhase !== "idle") endPick();
-          return;
-        }
+        if (pickPhase === "idle") return;
+        const picking = selecting();
         const request = pickRequest;
-        setPickPhase("cancelling");
-        void bridge.invoke("browser.cancelElementPick").catch((error) => {
-          if (request !== pickRequest || pickPhase !== "cancelling") return;
-          console.warn("[pi.browser] cancelling element selection failed", error);
-          setPickPhase("failed");
-        });
+        endPick();
+        if (picking) void bridge.invoke("browser.cancelElementPick", { request }).catch(error => console.warn("[pi.browser] cancelling pick failed", error));
       };
 
       const startPick = () => {
         const request = ++pickRequest;
-        setPickPhase("picking");
-        bridge.invoke("browser.pickElement", navigationContext).then((result) => {
-          if (request !== pickRequest) return;
-          if (result?.status === "added") endPick();
-          else if (result?.status === "cancelled") setPickPhase("cancelled");
-          else setPickPhase("failed");
+        setPickPhase("preparing");
+        bridge.invoke("browser.pickElement", { ...navigationContext, request }).then(() => {
+          if (request === pickRequest) endPick();
         }).catch((error) => {
           if (request !== pickRequest) return;
           console.warn("[pi.browser] adding the picked element to the chat failed", error);
           setPickPhase("failed");
         });
       };
+
       const setBaseTheme = (appearance) => {
         const base = appearance?.base;
         document.documentElement.dataset.base =
@@ -389,8 +385,9 @@
           cancelPick();
         }
         started = Boolean(state?.url) && !state?.loadError;
-        if (!started && pickPhase === "picking") cancelPick();
-        pick.disabled = !started;
+        pageLoading = !!state?.isLoading;
+        pick.disabled = !started || (pageLoading && !selecting()) || !state?.sessionId || !state?.tabId;
+        if (pick.disabled && selecting()) cancelPick();
         empty.hidden = started && !state?.isLoading;
         const phase = state?.loadError === "ERR_ABORTED" ? "stopped" : state?.loadError ? "failed" : state?.isLoading ? "loading" : "empty";
         emptyTitle.textContent = t(`${phase}Title`);
@@ -489,7 +486,7 @@
       });
       external.addEventListener("click", () => void bridge.invoke("browser.openExternal", navigationContext));
       // While picking, the pressed button turns picking off; otherwise it starts a new pick.
-      pick.addEventListener("click", () => (pickPhase === "picking" ? cancelPick() : startPick()));
+      pick.addEventListener("click", () => (selecting() ? cancelPick() : startPick()));
       pickCancel.addEventListener("click", cancelPick);
       window.addEventListener("keydown", (event) => {
         if (event.key !== "Escape" || pickPhase === "idle") return;
@@ -509,6 +506,9 @@
       window.addEventListener("resize", reportHole);
 
       bridge.on("browser:state", paint);
+      bridge.on("browser:pickReady", ({ request, ready }) => {
+        if (request === pickRequest && selecting()) setPickPhase(ready ? "picking" : "preparing");
+      });
       bridge.on("appearance:changed", setBaseTheme);
       bridge.invoke("app.getAppearance").then(setBaseTheme).catch(() => setBaseTheme(null));
       const initialRequest = navigationRequest;

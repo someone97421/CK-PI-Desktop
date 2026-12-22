@@ -201,7 +201,7 @@ import {
   defaultCommandShellForPlatform,
   IPC,
   isCommandShellId,
-  normalizeBuiltinMode,
+  normalizeBaseMode,
   normalizeLargePasteThreshold,
   normalizeMode,
   normalizeNetworkProxy,
@@ -386,6 +386,7 @@ export interface ExternalMcpImportRunResult {
 declare global {
   interface Window {
     piDesktop?: {
+      onBrowserElement?: (listener: (attachment: unknown, save: (name: string) => Promise<ComposerPastedFile | null>) => Promise<boolean>) => () => void;
       invoke: <T = unknown>(channel: string, ...args: unknown[]) => Promise<Result<T>>;
       on: (channel: string, listener: (...args: unknown[]) => void) => () => void;
       onLiveVoicePort?: () => () => void;
@@ -497,8 +498,7 @@ export function normalizeSettings(settings: AppSettings): AppSettings & { provid
       : "fully-folded",
     sessionContextDefaultOpen: settings.sessionContextDefaultOpen !== false,
     sessionAutoArchiveDays: resolveSessionAutoArchiveDays(settings.sessionAutoArchiveDays),
-    // The default mode stays a builtin; user modes are chosen per session.
-    defaultMode: normalizeBuiltinMode((settings as { defaultMode?: unknown }).defaultMode),
+    defaultMode: normalizeBaseMode(settings.defaultMode),
     providerRetryCount: readProviderRetryCount(settings),
     temporaryWorkspaceContextMenu:
       settings.temporaryWorkspaceContextMenu ??
@@ -1396,8 +1396,8 @@ export const api = {
     invoke<{ cleared: number }>(IPC.invoke.subagentPersistenceClear),
   queuePrompt: (req: AgentQueuePushRequest) =>
     invoke<QueuedTurnSummary>(IPC.invoke.agentQueuePush, req),
-  listQueuedPrompts: (sessionId: string) =>
-    invoke<{ entries: QueuedTurnSummary[] }>(IPC.invoke.agentQueueList, { sessionId }),
+  listQueuedPrompts: (sessionId: string, attach = false) =>
+    invoke<{ entries: QueuedTurnSummary[] }>(IPC.invoke.agentQueueList, { sessionId, attach }),
   removeQueuedPrompt: (turnId: string) =>
     invoke(IPC.invoke.agentQueueRemove, { turnId }),
   prioritizeQueuedPrompt: (turnId: string) =>

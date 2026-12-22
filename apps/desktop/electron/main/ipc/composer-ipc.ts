@@ -1,6 +1,6 @@
 import { userMcpToolName } from "@pi-desktop/plugin-sdk";
 import type { UserMcpRuntime } from "../user-mcp";
-import { IPC, isActiveInProject, trustedExtensionCommandId, type ComposerCommand } from "@pi-desktop/shared";
+import { IPC, composeMentionPrompt, findSkillMentions, type RemoteWorkspace, isActiveInProject, trustedExtensionCommandId, type ComposerCommand, type UserSkillRecord } from "@pi-desktop/shared";
 import { builtinSkills } from "../builtin-skills";
 import { builtinComposerCommands } from "../builtin-commands";
 import type { AgentExtensionBridge } from "../agent-extensions";
@@ -9,20 +9,17 @@ import type { IpcRegistrar } from "./types";
 
 type ComposerTemplateSource = "user" | "project";
 
+type ComposerSession = { projectPath?: string; temporaryWorkspacePath?: string; remoteWorkspace?: RemoteWorkspace; mode?: string };
+
 export type ComposerIpcDependencies = {
+  getComposerSession: (sessionId: string) => Promise<ComposerSession | undefined>;
   registrar: IpcRegistrar;
   plugins: PluginRuntime;
   userMcp?: Pick<UserMcpRuntime, "listRecords" | "listStatuses" | "toolsForProject">;
   refreshUserMcp?: (root: string | null) => Promise<unknown>;
   agentExtensions: AgentExtensionBridge;
   optionalWorkspaceRoot: () => Promise<string | null>;
-  sessionWorkspaceRoot?: (sessionId: string) => Promise<string | null>;
-  activeUserSkills: (root?: string) => Promise<Array<{
-    id: string;
-    name: string;
-    description?: string;
-  }>>;
-  modeSkills?: (mode: string, sessionId?: string) => Promise<Array<{
+  activeUserSkills: (root?: string, binding?: RemoteWorkspace) => Promise<Array<{
     id: string;
     name: string;
     description?: string;
@@ -41,7 +38,17 @@ export type ComposerCommandOptions = {
   /** The session runs on a remote host, so local-only builtin skills are left out. */
   remote?: boolean;
   mode?: string;
+  remoteWorkspace?: RemoteWorkspace;
+  userSkills?: ReadonlyArray<Pick<UserSkillRecord, "id" | "name" | "description">>;
   sessionId?: string;
+};
+
+/** Where a running turn's user Skills come from (ADR remote-project-skills). */
+export type TurnSkillSources = {
+  /** The user Skills the admitted turn published; empty when it published none. */
+  published: (sessionId: string, turnId: string) => UserSkillRecord[];
+  /** The project's current catalog, read through the session's binding. */
+  current: (projectPath: string, binding: RemoteWorkspace) => Promise<UserSkillRecord[]>;
 };
 
 export type ComposerCommandService = {
@@ -57,14 +64,14 @@ export function createComposerCommandService({
   refreshUserMcp,
   agentExtensions,
   activeUserSkills,
-  modeSkills,
   disabledBuiltinSkills = async () => [],
   pluginActiveInProject,
   loadComposerTemplatesCached,
-}: Omit<ComposerIpcDependencies, "registrar" | "optionalWorkspaceRoot">): ComposerCommandService {
+}: Omit<ComposerIpcDependencies, "registrar" | "optionalWorkspaceRoot" | "getComposerSession">): ComposerCommandService {
   const loadComposerSkillCommands = async (
     root: string | null,
-    { remote = false, mode, sessionId }: ComposerCommandOptions,
+    remoteProjectPath: string | undefined,
+    { remote = false, remoteWorkspace, userSkills: snapshot }: ComposerCommandOptions,
   ): Promise<ComposerCommand[]> => {
     const builtins = builtinSkills({
       workspacePath: root,
@@ -80,14 +87,13 @@ export function createComposerCommandService({
         name: skill.name,
         description: skill.description,
       }));
-    const userSkills = (await activeUserSkills(root ?? undefined)).map((skill) => ({
+    const userSkills = (snapshot ?? await activeUserSkills(remoteProjectPath ?? root ?? undefined, remoteWorkspace)).map((skill) => ({
       id: skill.id,
       name: skill.name,
       description: skill.description,
     }));
-    const privateSkills = mode ? await modeSkills?.(mode, sessionId).catch(() => []) : undefined;
     const seen = new Set<string>();
-    return [...builtins, ...pluginSkills, ...userSkills, ...(privateSkills ?? [])].flatMap((skill) => {
+    return [...builtins, ...pluginSkills, ...userSkills].flatMap((skill) => {
       if (!skill.id || seen.has(skill.id)) return [];
       seen.add(skill.id);
       return [
@@ -103,9 +109,12 @@ export function createComposerCommandService({
   };
 
   const buildComposerCommands = async (
-    root: string | null,
+    project: string | null,
     options: ComposerCommandOptions = {},
   ): Promise<ComposerCommand[]> => {
+    const remoteProjectPath = project?.startsWith("remote-project:") ? project : undefined;
+    const remote = Boolean(remoteProjectPath || options.remoteWorkspace || options.remote);
+    const root = remote ? null : project;
     await refreshUserMcp?.(root);
     await userMcp?.toolsForProject(root);
     const templates = await loadComposerTemplatesCached(root).catch(() => []);
@@ -134,7 +143,7 @@ export function createComposerCommandService({
       description: command.description ?? command.extensionLabel,
       id: trustedExtensionCommandId(command.name),
     }));
-    const skillCommands = await loadComposerSkillCommands(root, options).catch(() => []);
+    const skillCommands = await loadComposerSkillCommands(root, remoteProjectPath, { ...options, remote }).catch(() => []);
     const statuses = userMcp?.listStatuses(root) ?? [];
     const ready = new Set(statuses
       .filter((status) => status.state === "ready" && status.toolCount > 0)
@@ -172,10 +181,77 @@ export function createComposerCommandService({
   return { buildComposerCommands };
 }
 
+/**
+ * A prompt in a remote project resolves its Skill mentions against what its
+ * own turn published, the catalog that turn's `Skill` tool reads, never one
+ * refreshed after the launch took its snapshot.
+ */
+export function turnSkillCatalog(
+  session: ComposerSession, sources: TurnSkillSources, turn: { sessionId: string; turnId: string },
+): Pick<ComposerCommandOptions, "userSkills"> {
+  return session.remoteWorkspace && session.projectPath?.startsWith("remote-project:")
+    ? { userSkills: sources.published(turn.sessionId, turn.turnId) }
+    : {};
+}
+
+/** Legacy remote sessions can carry a real remote path, never a local root. */
+export function composerProject(session: ComposerSession): string | null {
+  const path = session.projectPath?.trim();
+  return session.remoteWorkspace && !path?.startsWith("remote-project:") ? null : path || session.temporaryWorkspacePath?.trim() || null;
+}
+
+export function commandMentions(content: string, commands: ComposerCommand[]) {
+  const first = content.match(/^\/(\S+)/)?.[1];
+  if (first && commands.some(item => item.name === first && item.kind !== "skill")) return null;
+  return findSkillMentions(content, new Map(commands.flatMap(item =>
+    item.kind === "skill" && item.skillId ? [[item.name, item.skillId] as const] : [],
+  )));
+}
+
+/**
+ * Steering offers what the menu shows, the project's current catalog, but the
+ * running turn's `Skill` tool reads only what that turn published. A selected
+ * user Skill whose source differs (added, moved, now shadowed, removed or
+ * disabled) is refused instead of loading a different document from the one
+ * the user picked or degrading to plain text.
+ */
+export async function expandSteeringSkills(
+  content: string, service: ComposerCommandService, session: ComposerSession | undefined,
+  workspace: RemoteWorkspace | undefined, sources: TurnSkillSources, turn: { sessionId: string; turnId: string },
+) {
+  const projectPath = session?.projectPath;
+  if (!workspace || !projectPath?.startsWith("remote-project:") || !/(^|\s)\/skill:\S/.test(content)) return null;
+  if (workspace.hostKey !== session?.remoteWorkspace?.hostKey || workspace.path !== session.remoteWorkspace?.path) {
+    return null;
+  }
+  const current = await sources.current(projectPath, workspace);
+  const published = new Map(sources.published(turn.sessionId, turn.turnId).map((item) => [item.id, item]));
+  // A Skill the turn published but the current catalog lost (removed or
+  // disabled) must still be recognized as a mention, so it is refused below
+  // instead of reaching the running turn as plain text.
+  const withdrawn = [...published.values()].filter((item) => !current.some((entry) => entry.id === item.id));
+  const commands = await service.buildComposerCommands(composerProject(session), {
+    remoteWorkspace: workspace, mode: session.mode, userSkills: [...current, ...withdrawn],
+  });
+  const skillMentions = commandMentions(content, commands);
+  if (!skillMentions?.length) return null;
+  for (const mention of skillMentions) {
+    const selected = current.find((item) => item.id === mention.id);
+    const source = published.get(mention.id);
+    if (selected ? !source || source.level !== selected.level || source.path !== selected.path || source.name !== selected.name : source !== undefined) {
+      throw Object.assign(
+        new Error(`Skill "${mention.id}" changed after this turn started. Send it again once the turn ends.`),
+        { errorCode: "SKILL_SOURCE_CHANGED" },
+      );
+    }
+  }
+  return { command: content, skillMentions, expanded: composeMentionPrompt(content, skillMentions, []) };
+}
+
 export function registerComposerIpc({
   registrar,
+  getComposerSession,
   optionalWorkspaceRoot,
-  sessionWorkspaceRoot,
   ...serviceDependencies
 }: ComposerIpcDependencies): ComposerCommandService {
   const service = createComposerCommandService(serviceDependencies);
@@ -184,15 +260,15 @@ export function registerComposerIpc({
     sessionId?: string;
     temporaryWorkspacePath?: string | null;
   }) => {
-    const root = input?.sessionId
-      ? await sessionWorkspaceRoot?.(input.sessionId)
+    const session = input?.sessionId ? await getComposerSession(input.sessionId) : undefined;
+    if (input?.sessionId && !session) throw new Error("Session not found");
+    const root = session
+      ? composerProject(session)
       : input && "temporaryWorkspacePath" in input
         ? input.temporaryWorkspacePath?.trim() || null
         : await optionalWorkspaceRoot();
-    if (input?.sessionId && root === undefined) throw new Error("session command scope unavailable");
-    const mode = typeof input?.mode === "string" ? input.mode : undefined;
-    return { commands: await service.buildComposerCommands(root ?? null, {
-      mode, sessionId: mode === "ptc" ? input?.sessionId : undefined,
+    return { commands: await service.buildComposerCommands(root, {
+      remoteWorkspace: session?.remoteWorkspace,
     }) };
   });
   return service;

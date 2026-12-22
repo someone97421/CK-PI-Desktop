@@ -567,9 +567,9 @@ export function linkifyMdastTree(
       }
       if (child.type === "text" && typeof child.value === "string") {
         const value = restoreWindowsPathsInText(child, source);
-        const restoredChild = value === child.value ? child : { ...child, value };
+        const restoredChild =
+          value === child.value ? child : { ...child, value };
         if (nextSkip) {
-          walk(restoredChild, nextSkip);
           next.push(restoredChild);
           continue;
         }

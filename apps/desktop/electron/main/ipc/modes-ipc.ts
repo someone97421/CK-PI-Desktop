@@ -1,9 +1,4 @@
-/**
- * Mode definition and mode run channels (ADR mode-definitions).
- *
- * Catalog edits stay in Electron main (`~/.pi/modes`); run state stays in
- * host-core. Every renderer argument is checked here before it reaches either.
- */
+/** 只读内置模式与运行中的任务控制。 */
 import {
   IPC,
   isModeId,
@@ -19,7 +14,6 @@ import type { ModeRunCoordinator } from "../runtime/mode-runs";
 import type { IpcRegistrar } from "./types";
 
 export type ModesIpcDependencies = {
-  invalidateCacheWarming?: () => Promise<void>;
   registrar: IpcRegistrar;
   catalog: ModeCatalogService;
   runs: ModeRunCoordinator;
@@ -31,11 +25,6 @@ function invalid(message: string): Error {
 
 function modeIdArg(value: unknown): string {
   if (!isModeId(value)) throw invalid("mode id is invalid");
-  return value;
-}
-
-function sourceArg(value: unknown): string {
-  if (typeof value !== "string") throw invalid("source must be a string");
   return value;
 }
 
@@ -95,23 +84,12 @@ export function modeUpdateRequestArg(value: unknown): ModeUpdateRequest {
 }
 const RESOLVE_ACTIONS: readonly ModeResolveAction[] = ["approve", "reject"];
 
-export function registerModesIpc({ registrar, catalog, runs, invalidateCacheWarming }: ModesIpcDependencies): void {
-  async function writeMode<T>(write: Promise<T>): Promise<T> {
-    const result = await write;
-    await invalidateCacheWarming?.();
-    return result;
-  }
+export function registerModesIpc({ registrar, catalog, runs }: ModesIpcDependencies): void {
   registrar.handle(IPC.invoke.modesCatalog, async () => catalog.catalog());
   registrar.handle(IPC.invoke.modesRead, async (id: unknown) => catalog.read(modeIdArg(id)));
-  registrar.handle(IPC.invoke.modesValidate, async (request: unknown) => {
-    const { id, source } = (request ?? {}) as Record<string, unknown>;
-    return catalog.validate(modeIdArg(id), sourceArg(source));
-  });
-  registrar.handle(IPC.invoke.modesWrite, async (request: unknown) => {
-    const { id, source } = (request ?? {}) as Record<string, unknown>;
-    return writeMode(catalog.write(modeIdArg(id), sourceArg(source)));
-  });
-  registrar.handle(IPC.invoke.modesDelete, async (id: unknown) => writeMode(catalog.remove(modeIdArg(id))));
+  registrar.handle(IPC.invoke.modesValidate, catalog.validate);
+  registrar.handle(IPC.invoke.modesWrite, catalog.write);
+  registrar.handle(IPC.invoke.modesDelete, catalog.remove);
 
   registrar.handle(IPC.invoke.modesRunGet, async (sessionId: unknown) => runs.get(sessionIdArg(sessionId)));
   registrar.handle(IPC.invoke.modesRunControl, async (value: unknown) => {

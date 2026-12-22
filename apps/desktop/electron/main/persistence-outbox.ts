@@ -13,7 +13,7 @@ type MessageAppend = {
 };
 
 type OutboxLogger = (level: "warn" | "error", message: string, data?: unknown) => void;
-type OutboxOptions = { now?: () => number };
+type OutboxOptions = { now?: () => number; onSteeringAppendSettled?: (sessionId: string) => void };
 type AppendRetry = { attempts: number; nextAttemptAt: number; host: HostProcess };
 
 const MAX_ENTRIES = 1024;
@@ -38,7 +38,9 @@ export class PersistenceOutbox {
   private readonly tempPath: string;
   private readonly logger: OutboxLogger;
   private readonly now: () => number;
+  private readonly onSteeringAppendSettled?: OutboxOptions["onSteeringAppendSettled"];
   private readonly retries = new WeakMap<MessageAppend, AppendRetry>();
+  private readonly confirmed = new WeakSet<MessageAppend>();
   private entries: MessageAppend[] = [];
   private readonly flushing = new Map<string, Promise<void>>();
   private readonly mutationDrains = new Map<string, number>();
@@ -52,6 +54,7 @@ export class PersistenceOutbox {
     this.tempPath = `${this.path}.tmp`;
     this.logger = logger;
     this.now = options.now ?? Date.now;
+    this.onSteeringAppendSettled = options.onSteeringAppendSettled;
     this.loaded = this.load();
     // Observe startup failures immediately while preserving rejection for every caller.
     void this.loaded.catch((error: unknown) => {
@@ -75,6 +78,18 @@ export class PersistenceOutbox {
       if (this.mutations.get(sessionId) === settled) this.mutations.delete(sessionId);
     });
     return mutation;
+  }
+
+  async hasPendingMessage(sessionId: string, messageId: string): Promise<boolean> {
+    await (this.mutations.get(sessionId) ?? this.loaded);
+    return this.entries.some(entry => entry.sessionId === sessionId && entry.message?.id === messageId);
+  }
+
+  async enqueueAndConfirm(entry: MessageAppend, getHost: () => HostProcess | null): Promise<void> {
+    await this.enqueue(entry, getHost);
+    await this.flushSession(entry.sessionId, getHost);
+    // 只认宿主实际插入的这条消息；断线、重复 ID 或仅写入磁盘均不算投递成功。
+    if (!this.confirmed.has(entry)) throw new Error("Steering transcript append not confirmed");
   }
 
   private async enqueueEntry(
@@ -216,11 +231,19 @@ export class PersistenceOutbox {
         continue;
       }
       try {
-        await currentHost.call(current.usage ? "session.recordUsage" : "session.appendMessage", {
+        const result = await currentHost.call<{ insertedUserMessageId?: string | null }>(current.usage ? "session.recordUsage" : "session.appendMessage", {
           sessionId: current.sessionId,
           ...(current.usage ? { usage: current.usage } : { message: current.message }),
           turnId: current.turnId,
         }, requestTimeoutMs);
+        if (current.message?.role === "user" && current.message.steering) {
+          if (result?.insertedUserMessageId !== current.message.id) {
+            this.logger("warn", "session persistence steering append not confirmed", { key: current.key });
+            await this.removeEntry(current);
+            continue;
+          }
+          this.confirmed.add(current);
+        }
       } catch (error) {
         // 旧请求的失败不暂停并发替换或删除后留下的消息。
         if (!this.entries.includes(current)) continue;
@@ -233,6 +256,10 @@ export class PersistenceOutbox {
           return;
         }
         if (isDuplicateMessageIdError(error)) {
+          if (current.message?.steering) {
+            await this.removeEntry(current);
+            continue;
+          }
           this.logger("warn", "session persistence flush deferred duplicate message id", {
             key: current.key,
             data: String(error),
@@ -304,6 +331,7 @@ export class PersistenceOutbox {
     if (index === -1) return;
     this.entries.splice(index, 1);
     await this.persist();
+    if (current.message?.steering) this.onSteeringAppendSettled?.(current.sessionId);
   }
 
   private async quarantineCorruptFile(path: string, error: unknown): Promise<void> {

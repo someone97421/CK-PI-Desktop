@@ -24,6 +24,7 @@ import { PluginInlineSlot } from "../../../components/PluginInlineSlot";
 import { inlineTurnTools } from "../../../lib/inline-turn-tools";
 import { TurnFilePathsContext, turnFilePaths } from "../../../lib/turn-file-links";
 import { IconQuote, IconChat } from "../../../components/icons";
+import { useExpertsStore } from "../../experts/experts-store";
 import { IconBranch, IconReview } from "../../../components/icons";
 import { TooltipButton } from "../../../components/ui";
 import {
@@ -251,6 +252,7 @@ export const AssistantTurn = memo(function AssistantTurn({
   // The host refuses a fork while the source turn is still running, so the
   // affordance is disabled rather than silently doing nothing.
   const paneSessionId = useSlotSessionId();
+  const unavailable = useExpertsStore((state) => state.resolutions[paneSessionId]?.status === "unavailable");
   const session = useAppStore((s) => s.sessions.find((item) => item.id === paneSessionId));
   const canEditMessages = sessionAllows(session ?? (paneSessionId.startsWith("remote:") ? { id: paneSessionId } : undefined), "canEditMessages");
   const localToolsAllowed = sessionAllows(session ?? (paneSessionId.startsWith("remote:") ? { id: paneSessionId } : undefined), "canUseLocalTools");
@@ -299,7 +301,7 @@ export const AssistantTurn = memo(function AssistantTurn({
           ].at(-1) ?? null,
         complete: complete && Boolean(actionMessage) && canEditMessages && !transcriptReadOnly && !sessionRunning,
         actions: { copyText, selectText },
-        onRegenerate: () => {
+        onRegenerate: unavailable ? undefined : () => {
           if (actionMessage) void retryAssistantMessage(actionMessage.id);
         },
         onBranch: () => {
@@ -364,7 +366,7 @@ export const AssistantTurn = memo(function AssistantTurn({
                 <IconBranch size={13} />
               </TooltipButton>
             ) : null}
-            {complete && canEditMessages ? (
+            {complete && canEditMessages && !unavailable ? (
               <TooltipButton
                 className="copy-btn icon"
                 tooltip={t("chat.retry")}

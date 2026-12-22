@@ -553,15 +553,13 @@ fn public_pending(bundle: Option<&PendingBundle>) -> Vec<PublicPendingApproval> 
                     reason: item.reason.clone(),
                     digest: item.entity.digest.clone(),
                     created_at: Utc::now().to_rfc3339(),
-                    mapping_key: item
-                        .entity
-                        .payload
-                        .get("projectGroupLogicalId")
-                        .or_else(|| item.entity.payload.get("projectLogicalId"))
-                        .or_else(|| item.entity.payload.get("workspaceProjectLogicalId"))
-                        .or_else(|| item.entity.payload.get("logicalId"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
+                    mapping_key: item.entity.root_mapping_key().or_else(|| {
+                        item.entity
+                            .payload
+                            .get("projectGroupLogicalId")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    }),
                 })
                 .collect()
         })

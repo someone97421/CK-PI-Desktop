@@ -19,7 +19,6 @@ export type SettingsDestinationId =
   | "mcp"
   | "subagents"
   | "import"
-  | "modes"
   | "projects"
   | "sync"
   | "remoteHosts"
@@ -178,6 +177,8 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
     group: "agent",
     keywordKeys: [
       "settings.sessionDefaults",
+      "settings.sessionArtifactsEnabled",
+      "settings.sessionArtifactsEnabledHint",
       "settings.permissionMode",
       "settings.permissionModeAsk",
       "settings.permissionModeAcceptEdits",
@@ -351,22 +352,6 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
       "settings.importSourceCodex",
       "settings.importSourcePi",
       "settings.importNoProject",
-    ],
-  },
-  {
-    id: "modes",
-    labelKey: "settings.nav.modes",
-    titleKey: "modes.settings.title",
-    group: "agent",
-    keywordKeys: [
-      "modes.settings.listTitle",
-      "modes.settings.directory",
-      "modes.settings.newMode",
-      "modes.settings.duplicate",
-      "modes.settings.source",
-      "modes.settings.builtin",
-      "modes.settings.user",
-      "modes.settings.staged",
     ],
   },
   {

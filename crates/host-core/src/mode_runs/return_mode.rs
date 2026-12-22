@@ -52,7 +52,7 @@ fn isolate_invalid_return(tx: &rusqlite::Transaction<'_>, hash: &str) -> Result<
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for id in &stopped {
         let run = repository::by_id(tx, id)?;
-        crate::session_goals::settle_goal_run(tx, &run)?;
+        crate::session_goals::sync_goal_run_settlement(tx, &run)?;
     }
     tracing::warn!(
         sessions,

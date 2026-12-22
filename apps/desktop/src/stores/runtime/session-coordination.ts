@@ -8,11 +8,13 @@ import {
   contextCompactionMark,
   initialThinkingLevelForBinding,
   initialThinkingLevelForUnmatchedModel,
-  normalizeMode,
+  normalizeBaseMode,
 } from "@pi-desktop/shared";
+import { useExpertsStore } from "../../features/experts/experts-store";
 import { api } from "../../lib/api";
 import { sameComposerModelId } from "../../lib/composer-models";
-import { scheduleHomeDraftAdopt, temporaryDraftKey } from "../../lib/composer-draft-cache";
+import { scheduleHomeDraftAdopt } from "../../lib/composer-draft-cache";
+import { activeComposerDraftKey } from "../../lib/temporary-drafts";
 import {
   commitForkedSessionState,
   forkedSessionMessages,
@@ -243,6 +245,10 @@ export function createSessionCoordination({
       };
     });
     rememberSessionCompactions(summary.id, session);
+    if (options.activate) {
+      useExpertsStore.getState().leaveDraft();
+      void useExpertsStore.getState().refreshSessionExpert(summary.id, summary.expert);
+    }
     void get().restorePendingPlan(summary.id);
   }
 
@@ -277,9 +283,7 @@ export function createSessionCoordination({
     runtime.cacheSessionTranscript(summary.id, messages, EMPTY_SESSION_WINDOW);
     if (options.activate) {
       const current = get();
-      const sourceKey = !current.workspace?.path && current.draftSessionId
-        ? temporaryDraftKey(current.draftSessionId) : undefined;
-      scheduleHomeDraftAdopt(summary.id, sourceKey);
+      scheduleHomeDraftAdopt(summary.id, activeComposerDraftKey(current));
     }
     set((current) => {
       const commit = commitForkedSessionState(current, summary, {
@@ -327,10 +331,13 @@ export function createSessionCoordination({
     const active = options.intent ?? runtime.beginNavigationIntent();
     const state = get();
     const settings = state.settings;
+    const expertDraft = useExpertsStore.getState().draft;
     const projectPath =
       options && "projectPath" in options
         ? options.projectPath
         : state.activeProjectPath ?? null;
+    const effectiveIsolated = options.isolated ?? (expertDraft.active ? expertDraft.isolated : false);
+    const selectedExpert = expertDraft.selectedExpert;
     const draftConfig =
       options && "draftConfiguration" in options
         ? options.draftConfiguration
@@ -375,7 +382,7 @@ export function createSessionCoordination({
     try {
       created = await api.createSession({
         title: untitledTaskTitle(),
-        mode: draftConfig?.mode ?? normalizeMode(settings?.defaultMode),
+        mode: selectedExpert ? expertDraft.baseMode : normalizeBaseMode(draftConfig?.mode ?? settings?.defaultMode),
         thinkingLevel: draftConfig?.thinkingLevel ?? defaultThinkingLevel,
         ...(!projectPath && draftSessionId ? { draftId: draftSessionId } : {}),
         ...(projectPath ? {} : temporaryWorkspacePath ? { temporaryWorkspacePath } : {}),
@@ -384,7 +391,8 @@ export function createSessionCoordination({
         providerId: inherited.providerId,
         modelId: inherited.modelId,
         projectPath: projectPath ?? undefined,
-        ...(options.isolated ? { isolated: true } : {}),
+        ...(effectiveIsolated ? { isolated: true } : {}),
+        ...(selectedExpert ? { expert: selectedExpert } : {}),
       });
     } catch (error) {
       if (previousSessionId && runtime.navigationIntentIsCurrent(active)) {
@@ -400,6 +408,8 @@ export function createSessionCoordination({
       return null;
     }
     commitCreatedEmptySession(created.session, { activate: true });
+    useExpertsStore.getState().clearDraftAfterSend(normalizeBaseMode(settings?.defaultMode));
+    void useExpertsStore.getState().refreshSessionExpert(sessionId, created.session.expert);
     return sessionId;
   }
 

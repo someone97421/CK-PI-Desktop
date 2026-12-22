@@ -17,7 +17,6 @@ const picker = await import("../src/features/modes/mode-picker-model.ts");
 const runModel = await import("../src/features/modes/mode-run-model.ts");
 const store = await import("../src/features/modes/modes-store.ts");
 const modesApi = await import("../src/features/modes/modes-api.ts");
-const settingsModel = await import("../src/features/modes/modes-settings-model.ts");
 const planning = await import("../src/stores/helpers/planning-projection.ts");
 const safety = await import("../src/lib/remote-session-safety.ts");
 const pluginViewApi = await import("../src/lib/plugin-view-api.ts");
@@ -26,35 +25,6 @@ const transcriptDisplayMode = await import("../src/lib/transcript-display-mode.t
 const archiveSettings = await import("../src/lib/session-auto-archive.ts");
 
 const t = (key) => `t:${key}`;
-
-function entry(id, overrides = {}) {
-  return {
-    id,
-    label: id[0].toUpperCase() + id.slice(1),
-    description: "",
-    source: "user",
-    staged: false,
-    available: true,
-    ...overrides,
-  };
-}
-
-const CATALOG = {
-  directory: "/home/user/.pi/modes",
-  modes: [
-    entry("agent", { source: "builtin", label: "Agent" }),
-    entry("plan", { source: "builtin", label: "Plan" }),
-    entry("goal", { source: "builtin", label: "Goal", staged: true }),
-    entry("review", { label: "Code review", description: "Review the diff", staged: true }),
-    entry("broken", { label: "Broken", available: false }),
-    entry("plan", { label: "My plan", reserved: true, available: false }),
-    entry("drafting", { label: "  ", description: "Write drafts" }),
-  ],
-  diagnostics: [
-    { modeId: "broken", errors: ["stages.work.exit[0]: unknown action \"deploy\"", "second"], warnings: [] },
-    { modeId: "plan", errors: ["name: \"plan\" is a builtin mode"], warnings: [] },
-  ],
-};
 
 const RUN = {
   id: "run-1",
@@ -74,46 +44,15 @@ const RUN = {
   updatedAt: "2026-11-07T00:00:00Z",
 };
 
-test("the picker lists available and unavailable user modes after the builtins, never a reserved document", () => {
-  const entries = picker.userModePickerEntries(CATALOG);
-  assert.deepEqual(entries.map((item) => item.id), ["review", "broken", "drafting"]);
-  const review = entries.find((item) => item.id === "review");
-  assert.equal(review.label, "Code review");
-  assert.equal(review.description, "Review the diff");
-  assert.equal(review.available, true);
-  assert.equal(review.reason, undefined);
-  // An unavailable mode stays listed with the first diagnostic as its reason.
-  const broken = entries.find((item) => item.id === "broken");
-  assert.equal(broken.available, false);
-  assert.equal(broken.reason, "stages.work.exit[0]: unknown action \"deploy\"");
-  // A blank label falls back to the id rather than an empty row.
-  assert.equal(entries.find((item) => item.id === "drafting").label, "drafting");
-  assert.deepEqual(picker.userModePickerEntries(null), []);
+test("内置模式使用本地化名称，历史自定义模式只显示原 ID", () => {
+  assert.equal(picker.modeDisplayLabel(t, "agent"), "t:settings.modeAgent");
+  assert.equal(picker.modeDisplayLabel(t, "ptc"), "t:settings.modePtc");
+  assert.equal(picker.modeDisplayLabel(t, "plan"), "t:settings.modePlan");
+  assert.equal(picker.modeDisplayLabel(t, "goal"), "t:settings.modeGoal");
+  assert.equal(picker.modeDisplayLabel(t, "review"), "review");
 });
 
-test("cycling covers the builtins and the available user modes only", () => {
-  const cycle = picker.pickerModeCycle(CATALOG);
-  assert.deepEqual(cycle, ["agent", "ptc", "plan", "goal", "review", "drafting"]);
-  assert.equal(picker.nextPickerMode("agent", cycle), "ptc");
-  assert.equal(picker.nextPickerMode("ptc", cycle), "plan");
-  assert.equal(picker.modeDisplayLabel(t, "ptc", null), "t:settings.modePtc");
-  assert.equal(picker.nextPickerMode("goal", cycle), "review");
-  assert.equal(picker.nextPickerMode("drafting", cycle), "agent");
-  // A mode that left the catalog starts the cycle over.
-  assert.equal(picker.nextPickerMode("broken", cycle), "agent");
-  assert.deepEqual(picker.pickerModeCycle(null), ["agent", "ptc", "plan", "goal"]);
-});
-
-test("labels are localized for builtins and written as-is for custom ids", () => {
-  assert.equal(picker.modeDisplayLabel(t, "plan", CATALOG), "t:settings.modePlan");
-  assert.equal(picker.modeDisplayLabel(t, "goal", CATALOG), "t:settings.modeGoal");
-  assert.equal(picker.modeDisplayLabel(t, "review", CATALOG), "Code review");
-  // No `${mode}.xxx` key is built for an id the catalog does not know.
-  assert.equal(picker.modeDisplayLabel(t, "gone-mode", CATALOG), "gone-mode");
-  assert.equal(picker.modeDisplayLabel(t, "review", null), "review");
-});
-
-test("the composer picker reads labels from the catalog and keeps Plan-only planning copy", () => {
+test("输入框显示基础模式名称并保留 Plan 规划文案", () => {
   const source = fs.readFileSync(
     new URL("../src/features/chat/composer/ComposerModePicker.tsx", import.meta.url),
     "utf8",
@@ -123,18 +62,7 @@ test("the composer picker reads labels from the catalog and keeps Plan-only plan
   assert.match(source, /const planningCopy = t\("plan\.planning"\)/);
 });
 
-test("a pushed catalog is normalized and a malformed one is dropped", () => {
-  const parsed = modesApi.parseModeCatalog({
-    directory: "/m",
-    modes: [{ id: "x", label: "X", source: "user", available: true }, { id: 3 }],
-    diagnostics: [{ modeId: "x", errors: ["e", 4] }, { errors: [] }],
-  });
-  assert.deepEqual(parsed, {
-    directory: "/m",
-    modes: [{ id: "x", label: "X", description: "", source: "user", staged: false, available: true }],
-    diagnostics: [{ modeId: "x", errors: ["e"], warnings: [] }],
-  });
-  assert.equal(modesApi.parseModeCatalog({ modes: [] }), null);
+test("运行推送忽略无效快照并接受清空状态", () => {
   assert.equal(modesApi.parseModesChangedEvent({ sessionId: "s", run: { id: "r" } }), null);
   assert.deepEqual(modesApi.parseModesChangedEvent({ sessionId: "s", run: null }), { sessionId: "s", run: null });
 });
@@ -230,15 +158,6 @@ test("a run read that a push overtakes is dropped, and a closing push is reporte
   assert.equal(store.openModeRun(sessionId), null);
 });
 
-test("a catalog push during the startup read wins", async () => {
-  let release;
-  const pending = store.loadModeCatalog(() => new Promise((resolve) => { release = resolve; }));
-  store.setModeCatalog({ ...CATALOG, directory: "/pushed" });
-  release({ ...CATALOG, directory: "/stale" });
-  await pending;
-  assert.equal(store.useModesStore.getState().catalog.directory, "/pushed");
-});
-
 test("Goal and user modes are never shown as Plan-style planning and keep their mode", () => {
   const agent = () => "agent";
   const plan = () => "plan";
@@ -263,47 +182,6 @@ test("Goal and user modes are never shown as Plan-style planning and keep their 
   for (const mode of ["goal", "review"]) {
     assert.equal(planning.modeAfterPlanningUpdate(mode, "inactive", agent), mode);
   }
-});
-
-test("Settings → Modes starts documents with valid ids and an exact name", () => {
-  assert.equal(settingsModel.newModeIdProblem("Bad Id", CATALOG), "invalid");
-  assert.equal(settingsModel.newModeIdProblem("goal", CATALOG), "reserved");
-  assert.equal(settingsModel.newModeIdProblem("review", CATALOG), "taken");
-  assert.equal(settingsModel.newModeIdProblem("fresh-mode", CATALOG), null);
-
-  const template = settingsModel.simpleModeTemplate("fresh-mode", {
-    description: "Für: \"Zitate\"",
-    prompt: "Work carefully.",
-  });
-  assert.equal(
-    template,
-    '---\nname: fresh-mode\nlabel: "Fresh mode"\ndescription: "Für: \\"Zitate\\""\npermission: agent\n---\nWork carefully.\n',
-  );
-
-  const goal = "---\nname: goal\nlabel: Goal\nstages:\n  work:\n    name: inner\n---\nBody name: stays\n";
-  assert.equal(
-    settingsModel.duplicateModeSource(goal, "my-goal"),
-    "---\nname: my-goal\nlabel: Goal\nstages:\n  work:\n    name: inner\n---\nBody name: stays\n",
-  );
-  assert.equal(
-    settingsModel.duplicateModeSource("---\nlabel: X\n---\nbody", "copy"),
-    "---\nname: copy\nlabel: X\n---\nbody",
-  );
-  assert.equal(settingsModel.duplicateModeSource("just a prompt", "copy"), "---\nname: copy\n---\njust a prompt");
-  assert.equal(
-    settingsModel.duplicateModeSource("---\nname: ptc\nbuiltinOverride: ptc\n---\nbuiltinOverride: ptc", "copy"),
-    "---\nname: copy\n---\nbuiltinOverride: ptc",
-  );
-
-  assert.deepEqual(
-    settingsModel.settingsModeEntries(CATALOG).map((item) => `${item.source}:${item.id}`),
-    ["builtin:agent", "builtin:plan", "builtin:goal", "user:broken", "user:drafting", "user:plan", "user:review"],
-  );
-  assert.deepEqual(settingsModel.modeEntryDiagnostic(CATALOG, { id: "plan", source: "builtin" }).errors, []);
-  assert.deepEqual(
-    settingsModel.rejectedValidation(Object.assign(new Error("x"), { details: { errors: ["a"], warnings: ["w"] } })),
-    { ok: false, errors: ["a"], warnings: ["w"] },
-  );
 });
 
 function loadApi(bridge) {
@@ -348,9 +226,10 @@ test("a custom mode id survives the session list and detail reads; the default m
   assert.deepEqual(listed.sessions.map((item) => item.mode), ["review-flow", "agent"]);
   const detail = await api.getSession("s1");
   assert.equal(detail.session.mode, "review-flow");
-  // Settings keep a builtin default mode; user modes are chosen per session.
+  // 历史会话保留原 ID，默认设置只接受基础模式。
   assert.equal(normalizeSettings({ defaultMode: "review-flow" }).defaultMode, "agent");
-  assert.equal(normalizeSettings({ defaultMode: "chat" }).defaultMode, "plan");
+  assert.equal(normalizeSettings({ defaultMode: "chat" }).defaultMode, "agent");
+  assert.equal(normalizeSettings({ defaultMode: "ptc" }).defaultMode, "ptc");
 });
 
 test("Goal 默认预算接入智能体行为设置与搜索", () => {

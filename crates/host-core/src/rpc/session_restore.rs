@@ -62,6 +62,41 @@ pub(super) fn history_page(db: &Database, params: &Value) -> Result<Value, JsonR
     }))
 }
 
+pub(super) fn contains_message(db: &Database, params: &Value) -> Result<Value, JsonRpcError> {
+    let id = params
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| rpc_err(1002, "id required", "INVALID_PARAMS"))?;
+    let message_id = params
+        .get("messageId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| rpc_err(1002, "messageId required", "INVALID_PARAMS"))?;
+    // 旧版引导回执使用客户端 ID，只有同一轮的用户消息才可免于补写。
+    if let Some(turn_id) = params.get("turnId").and_then(Value::as_str) {
+        let contains: bool = db
+            .conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages
+                 WHERE session_id=?1 AND id=?2 AND turn_id=?3 AND role='user')",
+                [id, message_id, turn_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| internal(error.into()))?;
+        return Ok(json!({ "contains": contains }));
+    }
+    let contains = if sessions::session_summary(db, id)
+        .map_err(internal)?
+        .is_some()
+    {
+        restore::contains_message(db.data_dir(), id, message_id).map_err(internal)?
+    } else {
+        false
+    };
+    Ok(json!({ "contains": contains }))
+}
+
 fn internal(error: anyhow::Error) -> JsonRpcError {
     rpc_err(1000, error.to_string(), "INTERNAL")
 }

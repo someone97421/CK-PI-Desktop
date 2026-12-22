@@ -1,4 +1,5 @@
 import { isAgentLikeMode } from "@pi-desktop/shared";
+import { goalPromptMode } from "./goal-start";
 /**
  * Electron main coordination for staged mode runs (ADR mode-definitions).
  *
@@ -139,10 +140,8 @@ export function createModeRunCoordinator(deps: {
 
   return {
     async definitionForPrompt(modeId: string): Promise<ModeDefinition | undefined> {
+      if (isPlainMode(modeId)) return undefined;
       const definition = await deps.catalog.definition(modeId);
-      // Agent and Plan use the runtime's builtin instructions unless the user
-      // overrides them; the Host never needs a snapshot for either.
-      if (isPlainMode(modeId)) return definition?.source === "user" ? definition : undefined;
       if (!definition) {
         throw Object.assign(new Error("Mode is not available"), { errorCode: "MODE_NOT_FOUND" });
       }
@@ -174,49 +173,68 @@ export function createModeRunCoordinator(deps: {
       sessionMode: string;
       content: string;
       origin: ModeTurnOrigin;
+      startGoal?: boolean;
+      activeGoalTask?: boolean;
     }): Promise<PreparedModeTurn | undefined> {
       const timed = input.origin === "host" && input.content === GOAL_RESUME_CONTENT;
       if (timed) timedGoalTurns.add(input.turnId);
-      const sessionMode = input.sessionMode;
-      if (sessionMode !== "ptc" && isPlainMode(sessionMode)) {
-        if (input.origin !== "user") throw Object.assign(new Error("mode run is not staged"), { errorCode: "MODE_NOT_STAGED" });
-        return undefined;
-      }
+      const sessionMode = goalPromptMode(input.sessionMode, input.startGoal);
+      const newGoal = input.origin === "user" && (input.startGoal === true || (input.startGoal === undefined && sessionMode === "goal"));
+      const goalTaskActive = input.activeGoalTask === true;
+      if (sessionMode !== "ptc" && isPlainMode(sessionMode) && input.origin === "user" && !newGoal && !goalTaskActive) return undefined;
       const hostCaller = host();
       const { run, ptcSnapshot } = await hostCaller.call<ModeRunResult>("modes.get", {
         sessionId: input.sessionId, ...(sessionMode === "ptc" ? { includePtcSnapshot: true } : {}),
       });
       const legacyPtc = sessionMode === "ptc" && hasSavedPtcMode({ run, ptcSnapshot });
-      if (sessionMode === "ptc" && !legacyPtc && input.origin === "user") return undefined;
-      if (legacyPtc && ptcSnapshot && !run && input.origin === "user" && !ptcSnapshot.stages.length) {
+      if (sessionMode === "ptc" && !legacyPtc && input.origin === "user" && !newGoal && !goalTaskActive) return undefined;
+      if (legacyPtc && !goalTaskActive && ptcSnapshot && run?.modeId !== "ptc" && input.origin === "user" && !ptcSnapshot.stages.length) {
         return { definition: { ...ptcSnapshot, legacyPtc: true } };
       }
       const expected = timed ? goalContinuations.get(input.sessionId) : undefined;
       if (timed && (!expected || run?.id !== expected.runId)) {
         throw Object.assign(new Error("expired Goal continuation"), { errorCode: "MODE_CONTINUATION_SKIPPED" });
       }
+      await assertLocalSession(input.sessionId);
       let selected: ModeDefinition | undefined;
       let claim: ModeClaimResult;
-      if (!run) {
-        if (isPlainMode(sessionMode) && !legacyPtc) throw Object.assign(new Error("no open mode run"), { errorCode: "MODE_RUN_NOT_FOUND" });
-        selected = ptcSnapshot ?? await this.definitionForPrompt(sessionMode);
-        if (!selected || selected.stages.length === 0) {
-          if (input.origin !== "user") throw Object.assign(new Error("mode run is not staged"), { errorCode: "MODE_NOT_STAGED" });
-          return selected ? { definition: selected } : undefined;
-        }
-        if (input.origin !== "user") throw Object.assign(new Error("no open mode run"), { errorCode: "MODE_RUN_NOT_FOUND" });
-        await assertLocalSession(input.sessionId);
-        claim = await hostCaller.call<ModeClaimResult>("modes.start", {
-          sessionId: input.sessionId,
-          input: input.content,
-          turnId: input.turnId,
-          ...(selected.id === "goal" ? { persistentGoal: true } : {}),
+      if (newGoal) {
+        if (run && run.modeId !== "goal") throw Object.assign(new Error("another staged mode run is active"), { errorCode: "MODE_RUN_ACTIVE" });
+        selected = await this.definitionForPrompt("goal");
+        if (!selected) throw Object.assign(new Error("Goal is unavailable"), { errorCode: "MODE_NOT_FOUND" });
+        if (run) await this.replaceGoal(input.sessionId);
+        claim = await hostCaller.call<ModeClaimResult>("modes.startGoal", {
+          sessionId: input.sessionId, input: input.content, turnId: input.turnId, modeSnapshot: selected,
         });
-      } else if (run.modeId !== input.sessionMode) {
+      } else if (!run) {
+        if (goalTaskActive && input.origin === "user") {
+          selected = await this.definitionForPrompt("goal");
+          if (!selected) throw Object.assign(new Error("Goal is unavailable"), { errorCode: "MODE_NOT_FOUND" });
+          claim = await hostCaller.call<ModeClaimResult>("modes.startGoal", {
+            sessionId: input.sessionId, input: input.content, turnId: input.turnId, modeSnapshot: selected,
+            bindExistingGoal: true,
+          });
+        } else {
+          if (isPlainMode(sessionMode) && !legacyPtc) throw Object.assign(new Error("no open mode run"), { errorCode: "MODE_RUN_NOT_FOUND" });
+          selected = ptcSnapshot ?? await this.definitionForPrompt(sessionMode);
+          if (!selected || selected.stages.length === 0) {
+            if (input.origin !== "user") throw Object.assign(new Error("mode run is not staged"), { errorCode: "MODE_NOT_STAGED" });
+            return selected ? { definition: selected } : undefined;
+          }
+          if (input.origin !== "user") throw Object.assign(new Error("no open mode run"), { errorCode: "MODE_RUN_NOT_FOUND" });
+          claim = await hostCaller.call<ModeClaimResult>("modes.start", {
+            sessionId: input.sessionId,
+            input: input.content,
+            turnId: input.turnId,
+          });
+        }
+      } else if (
+        run.modeId !== sessionMode &&
+        !(run.modeId === "goal" && isAgentLikeMode(sessionMode) && (input.origin !== "user" || goalTaskActive))
+      ) {
         if (input.origin !== "user") throw Object.assign(new Error("mode run belongs to another mode"), { errorCode: "MODE_RUN_ACTIVE" });
         return undefined;
       } else {
-        await assertLocalSession(input.sessionId);
         if (expected) {
           const { goal } = await hostCaller.call<GoalResult>("goals.get", { sessionId: input.sessionId });
           if (goal?.status !== "active" || goal.lastRunId !== run.id || goal.nextDueAt !== expected.nextDueAt) {
@@ -245,7 +263,7 @@ export function createModeRunCoordinator(deps: {
       return {
         // The run executes the snapshot it started with; editing the file
         // during a run never changes it.
-        definition: legacyPtc ? { ...definition, legacyPtc: true } : definition,
+        definition: legacyPtc && definition.id === "ptc" ? { ...definition, legacyPtc: true } : definition,
         modeTurn: {
           runId: claim.run.id,
           stageId: claim.run.stageId,
@@ -260,6 +278,71 @@ export function createModeRunCoordinator(deps: {
           } : {}),
         },
       };
+    },
+
+    /** Accepted input preference is independent from the Goal run's claim. */
+    async resetGoalInput(sessionId: string): Promise<void> {
+      await host().call("modes.resetGoalInput", { sessionId });
+    },
+
+    /** Called only after a new Goal is durable, or at its serialized dispatch. */
+    async replaceGoal(sessionId: string): Promise<void> {
+      let activeTurn: string | undefined;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const { run } = await this.get(sessionId);
+        if (!run || run.modeId !== "goal") break;
+        const active = [...turnRuns.entries()].find(
+          ([, entry]) => entry.sessionId === sessionId && entry.runId === run.id,
+        );
+        try {
+          await host().call<ModeSettleResult>("modes.control", {
+            sessionId,
+            runId: run.id,
+            expectedRevision: run.revision,
+            action: "stop",
+          });
+          activeTurn = active?.[0];
+          break;
+        } catch (error) {
+          const code = (error as { errorCode?: string; data?: { errorCode?: string } }).errorCode ??
+            (error as { data?: { errorCode?: string } }).data?.errorCode;
+          if (code !== "MODE_REVISION_CONFLICT" || attempt === 2) throw error;
+        }
+      }
+      // Stopping a Goal run pauses its durable Goal row, keeping the unique
+      // Task Slot occupied. Abandon the replaced Goal before aborting the
+      // active turn (which drains the queued replacement) so the new Goal can
+      // claim the Task Slot cleanly.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const { goal } = await host().call<{ goal?: { status?: string; revision?: number } | null }>(
+          "goals.get",
+          { sessionId },
+        );
+        if (!goal || goal.status === "achieved" || goal.status === "abandoned" || typeof goal.revision !== "number") {
+          break;
+        }
+        try {
+          await host().call("goals.setStatus", {
+            sessionId,
+            status: "abandoned",
+            expectedRevision: goal.revision,
+          });
+          break;
+        } catch (error) {
+          const code = (error as { errorCode?: string; data?: { errorCode?: string } }).errorCode ??
+            (error as { data?: { errorCode?: string } }).data?.errorCode;
+          if (code === "GOAL_CLOSED" || code === "GOAL_NOT_FOUND") break;
+          if (code !== "GOAL_REVISION_CONFLICT" || attempt === 2) throw error;
+        }
+      }
+      if (activeTurn) {
+        await deps.abortTurn(sessionId, activeTurn).catch((error) => {
+          deps.logger.app("session", "warn", "mode run stop could not abort the turn", {
+            sessionId,
+            data: String(error),
+          });
+        });
+      }
     },
 
     /** Release a claim whose turn never reached the sidecar. */

@@ -4,9 +4,7 @@ import { AnchoredMenu } from "../../../components/settings/AnchoredMenu";
 import { TooltipButton } from "../../../components/ui";
 import { IconCheck, IconSliders } from "../../../components/icons";
 import { PERMISSION_MODE_I18N_KEYS } from "../../../lib/permission-mode-labels";
-import { modeDisplayLabel, userModePickerEntries } from "../../modes/mode-picker-model";
-import { useModesStore } from "../../modes/modes-store";
-import { ComposerUserModeItems } from "./ComposerModePicker";
+import { modeDisplayLabel } from "../../modes/mode-picker-model";
 import { MODE_CYCLE } from "./model";
 
 export function ComposerRemoteOptions({
@@ -23,7 +21,6 @@ export function ComposerRemoteOptions({
   onMode: (mode: Mode) => Promise<void>;
   onPermission: (permission: GlobalPermissionMode) => Promise<void>;
 }) {
-  const catalog = useModesStore((state) => state.catalog);
   const label = t("settings.title");
   const modeLabel = t("settings.mode");
   const permissionLabel = t("chat.permissionMode");
@@ -58,11 +55,9 @@ export function ComposerRemoteOptions({
       <div role="group" aria-label={modeLabel}>
         <div className="composer-mode-menu-group" aria-hidden="true">{modeLabel}</div>
         {MODE_CYCLE.map((candidate) => (
-          <Option key={candidate} label={modeDisplayLabel(t, candidate, catalog)}
+          <Option key={candidate} label={modeDisplayLabel(t, candidate)}
             selected={mode === candidate} onSelect={() => void onMode(candidate)} />
         ))}
-        <ComposerUserModeItems t={t} mode={mode} entries={userModePickerEntries(catalog)}
-          controlsBlocked={blocked} onPick={onMode} inPanel />
       </div>
       <div role="group" aria-label={permissionLabel} title={permissionHint}>
         <div className="composer-mode-menu-group" aria-hidden="true">{permissionLabel}</div>

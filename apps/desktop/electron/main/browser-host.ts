@@ -4,14 +4,22 @@ import type { BrowserPane } from "./browser-view";
 import type { BrowserCookieSyncResult } from "./browser-cookie-sync";
 import { BrowserCdp } from "./browser-cdp";
 import { captureScreenshotWithDeadline, withCdpDeadline } from "./browser-cdp-deadline";
-import { pickElement as runElementPick, type ElementPickResult } from "./browser-element-picker";
+import type { ElementPickResult } from "./browser-element-picker";
+import { BrowserElementPickSession, type AcceptPick } from "./browser-element-pick-session";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+
 export const BROWSER_PLUGIN_ID = "pi.browser";
 export const BROWSER_VIEW_ID = "browser";
 const BROWSER_REVEAL_TIMEOUT_MS = 5_000;
 const DEFAULT_BROWSER_TAB_ID = "plugin:pi.browser/browser";
+/**
+ * A hidden page that neither the user nor the agent has used for this long
+ * gives its guest back and reopens from its URL on next use (#2798).
+ */
+export const IDLE_BROWSER_PAGE_MS = 30 * 60 * 1000;
+const IDLE_BROWSER_SWEEP_MS = 60 * 1000;
 
 export type BrowserRect = {
   x: number;
@@ -80,31 +88,30 @@ function asRect(value: unknown): BrowserRect | null {
 
 function resolveHttpSyncTarget(raw: string): string | null {
   const trimmed = raw.trim();
-  if (!trimmed) return null;
-  if (/^file:/i.test(trimmed) || /^(?:\/|[a-zA-Z]:[\\/]|\\\\|\.{1,2}\/)/.test(trimmed)) return null;
+  if (!trimmed || /^(?:file:|\/|[a-z]:[\\/]|\\\\|\.{1,2}\/)/i.test(trimmed)) return null;
   const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
-  const hasHostPort =
-    /^(?:localhost|(?:[a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+):\d+(?:[/?#]|$)/i.test(trimmed);
-  const candidate = hasScheme && !hasHostPort ? trimmed : `http://${trimmed}`;
+  const hasHostPort = /^(?:localhost|(?:[a-zA-Z0-9-]+\.)+[a-zA-Z0-9-]+):\d+(?:[/?#]|$)/i.test(trimmed);
   try {
-    const url = new URL(candidate);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    return url.toString();
+    const url = new URL(hasScheme && !hasHostPort ? trimmed : `http://${trimmed}`);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.toString() : null;
   } catch {
     return null;
   }
 }
 
 export type BrowserHostDeps = {
+  syncCookies?: (input: { url?: string; force?: boolean; scope?: "site" | "all" }) => Promise<BrowserCookieSyncResult>;
   createPane: (onState: (state: BrowserState) => void, onOpenUrl: (url: string) => void) => BrowserPane;
   onOpenUrl?: (url: string, sessionId?: string) => void;
   isPluginLoaded: (pluginId: string) => boolean;
   getFileRoots: (sessionId?: string) => Promise<readonly string[]>;
   getScratchDir?: (sessionId?: string) => string | null;
+  /** An agent turn is open for the session; its hidden pages stay loaded. */
+  isSessionBusy?: (sessionId: string) => boolean;
+  now?: () => number;
   onState: (state: BrowserState) => void;
   onPresentationState?: (state: BrowserState) => void;
   onRevealView?: (sessionId: string, tabId?: string, location?: BrowserNavigateInput) => void;
-  syncCookies?: (input: { url?: string; force?: boolean; scope?: "site" | "all" }) => Promise<BrowserCookieSyncResult>;
 };
 
 type ChromeSurface = {
@@ -142,6 +149,13 @@ type BrowserPage = {
   started: boolean;
   navigationVersion: number;
   navigating: boolean;
+  /** Last time the user showed or the agent operated on the page. */
+  usedAt: number;
+  /** Agent operations in flight; a page is never released under one. */
+  operations: number;
+  /** The guest was released while idle; `state` keeps its last URL and title. */
+  released: boolean;
+  restoring: Promise<BrowserState | null> | null;
 };
 
 /** Host-owned pages, keyed by conversation and resource tab. */
@@ -157,9 +171,12 @@ export class BrowserHost {
   private chrome: ChromeSurface | null = null;
   private hole: BrowserRect | null = null;
   private holePluginId: string | null = null;
-  private elementPick: { page: BrowserPage; controller: AbortController; settled: Promise<void> } | null = null;
+  private readonly elementPick = new BrowserElementPickSession();
+  private idleSweep: ReturnType<typeof setInterval> | null = null;
 
   constructor(deps: BrowserHostDeps) { this.deps = deps; }
+
+  private now(): number { return this.deps.now?.() ?? Date.now(); }
 
   setWindow(window: BrowserWindow | null): void {
     this.window = window;
@@ -259,6 +276,14 @@ export class BrowserHost {
     return Object.assign(new Error(message), { code: "UNAVAILABLE" });
   }
 
+  private assertBrowserViewVisible(): void {
+    if (isBrowserChromeVisible(this.chrome)) return;
+    throw Object.assign(
+      new Error("Browser view must be visible before browser operations can run"),
+      { code: "UNAVAILABLE" },
+    );
+  }
+
   private key(sessionId: string, tabId: string | null): string {
     return JSON.stringify([sessionId, tabId]);
   }
@@ -270,6 +295,7 @@ export class BrowserHost {
     const page: BrowserPage = {
       key, sessionId, tabId, cdp: new BrowserCdp(), state: null,
       started: false, navigationVersion: 0, navigating: false,
+      usedAt: this.now(), operations: 0, released: false, restoring: null,
       pane: this.deps.createPane(
         (state) => {
           if (this.pages.get(key) !== page) return;
@@ -314,24 +340,28 @@ export class BrowserHost {
     const page = this.pageFor(id, tab);
     if (this.active === page) return false;
     this.cancelElementPick();
-    this.active?.pane.setVisible(false);
+    if (this.active) {
+      this.active.pane.setVisible(false);
+      this.active.usedAt = this.now();
+    }
     this.active = page;
+    page.usedAt = this.now();
     this.selectedTabs.set(id, tab);
     const target = this.locations.get(page.key) ?? location?.trim();
     const navigate = !page.started && !page.navigating;
     if (target && navigate) {
+      const released = page.released;
       page.started = false;
       page.state = null;
       this.publishCurrent();
       this.applyGuest();
-      void this.navigatePage(page, target).catch((error) => {
+      void (released ? this.restore(page, target) : this.navigatePage(page, target)).catch((error) => {
         console.warn("Browser tab restore failed", error);
       });
     } else {
       this.publishCurrent();
       this.applyGuest();
     }
-    this.resolveVisibleRevealWaiters();
     return true;
   }
 
@@ -388,19 +418,34 @@ export class BrowserHost {
   }
 
   private async navigatePage(page: BrowserPage, target: string): Promise<BrowserState | null> {
+    this.elementPick.cancel(page);
     const version = ++page.navigationVersion;
     page.navigating = true;
+    page.released = false;
+    page.usedAt = this.now();
     this.locations.set(page.key, target);
     const current = () => this.pages.get(page.key) === page && page.navigationVersion === version;
-    let state: BrowserState | null;
+    let roots: readonly string[];
     try {
-      const roots = await this.getFileRoots(page.sessionId || undefined);
+      roots = await this.getFileRoots(page.sessionId || undefined);
       if (!current()) return null;
       const syncUrl = resolveHttpSyncTarget(target);
       if (syncUrl && this.deps.syncCookies) {
         await this.deps.syncCookies({ url: syncUrl, force: false, scope: "site" }).catch(() => undefined);
-        if (!current()) return null;
       }
+    } catch (error) {
+      if (!current()) return null;
+      page.navigating = false;
+      page.started = false;
+      page.state = { url: target, title: "", isLoading: false, canGoBack: false,
+        canGoForward: false, loadError: error instanceof Error ? error.message : String(error) };
+      this.publishPage(page);
+      if (this.active === page) this.applyGuest();
+      return null;
+    }
+    if (!current()) return null;
+    let state: BrowserState | null;
+    try {
       state = await page.pane.navigateAndWait(target, roots[0] ?? null);
     } catch (error) {
       if (!current()) return null;
@@ -415,6 +460,8 @@ export class BrowserHost {
     if (!current()) return null;
     page.navigating = false;
     page.started = state !== null;
+    page.usedAt = this.now();
+    if (state) this.scheduleIdleSweep();
     page.state = state ?? page.pane.getState();
     this.locations.set(page.key, state?.url || target);
     if (!state && !page.state?.loadError) {
@@ -441,10 +488,86 @@ export class BrowserHost {
       const page = id && tab !== undefined ? this.pages.get(this.key(id, tab)) : undefined;
       if (!page) throw this.unavailableError("No Browser page is connected to this session. Navigate or open a preview first.");
       if (tabId === undefined) this.connectedTabs.set(id, page.tabId);
+      page.usedAt = this.now();
       return page;
     }
+    // Unscoped plugin/UI calls retain their existing visible-page boundary.
+    this.assertBrowserViewVisible();
     if (!this.active) throw this.unavailableError("browser guest is not available");
+    this.active.usedAt = this.now();
     return this.active;
+  }
+
+  /**
+   * Reopen a released page at its last URL; concurrent callers share one load.
+   * A reopen that fails leaves the page released, so the next call retries it.
+   */
+  private restore(page: BrowserPage, target = this.locations.get(page.key)): Promise<BrowserState | null> {
+    if (!page.restoring && target) {
+      const restoring = this.navigatePage(page, target)
+        .finally(() => {
+          if (page.restoring === restoring) page.restoring = null;
+          if (this.pages.get(page.key) === page && !page.started && !page.navigating) page.released = true;
+        });
+      page.restoring = restoring;
+    }
+    return page.restoring ?? Promise.resolve(null);
+  }
+
+  /** Agent work on one page: a released page reopens first and stays loaded until the call ends. */
+  private async withPage<T>(
+    sessionId: string | undefined,
+    tabId: string | undefined,
+    run: (page: BrowserPage) => Promise<T>,
+  ): Promise<T> {
+    return this.usePage(this.operationPage(sessionId, tabId), run);
+  }
+
+  private async usePage<T>(page: BrowserPage, run: (page: BrowserPage) => Promise<T>): Promise<T> {
+    page.operations += 1;
+    try {
+      if (page.released || page.restoring) await this.restore(page);
+      if (!page.started) throw this.unavailableError("browser guest is not available");
+      return await run(page);
+    } finally {
+      page.operations -= 1;
+      page.usedAt = this.now();
+    }
+  }
+
+  /**
+   * Release hidden pages that neither the user nor the agent has used for
+   * IDLE_BROWSER_PAGE_MS. The visible page, a page with agent work in flight,
+   * a page of a session whose turn is running, and a loading or audible page
+   * count as in use. Released pages keep their tab, URL, and last state.
+   */
+  releaseIdlePages(): number {
+    const now = this.now();
+    let released = 0;
+    for (const page of this.pages.values()) {
+      if (!page.started || page.navigating) continue;
+      const state = page.pane.getState();
+      if (page === this.active || page.operations > 0 || state?.isLoading || state?.audible ||
+        this.deps.isSessionBusy?.(page.sessionId)) {
+        page.usedAt = now;
+        continue;
+      }
+      if (now - page.usedAt < IDLE_BROWSER_PAGE_MS) continue;
+      page.navigationVersion += 1;
+      page.cdp.detach(page.pane.getWebContents() ?? undefined);
+      page.pane.dispose();
+      page.started = false;
+      page.released = true;
+      released += 1;
+    }
+    if (released) console.info(`Browser released ${released} idle hidden page(s)`);
+    return released;
+  }
+
+  private scheduleIdleSweep(): void {
+    if (this.idleSweep) return;
+    this.idleSweep = setInterval(() => this.releaseIdlePages(), IDLE_BROWSER_SWEEP_MS);
+    this.idleSweep.unref?.();
   }
 
   private stateFor(page: BrowserPage): BrowserState | null {
@@ -453,15 +576,16 @@ export class BrowserHost {
 
   action(action: BrowserAction, sessionId?: string, tabId?: string): void {
     const page = this.operationPage(sessionId, tabId);
-    if (page.state) page.pane.action(action);
+    // A released guest has no history to walk; reopening it is the reload.
+    if (page.released) void this.restore(page).catch((error) => console.warn("Browser tab restore failed", error));
+    else if (page.state) page.pane.action(action);
   }
 
   setChromeAudioMuted(input?: Record<string, unknown>): { ok: boolean } {
     const { sessionId, tabId, muted } = input ?? {};
-    if (!isBrowserChromeVisible(this.chrome) || typeof muted !== "boolean" ||
-      typeof sessionId !== "string" || typeof tabId !== "string") return { ok: false };
-    const page = this.pages.get(this.key(sessionId, tabId));
-    if (!page || page !== this.active) return { ok: false };
+    const page = this.active;
+    if (!page || !isBrowserChromeVisible(this.chrome) || typeof muted !== "boolean" ||
+      page.sessionId !== sessionId || page.tabId !== tabId) return { ok: false };
     return { ok: page.pane.setAudioMuted(muted) };
   }
 
@@ -488,6 +612,12 @@ export class BrowserHost {
     if (page.started) page.pane.openExternal();
   }
 
+  private requireWebContents(page: BrowserPage): WebContents {
+    const wc = page.pane.getWebContents();
+    if (!wc || wc.isDestroyed()) throw this.unavailableError("browser guest is not available");
+    return wc;
+  }
+
   async syncCookies(
     input: { scope?: "site" | "all"; reload?: boolean } = {},
     sessionId?: string,
@@ -497,7 +627,7 @@ export class BrowserHost {
     if (!this.deps.syncCookies) {
       return { ok: false, scope: "all", synced: 0, skipped: 0, total: 0, error: "COOKIE_SYNC_UNAVAILABLE" };
     }
-    let page: BrowserPage | null = null;
+    let page: BrowserPage | null;
     try {
       page = this.operationPage(sessionId, tabId);
     } catch {
@@ -508,60 +638,47 @@ export class BrowserHost {
     const result = siteUrl
       ? await this.deps.syncCookies({ url: siteUrl, force: true, scope: "site" })
       : await this.deps.syncCookies({ force: true, scope: "all" });
-    if (result.ok && siteUrl && page?.started && input.reload !== false) {
-      page.pane.action("reload");
-    }
+    if (result.ok && siteUrl && page?.started && input.reload !== false) page.pane.action("reload");
     return result;
-  }
-  private currentPage(sessionId?: string, tabId?: string): BrowserPage {
-    const page = this.operationPage(sessionId, tabId);
-    if (!page.started) throw this.unavailableError("browser guest is not available");
-    return page;
-  }
-
-  private requireWebContents(page: BrowserPage): WebContents {
-    const wc = page.pane.getWebContents();
-    if (!wc || wc.isDestroyed()) throw this.unavailableError("browser guest is not available");
-    return wc;
   }
 
   async snapshot(sessionId?: string, tabId?: string): Promise<{ tree: string; url: string; title: string }> {
-    const page = this.currentPage(sessionId, tabId);
-    return page.pane.withStableViewport((wc) =>
-      withCdpDeadline(page, wc, () => page.cdp.snapshot(wc), "snapshot"),
-    );
+    return this.withPage(sessionId, tabId, (page) => {
+      const wc = this.requireWebContents(page);
+      return withCdpDeadline(page, wc, () => page.cdp.snapshot(wc), "snapshot");
+    });
   }
 
   async screenshot(input: { fullPage?: boolean } = {}, sessionId?: string, tabId?: string): Promise<{ mimeType: string; data: string; path?: string }> {
-    const page = this.currentPage(sessionId, tabId);
-    const shot = await captureScreenshotWithDeadline(page, (wc) => page.cdp.screenshot(wc, input));
-    const scratch = this.deps.getScratchDir?.(sessionId ?? page.sessionId);
-    if (!scratch) return shot;
-    try {
-      mkdirSync(scratch, { recursive: true });
-      const path = join(scratch, `browser-screenshot-${Date.now()}.jpg`);
-      writeFileSync(path, Buffer.from(shot.data, "base64"));
-      return { ...shot, path };
-    } catch { return shot; }
+    return this.withPage(sessionId, tabId, async (page) => {
+      const shot = await captureScreenshotWithDeadline(page, (wc) => page.cdp.screenshot(wc, input));
+      const scratch = this.deps.getScratchDir?.(sessionId ?? page.sessionId);
+      if (!scratch) return shot;
+      try {
+        mkdirSync(scratch, { recursive: true });
+        const path = join(scratch, `browser-screenshot-${Date.now()}.jpg`);
+        writeFileSync(path, Buffer.from(shot.data, "base64"));
+        return { ...shot, path };
+      } catch { return shot; }
+    });
   }
 
   async click(uid: string, sessionId?: string, tabId?: string): Promise<void> {
-    const page = this.currentPage(sessionId, tabId);
-    return page.pane.withStableViewport((wc) =>
+    return this.withPage(sessionId, tabId, (page) => this.elementPick.automate(page, () => page.pane.withStableViewport((wc) =>
       withCdpDeadline(page, wc, () => page.cdp.click(wc, uid), "click"),
-    );
+    )));
   }
   async fill(uid: string, text: string, sessionId?: string, tabId?: string): Promise<void> {
-    const page = this.currentPage(sessionId, tabId);
-    return page.pane.withStableViewport((wc) =>
-      withCdpDeadline(page, wc, () => page.cdp.fill(wc, uid, text), "fill"),
-    );
+    return this.withPage(sessionId, tabId, (page) => {
+      const wc = this.requireWebContents(page);
+      return withCdpDeadline(page, wc, () => page.cdp.fill(wc, uid, text), "fill");
+    });
   }
   async evaluate(expression: string, sessionId?: string, tabId?: string): Promise<unknown> {
-    const page = this.currentPage(sessionId, tabId);
-    return page.pane.withStableViewport((wc) =>
-      withCdpDeadline(page, wc, () => page.cdp.evaluate(wc, expression), "evaluate"),
-    );
+    return this.withPage(sessionId, tabId, (page) => {
+      const wc = this.requireWebContents(page);
+      return withCdpDeadline(page, wc, () => page.cdp.evaluate(wc, expression), "evaluate");
+    });
   }
   async console(
     limit?: number,
@@ -569,22 +686,28 @@ export class BrowserHost {
     tabId?: string,
   ): Promise<{ messages: ReturnType<BrowserCdp["console"]> }> {
     const page = this.operationPage(sessionId, tabId);
-    if (!page.started) return { messages: [] };
-    const wc = this.requireWebContents(page);
-    // Console.enable replays messages logged before the debugger attached.
-    return withCdpDeadline(page, wc, async () => {
-      await page.cdp.attach(wc);
-      return { messages: page.cdp.console(limit) };
-    }, "console");
+    // A page that never loaded has logged nothing; a released one reopens first.
+    if (!page.started && !page.released && !page.restoring) return { messages: [] };
+    return this.usePage(page, (page) => {
+      const wc = this.requireWebContents(page);
+      // Nothing is captured until the attach enables the console domains, and
+      // enabling them replays what the page logged before, so the read waits
+      // for the attach instead of answering an empty buffer.
+      return withCdpDeadline(page, wc, async () => {
+        await page.cdp.attach(wc);
+        return { messages: page.cdp.console(limit) };
+      }, "console");
+    });
   }
   async cdpCommand(method: string, params?: unknown, sessionId?: string, tabId?: string): Promise<unknown> {
-    const page = this.currentPage(sessionId, tabId);
-    if (method === "Page.captureScreenshot") {
-      return captureScreenshotWithDeadline(page, (view) => page.cdp.send(view, method, params));
-    }
-    return page.pane.withStableViewport((wc) =>
-      withCdpDeadline(page, wc, () => page.cdp.send(wc, method, params), `cdp ${method}`),
-    );
+    return this.withPage(sessionId, tabId, (page) => {
+      const wc = this.requireWebContents(page);
+      if (method === "Page.captureScreenshot") {
+        return captureScreenshotWithDeadline(page, (view) => page.cdp.send(view, method, params));
+      }
+      const send = () => withCdpDeadline(page, wc, () => page.cdp.send(wc, method, params), `cdp ${method}`);
+      return method.trim().startsWith("Input.") ? this.elementPick.automate(page, send) : send();
+    });
   }
 
   /**
@@ -592,41 +715,17 @@ export class BrowserHost {
    * at a time; switching or hiding the page, closing the tab, or a new pick
    * cancels it. Only the CDP round trips are bounded, not the user's choice.
    */
-  async pickElement(sessionId?: string, tabId?: string): Promise<ElementPickResult> {
-    const page = this.currentPage(sessionId, tabId);
-    if (page !== this.active || !this.guestBounds()) {
+  async pickElement(sessionId?: string, tabId?: string, accept?: AcceptPick, report?: (ready: boolean) => void): Promise<ElementPickResult> {
+    const page = this.operationPage(sessionId, tabId);
+    if (page !== this.active || !isBrowserChromeVisible(this.chrome) || !page.pane.isVisible() ||
+        !page.started || page.navigating || page.state?.loadError || this.requireWebContents(page).isLoadingMainFrame()) {
       throw this.unavailableError("Element picking needs the visible Browser page.");
     }
-    const previous = this.elementPick;
-    this.cancelElementPick();
-    const controller = new AbortController();
-    const run = (async (): Promise<ElementPickResult> => {
-      // The previous pick turns inspect mode and frame attaching off
-      // asynchronously; starting before it finishes would let its cleanup
-      // end this pick's.
-      await previous?.settled;
-      if (controller.signal.aborted) return { status: "cancelled" };
-      const wc = this.requireWebContents(page);
-      await withCdpDeadline(page, wc, () => page.cdp.attach(wc), "pick attach");
-      return runElementPick(wc, controller.signal, (method, params, frameSession) =>
-        withCdpDeadline(page, wc, () => wc.debugger.sendCommand(method, params ?? {}, frameSession), `pick ${method}`));
-    })();
-    const pick = { page, controller, settled: run.then(() => undefined, () => undefined) };
-    this.elementPick = pick;
-    try {
-      const result = await run;
-      return controller.signal.aborted ? { status: "cancelled" } : result;
-    } catch (error) {
-      if (controller.signal.aborted) return { status: "cancelled" };
-      throw error;
-    } finally {
-      if (this.elementPick === pick) this.elementPick = null;
-    }
+    return this.elementPick.start(page, this.requireWebContents(page), accept, report);
   }
 
   cancelElementPick(): void {
-    // Keep the pending pick until its CDP cleanup settles before starting another.
-    this.elementPick?.controller.abort();
+    this.elementPick.cancel();
   }
 
   /** Resolve containment roots from the owning session, not the visible UI. */
@@ -645,7 +744,7 @@ export class BrowserHost {
     const key = this.key(sessionId, tabId);
     const page = this.pages.get(key);
     if (page) {
-      if (this.elementPick?.page === page) this.cancelElementPick();
+      this.elementPick.cancel(page);
       this.pages.delete(key);
       page.navigationVersion += 1;
       page.cdp.detach(page.pane.getWebContents() ?? undefined);
@@ -654,7 +753,6 @@ export class BrowserHost {
     }
     this.locations.delete(key);
     if (this.selectedTabs.get(sessionId) === tabId) this.selectedTabs.delete(sessionId);
-    // 关闭工具连接的页面后断开连接，后续操作回退到仍存在的选中页。
     if (this.connectedTabs.get(sessionId) === tabId) this.connectedTabs.delete(sessionId);
   }
 
@@ -689,6 +787,8 @@ export class BrowserHost {
         this.unavailableError("Browser view was closed before it became visible."),
       );
     }
+    if (this.idleSweep) clearInterval(this.idleSweep);
+    this.idleSweep = null;
     for (const page of this.pages.values()) {
       page.navigationVersion += 1;
       page.cdp.detach(page.pane.getWebContents() ?? undefined);

@@ -5,6 +5,7 @@ import { IPC, IPC_WHITELIST } from "@pi-desktop/shared/protocol";
 import { decodeStartupAnimationArgument } from "@pi-desktop/shared/startup-animation";
 import { PLUGIN_REFERENCE_OFFER, PLUGIN_REFERENCE_RESULT } from "@pi-desktop/shared/plugin-reference";
 import { attachRendererHealthPort, RENDERER_HEALTH_PORT } from "../shared/renderer-health";
+import { onBrowserElement } from "./browser-element";
 
 const LOCALE_ARGUMENT_PREFIX = "--pi-desktop-locale=";
 
@@ -21,6 +22,7 @@ function assertChannel(channel: string) {
 }
 
 const api = {
+  onBrowserElement,
   invoke: async <T = unknown>(channel: string, ...args: unknown[]): Promise<T> => {
     assertChannel(channel);
     return ipcRenderer.invoke(channel, ...args) as Promise<T>;

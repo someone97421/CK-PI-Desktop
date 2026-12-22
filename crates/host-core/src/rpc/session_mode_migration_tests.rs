@@ -76,7 +76,7 @@ fn definition(mode: &str) -> Value {
 }
 
 #[tokio::test]
-async fn custom_mode_selection_on_legacy_database_works_through_session_rpc() {
+async fn custom_mode_selection_is_retired_after_migration() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("pi.sqlite");
     legacy_database(&path, 31, LEGACY_MODE_CHECK);
@@ -105,8 +105,8 @@ async fn custom_mode_selection_on_legacy_database_works_through_session_rpc() {
         tx.clone(),
     )
     .await
-    .expect("upgrading a legacy database must allow selecting a validated custom mode");
-    assert_eq!(selected["session"]["mode"], "review");
+    .unwrap_err();
+    assert_eq!(selected.data.unwrap()["errorCode"], "MODE_RETIRED");
 
     let created = handle_request(
         state.clone(),
@@ -115,8 +115,8 @@ async fn custom_mode_selection_on_legacy_database_works_through_session_rpc() {
         tx.clone(),
     )
     .await
-    .unwrap();
-    assert_eq!(created["session"]["mode"], "brainstorm");
+    .unwrap_err();
+    assert_eq!(created.data.unwrap()["errorCode"], "MODE_RETIRED");
 
     let ptc = handle_request(
         state.clone(),
@@ -127,11 +127,8 @@ async fn custom_mode_selection_on_legacy_database_works_through_session_rpc() {
     .await
     .unwrap();
     let ptc_id = ptc["session"]["id"].as_str().unwrap();
-    for mode in ["agent", "ptc", "plan", "goal", "review"] {
-        let mut params = serde_json::json!({ "id": "existing", "mode": mode });
-        if mode == "review" {
-            params["modeSnapshot"] = definition(mode);
-        }
+    for mode in ["agent", "ptc", "plan", "goal"] {
+        let params = serde_json::json!({ "id": "existing", "mode": mode });
         let configured = handle_request(state.clone(), "session.configure", params, tx.clone())
             .await
             .unwrap();
@@ -145,7 +142,7 @@ async fn custom_mode_selection_on_legacy_database_works_through_session_rpc() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error.data.unwrap()["errorCode"], "MODE_SNAPSHOT_INVALID");
+    assert_eq!(error.data.unwrap()["errorCode"], "MODE_RETIRED");
     {
         let app = state.lock().await;
         assert_eq!(
@@ -174,12 +171,12 @@ async fn custom_mode_selection_on_legacy_database_works_through_session_rpc() {
     assert_eq!(restored, ("ptc".into(), None));
     assert_eq!(crate::sessions::normalize_builtin_mode(Some("ptc")), "ptc");
     assert!(!crate::sessions::is_contract_mode("ptc"));
-    assert_eq!(mode, "review");
-    assert!(snapshot.is_some());
+    assert_eq!(mode, "goal");
+    assert!(snapshot.is_none());
 }
 
 #[tokio::test]
-async fn custom_mode_selection_upgrades_older_mode_schemas() {
+async fn older_mode_schemas_upgrade_without_reenabling_custom_modes() {
     for version in [28, 29, 30] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pi.sqlite");
@@ -195,8 +192,8 @@ async fn custom_mode_selection_upgrades_older_mode_schemas() {
             tx,
         )
         .await
-        .unwrap();
-        assert_eq!(created["session"]["mode"], "review", "schema {version}");
+        .unwrap_err();
+        assert_eq!(created.data.unwrap()["errorCode"], "MODE_RETIRED", "schema {version}");
         let app = state.lock().await;
         let migrated: i64 = app
             .db
@@ -283,7 +280,7 @@ fn has_legacy_goal_trigger(conn: &Connection) -> bool {
 }
 
 #[tokio::test]
-async fn legacy_goal_schema_allows_custom_mode_turns_without_losing_history() {
+async fn legacy_goal_schema_preserves_history_after_custom_mode_retirement() {
     for (version, check) in [(31, LEGACY_MODE_CHECK), (32, ""), (32, LEGACY_MODE_CHECK)] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pi.sqlite");
@@ -300,8 +297,8 @@ async fn legacy_goal_schema_allows_custom_mode_turns_without_losing_history() {
             tx.clone(),
         )
         .await
-        .expect("legacy schema 32 must allow custom mode selection too");
-        assert_eq!(selected["session"]["mode"], "goal-3");
+        .unwrap_err();
+        assert_eq!(selected.data.unwrap()["errorCode"], "MODE_RETIRED");
         let turn = handle_request(
             state.clone(),
             "session.beginTurn",
@@ -309,7 +306,7 @@ async fn legacy_goal_schema_allows_custom_mode_turns_without_losing_history() {
             tx.clone(),
         )
         .await
-        .expect("retired Goal triggers must not reject a custom-mode turn");
+        .expect("历史 Goal 触发器不应影响新轮次");
         let ended = handle_request(
             state.clone(),
             "session.endTurn",

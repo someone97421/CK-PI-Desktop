@@ -7,10 +7,19 @@ import type { MessageUsage, ToolTokenUsage, UiMessage, VoiceOrigin } from "./mes
 import type { PermissionDecision, Risk } from "./permissions.js";
 import type { SessionThinkingLevel } from "./models.js";
 import type { RacpPermissionMode } from "../racp.js";
+import type {
+  ExpertConfirmationRequest,
+  ExpertConfirmationStatus,
+  SessionTaskSlot,
+} from "../session-experts.js";
 
 export type AgentPromptRequest = {
   sessionId: string;
   content: string;
+  /** Explicit user request to start a fresh builtin Goal, never inferred from text. */
+  startGoal?: boolean;
+  /** Explicit user request to start a Plan task on first send from a draft. */
+  startPlan?: boolean;
   /** Host-owned collaboration delivery; its durable record supplies the input. */
   sessionMessageId?: string;
   /** Attachments are resolved by Electron main and never trusted by the sidecar. */
@@ -134,6 +143,7 @@ export type QueuedTurnSummary = {
   content: string;
   sessionMessageId?: string;
   userMessageId?: string;
+  deliveryUncertain?: boolean;
   voiceOrigin?: VoiceOrigin;
   attachments?: AgentPromptAttachment[];
   position: number;
@@ -250,6 +260,18 @@ export type AskToolRequest = {
   autoSelect?: { startedAt: number; deadlineAt: number };
 };
 
+/**
+ * Every interactive request one session is currently waiting on. Host state,
+ * not connection state: a renderer that reloaded reads this instead of holding
+ * a card that no longer exists, and it stays empty for a session with nothing
+ * pending.
+ */
+export type PendingInteractiveRequests = {
+  asks: AskToolRequest[];
+  permissions: ToolPermissionRequest[];
+  confirmations?: ExpertConfirmationRequest[];
+};
+
 /** `null` means the user skipped that question or declined the whole prompt. */
 export type AskToolResolution = {
   requestId: string;
@@ -306,6 +328,15 @@ export type AgentEvent =
   | ({ type: "planning_state" } & Omit<PlanningStateEvent, "sessionId">)
   | { type: "tool_permission_request"; request: ToolPermissionRequest }
   | { type: "asktool_request"; request: AskToolRequest }
+  | { type: "expert_confirmation_request"; request: ExpertConfirmationRequest }
+  | {
+      type: "expert_confirmation_resolved";
+      confirmationId: string;
+      status: ExpertConfirmationStatus;
+      actionId?: string;
+      note?: string;
+    }
+  | { type: "session_task_changed"; task: SessionTaskSlot }
   | {
       type: "compaction_start";
       reason: ContextCompactionReason;

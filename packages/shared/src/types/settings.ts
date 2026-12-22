@@ -93,6 +93,8 @@ export type AudioEnhancementSettings = {
 export type QuickPhrase = { id: string; title: string; body: string };
 
 export type AppSettings = {
+  /** 按轮启用本地文件历史；缺省时不采集。 */
+  sessionArtifactsEnabled?: boolean;
   /** 缺省表示尚未迁移；空数组表示用户已清空。 */
   quickPhrases?: QuickPhrase[];
   audioEnhancement?: AudioEnhancementSettings;

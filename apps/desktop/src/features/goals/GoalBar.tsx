@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronUp, Pause, Pencil, Play, Trash2 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { isSessionGoalClosed } from "@pi-desktop/shared";
 import type { ModeControlAction, ModeResolveAction, ModeRun, SessionGoal } from "@pi-desktop/shared";
 import { Badge, Button, TooltipButton } from "../../components/ui";
 import { useAppStore } from "../../stores/app-store";
@@ -50,13 +51,12 @@ export function useSessionGoal(sessionId: string | null | undefined): SessionGoa
  *
  * Starting a goal stays the Goal-mode send in the composer.
  */
-export function GoalBar({ sessionId }: { sessionId: string }) {
-  const goal = useSessionGoal(sessionId);
+export function GoalBar({ sessionId, goal }: { sessionId: string; goal: SessionGoal | null }) {
   const run = useSessionModeRun(sessionId);
   const goalRun = run?.modeId === "goal" && run.id === goal?.lastRunId ? run : null;
   return (
     <>
-      {goal ? <GoalBarPanel key={sessionId} goal={goal} run={goalRun} /> : null}
+      {goal ? <GoalBarPanel key={sessionId} goal={goal} run={isSessionGoalClosed(goal.status) ? null : goalRun} /> : null}
       {run && !goalRun ? <ModeRunStatusPanel key={run.id} run={run} /> : null}
     </>
   );

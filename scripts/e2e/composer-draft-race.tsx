@@ -74,6 +74,7 @@ globalThis.startComposerDraftRace = async (scenario, existing) => {
     const data = new DataTransfer();
     data.setData("text/plain", "Synthetic oversized paste. ".repeat(60));
     editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    await until(() => document.querySelector('.composer-chip[data-kind="file"]'), "Paste did not attach to the unsent draft");
   } else {
     if (!document.execCommand("insertText", false, prompt)) throw new Error("Could not type in the composer");
     await until(() => !element<HTMLButtonElement>(".send-btn").disabled, "First Send stayed disabled");

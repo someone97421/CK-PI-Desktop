@@ -39,6 +39,30 @@ fn goal_session_with_budget(fx: &Fixture, budget: GoalBudget) -> String {
     sid
 }
 
+#[test]
+fn pending_plan_blocks_both_goal_start_paths_even_without_a_plan_slot() {
+    let fx = fixture();
+    let sid = session(&fx, "agent");
+    configure(&fx.db, &sid, "goal", Some(&goal_snapshot())).unwrap();
+    fx.db.conn().execute(
+        "INSERT INTO plan_approvals (request_id, session_id, turn_id, tool_call_id, kind,
+            plan_json, title, question, status, created_at, updated_at, expires_at, version)
+         VALUES ('pending', ?1, 't1', 'tc1', 'plan', '# P', 'T', 'Q', 'pending', 1, 1, 9999999999999, 1)",
+        [&sid],
+    ).unwrap();
+    let params = || StartParams {
+        session_id: sid.clone(), input: "ship it".into(), turn_id: "turn".into(),
+        bind_existing_goal: false,
+    };
+    for result in [
+        start(&fx.db, &fx.workspace, params()),
+        start_goal(&fx.db, &fx.workspace, params(), &goal_snapshot()),
+    ] {
+        assert_eq!(code(&result.err().unwrap()), "TASK_SLOT_OCCUPIED");
+    }
+    assert!(repository::open_run(fx.db.conn(), &sid).unwrap().is_none());
+}
+
 fn checkpoint(
     fx: &Fixture,
     session_id: &str,
@@ -368,7 +392,7 @@ fn a_checkpoint_needs_an_active_goal_and_its_own_open_claimed_run() {
     // A closed run leaves the goal without a resumption.
     control_run(&fx, &other, ControlAction::Stop).unwrap();
     let error = checkpoint(&fx, &sid, &other.id, "t1", None, None).unwrap_err();
-    assert_eq!(code(&error), "MODE_CLAIM_MISMATCH");
+    assert_eq!(code(&error), "GOAL_NOT_FOUND");
 }
 
 #[test]
@@ -406,20 +430,17 @@ fn a_paused_goal_requires_an_explicit_resume_before_reclaiming() {
     let paused =
         session_goals::set_goal_status(&fx.db, &sid, GoalStatus::Paused, goal.revision).unwrap();
     let error = checkpoint(&fx, &sid, &run.id, "t1", None, None).unwrap_err();
-    assert_eq!(code(&error), "MODE_CLAIM_MISMATCH");
+    assert_eq!(code(&error), "GOAL_NOT_FOUND");
 
     let settled = settle(&fx, &run, "t1", TurnOutcome::Completed);
     assert!(!settled.continue_run);
     for origin in [Origin::User, Origin::Host, Origin::Approval] {
         assert!(!claim(&fx, &settled.run, "t2", origin).claimed);
     }
-    let error = control_run(&fx, &settled.run, ControlAction::Resume).unwrap_err();
-    assert_eq!(code(&error), "MODE_GOAL_NOT_RUNNABLE");
-    let (_, resumed) =
-        session_goals::set_goal_status_with_run(&fx.db, &sid, GoalStatus::Active, paused.revision)
-            .unwrap();
-    let (resumed, continue_run) = resumed.unwrap();
-    assert!(continue_run);
+    let change = session_goals::change_goal_status(&fx.db, &sid, GoalStatus::Active, paused.revision)
+        .unwrap();
+    assert!(change.continue_run);
+    let resumed = change.changed_run.unwrap();
     assert!(claim(&fx, &resumed, "t2", Origin::Host).claimed);
 }
 
@@ -638,8 +659,9 @@ fn completion_rejects_a_stale_acceptance_revision_after_text_is_restored() {
         None,
     )
     .unwrap();
-    let claim = start_run(&fx, &sid, "t1");
-    let run = claim.run;
+    configure(&fx.db, &sid, "goal", Some(&goal_snapshot())).unwrap();
+    let run = start_run(&fx, &sid, "t1").run;
+    let claim = claim(&fx, &run, "t1", Origin::User);
     let frozen_revision = claim
         .goal_acceptance_revision
         .expect("claim freezes acceptance revision");
@@ -675,7 +697,7 @@ fn completion_rejects_a_stale_acceptance_revision_after_text_is_restored() {
             turn_id: "t1".into(),
             summary: "done".into(),
             artifacts: artifact(SUFFICIENT),
-            input: Some(run.input),
+            input: Some("Make the suite pass".into()),
             goal_acceptance_revision: Some(frozen_revision),
             report: None,
         },

@@ -60,6 +60,7 @@ function loadComponent(name, extras = {}) {
     "../../../components/ui": { TooltipButton, Button: ({ children, variant, ...props }) => React.createElement("button", props, children) },
     "../DirectoryReferenceCard": { DirectoryReferenceCard: () => null },
     "./shared": shared,
+    "../../experts/experts-store": { useExpertsStore: (selector) => selector({ resolutions: {} }) },
     "./context": { TranscriptReadOnlyContext: React.createContext(false), useActiveSessionTitle: () => "Title" },
     "../../../lib/selection-quote": { selectionMarkdownWithinRow: () => "" },
     "../../../lib/response-annotations": { requestTextWithoutAnnotations },

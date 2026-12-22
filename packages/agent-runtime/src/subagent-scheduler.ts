@@ -553,6 +553,7 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
           record.stopRequested = true;
           record.abort();
         }
+        if (!entry.disposing && this.sessions.get(sessionId) === entry) this.notifyStatusChanged(sessionId);
       }
       let timeout: ReturnType<typeof setTimeout> | undefined;
       try {

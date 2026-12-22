@@ -36,6 +36,8 @@ import { CONNECTOR_MODEL_CONFIGURATION, type SessionConfigurationQueue } from ".
 import type { SubagentSnapshotStore } from "../runtime/subagent-snapshot-store";
 import { getActiveRemoteHostsBoot } from "../bootstrap/remote-hosts.js";
 import { SessionStorageService, type StorageSession } from "../services/session-storage";
+import type { ExpertServices } from "../experts";
+import { validateSessionBaseModeSwitch, validateSessionCreateExpert } from "../experts/expert-launch";
 
 type RuntimeSession = {
   id?: string;
@@ -125,8 +127,10 @@ export type SessionIpcDependencies = {
   stripWinLongPrefix: (path: string) => string;
   /** Resolves the definition snapshot attached to a mode selection. */
   modeCatalog: Pick<ModeCatalogService, "snapshotFor">;
+  getExpertServices?: () => ExpertServices | null;
   /** Release what other surfaces keep for a deleted session (plugin view pages). */
   onSessionDeleted?: (sessionId: string) => void;
+  onSessionMoved?: (sessionId: string) => void;
 };
 
 export function registerSessionIpc({
@@ -151,7 +155,9 @@ export function registerSessionIpc({
   forgetTranscriptRewriteHistory,
   stripWinLongPrefix,
   modeCatalog,
+  getExpertServices,
   onSessionDeleted,
+  onSessionMoved,
 }: SessionIpcDependencies): void {
   const enriched = (session: any, providers: any, defaults: any) => {
     const value = enrichSession(session, providers, defaults);
@@ -325,12 +331,10 @@ export function registerSessionIpc({
     const currentHost = host;
     const mode = input.mode === "chat" ? "plan" : input.mode ?? "agent";
     if (!isModeId(mode)) throw Object.assign(new Error("工作模式无效"), { errorCode: ErrorCodes.INVALID_ARGUMENT });
+    validateSessionCreateExpert({ expert: input.expert, projectPath: typeof input.projectPath === "string" ? input.projectPath : null, mode, registry: getExpertServices?.()?.registry });
     const modeSnapshot = await modeCatalog.snapshotFor(mode);
     const { providers, defaults } = await sessionCapabilityContext();
-    const res = await currentHost.call<{ session?: (RuntimeSession & { id?: string }) | null }>(
-      "session.create",
-      { ...input, mode, modeSnapshot },
-    );
+    const res = await currentHost.call<{ session?: (RuntimeSession & { id?: string }) | null }>("session.create", { ...input, mode, modeSnapshot });
     logger.app("session", "info", "session created", { sessionId: res.session?.id });
     if (!res.session) return res;
     return { ...res, session: enrichSession(res.session, providers, defaults) };
@@ -342,28 +346,18 @@ export function registerSessionIpc({
     ) => {
       const sessionId = String(input.sessionId ?? "").trim();
       if (sessionId.startsWith("native-pi:")) {
-        // Native forks read the canonical JSONL and publish a new child file in
-        // the sidecar; the Rust host and the Desktop queue are never involved.
+        // Native forks read the canonical JSONL and publish a new child file in the sidecar.
         if (!sidecar) throw new Error("sidecar unavailable");
         const title = typeof input.title === "string" ? input.title.trim().replace(/\s+/g, " ").slice(0, 200) : "";
-        const throughMessageId =
-          typeof input.throughMessageId === "string" ? input.throughMessageId.trim() : "";
+        const throughMessageId = typeof input.throughMessageId === "string" ? input.throughMessageId.trim() : "";
         if (throughMessageId.length > 256) {
-          throw Object.assign(new Error("throughMessageId is too long"), {
-            errorCode: ErrorCodes.INVALID_ARGUMENT,
-          });
+          throw Object.assign(new Error("throughMessageId is too long"), { errorCode: ErrorCodes.INVALID_ARGUMENT });
         }
-        const result = await sidecar.call<{ session?: RuntimeSession | null }>(
-          "native.session.fork",
-          {
-            id: sessionId,
-            ...(title ? { title } : {}),
-            ...(throughMessageId ? { throughMessageId } : {}),
-          },
-        );
+        const result = await sidecar.call<{ session?: RuntimeSession | null }>("native.session.fork", {
+          id: sessionId, ...(title ? { title } : {}), ...(throughMessageId ? { throughMessageId } : {}),
+        });
         logger.app("session", "info", "native session forked", {
-          sessionId: (result.session as { id?: string } | null)?.id,
-          data: { sourceSessionId: sessionId },
+          sessionId: (result.session as { id?: string } | null)?.id, data: { sourceSessionId: sessionId },
         });
         return result;
       }
@@ -599,10 +593,9 @@ export function registerSessionIpc({
       }
       if (!result.session) return result;
       const movedProjectPath = result.session.projectPath?.trim() || null;
+      onSessionMoved?.(sessionId);
       sessionProjects.set(sessionId, movedProjectPath);
-      // The live pi-agent caches the project instruction root and vendor auth
-      // bindings. Drop it after a successful move so the next turn is rebuilt
-      // from the moved session's own project instead of the previous one.
+      // Drop cached instruction roots and vendor bindings when the project changes.
       if (sidecar) {
         sidecar.clearProjectInstructionRoot(sessionId);
         sidecar.clearVendorAuthBindings(sessionId);
@@ -804,6 +797,9 @@ export function registerSessionIpc({
         if (!isModeId(mode) && !(mode === undefined && config[CONNECTOR_MODEL_CONFIGURATION])) {
           throw Object.assign(new Error("工作模式无效"), { errorCode: ErrorCodes.INVALID_ARGUMENT });
         }
+        if (mode !== undefined) await validateSessionBaseModeSwitch({
+          host, registry: getExpertServices?.()?.registry, sessionId: id, nextMode: mode, isTurnRunning: activeTurns.has(id),
+        });
         let result: { session?: RuntimeSession | null; queued?: boolean };
         if (sessionConfiguration) {
           result = await sessionConfiguration.configure(id, { ...config, mode });

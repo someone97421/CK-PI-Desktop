@@ -38,7 +38,7 @@ impl ToolPolicy {
 /// Everything `tools.execute` needs to authorize one call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Authorization {
-    /// The persisted session mode (audit only).
+    /// Host-resolved execution mode; the input preference may already be Agent.
     pub mode: String,
     pub policy: ToolPolicy,
 }
@@ -77,6 +77,9 @@ fn resolve(
     mode: &str,
     hash: Option<&str>,
 ) -> Result<ToolPolicy> {
+    if crate::task_slot::is_plan_contract_active_conn(conn, session_id)? {
+        return Ok(ToolPolicy::Contract);
+    }
     if let Some(run) = repository::open_run(conn, session_id)? {
         if run.mode_id == mode {
             let snapshot = snapshot::require(conn, &run.snapshot_hash)?;
@@ -134,6 +137,19 @@ pub fn allows_builtin_agent_tools(db: &Database, session_id: &str) -> Result<boo
     })
 }
 
+/// A claimed builtin Goal remains the execution identity after input reset.
+/// An explicit Plan selection still applies its contract hard deny.
+fn execution_mode(conn: &Connection, session_id: &str, mode: String) -> Result<String> {
+    if crate::sessions::is_agent_like_mode(&mode) {
+        if let Some(run) = repository::open_run(conn, session_id)? {
+            if run.mode_id == "goal" && run.active_turn_id.is_some() {
+                return Ok(run.mode_id);
+            }
+        }
+    }
+    Ok(mode)
+}
+
 /// Tool policy of a session, or `None` for an unknown session.
 pub fn tool_policy(db: &Database, session_id: &str) -> Result<Option<ToolPolicy>> {
     tool_policy_conn(db.conn(), session_id)
@@ -144,7 +160,11 @@ pub fn tool_policy_conn(conn: &Connection, session_id: &str) -> Result<Option<To
     let Some((mode, hash)) = session_row(conn, session_id)? else {
         return Ok(None);
     };
-    let mode = crate::sessions::normalize_mode(Some(&mode));
+    let mode = execution_mode(
+        conn,
+        session_id,
+        crate::sessions::normalize_mode(Some(&mode)),
+    )?;
     resolve(conn, session_id, &mode, hash.as_deref()).map(Some)
 }
 
@@ -154,7 +174,11 @@ pub fn authorization(db: &Database, session_id: &str) -> Result<Option<Authoriza
     let Some((mode, hash)) = session_row(conn, session_id)? else {
         return Ok(None);
     };
-    let mode = crate::sessions::normalize_mode(Some(&mode));
+    let mode = execution_mode(
+        conn,
+        session_id,
+        crate::sessions::normalize_mode(Some(&mode)),
+    )?;
     let policy = resolve(conn, session_id, &mode, hash.as_deref())?;
     Ok(Some(Authorization {
         mode,

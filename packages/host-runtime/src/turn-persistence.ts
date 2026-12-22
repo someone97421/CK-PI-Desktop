@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { type MessageUsage, type UiMessage } from "@pi-desktop/shared";
@@ -17,6 +18,11 @@ export type MessageAppend = {
   message?: UiMessage;
   usage?: MessageUsage;
   turnId?: string;
+};
+
+export type MessageAppendOptions = {
+  /** 引导消息必须确认本次插入，不能把同 ID 的历史记录当作回执。 */
+  duplicateIsSuccess?: boolean;
 };
 
 type StoredMessageAppend = MessageAppend & { key: string };
@@ -44,12 +50,10 @@ function isForeignKeyError(error: unknown): boolean {
  * not share this process-local implementation.
  */
 export class TurnPersistence {
-  private readonly chains = new Map<string, Promise<void>>();
-  private readonly entries: StoredMessageAppend[] = [];
-  private readonly loaded: Promise<StoredMessageAppend[]>;
+  private readonly chains = new Map<string, Promise<boolean>>();
+  private readonly entries: StoredMessageAppend[];
   private readonly persistencePath?: string;
   private readonly disposeWaiters = new Set<() => void>();
-  private pendingCount = 0;
   private persistChain = Promise.resolve();
   private queueWritable = true;
   private disposed = false;
@@ -64,30 +68,29 @@ export class TurnPersistence {
     },
   ) {
     this.persistencePath = deps.persistencePath;
-    this.loaded = this.load().then((entries) => {
-      // Keep every restored row under queue management before any append or
-      // acknowledgement can rewrite the file; chains only control write order.
-      this.entries.push(...entries);
-      return entries;
-    });
-    void this.loaded.then((entries) => {
-      for (const entry of entries) this.enqueue(entry, false, true);
-    });
+    // 首次同步查询待写消息时也必须看得到磁盘中的旧记录。
+    this.entries = this.load();
+    for (const entry of this.entries) void this.enqueue(entry, false);
   }
 
   /** Number of appends not yet acknowledged by host-core. */
   size(): number {
-    return Math.max(this.pendingCount, this.entries.length);
+    return this.entries.length;
   }
 
-  /** Queue one append behind the session's earlier ones; resolves once it landed or shutdown retained it. */
-  append(entry: MessageAppend): Promise<void> {
-    return this.enqueue({ ...entry, key: randomUUID() }, true);
+  hasPendingMessage(sessionId: string, messageId: string): boolean {
+    return this.entries.some((entry) => entry.sessionId === sessionId && entry.message?.id === messageId);
+  }
+
+  append(entry: MessageAppend, options: MessageAppendOptions = {}): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
+    const stored = { ...entry, key: randomUUID() };
+    this.entries.push(stored);
+    return this.enqueue(stored, true, options);
   }
 
   /** Wait until every queued append has landed or shutdown has retained it. */
   async flush(): Promise<void> {
-    await this.loaded;
     await Promise.all([...this.chains.values()]);
   }
 
@@ -97,14 +100,10 @@ export class TurnPersistence {
     this.disposeWaiters.clear();
   }
 
-  private enqueue(entry: StoredMessageAppend, persist: boolean, alreadyStored = false): Promise<void> {
-    if (this.disposed) return Promise.resolve();
-    this.pendingCount += 1;
-    const previous = this.chains.get(entry.sessionId) ?? Promise.resolve();
+  private enqueue(entry: StoredMessageAppend, persist: boolean, options: MessageAppendOptions = {}): Promise<boolean> {
+    const previous = this.chains.get(entry.sessionId) ?? Promise.resolve(true);
     const run = previous
       .then(async () => {
-        await this.loaded;
-        if (!alreadyStored) this.entries.push(entry);
         if (persist) {
           try {
             await this.persist();
@@ -118,33 +117,47 @@ export class TurnPersistence {
             });
           }
         }
-        await this.write(entry);
+        return this.write(entry, options);
       })
       .finally(() => {
-        this.pendingCount -= 1;
         if (this.chains.get(entry.sessionId) === run) this.chains.delete(entry.sessionId);
       });
     this.chains.set(entry.sessionId, run);
     return run;
   }
 
-  private async write(entry: StoredMessageAppend): Promise<void> {
+  private async write(entry: StoredMessageAppend, options: MessageAppendOptions): Promise<boolean> {
     for (let attempt = 0; ; attempt += 1) {
-      if (this.disposed) return;
+      if (this.disposed) return false;
       const host = this.deps.getHost();
       if (host && (host.isAvailable?.() ?? true)) {
         try {
-          await host.call(entry.usage ? "session.recordUsage" : "session.appendMessage", {
+          const receipt = await host.call<{ insertedUserMessageId?: string | null }>(entry.usage ? "session.recordUsage" : "session.appendMessage", {
             sessionId: entry.sessionId,
             ...(entry.usage ? { usage: entry.usage } : { message: entry.message }),
             ...(entry.turnId ? { turnId: entry.turnId } : {}),
           });
           await this.remove(entry);
-          return;
+          if (options.duplicateIsSuccess === false && (!entry.message || receipt?.insertedUserMessageId !== entry.message.id)) {
+            this.deps.log("warn", "transcript append did not insert steering message", {
+              sessionId: entry.sessionId,
+              messageId: entry.message?.id,
+              insertedUserMessageId: receipt?.insertedUserMessageId ?? null,
+            });
+            return false;
+          }
+          return true;
         } catch (error) {
-          if (isDuplicateMessageIdError(error) || isForeignKeyError(error)) {
+          const duplicate = isDuplicateMessageIdError(error);
+          if (duplicate || isForeignKeyError(error)) {
             await this.remove(entry);
-            return;
+            if (duplicate && options.duplicateIsSuccess === false) {
+              this.deps.log("warn", "transcript append duplicate message id", {
+                sessionId: entry.sessionId,
+                messageId: entry.message?.id,
+              });
+            }
+            return duplicate && options.duplicateIsSuccess !== false;
           }
           // A database error (for example a full disk) must not drop a tool
           // result that the user already saw. Keep the row and retry until it
@@ -178,11 +191,11 @@ export class TurnPersistence {
     }
   }
 
-  private async load(): Promise<StoredMessageAppend[]> {
+  private load(): StoredMessageAppend[] {
     if (!this.persistencePath) return [];
     let parsed: unknown;
     try {
-      parsed = JSON.parse(await readFile(this.persistencePath, "utf8"));
+      parsed = JSON.parse(readFileSync(this.persistencePath, "utf8"));
     } catch (error) {
       if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") {
         this.queueWritable = false;

@@ -38,6 +38,7 @@ import { usePluginBrowseState } from "../plugins/browse-state";
 import { subscribeRemoteInteractions } from "../../lib/remote-interactions";
 import { refreshModeRun, startModesSync } from "../modes/modes-sync";
 import { refreshSessionGoal, startGoalsSync } from "../goals/goals-sync";
+import { startExpertsSync } from "../experts/experts-sync";
 import { playNotificationChime } from "../../lib/notification-sound";
 import {
   clampSidebarWidth,
@@ -722,8 +723,7 @@ export function useAppShellRuntime() {
       unsubscribe();
     };
   }, [ready, platform]);
-  // Mode catalog (Electron main) and run pushes (host-core) for the picker,
-  // the run status bar and Settings → Modes (ADR mode-definitions).
+  useEffect(() => startExpertsSync(), []);
   useEffect(() => startModesSync(), []);
 
   useEffect(() => {
@@ -745,7 +745,7 @@ export function useAppShellRuntime() {
   useEffect(() => {
     if (!activeSessionId) return;
     void useAppStore.getState().refreshQueuedPrompts(activeSessionId);
-  }, [activeSessionId]);
+  }, [activeSessionId, page]);
 
   useEffect(() => {
     const offEvent = api.onAgentEvent(handleAgentEvent);

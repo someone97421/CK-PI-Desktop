@@ -46,8 +46,17 @@
 | COMPAT-030 | 保留 | 长期 Goal、schema 36/37→38 与回退 | 2026-12-13 |
 | COMPAT-031 | 保留 | 画布桥接与旧宿主、旧服务媒体返回 | 2026-12-15 |
 | COMPAT-032 | 保留 | schema 38→40、PTC、跨轮回报及退役设置 | 2026-12-20 |
+| COMPAT-033 | 保留 | schema 40→44、任务槽、旧投递回执与回答产物 | 2026-12-22 |
 
 ## 仍需跟踪
+
+### COMPAT-033：schema 40→44 与会话 Epoch 2
+
+[迁移入口](../crates/host-core/src/db/repositories.rs) 逐步备份并提交：40→41 增加队列投递身份与会话 Epoch 2，41→42 建产物索引，42→43 统一不可用原因，43→44 为未采用 Epoch 2 的稳定版库补迁移。协议 11、转录格式 2 不变。回退到旧版须完全退出应用、另存当前数据并恢复对应迁移前备份，不能改低 `user_version`；旧备份不含升级后的写入。
+
+[Epoch 迁移](../crates/host-core/src/db/epoch_migration.rs) 保留普通历史和排队消息。内置 PTC 保持 PTC；旧 Plan、Goal 和自定义模式归入 Agent。未完成的旧模式运行及 Plan 审批/执行会中断，旧活动或暂停的 Goal 被标为放弃，定时恢复取消，旧排队 Goal 启动项移除。迁移记入审计，原始状态可查迁移前备份，不能直接续跑。自定义模式目录不再加载或写入，不删除用户文件。
+
+立即发送按服务端消息 ID 对账，旧 `queued-steering-receipts.json` 仅用于恢复：已接受项补写历史，不明项保留核对，不自动重发。`sessionArtifactsEnabled` 缺省关闭；开关只影响后续采集，历史仍可查。可切回的回答保留对应轮次和对象，分叉不复制产物。启动时为缺少回答版本索引的同版本数据库补建表，不重构已丢失的历史。
 
 ### COMPAT-032：schema 38→40 与跨轮调度
 
@@ -63,7 +72,7 @@
 
 插件可按需在 `session.get` 请求 `includeBackgroundWork`，在 `session.listMessages` 请求 `includeTurnInfo`。未请求时返回结构不变。内置追问按同一用户请求合并主轮与续跑的最终正文，旧记录缺轮次信息时仍取最后一条回复。旧宿主不返回后台状态，单独更新插件不能识别待回报任务。
 
-模式目录优先读取 `mode.yaml`，没有清单时仍读写 `mode.md`。旧自定义 PTC 会话只从与快照唯一匹配的模式包加载技能，历史或当前任一停用项均不加载。旧子代理实时摘要缺少 `executionId` 时用 `delegationId` 匹配首次执行。旧设置入口 `general`、`ai` 分别落到外观、智能体行为；带搜索锚点时按设置项归属跳转。未配置 `sidebarModules` 的模块默认显示，关闭定时任务入口不影响调度。
+旧子代理实时摘要缺少 `executionId` 时用 `delegationId` 匹配首次执行。旧设置入口 `general`、`ai` 分别落到外观、智能体行为；带搜索锚点时按设置项归属跳转。未配置 `sidebarModules` 的模块默认显示，关闭定时任务入口不影响调度。模式包兼容已由 COMPAT-033 取代。
 
 `session.moveProject` 沿用原有目录字符串，显式 `projectPath: null` 表示脱离项目；缺失或空白仍报错，旧 Host 不支持脱离。未首发的项目草稿切到临时空间时只转交输入与会话配置，不迁移原项目会话。`fsResolveRef` 可随临时草稿传入与文件索引相同的 `temporaryWorkspacePath`，已落库会话仍以 `sessionId` 为准。
 

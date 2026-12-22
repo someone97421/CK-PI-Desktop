@@ -1,3 +1,5 @@
+import { useShallow } from "zustand/react/shallow";
+import { isRemoteSession } from "../lib/remote-session-safety";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   applyCompletion,
@@ -8,6 +10,7 @@ import {
   formatFileInsert,
   fuzzyMatchCommand,
   fuzzyMatchPath,
+  removeCompletionToken,
   selectBestMatches,
   type ComposerCommand,
   type ComposerTrigger,
@@ -22,6 +25,7 @@ import {
   readComposerCommandsCache,
 } from "../lib/composer-command-source";
 import { useAppStore } from "../stores/app-store";
+import { useExpertsStore } from "../features/experts/experts-store";
 import type { AppState } from "../stores/app-state";
 
 function composerCommandScope(state: AppState) {
@@ -30,10 +34,6 @@ function composerCommandScope(state: AppState) {
     : state.workspace?.path
       ? {}
       : { temporaryWorkspacePath: state.draftTemporaryWorkspacePath };
-}
-
-function composerCommandScopeKey(state: AppState): string {
-  return JSON.stringify([composerCommandScope(state), state.workspace?.path ?? ""]);
 }
 
 /**
@@ -72,13 +72,24 @@ let filesCache: {
 let agentsCache: { key: string; at: number; agents: AutocompleteAgent[] } | null = null;
 
 const COMMAND_GROUP_ORDER = {
-  template: 0,
+  task: 0,
   builtin: 1,
-  plugin: 2,
-  extension: 3,
-  mcp: 4,
-  skill: 5,
+  template: 2,
+  plugin: 3,
+  extension: 4,
+  mcp: 5,
+  skill: 6,
 } as const;
+
+function isInlineTaskSlashCommand(command: ComposerCommand): boolean {
+  return command.id === "builtin.task.plan" || command.id === "builtin.task.goal";
+}
+
+function commandSortGroup(command: ComposerCommand): number {
+  return isInlineTaskSlashCommand(command)
+    ? COMMAND_GROUP_ORDER.task
+    : COMMAND_GROUP_ORDER[command.kind];
+}
 
 function filterCommands(
   commands: ComposerCommand[],
@@ -89,13 +100,14 @@ function filterCommands(
     command: ComposerCommand;
     match: FuzzyMatch;
     sortText: string;
+    order: number;
   }> = [];
-  for (const command of commands) {
-    if (filter === "skills" && command.kind !== "skill") continue;
+  for (const [i, command] of commands.entries()) {
+    if (filter === "skills" && command.kind !== "skill" && !isInlineTaskSlashCommand(command)) continue;
     if (filter === "commands" && command.kind === "skill") continue;
     const byName = fuzzyMatchCommand(query, command.name);
     if (byName) {
-      matched.push({ command, match: byName, sortText: command.name });
+      matched.push({ command, match: byName, sortText: command.name, order: i });
       continue;
     }
     // Title/description hits keep the row findable, without name highlights.
@@ -109,13 +121,18 @@ function filterCommands(
         command,
         match: { score: Math.max(0, byTitle.score - 20), ranges: [] },
         sortText: command.name,
+        order: i,
       });
     }
   }
+  const hasQuery = query.trim().length > 0;
   matched.sort((a, b) => {
-    const groupDelta =
-      COMMAND_GROUP_ORDER[a.command.kind] - COMMAND_GROUP_ORDER[b.command.kind];
+    const groupDelta = commandSortGroup(a.command) - commandSortGroup(b.command);
     if (groupDelta !== 0) return groupDelta;
+    // Preserve curated registry order for Tasks & Builtin commands on bare `/`.
+    if (!hasQuery && a.command.kind === "builtin" && b.command.kind === "builtin") {
+      return a.order - b.order;
+    }
     return compareMatches(
       { score: a.match.score, text: a.sortText },
       { score: b.match.score, text: b.sortText },
@@ -193,13 +210,27 @@ export type ComposerCommandResolution =
   | { status: "unknown" }
   | { status: "unavailable"; error: Error };
 
-function activeSessionHasRemoteWorkspace(state: ReturnType<typeof useAppStore.getState>): boolean {
-  return Boolean(state.sessions.find((session) => session.id === state.activeSessionId)?.remoteWorkspace);
+function commandContext(state: ReturnType<typeof useAppStore.getState>) {
+  const session = state.sessions.find(row => row.id === state.activeSessionId);
+  const binding = session ? session.remoteWorkspace : state.workspace?.remote;
+  const path = session ? session.projectPath : state.workspace?.path;
+  const remote = Boolean(binding || path?.startsWith("remote-project:"));
+  const sessionId = isRemoteSession(session) ? undefined : state.activeSessionId || undefined;
+  const temporaryWorkspacePath = session || state.workspace?.path ? undefined : state.draftTemporaryWorkspacePath;
+  const key = JSON.stringify([state.activeProjectPath, temporaryWorkspacePath, state.workspace?.path, state.activeSessionId, path, binding?.hostKey, binding?.path]);
+  return { key, sessionId, remote, temporaryWorkspacePath };
 }
 
+/**
+ * Mode the composer is currently composing for. A mode's private skills are
+ * part of the `/` source (issue #2544 §3), so the resolver must ask for the same
+ * mode the menu showed; reading it here keeps both paths on one identity.
+ */
 function activeSessionMode(state: ReturnType<typeof useAppStore.getState>): string {
   const sessionMode = state.sessions.find((session) => session.id === state.activeSessionId)?.mode;
   if (typeof sessionMode === "string" && sessionMode) return sessionMode;
+  const draft = useExpertsStore.getState().draft;
+  if (draft.selectedExpert) return draft.baseMode;
   const draftMode = (state.draftConfiguration as { mode?: unknown } | null)?.mode;
   if (typeof draftMode === "string" && draftMode) return draftMode;
   const defaultMode = (state.settings as { defaultMode?: unknown } | undefined)?.defaultMode;
@@ -216,25 +247,19 @@ export async function resolveComposerCommand(
   name: string,
 ): Promise<ComposerCommandResolution> {
   const state = useAppStore.getState();
-  const key = composerCommandScopeKey(state);
+  const target = commandContext(state);
   const mode = activeSessionMode(state);
-  const sessionId = state.activeSessionId ?? undefined;
-  let commands = readComposerCommandsCache(key, Date.now(), mode, sessionId);
-  if (!commands) {
-    try {
-      commands = await fetchComposerCommands(key, mode, sessionId, composerCommandScope(state));
-    } catch (error) {
-      // Deliberately leaves the cache cold: the next attempt re-reads the
-      // source, which is what makes the refusal retriable.
-      return {
-        status: "unavailable",
-        error: error instanceof Error ? error : new Error(String(error)),
-      };
+  let commands: ComposerCommand[];
+  try {
+    commands = await fetchComposerCommands(target.key, mode, target);
+    const current = useAppStore.getState();
+    if (commandContext(current).key !== target.key || activeSessionMode(current) !== mode) {
+      throw new Error("Composer target changed");
     }
+  } catch (error) {
+    return { status: "unavailable", error: error instanceof Error ? error : new Error(String(error)) };
   }
-  const command = commandsForSession(commands, {
-    remote: activeSessionHasRemoteWorkspace(useAppStore.getState()),
-  }).find((c) => c.name === name);
+  const command = commandsForSession(commands, target).find((c) => c.name === name);
   return command ? { status: "resolved", command } : { status: "unknown" };
 }
 
@@ -254,18 +279,19 @@ export function useComposerAutocomplete({
   agentsEnabled?: boolean;
 }) {
   const sessionId = useAppStore((s) => s.activeSessionId);
-  const remoteSession = useAppStore(activeSessionHasRemoteWorkspace);
-  const commandKey = useAppStore(composerCommandScopeKey);
+  const target = useAppStore(useShallow(commandContext));
+  const { key: commandKey, remote: remoteSession } = target;
   const workspaceKey = commandKey;
+  const settingsOpen = useAppStore((state) => state.page === "settings");
+  const commandScope = JSON.stringify([workspaceKey, agentMode, target.sessionId]);
   const hasWorkspace = useAppStore((s) => Boolean(
     s.activeSessionId || s.workspace?.path || s.draftTemporaryWorkspacePath,
   ));
-  const scope = useMemo(() => JSON.parse(commandKey)[0] as Parameters<typeof api.composerCommands>[0], [commandKey]);
+  const scope = useAppStore(useShallow(composerCommandScope));
   const ready = useAppStore((s) => s.ready);
-  const commandSession = agentMode === "ptc" ? sessionId ?? undefined : undefined;
-  const commandScope = JSON.stringify([workspaceKey, agentMode, commandSession]);
-  const [commandRows, setCommandRows] = useState<{ scope: string; rows: ComposerCommand[] } | null>(null);
-  const commands = commandRows?.scope === commandScope ? commandRows.rows : null;
+  const sourceKey = JSON.stringify([commandKey, agentMode]);
+  const [commandRows, setCommandRows] = useState<{ key: string; rows: ComposerCommand[] } | null>(null);
+  const commands = commandRows?.key === sourceKey ? commandRows.rows : null;
   const fileScope = JSON.stringify([workspaceKey, sessionId, remoteSession]);
   const [index, setFiles] = useState<{
     scope: string;
@@ -342,17 +368,20 @@ export function useComposerAutocomplete({
 
   // 文件缓存按会话或草稿目录隔离，与宿主解析文件根的作用域一致。
   useEffect(() => {
-    if (!trigger || dismissed) return;
+    if (!trigger || dismissed || (remoteSession && settingsOpen)) {
+      if (remoteSession) setCommandRows(null);
+      return;
+    }
     const now = Date.now();
     if (trigger.mode === "slash") {
-      const setCommands = (rows: ComposerCommand[]) => setCommandRows({ scope: commandScope, rows });
-      const cached = readComposerCommandsCache(workspaceKey, Date.now(), agentMode, commandSession);
+      const setCommands = (rows: ComposerCommand[]) => setCommandRows({ key: sourceKey, rows });
+      const cached = remoteSession ? null : readComposerCommandsCache(commandKey, now, agentMode, target.sessionId);
       if (cached) {
         setCommands(cached);
         return;
       }
       let cancelled = false;
-      void fetchComposerCommands(workspaceKey, agentMode, commandSession, scope)
+      void fetchComposerCommands(commandKey, agentMode, target)
         .then((commands) => {
           if (!cancelled) setCommands(commands);
         })
@@ -394,7 +423,7 @@ export function useComposerAutocomplete({
     return () => {
       cancelled = true;
     };
-  }, [trigger?.mode, dismissed, workspaceKey, hasWorkspace, sessionId, agentMode, fileScope, commandScope, commandSession]);
+  }, [trigger?.mode, dismissed, workspaceKey, hasWorkspace, sessionId, agentMode, commandKey, sourceKey, target, scope, remoteSession, settingsOpen, fileScope]);
 
   // The Agents group reads the same catalog `Task` is built from. A failed
   // read leaves the group empty; the file rows still answer.
@@ -466,9 +495,9 @@ export function useComposerAutocomplete({
   // the pre-warm off the pre-hydration empty workspace key, which would spend a
   // full host assembly and then be discarded.
   useEffect(() => {
-    if (!enabled || !ready) return;
-    return prewarmComposerCommands(workspaceKey, agentMode, commandSession, scope);
-  }, [enabled, ready, workspaceKey, agentMode, commandSession]);
+    if (!enabled || !ready || settingsOpen) return;
+    return prewarmComposerCommands(commandKey, agentMode, target);
+  }, [enabled, ready, settingsOpen, commandKey, agentMode, target]);
 
   const items = useMemo<AutocompleteItem[]>(() => {
     if (!trigger || dismissed) return [];
@@ -522,6 +551,7 @@ export function useComposerAutocomplete({
           fileReference?: { path: string; name: string; kind: FsIndexEntry["kind"] };
           directoryPath?: string;
           mention?: { kind: "agent" | "skill"; id: string; label: string };
+          taskChip?: "plan" | "goal";
         }
       | null => {
       if (!trigger) return null;
@@ -529,6 +559,16 @@ export function useComposerAutocomplete({
         return {
           ...applyCompletion(value, trigger, ""),
           mention: { kind: "agent", id: item.agent.name, label: item.agent.name },
+        };
+      }
+      if (item.kind === "command" && isInlineTaskSlashCommand(item.command)) {
+        // Strip the full matched `/plan` or `/goal` token (including mid-token
+        // tail when completing `/pl|an`) while keeping surrounding text intact.
+        // A mid-sentence accept also consumes one trailing space so the
+        // original single separator between the surrounding words survives.
+        return {
+          ...removeCompletionToken(value, trigger, true),
+          taskChip: item.command.id === "builtin.task.goal" ? "goal" : "plan",
         };
       }
       if (item.kind === "path" && item.directoryAction) {

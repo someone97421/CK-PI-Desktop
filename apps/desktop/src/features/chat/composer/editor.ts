@@ -53,9 +53,13 @@ export function createFileReference(
     id: `composer-file-${composerFileReferenceSequence}`,
     sessionId,
     path,
-    // Catalog and plugin labels are not filenames.
+    // Catalog, task, and plugin labels are not filenames.
     name:
-      isPluginMark(metadata) || metadata?.kind === "session" || metadata?.kind === "agent" || metadata?.kind === "skill"
+      isPluginMark(metadata) ||
+      metadata?.kind === "session" ||
+      metadata?.kind === "agent" ||
+      metadata?.kind === "skill" ||
+      metadata?.kind === "task"
         ? (preferredName ?? "")
         : fileReferenceLabel(path, preferredName),
     kind: metadata?.kind ?? (isImageFilePath(path) ? "image" : "file"),
@@ -326,6 +330,9 @@ const CHIP_ICON_SVG: Record<string, string> = {
   agent:
     '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
   skill: '<path d="M12 7c-2-2-6-3-10-2v14c4-1 8 0 10 2 2-2 6-3 10-2V5c-4-1-8 0-10 2Zm0 0v14"/>',
+  plan: '<path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>',
+  goal: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  task: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
   fold: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
 };
 
@@ -354,6 +361,9 @@ export function chipKind(reference: ComposerFileReference): ChipKind {
 function chipIconKey(reference: ComposerFileReference): string {
   const browserReference = browserReferenceForChip(reference);
   if (browserReference) return `browser-${browserReference.kind}`;
+  if (reference.kind === "task") {
+    return reference.path === "goal" ? "goal" : "plan";
+  }
   const kind = chipKind(reference);
   return reference.lineRange && kind === "image" ? "file" : kind;
 }
@@ -368,7 +378,7 @@ function chipSvg(key: string, size = 13): string {
 }
 
 export function isEditableTextReference(reference: ComposerFileReference): boolean {
-  if (reference.localReference || reference.lineRange) return false;
+  if (reference.localReference || reference.lineRange || reference.kind === "task") return false;
   if (isPluginMark(reference) || reference.kind === "directory" || composerMentionText(reference)) return false;
   return reference.mimeType?.toLowerCase() === "text/plain" || /\.txt$/i.test(reference.name);
 }
@@ -393,13 +403,15 @@ function buildChipElement(
   // The kind picks the chip's hue and badge: it is the node's type, not its state.
   chip.dataset.kind = chipKind(reference);
   // A mark names the plugin that put it there where a file names its path.
-  const origin = browserReference ? browserReferenceTooltip(browserReference)
+  const origin = reference.kind === "task" ? `/${reference.path}`
+    : browserReference ? browserReferenceTooltip(browserReference)
     : isPluginMark(reference)
       ? (reference.plugin?.pluginId ?? "")
       : composerMentionText(reference) ?? reference.path;
   if (isPluginMark(reference)) chip.dataset.pluginMark = reference.plugin?.kind;
   if (reference.kind === "agent") chip.dataset.agent = reference.path;
   if (reference.kind === "skill") chip.dataset.skill = reference.path;
+  if (reference.kind === "task") chip.dataset.taskMode = reference.path;
   chip.title = origin;
   const directory = reference.kind === "directory";
   if (directory) chip.classList.add("composer-directory-card");

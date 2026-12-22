@@ -248,15 +248,14 @@ mod tests {
         } else {
             "printf final-output; printf final-error >&2; exit 7"
         };
-        background_tasks::spawn_background_task_with_env(
+        background_tasks::spawn_background_task_with_continuation(
             state,
             session,
             command,
             tools::shell::default_shell_id(),
             dir,
             None,
-            &[],
-            Some(turn),
+            background_tasks::Launch { source_turn: Some(turn), ..Default::default() },
         )
         .await
     }

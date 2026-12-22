@@ -1,23 +1,13 @@
 import { create } from "zustand";
-import { isModeRunOpen, type ModeCatalog, type ModeRun } from "@pi-desktop/shared";
+import { isModeRunOpen, type ModeRun } from "@pi-desktop/shared";
 
-/**
- * Mode catalog and per-session run state (ADR mode-definitions).
- *
- * Kept out of the central app store: the catalog is pushed by Electron main
- * and the runs by host-core, and nothing else in the renderer writes them.
- * Ordering rules live here so every writer (load, event, control result)
- * goes through the same stale-result guard.
- */
 type ModesState = {
-  catalog: ModeCatalog | null;
   /** Open or last-known run per session; `null` means the Host has none. */
   runs: Record<string, ModeRun | null>;
 };
 
-export const useModesStore = create<ModesState>(() => ({ catalog: null, runs: {} }));
+export const useModesStore = create<ModesState>(() => ({ runs: {} }));
 
-let catalogEvents = 0;
 const runEvents = new Map<string, number>();
 
 /** True when `next` may replace `current` for the same session. */
@@ -25,18 +15,6 @@ export function runSupersedes(current: ModeRun | null | undefined, next: ModeRun
   if (!current || !next) return true;
   if (current.id !== next.id) return true;
   return next.revision >= current.revision;
-}
-
-export function setModeCatalog(catalog: ModeCatalog): void {
-  catalogEvents += 1;
-  useModesStore.setState({ catalog });
-}
-
-/** Load the catalog; a push that lands while the request is in flight wins. */
-export async function loadModeCatalog(read: () => Promise<ModeCatalog | null>): Promise<void> {
-  const seen = catalogEvents;
-  const catalog = await read();
-  if (catalog && seen === catalogEvents) useModesStore.setState({ catalog });
 }
 
 function writeRun(sessionId: string, run: ModeRun | null): { closed: boolean } {

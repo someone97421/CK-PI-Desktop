@@ -11,14 +11,6 @@ export type BrowserElementAttachment = {
   markup: string;
 };
 
-export type BrowserElementAttachmentRequest = BrowserElementAttachment & {
-  kind: "attach";
-  requestId: string;
-  expiresAt: number;
-};
-
-export type BrowserElementAttachmentResult = "added" | "cancelled" | "unavailable" | "failed";
-
 /** 100,000 characters of markup plus room for the context header. */
 export const MAX_BROWSER_ELEMENT_MARKUP_CHARS = 120_000;
 

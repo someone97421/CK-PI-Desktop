@@ -16,6 +16,7 @@ import { enhancementFor, prepareMedia, type Enhancements, type MediaEnhancement 
 import { IDLE_RUNTIME_SWEEP_MS, IdleRuntimes } from "./idle-runtimes.js";
 import { classifyAgentError } from "./agent-errors.js";
 import { readLocalRequestErrorDetails } from "./local-request-errors.js";
+import type { RuntimeExpertConfig } from "./expert-finish-gate.js";
 import {
   DesktopAgentRuntime,
   type AgentRuntimeOptions,
@@ -173,7 +174,10 @@ type RuntimeParams = {
   commandShell: CommandShellOption;
   pluginTools?: PluginToolDef[];
   pluginSkills?: PluginSkillDef[];
-  /** Trusted extensions enabled for this session (D387). */
+  expert?: RuntimeExpertConfig;
+  planTaskActive?: boolean;
+  sessionArtifactsEnabled?: boolean;
+  baseMode?: "agent" | "ptc";
   trustedExtensions?: TrustedExtensionSpec[];
   /** Delegates this session may spawn through `Task` (ADR 0062). */
   subagents?: SubagentDefinition[];
@@ -317,12 +321,16 @@ async function runtimeFor(
   }
   const config = {
     mode,
+    planTaskActive: params.planTaskActive === true,
+    sessionArtifactsEnabled: params.sessionArtifactsEnabled === true,
+    baseMode: params.baseMode,
     contextStrategy: params.contextStrategy,
     contextRetainedTurns: params.contextRetainedTurns,
     provider,
     thinkingLevel,
     pluginTools,
     pluginSkills,
+    expert: params.expert,
     trustedExtensions,
     subagents,
     subagentProviders,
@@ -389,6 +397,9 @@ async function runtimeFor(
     } : {}),
     sessionId,
     mode,
+    planTaskActive: config.planTaskActive,
+    sessionArtifactsEnabled: config.sessionArtifactsEnabled,
+    baseMode: config.baseMode,
     modeDefinition,
     turnId: params.turnId,
     provider,
@@ -415,6 +426,7 @@ async function runtimeFor(
     ...enhancements,
     pluginTools,
     pluginSkills,
+    expert: params.expert,
     trustedExtensions,
     subagents,
     subagentProviders,
@@ -717,13 +729,9 @@ async function handle(method: string, params: any): Promise<unknown> {
           errorCode: "PLAN_EXECUTION_NOT_FOUND",
         });
       }
+      const mode = params.mode === "ptc" ? "ptc" : "agent";
       const runtime = await idleRuntimes.during(sessionId, () => runtimeFor({
-        ...params,
-        sessionId,
-        mode: "agent",
-        // Approved plans always execute as the builtin Agent.
-        modeDefinition: undefined,
-        turnId,
+        ...params, sessionId, mode, modeDefinition: undefined, planTaskActive: false, turnId,
       }));
       void idleRuntimes.during(sessionId, () => runtime.executeApprovedPlan(execution, turnId)).catch((err) => {
         notify("agent.event", {

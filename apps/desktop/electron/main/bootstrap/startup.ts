@@ -93,6 +93,7 @@ export type StartupDependencies = {
   state: StartupState;
   dataDir: string;
   queuedSteeringJournal: QueuedSteeringJournal;
+  hasPendingTranscriptMessage: (sessionId: string, messageId: string) => Promise<boolean>;
   logger: Logger;
   updater: AppUpdaterController;
   modelsDevCatalog: ModelsDevCatalog;
@@ -302,6 +303,7 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
       isSessionBusy,
       prepareSessionForTurn,
       steeringJournal: deps.queuedSteeringJournal,
+      hasPendingTranscriptMessage: deps.hasPendingTranscriptMessage,
       onQueueChange: (event) => {
         sendToRenderer(IPC.event.agentQueueChanged, event);
         // The session's new queue, for the plugins subscribed to that session.

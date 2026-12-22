@@ -6,18 +6,13 @@ export type QueuedPrompt = {
   content: string;
   draft: ComposerDraftSnapshot;
   createdAt: number;
+  deliveryUncertain?: boolean;
   /**
    * Set once the row was promoted with Send now. Promoted rows form the head
    * of the queue in ascending priority (click) order; they start next and stay
    * ordered until the Host delivers or cancels them.
    */
   priority?: number;
-  /**
-   * Renderer-only, never persisted: this row's "send now" request is in
-   * flight. It locks the row only while that request is unanswered, so a
-   * promoted row that never gets delivered cannot stay locked forever.
-   */
-  sendPending?: boolean;
 };
 
 export type QueuedPromptDirection = "up" | "down";
@@ -77,7 +72,7 @@ export function nextSendableQueuedPrompt(
   queue: readonly QueuedPrompt[],
 ): QueuedPrompt | undefined {
   return queue.find(
-    (item) => !isPendingQueuedPrompt(item) && !isPromotedQueuedPrompt(item),
+    (item) => !item.deliveryUncertain && !isPendingQueuedPrompt(item) && !isPromotedQueuedPrompt(item),
   );
 }
 
@@ -130,29 +125,6 @@ export function reorderQueuedPrompt(
   next[index] = target;
   next[targetIndex] = item;
   return withSessionQueue(queues, sessionId, next);
-}
-
-/**
- * Mark one row's "send now" request as in flight (or as settled). This is the
- * only send-now lock the UI uses: it lasts exactly as long as the request.
- */
-export function markQueuedPromptSendPending(
-  queues: QueuedPrompts,
-  sessionId: string,
-  promptId: string,
-  pending: boolean,
-): QueuedPrompts {
-  const queue = queues[sessionId];
-  if (!queue) return queues;
-  let changed = false;
-  const next = queue.map((item) => {
-    if (item.id !== promptId || (item.sendPending === true) === pending) return item;
-    changed = true;
-    if (pending) return { ...item, sendPending: true };
-    const { sendPending: _settled, ...rest } = item;
-    return rest;
-  });
-  return changed ? withSessionQueue(queues, sessionId, next) : queues;
 }
 
 export function queuedPromptForSession(

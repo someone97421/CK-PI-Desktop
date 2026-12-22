@@ -1,4 +1,5 @@
 import { responseAnnotationPrompt } from "../../lib/response-annotations";
+import { activeComposerDraftKey } from "../../lib/temporary-drafts";
 import i18n from "i18next";
 import { fileLineLabel, formatFileInsert } from "@pi-desktop/shared";
 import type {
@@ -10,13 +11,15 @@ import type {
 } from "@pi-desktop/shared";
 import { api } from "../../lib/api";
 import { isLocalPlanRevisionSession, pendingRevisionPlan, samePlanProposalIdentity } from "../../lib/plan-mode-state";
+import { expertsApi } from "../../features/experts/experts-api";
+import { useExpertsStore } from "../../features/experts/experts-store";
+import { refreshSessionGoal } from "../../features/goals/goals-sync";
 import { isRemoteSession, sessionAllows } from "../../lib/remote-session-safety";
 import {
   enqueueQueuedPrompt,
   isPendingQueuedPrompt,
   isPromotedQueuedPrompt,
   promoteQueuedPrompt,
-  markQueuedPromptSendPending,
   queuedPromptForSession,
   removeQueuedPrompt,
   reorderQueuedPrompt,
@@ -56,6 +59,14 @@ export type QueueSliceDependencies = StoreAccess & {
   materializeDraftSession: (intent?: number) => Promise<string | null>;
 };
 
+function errorCodeFromUnknown(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const value = error as { errorCode?: unknown; code?: unknown };
+  if (typeof value.errorCode === "string" && value.errorCode) return value.errorCode;
+  if (typeof value.code === "string" && value.code) return value.code;
+  return undefined;
+}
+
 export function createQueueSlice({
   get,
   set,
@@ -81,7 +92,6 @@ export function createQueueSlice({
 > {
   const queuedDrafts = new Map<string, ComposerDraftSnapshot>();
   const pendingSubmissions = new Set<string>();
-  const pendingQueueSends = new Map<string, string>();
   const queueRefreshes = new Map<string, object>();
 
   function toQueuedPrompt(entry: QueuedTurnSummary): QueuedPrompt {
@@ -103,9 +113,9 @@ export function createQueueSlice({
         }),
       },
       createdAt: Date.parse(entry.createdAt) || Date.now(),
+      ...(entry.deliveryUncertain ? { deliveryUncertain: true } : {}),
       // The Host owns ordering and priority: entries arrive in delivery order.
       ...(entry.priority === undefined ? {} : { priority: entry.priority }),
-      ...(pendingQueueSends.get(entry.sessionId) === entry.id ? { sendPending: true } : {}),
     };
   }
 
@@ -210,7 +220,7 @@ export function createQueueSlice({
 
     removeQueuedPrompt: async (promptId) => {
       const sessionId = get().activeSessionId;
-      if (!sessionId || pendingQueueSends.has(sessionId)) return;
+      if (!sessionId) return;
       const item = queuedPromptForSession(get().queuedPrompts, sessionId, promptId);
       if (!item || isPendingQueuedPrompt(item)) return;
       try {
@@ -229,7 +239,7 @@ export function createQueueSlice({
     /** Return one waiting row to the composer as an editable draft. */
     editQueuedPrompt: (promptId) => {
       const sessionId = get().activeSessionId;
-      if (!sessionId || pendingQueueSends.has(sessionId)) return;
+      if (!sessionId) return;
       const item = queuedPromptForSession(
         get().queuedPrompts,
         sessionId,
@@ -252,7 +262,7 @@ export function createQueueSlice({
     /** Move one waiting row past its neighbour; promoted rows stay locked. */
     moveQueuedPrompt: async (promptId, direction) => {
       const sessionId = get().activeSessionId;
-      if (!sessionId || pendingQueueSends.has(sessionId)) return;
+      if (!sessionId) return;
       const item = queuedPromptForSession(
         get().queuedPrompts,
         sessionId,
@@ -282,92 +292,50 @@ export function createQueueSlice({
       }
     },
 
-    /**
-     * "Send now": the row is delivered into the turn that is already running
-     * instead of stopping it (fork restore of 6820b56). An idle session keeps
-     * the promotion, so the row starts at the next boundary as the head of the
-     * priority block.
-     */
     sendQueuedNow: async (promptId) => {
       const sessionId = get().activeSessionId;
-      if (!sessionId || pendingQueueSends.has(sessionId)) return;
+      if (!sessionId) return;
       const item = queuedPromptForSession(
         get().queuedPrompts,
         sessionId,
         promptId,
       );
-      if (!item || isPendingQueuedPrompt(item) || item.sendPending === true) {
+      if (!item || isPendingQueuedPrompt(item) || isPromotedQueuedPrompt(item)) {
         return;
       }
-      const state = get();
-      const running = state.runningSessions[sessionId] === true;
-      // The running turn's id is the steering target: without it the input has
-      // no owner, and it must never fall through to a different turn.
-      const expectedTurnId = state.agentStatuses[sessionId]?.currentTurnId;
-      if (
-        state.pendingPlans[sessionId]?.status === "pending" ||
-        (running && !expectedTurnId)
-      ) {
-        get().showToast(i18n.t("chat.steeringUnavailable"), { variant: "info" });
-        return;
-      }
-      pendingQueueSends.set(sessionId, promptId);
       runtime.recordUserActivity(sessionId);
       set((state) => ({
-        ...(running ? { transcriptFollowRequest: { sessionId } } : {}),
-        queuedPrompts: markQueuedPromptSendPending(
+        ...(state.runningSessions[sessionId] ? { transcriptFollowRequest: { sessionId } } : {}),
+        queuedPrompts: promoteQueuedPrompt(
           state.queuedPrompts,
           sessionId,
           promptId,
-          true,
         ),
       }));
       try {
-        if (running && expectedTurnId) {
-          await api.steerQueuedPrompt({
-            sessionId,
-            queuedTurnId: promptId,
-            expectedTurnId,
-          });
-        } else if (!isPromotedQueuedPrompt(item)) {
-          // Promote so the clicked row is the next turn and the rest of the
-          // promoted block keeps its click order.
-          set((state) => ({
-            queuedPrompts: promoteQueuedPrompt(
-              state.queuedPrompts,
-              sessionId,
-              promptId,
-            ),
-          }));
-          await api.prioritizeQueuedPrompt(promptId);
-        }
-        // A row that the Host already consumed (or already promoted) is
-        // corrected here, so no entry can stay locked on a stale local flag.
-        void get().refreshQueuedPrompts(sessionId);
+        // The Host delivers promoted input into the active turn, or keeps it
+        // queued when that turn can no longer accept steering.
+        await api.prioritizeQueuedPrompt(promptId);
       } catch (error) {
-        get().showToast(
-          error instanceof Error ? error.message : String(error),
-          { variant: "error" },
-        );
-        void get().refreshQueuedPrompts(sessionId);
-      } finally {
-        pendingQueueSends.delete(sessionId);
-        set((state) => ({
-          queuedPrompts: markQueuedPromptSendPending(
-            state.queuedPrompts,
-            sessionId,
-            promptId,
-            false,
-          ),
-        }));
+        await get().refreshQueuedPrompts(sessionId);
+        const code = errorCodeFromUnknown(error);
+        const detail =
+          code === "EXPERT_CONFIRMATION_PENDING"
+            ? i18n.t("errors.EXPERT_CONFIRMATION_PENDING")
+            : error instanceof Error
+              ? error.message
+              : String(error);
+        get().showToast(detail, { variant: "error" });
       }
     },
 
     refreshQueuedPrompts: async (sessionId) => {
+      const activeSession = get();
+      const attach = activeSession.page === "chat" && sessionId === activeSession.activeSessionId;
       const request = {};
       queueRefreshes.set(sessionId, request);
       try {
-        const { entries } = await api.listQueuedPrompts(sessionId);
+        const { entries } = await api.listQueuedPrompts(sessionId, attach);
         if (queueRefreshes.get(sessionId) !== request) return;
         applyQueueEntries(sessionId, entries);
       } catch {
@@ -386,6 +354,10 @@ export function createQueueSlice({
       const state = get();
       const sessionId = state.activeSessionId;
       if (!sessionAllows(state.sessions.find((session) => session.id === sessionId), "canSteer")) return false;
+      if (sessionId && useExpertsStore.getState().hasPendingConfirmation(sessionId)) {
+        get().showToast(i18n.t("errors.EXPERT_CONFIRMATION_PENDING"), { variant: "info" });
+        return false;
+      }
       const expectedTurnId = sessionId ? state.agentStatuses[sessionId]?.currentTurnId : undefined;
       if (
         !sessionId || !expectedTurnId || !state.runningSessions[sessionId] ||
@@ -411,10 +383,15 @@ export function createQueueSlice({
       } catch (error) {
         runtime.retractOptimisticUserMessage(sessionId, message);
         const failure = messageErrorFromUnknown(error);
+        const code = errorCodeFromUnknown(error) ?? failure.code;
         get().showToast(
-          failure.code === "TURN_NOT_FOUND"
+          code === "TURN_NOT_FOUND"
             ? i18n.t("chat.steeringUnavailable")
-            : failure.message,
+            : code === "EXPERT_CONFIRMATION_PENDING"
+              ? i18n.t("errors.EXPERT_CONFIRMATION_PENDING")
+              : failure.code === "SKILL_SOURCE_CHANGED"
+                ? i18n.t("chat.steeringSkillChanged")
+              : failure.message,
           { variant: "error" },
         );
         return false;
@@ -456,10 +433,12 @@ export function createQueueSlice({
     sendPrompt: async (content, draft, requestedSessionId, onAccepted) => {
       let sessionId = requestedSessionId ?? get().activeSessionId;
       const target = get().sessions.find((session) => session.id === sessionId) ?? (sessionId ? { id: sessionId } : undefined);
+      const leadingTask = draft?.fileReferences.find((reference) => reference.kind === "task")?.path;
+      const nonTaskReferences = draft?.fileReferences.filter((reference) => reference.kind !== "task") ?? [];
       if (!sessionAllows(target, "canPrompt")) return false;
-      if (draft?.fileReferences.length && !sessionAllows(target, "canAttach")) return false;
+      if (nonTaskReferences.length && !sessionAllows(target, "canAttach")) return false;
       if (isRemoteSession(target) && sessionId && get().runningSessions[sessionId]) return false;
-      const submissionKey = sessionId ? `session:${sessionId}` : "draft";
+      const submissionKey = sessionId ? `session:${sessionId}` : `draft:${activeComposerDraftKey(get())}`;
       if (pendingSubmissions.has(submissionKey) || (sessionId && pendingSubmissions.has(`revision:${sessionId}`))) return false;
       pendingSubmissions.add(submissionKey);
       let materializedKey: string | undefined;
@@ -492,6 +471,26 @@ export function createQueueSlice({
           else delete responseAnnotations[annotationSessionId];
           return { responseAnnotations };
         });
+        if (leadingTask && get().runningSessions[sessionId]) {
+          get().showToast(i18n.t("experts.taskSlotBusyHint"), { variant: "info" });
+          return false;
+        }
+        if (leadingTask === "plan") {
+          try {
+            await expertsApi.enterPlan(sessionId);
+            void get().refreshSessions().catch(() => undefined);
+          } catch (error) {
+            const errorCode = errorCodeFromUnknown(error);
+            const detail =
+              errorCode === "TASK_SLOT_OCCUPIED"
+                ? i18n.t("errors.TASK_SLOT_OCCUPIED")
+                : error instanceof Error
+                  ? error.message
+                  : String(error);
+            get().showToast(detail, { variant: "error" });
+            return false;
+          }
+        }
         if (get().runningSessions[sessionId]) {
           // Native Pi children have no Desktop prompt queue. Reject the send
           // here so the caller restores the draft instead of round-tripping a
@@ -509,6 +508,10 @@ export function createQueueSlice({
           return accepted;
         }
         const startedIn = sessionId;
+        useExpertsStore.getState().clearInterruptedForSession(startedIn);
+        const startGoal =
+          leadingTask === "goal" ||
+          get().sessions.find((session) => session.id === sessionId)?.mode === "goal";
         const messageCountBeforeSend =
           startedIn === get().activeSessionId
             ? get().messages.length
@@ -581,6 +584,7 @@ export function createQueueSlice({
             return false;
           }
           await api.prompt({
+            startGoal,
             sessionId,
             content: outgoing,
             messageId: optimisticMessage.id,
@@ -594,6 +598,10 @@ export function createQueueSlice({
           }
           if (current?.source !== "pi-native" && current?.source !== "remote") {
             get().rememberModel(current ?? {});
+          }
+          if (startGoal) {
+            void refreshSessionGoal(startedIn).catch(() => undefined);
+            void get().refreshSessions().catch(() => undefined);
           }
           onAccepted?.(startedIn);
           return true;
@@ -643,15 +651,21 @@ export function createQueueSlice({
           return false;
         }
       } catch (error) {
-        // Keep sendPrompt's Promise<boolean> contract so the composer can
-        // restore a draft cleared before submission, even on unexpected setup errors.
-        const target = requestedSessionId ?? get().activeSessionId;
-        if (target && get().sideChats[target]) {
-          get().showToast(
-            error instanceof Error ? error.message : String(error),
-            { variant: "error" },
-          );
-        }
+        // Surface setup/materialization errors (e.g. EXPERT_UNSUPPORTED_SURFACE)
+        // while keeping sendPrompt's Promise<boolean> contract so the composer
+        // restores a draft cleared before submission.
+        const code = errorCodeFromUnknown(error);
+        const detail =
+          code === "EXPERT_UNSUPPORTED_SURFACE"
+            ? i18n.t("errors.EXPERT_UNSUPPORTED_SURFACE")
+            : code === "TASK_SLOT_OCCUPIED"
+              ? i18n.t("errors.TASK_SLOT_OCCUPIED")
+              : code === "EXPERT_UNAVAILABLE"
+                ? i18n.t("errors.EXPERT_UNAVAILABLE")
+                : error instanceof Error
+                  ? error.message
+                  : String(error);
+        get().showToast(detail, { variant: "error" });
         return false;
       } finally {
         pendingSubmissions.delete(submissionKey);

@@ -16,8 +16,9 @@ describe("TurnPersistence", () => {
     const written: string[] = [];
     const persistence = new TurnPersistence({
       getHost: () => ({
-        async call(_method: string, params: { message: UiMessage }) {
-          written.push(params.message.id);
+        async call<T>(_method: string, params: Record<string, unknown> = {}) {
+          written.push((params.message as UiMessage).id);
+          return undefined as T;
         },
       }),
       log: () => undefined,
@@ -25,7 +26,10 @@ describe("TurnPersistence", () => {
     const first = persistence.append({ sessionId: "s", message: row("a") });
     const second = persistence.append({ sessionId: "s", message: row("b") });
     expect(persistence.size()).toBe(2);
+    expect(persistence.hasPendingMessage("s", "b")).toBe(true);
+    expect(persistence.hasPendingMessage("other", "b")).toBe(false);
     await Promise.all([first, second]);
+    expect(persistence.hasPendingMessage("s", "b")).toBe(false);
     expect(written).toEqual(["a", "b"]);
     expect(persistence.size()).toBe(0);
   });
@@ -37,8 +41,9 @@ describe("TurnPersistence", () => {
     const persistence = new TurnPersistence({
       getHost: () => ({
         isAvailable: () => available,
-        async call() {
+        async call<T>() {
           attempts += 1;
+          return undefined as T;
         },
       }),
       log: () => undefined,
@@ -47,9 +52,52 @@ describe("TurnPersistence", () => {
         if (sleeps.length === 3) available = true;
       },
     });
-    await persistence.append({ sessionId: "s", message: row("a") });
+    await expect(persistence.append({ sessionId: "s", message: row("a") })).resolves.toBe(true);
     expect(attempts).toBe(1);
     expect(sleeps).toEqual([100, 250, 500]);
+  });
+
+  it("does not treat a duplicate message id as persisted when steering requires its own row", async () => {
+    const logs: string[] = [];
+    let calls = 0;
+    const persistence = new TurnPersistence({
+      getHost: () => ({
+        async call() {
+          calls += 1;
+          throw new Error("UNIQUE constraint failed: messages.id");
+        },
+      }),
+      log: (_level, message) => logs.push(message),
+    });
+    await expect(persistence.append(
+      { sessionId: "s", message: row("dup-steer") },
+      { duplicateIsSuccess: false },
+    )).resolves.toBe(false);
+    expect(calls).toBe(1);
+    expect(logs).toEqual(["transcript append duplicate message id"]);
+  });
+
+  it("requires host confirmation that the steering message row was inserted", async () => {
+    let receipt: { insertedUserMessageId?: string | null } = { insertedUserMessageId: null };
+    const logs: string[] = [];
+    const persistence = new TurnPersistence({
+      getHost: () => ({
+        async call<T>() {
+          return receipt as T;
+        },
+      }),
+      log: (_level, message) => logs.push(message),
+    });
+    await expect(persistence.append(
+      { sessionId: "s", message: row("steer") },
+      { duplicateIsSuccess: false },
+    )).resolves.toBe(false);
+    receipt = { insertedUserMessageId: "steer" };
+    await expect(persistence.append(
+      { sessionId: "s", message: row("steer") },
+      { duplicateIsSuccess: false },
+    )).resolves.toBe(true);
+    expect(logs).toEqual(["transcript append did not insert steering message"]);
   });
 
   it("keeps a database failure queued, retries it and does not let later rows pass", async () => {
@@ -60,9 +108,10 @@ describe("TurnPersistence", () => {
     const observedFailure = new Promise<void>((resolve) => { failed = resolve; });
     const persistence = new TurnPersistence({
       getHost: () => ({
-        async call(_method: string, params: { message: UiMessage }) {
-          calls.push(params.message.id);
+        async call<T>(_method: string, params: Record<string, unknown> = {}) {
+          calls.push((params.message as UiMessage).id);
           if (fail) throw new Error("database or disk is full");
+          return undefined as T;
         },
       }),
       log: (_level, message) => logs.push(message),
@@ -90,7 +139,7 @@ describe("TurnPersistence", () => {
       }),
       log: (_level, message) => logs.push(message),
     });
-    await persistence.append({ sessionId: "s", message: row("dup") });
+    await expect(persistence.append({ sessionId: "s", message: row("dup") })).resolves.toBe(true);
     expect(logs).toEqual([]);
     expect(persistence.size()).toBe(0);
   });
@@ -152,13 +201,15 @@ describe("TurnPersistence", () => {
       const written: string[] = [];
       const restored = new TurnPersistence({
         getHost: () => ({
-          async call(_method: string, params: { message: UiMessage }) {
-            written.push(params.message.id);
+          async call<T>(_method: string, params: Record<string, unknown> = {}) {
+            written.push((params.message as UiMessage).id);
+            return undefined as T;
           },
         }),
         log: () => undefined,
         persistencePath: queuePath,
       });
+      expect(restored.hasPendingMessage("s", "survives")).toBe(true);
       await restored.flush();
       restored.dispose();
       expect(written).toEqual(["survives"]);

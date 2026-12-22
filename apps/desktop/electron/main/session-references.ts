@@ -7,7 +7,7 @@
  * what this conversation may not pull, and attaches a bounded excerpt that
  * travels with the message from then on.
  */
-import { parseSessionLinks, type MessageAttachment } from "@pi-desktop/shared";
+import { parseSessionLinks, type MessageAttachment, type ProjectGroupRecord } from "@pi-desktop/shared";
 import { resolve } from "node:path";
 import type { HostProcess } from "./host-process";
 import type { Logger } from "./logger";
@@ -74,15 +74,25 @@ export function formatSessionExcerpt(
 function canonicalProject(path: string | undefined): string {
   const value = path?.trim();
   if (!value) return "";
+  if (value.startsWith("remote-project:")) return value;
   const normalized = resolve(value).replace(/[\\/]+$/, "");
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
 function referenceScope(session: Pick<ReferencedSession, "projectPath" | "projectKey" | "temporaryWorkspacePath">): string {
-  if (session.projectKey) return session.projectKey;
+  if (session.projectKey) return `key:${session.projectKey}`;
   return session.projectPath?.trim()
     ? `project:${canonicalProject(session.projectPath)}`
     : `temporary:${canonicalProject(session.temporaryWorkspacePath)}`;
+}
+
+/** 旧会话可能只保存变更前的主目录。共享根目录不能用来推断项目身份。 */
+async function localProjectRoots(host: HostProcess, path: string): Promise<Set<string>> {
+  const { groups } = await host.call<{ groups: ProjectGroupRecord[] }>("project.groups.list", {});
+  const roots = groups.filter(group => !group.remote).map(group => new Set(group.roots.map(root => canonicalProject(root.path))));
+  const matches = roots.filter(group => group.has(path));
+  if (matches.length !== 1) return new Set();
+  return new Set([...matches[0]].filter(root => !roots.some(group => group !== matches[0] && group.has(root))));
 }
 
 /**
@@ -110,6 +120,8 @@ export async function resolveSessionReferences({
   const ids = parseSessionLinks(content).filter((id) => id !== sessionId);
   if (!ids.length) return [];
   const attachments: MessageAttachment[] = [];
+  const current = referenceScope({ projectPath, projectKey, temporaryWorkspacePath });
+  let roots: Set<string> | undefined;
   for (const id of ids) {
     try {
       const result = await host.call<{ session?: ReferencedSession }>("session.get", {
@@ -125,7 +137,13 @@ export async function resolveSessionReferences({
         });
         continue;
       }
-      if (referenceScope(referenced) !== referenceScope({ projectPath, projectKey, temporaryWorkspacePath })) {
+      let sameProject = referenceScope(referenced) === current;
+      if (!sameProject && !projectKey && !referenced.projectKey && projectPath && referenced.projectPath &&
+          !projectPath.startsWith("remote-project:") && !referenced.projectPath.startsWith("remote-project:")) {
+        roots ??= await localProjectRoots(host, canonicalProject(projectPath));
+        sameProject = roots.has(canonicalProject(referenced.projectPath));
+      }
+      if (!sameProject) {
         logger.app("session", "warn", "session reference outside this project was skipped", {
           sessionId,
           data: id,

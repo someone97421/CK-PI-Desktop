@@ -661,8 +661,8 @@ export function useTranscriptScroll({
     initialCommit: hydrationBounded,
   });
   useFollowedHistoryTrim({
-    scrollRef, contentRef, mounted: transcriptWindow.mounted, setWindowSize,
-    enabled: paneVisible && !showJump && !isRunning && !readingWindow && !navigationLoading &&
+    scrollRef, contentRef, mounted: transcriptWindow.mounted, setWindowSize, paneVisible, isRunning,
+    enabled: !showJump && !readingWindow && !navigationLoading &&
       !pendingAnnotation && !annotationLoading && !searchTarget && !historyPending && !hydrationBounded &&
       !pendingPermission && !askPending && !approvalPending,
     isFollowing: () => pinnedRef.current && !latestNavigation.isActive() && !readingPositionPendingRef.current &&

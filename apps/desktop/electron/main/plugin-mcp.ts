@@ -108,7 +108,13 @@ export function mcpProcessEnv(
     }
     if (!env.PATH && env.Path) env.PATH = env.Path;
   }
-  return { ...env, ...values };
+  const hostOwned = new Set(["PATH", "PATHEXT", "COMSPEC", "SYSTEMROOT", "PI_PLUGIN_ID"]);
+  const merged: Record<string, string> = { ...env };
+  for (const [key, value] of Object.entries(values)) {
+    if (hostOwned.has(key.toUpperCase())) continue;
+    merged[key] = value;
+  }
+  return merged;
 }
 
 /**
@@ -235,11 +241,11 @@ function createStdioTransport(
     }
   });
   child.stderr?.on("data", (chunk: Buffer | string) => {
-    lastStderr = decodeMcpStderr(
-      chunk,
-      process.platform,
-      Boolean(launch.windowsVerbatimArguments),
+    lastStderr = (
+      lastStderr +
+      decodeMcpStderr(chunk, process.platform, Boolean(launch.windowsVerbatimArguments))
     )
+      .slice(-1000)
       .trimEnd()
       .slice(-500);
   });
@@ -254,6 +260,10 @@ function createStdioTransport(
   });
   child.on("exit", (code) => {
     closed = true;
+    if (forceKillTimer) {
+      clearTimeout(forceKillTimer);
+      forceKillTimer = undefined;
+    }
     handlers.onClose(
       `mcp server exited with code ${code ?? 0}${lastStderr ? `: ${lastStderr}` : ""}`,
     );

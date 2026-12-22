@@ -2,7 +2,6 @@
  * Composition of the mode definition catalog and the mode run coordinator
  * (ADR mode-definitions). Kept out of `index.ts` so the entry stays wiring.
  */
-import { IPC, type ModeCatalog } from "@pi-desktop/shared";
 import { DESKTOP_PRINCIPAL, type AgentHostBridge } from "../agent-host-bridge";
 import type { HostProcess } from "../host-process";
 import { createModeCatalogService, type ModeCatalogService } from "./mode-catalog";
@@ -14,15 +13,11 @@ export function createModeServices(deps: {
   getHost: () => HostProcess | null;
   getAgentHostBridge: () => AgentHostBridge | null;
   getSidecar: () => { call<T = unknown>(method: string, params?: unknown): Promise<T> } | null;
-  sendToRenderer: (channel: string, payload: unknown) => void;
   logger: { app: (...args: any[]) => void };
   isQuitting: () => boolean;
   hasPendingBackgroundWork?: (sessionId: string) => Promise<boolean>;
 }): ModeServices {
-  const catalog = createModeCatalogService({
-    logger: deps.logger,
-    onChanged: (next: ModeCatalog) => deps.sendToRenderer(IPC.event.modesCatalogChanged, next),
-  });
+  const catalog = createModeCatalogService();
   const runs = createModeRunCoordinator({
     getHost: deps.getHost,
     catalog,

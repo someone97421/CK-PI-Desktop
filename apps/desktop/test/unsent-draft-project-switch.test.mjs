@@ -262,9 +262,9 @@ test("once the first prompt is sent, a project switch no longer carries the sess
   f.set({ messages: [{ id: "m1", role: "user", content: DRAFT_TEXT }] });
 
   await f.get().newSession({ projectPath: "/synthetic/other" });
-  assert.equal(f.createRequests.length, 1, "a fresh session is created in the opened project");
+  assert.equal(f.createRequests.length, 0, "项目草稿在首发前不建会话");
   assert.equal(f.moveRequests.length, 0, "the conversation stays in the project it was written in");
-  assert.equal(f.get().activeSessionId, "created-1");
+  assert.equal(f.get().activeSessionId, undefined);
   assert.equal(f.get().sessions.find((item) => item.id === "draft").projectPath, "/synthetic/project");
   assert.equal(
     readComposerDraft(draftKeyForSession("draft")).text,

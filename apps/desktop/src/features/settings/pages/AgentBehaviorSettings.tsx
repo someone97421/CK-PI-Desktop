@@ -29,19 +29,24 @@ export function AgentBehaviorSettings({
       <SettingsCard title={t("settings.sessionDefaults")} description={t("settings.sessionDefaultsCaption")}>
         <SettingsRow title={t("settings.mode")} description={t("settings.modeDesc")}>
           <SegmentedControl
-            value={settings.defaultMode ?? "agent"}
+            value={settings.defaultMode === "ptc" ? "ptc" : "agent"}
             onChange={(value) => void saveSettings({ defaultMode: value })}
             options={[
               { value: "agent", label: t("settings.modeAgent") },
               { value: "ptc", label: t("settings.modePtc") },
-              { value: "plan", label: t("settings.modePlan") },
-              { value: "goal", label: t("settings.modeGoal") },
             ]}
             label={t("settings.mode")}
             role="group"
           />
         </SettingsRow>
         <GoalBudgetSettingsRow settings={settings} saveSettings={saveSettings} />
+        <SettingsRow title={t("settings.sessionArtifactsEnabled")} description={t("settings.sessionArtifactsEnabledHint")}>
+          <SettingsToggle
+            checked={settings.sessionArtifactsEnabled === true}
+            label={t("settings.sessionArtifactsEnabled")}
+            onChange={() => void saveSettings({ sessionArtifactsEnabled: settings.sessionArtifactsEnabled !== true })}
+          />
+        </SettingsRow>
         <SettingsRow title={t("settings.permissionMode")} description={t("settings.permissionModeDesc")}>
           <SettingsMenuSelect
             className="settings-permission-select"
