@@ -1126,7 +1126,7 @@ export class AgentHost {
       const record = this.findPromotedDelivery(sessionId, deliveryId);
       if (!record) return false;
       const turn = this.ensureTurn(state, record.id);
-      if (!turn.deliveryObserved || turn.deliveredIntoTurnId) return false;
+      if (turn.deliveredIntoTurnId || (!turn.deliveryObserved && !record.deliveryUncertain)) return false;
       record.deliveryUncertain = true;
       turn.deliveryPending = false;
       turn.deliveryObserved = false;
@@ -1606,13 +1606,18 @@ export class AgentHost {
           turn.runtimeTurnId = started.turnId;
           this.runtimeAliases.set(started.turnId, turn.id);
           turn.permissionCeiling = record.permissionCeiling;
-          if (!isActive(turn.status)) turn.status = "running";
+          // 排队轮也可能先收到 agent_end；迟到的启动回执不能重新占用会话。
+          const ended = isTerminal(turn.status);
           turn.queuePosition = undefined;
           turn.startedAt = turn.startedAt ?? new Date(this.clock.now()).toISOString();
-          state.activeTurnId = turn.id;
-          state.status = "running";
+          if (!ended) {
+            if (!isActive(turn.status)) turn.status = "running";
+            state.activeTurnId = turn.id;
+            state.status = "running";
+          }
           this.renumberQueue(state);
           this.notifyQueue(sessionId);
+          if (ended) continue;
           // The rest of the promoted block joins this turn as user input, so the
           // messages stay adjacent instead of waiting for their own turns
           // (ADR 0265). A runtime without steering keeps the previous behavior.
@@ -1751,6 +1756,7 @@ export class AgentHost {
       const continueDelivery = await this.withAdmission(state.id, async () => {
         const turn = this.ensureTurn(state, head.id);
         if (turn.deliveredIntoTurnId) return true;
+        if (head.deliveryUncertain) return false;
         if (this.activeRuntimeTurnId(state.id) !== runtimeTurnId) {
           turn.deliveryPending = false;
           if (accepted || turn.deliveryObserved || transportFailed) {

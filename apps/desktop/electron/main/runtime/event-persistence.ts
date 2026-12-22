@@ -353,7 +353,17 @@ function persistAgentEvent(envelope: AgentEventEnvelope): UiMessage | undefined 
         })));
       }
       void write.catch((error) => {
-        if (steering) void runtimeState.agentHostBridge?.failPromotedDeliveryPersistence(envelope.sessionId, message.id);
+        const bridge = runtimeState.agentHostBridge;
+        if (steering && bridge) {
+          // 退避补写可能在失败处理取得会话锁前就已完成；登记后再对账一次，避免错过唤醒。
+          void bridge.failPromotedDeliveryPersistence(envelope.sessionId, message.id)
+            .then(() => bridge.agentHost.retryPendingQueueAttachment(envelope.sessionId))
+            .catch((cause) => {
+              logger.app("persistence", "warn", "steering reconciliation failed", {
+                sessionId: envelope.sessionId, data: String(cause),
+              });
+            });
+        }
         logger.app("persistence", "warn", "steering transcript enqueue failed", {
           sessionId: envelope.sessionId, data: String(error),
         });

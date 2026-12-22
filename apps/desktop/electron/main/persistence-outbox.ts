@@ -14,7 +14,7 @@ type MessageAppend = {
 
 type OutboxLogger = (level: "warn" | "error", message: string, data?: unknown) => void;
 type OutboxOptions = { now?: () => number; onSteeringAppendSettled?: (sessionId: string) => void };
-type AppendRetry = { attempts: number; nextAttemptAt: number; host: HostProcess };
+type AppendRetry = { attempts: number; nextAttemptAt: number; host: HostProcess; scheduled?: boolean };
 
 const MAX_ENTRIES = 1024;
 const MAX_TRANSIENT_ATTEMPTS = 5;
@@ -226,6 +226,7 @@ export class PersistenceOutbox {
       if (!currentHost || !currentHost.isAvailable()) return;
       const retry = this.retries.get(current);
       if (retry?.host === currentHost && retry.nextAttemptAt > this.now()) {
+        this.scheduleSteeringRetry(current, retry, getHost);
         if (retry.attempts < MAX_TRANSIENT_ATTEMPTS) return;
         deferred.add(current);
         continue;
@@ -284,6 +285,7 @@ export class PersistenceOutbox {
           continue;
         }
         const retry = this.noteTransientFailure(current, currentHost);
+        this.scheduleSteeringRetry(current, retry, getHost);
         this.logger("warn", "session persistence flush retry scheduled", {
           key: current.key,
           sessionId: current.sessionId,
@@ -307,6 +309,21 @@ export class PersistenceOutbox {
       }
       await this.removeEntry(current);
     }
+  }
+
+  // 引导消息会阻塞后续投递，不能依赖下一条消息触发重试。也要覆盖前一条回复正在退避的情况。
+  private scheduleSteeringRetry(entry: MessageAppend, retry: AppendRetry, getHost: () => HostProcess | null): void {
+    if (retry.scheduled || retry.attempts >= MAX_TRANSIENT_ATTEMPTS) return;
+    const pending = () => this.entries.some(item => item.sessionId === entry.sessionId && item.message?.steering);
+    if (!pending()) return;
+    retry.scheduled = true;
+    setTimeout(() => {
+      retry.scheduled = false;
+      if (this.retries.get(entry) !== retry || !this.entries.includes(entry) || !pending()) return;
+      void this.flushSession(entry.sessionId, getHost).catch((error) => {
+        this.logger("warn", "steering append retry failed", { sessionId: entry.sessionId, data: String(error) });
+      });
+    }, Math.max(1, retry.nextAttemptAt - this.now())).unref();
   }
 
   /** 重试状态只属于本次消息快照，新快照或新宿主立即重试。 */
