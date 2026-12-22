@@ -73,6 +73,7 @@ import {
   remarkLatexBracketDisplay,
 } from "../lib/latex-math";
 import { sessionWorkspacePath } from "../lib/session-workspace";
+import { TurnFilePathsContext, turnFileHref } from "../lib/turn-file-links";
 import { useAppStore } from "../stores/app-store";
 import { useReferencedImageDataUrl } from "../lib/use-referenced-image-data-url";
 import { useTranscriptImageButton } from "../features/chat/transcript/transcript-image-gallery";
@@ -595,18 +596,20 @@ function AnnotationMarker({ index }: { index: number }) {
 function Anchor({
   node: _node,
   children,
-  href,
+  href: rawHref,
   ...rest
 }: ComponentProps<"a"> & SourcePositionProps & { node?: unknown }) {
   const { t } = useTranslation();
   const localToolsAllowed = useChatSessionCapability("canUseLocalTools");
   const root = useMarkdownWorkspaceRoot();
+  const paths = useContext(TurnFilePathsContext);
+  const href = rawHref?.startsWith("~turn/") ? turnFileHref(rawHref, paths, root) : rawHref;
   const baseDir = useContext(MarkdownBaseDirContext);
   const openFileRef = useOpenChatFileRef();
   const openUrl = useAppStore((s) => s.openUrlInWorkPanel);
   const showToast = useAppStore((s) => s.showToast);
 
-  const annotationIndex = annotationMarkerIndexFromHref(href);
+  const annotationIndex = annotationMarkerIndexFromHref(rawHref);
   const { contextMenu, openContextMenu, closeContextMenu } = useContextMenu();
 
   /*
@@ -627,6 +630,7 @@ function Anchor({
     }
   };
 
+  if (href === null) return <span {...sourcePositionProps(rest)}>{children}</span>;
   // An annotated pass carries its number here instead of a link: the marker is
   // an inline reference, not a destination. Every hook above still runs, so
   // the marker branch cannot change hook order.

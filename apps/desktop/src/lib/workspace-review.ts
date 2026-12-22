@@ -47,7 +47,7 @@ function nonNegativeInteger(value: unknown): number | null {
     : null;
 }
 
-function toolResultDetails(message: UiMessage): Record<string, unknown> | null {
+export function toolResultDetails(message: UiMessage): Record<string, unknown> | null {
   return recordValue(recordValue(message.toolResult)?.details);
 }
 

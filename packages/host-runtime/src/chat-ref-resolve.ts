@@ -133,7 +133,10 @@ export type ParsedChatRef = {
  * tokens, oversized tokens, and any token whose `..` walk leaves the start.
  */
 export function parseChatRef(raw: string): ParsedChatRef | null {
-  const value = cleanRef(raw);
+  return parseCleanPath(cleanRef(raw));
+}
+
+function parseCleanPath(value: string): ParsedChatRef | null {
   if (!value || value.length > MAX_REF_LENGTH) return null;
   if (value.startsWith("~")) return null;
 
@@ -428,12 +431,13 @@ export async function resolveChatFileRef(
   roots: ChatRefRoots,
   options: ChatRefResolveOptions = {},
 ): Promise<FsChatRefMatch | null> {
-  const parsed = parseChatRef(ref);
-  if (!parsed) return null;
-  const rootList = orderedRoots(roots);
+  const cleanedPosixRef = toPosix(cleanRef(ref));
+  const scratchOnly = cleanedPosixRef.startsWith("~scratch/");
+  const parsed = parseCleanPath(scratchOnly ? cleanedPosixRef.slice("~scratch/".length) : cleanedPosixRef);
+  if (!parsed || (scratchOnly && parsed.absolute)) return null;
+  const rootList = orderedRoots(scratchOnly ? { scratch: roots.scratch } : roots);
   if (rootList.length === 0 && !(roots.containment ?? []).length) return null;
 
-  const cleanedPosixRef = toPosix(cleanRef(ref));
   const isAttachmentRef = /^attachments(?:\/|$)/i.test(cleanedPosixRef);
 
   // Absolute references name one exact file inside the managed roots; outside
@@ -535,6 +539,8 @@ export async function resolveChatFileRef(
         ...(root.projectRoot ? { projectRoot: root.projectRoot } : {}),
       };
     }
+    // 显式会话路径只认原位置，不能用其他目录或同名文件替代。
+    if (scratchOnly) return null;
     if (await hasInvalidLinkAncestor(root.path, parsed.segments)) return null;
     const files = await listRootFiles(root.kind, root.path);
     if (!files) return null;

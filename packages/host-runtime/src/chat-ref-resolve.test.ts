@@ -35,3 +35,23 @@ it("does not resolve a shorthand from an incomplete workspace listing", async ()
     scratch,
   })).resolves.toBeNull();
 });
+
+it("~scratch 只解析本会话内的精确路径，不被项目或同名后缀抢占", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-chat-scratch-"));
+  roots.push(root);
+  const scratch = join(root, "session");
+  const file = "目录/新 文件.ts";
+  for (const dir of [root, scratch]) {
+    await mkdir(dirname(join(dir, file)), { recursive: true });
+    await writeFile(join(dir, file), dir);
+  }
+  const scope = { project: [{ path: root, name: "project", primary: true }], scratch };
+  await expect(resolveChatFileRef(`~scratch/${file}:42:3`, scope)).resolves.toMatchObject({
+    root: "scratch", absolutePath: join(scratch, file), sessionScratch: true,
+  });
+  await expect(resolveChatFileRef(file, scope)).resolves.toMatchObject({ root: "workspace" });
+  await expect(resolveChatFileRef(`~scratch/${file}`, { project: scope.project })).resolves.toBeNull();
+  for (const invalid of ["新 文件.ts", `../${file}`, `/${file}`, "C:/file.ts"]) {
+    await expect(resolveChatFileRef(`~scratch/${invalid}`, scope)).resolves.toBeNull();
+  }
+});

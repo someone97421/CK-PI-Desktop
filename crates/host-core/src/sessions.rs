@@ -1032,20 +1032,26 @@ impl DisplayPreview {
     }
 
     fn tool_result(&mut self, mut result: Value) -> Value {
-        // 先保留审查快照和行数，再分配预算给差异正文和重复的工具输出。
-        let Some(details) = result
-            .get_mut("details")
-            .filter(|d| d["review"].is_object() && d["root"].is_string())
-        else {
+        // 文件链接和审查依赖结构化结果，先留出路径与快照预算，再裁剪正文。
+        let Some(details) = result.get_mut("details").filter(|d| {
+            d["root"].is_string() && (d["path"].is_string() || d["review"].is_object())
+        }) else {
             return self.take(result);
         };
-        let root = self.take(details["root"].take());
-        let hunks = details["review"].get_mut("hunks").map(Value::take);
-        let mut review = self.take(details["review"].take());
+        let hunks = details
+            .get_mut("review")
+            .and_then(|r| r.get_mut("hunks"))
+            .map(Value::take);
+        let mut metadata = serde_json::Map::new();
+        for key in ["root", "review", "path", "movedFrom", "deleted"] {
+            if let Some(value) = details.get_mut(key) {
+                metadata.insert(key.into(), self.take(value.take()));
+            }
+        }
         if self.truncated {
             return json!({"_truncated": true});
         }
-        if let Some(hunks) = hunks {
+        if let (Some(review), Some(hunks)) = (metadata.get_mut("review"), hunks) {
             let lines = self.take(hunks);
             if self.truncated {
                 review["truncated"] = Value::Bool(true);
@@ -1059,8 +1065,9 @@ impl DisplayPreview {
         } else {
             self.take(result)
         };
-        preview["details"]["root"] = root;
-        preview["details"]["review"] = review;
+        for (key, value) in metadata {
+            preview["details"][key] = value;
+        }
         preview
     }
 }
@@ -7448,6 +7455,14 @@ mod tests {
     }
 
     #[test]
+    fn display_preview_keeps_file_targets_before_large_tool_text() {
+        let details = json!({"root": "external", "path": "/a/新 文件.rs", "movedFrom": "/old.rs"});
+        let result = json!({"content": [{"text": "x".repeat(1024)}], "details": details});
+        let preview = DisplayPreview::new(128).tool_result(result);
+        assert_eq!(preview["details"], details);
+    }
+
+    #[test]
     fn display_preview_keeps_large_creation_and_followup_edit_counts() {
         let mut totals = (0u64, 0u64);
         let changes = [("Write", "added", 741, 0), ("Edit", "modified", 10, 9)];
@@ -7462,7 +7477,7 @@ mod tests {
                     json!({"type": kind, "text": "x".repeat(80)})
                 })
                 .collect();
-            let details = json!({"root": "scratch", "review": {
+            let details = json!({"root": "scratch", "path": "/tmp/index.html", "review": {
                 "version": 1, "snapshotId": name, "messageId": name, "path": "index.html",
                 "operation": name.to_lowercase(), "status": status, "state": "active",
                 "additions": adds, "deletions": dels, "reversible": false,
@@ -7478,6 +7493,7 @@ mod tests {
             let displayed = record_to_ui_for_display(record, limit);
             let result = displayed.tool_result.unwrap();
             assert_eq!(result["details"]["root"], "scratch");
+            assert_eq!(result["details"]["path"], "/tmp/index.html");
             let review = &result["details"]["review"];
             assert_eq!(review["snapshotId"], name);
             assert_eq!(review["status"], status);

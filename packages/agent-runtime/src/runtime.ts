@@ -2173,7 +2173,7 @@ export class DesktopAgentRuntime {
       "Distinguish progress from completion. Finish only when the requested outcome is achieved and relevant results are reviewed, or when further progress requires user input. Report the outcome, changes, actual verification, and remaining limitations concisely and truthfully.",
       "Continue independent work while background tasks run. If no independent work remains, end the turn with a brief progress update stating what is outstanding. Results arrive automatically; do not poll. Review and integrate relevant results before declaring completion. Report new information without repeating unchanged conclusions.",
       // File-reference formatting.
-      "File references: when citing a real local file, use a Markdown link with a short label and the exact absolute path as its target, e.g. [file.ts](/workspace/src/file.ts:42). Add only a starting line (:line or :line:column) when useful; do not use ranges or GitHub #L anchors. Wrap destinations containing spaces in angle brackets. Do not wrap links in backticks or use file://, vscode://, or https:// for local files. Link only to existing files in the accessible workspace; mention unavailable or other-repository files as code text.",
+      `File references: use short Markdown links to existing files. Prefer full workspace-relative paths with /, e.g. [file.ts](src/file.ts:42). ${this.scratchDir ? "For session scratch use ~scratch/path. " : ""}For other files confirmed by Read, Write or Edit this turn, use ~turn/ followed by a unique path suffix. Otherwise copy the verified absolute path; never reconstruct it. Add only a starting line (:line or :line:column) when useful; do not use ranges or GitHub #L anchors. Wrap destinations containing spaces in angle brackets. Do not wrap links in backticks or use file://, vscode://, or https:// for local files. Link only to existing files in the accessible workspace; mention unavailable or other-repository files as code text.`,
       ...(this.subagents.length
         ? [
             `## Delegation
@@ -2981,6 +2981,12 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       runner.hasHandlers("before_provider_headers") || runner.hasHandlers("before_provider_request"));
   }
 
+  private workspaceGuidance(workspace = this.workspaceRoot ?? this.projectPath): string {
+    const systems: Record<string, string> = { darwin: "macOS", win32: "Windows", linux: "Linux" };
+    const os = this.remoteWorkspace ? "unknown (remote)" : systems[process.platform] ?? process.platform;
+    return `Operating system: ${os}` + (workspace ? `\nWorkspace: ${workspace}` : "");
+  }
+
   private composeSystemPrompt(): string {
     const projectPrompt = projectInstructionsPrompt(this.projectInstructions);
     const memoryPrompt = projectMemoryPrompt(this.projectMemory);
@@ -3004,6 +3010,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         ...(optional ? [optional] : []),
         ...(projectPrompt ? [projectPrompt] : []),
         ...(memoryPrompt ? [memoryPrompt] : []),
+        this.workspaceGuidance(),
         ...(this.scratchDir ? [
           `Your scratch directory for this session is \`${formatScratchDirForShell(this.commandShell, this.scratchDir)}\` (in Bash: ${shellScratchVariable(this.commandShell)}).`,
         ] : []),
@@ -5206,8 +5213,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     }
     const projectPrompt = projectInstructionsPrompt(instructions ?? undefined);
     if (this.workspaceRoot) blocks.push(isolatedWorkspaceGuidance());
-    const workspace = (worktreeKey ? this.delegateWorkspaceRoots.get(worktreeKey) : undefined) ?? this.workspaceRoot;
-    if (workspace) blocks.push(`Workspace: ${workspace}`);
+    blocks.push(this.workspaceGuidance(worktreeKey ? this.delegateWorkspaceRoots.get(worktreeKey) : undefined));
     if (projectPrompt) blocks.push(projectPrompt);
     return blocks;
   }

@@ -22,6 +22,7 @@ import {
   splitChatText,
   toWorkspaceRel,
 } from "../src/lib/chat-links.ts";
+import { turnFileHref, turnFilePaths } from "../src/lib/turn-file-links.ts";
 
 const ROOT = "/Users/dev/project";
 
@@ -51,6 +52,30 @@ function assertMarkdownLinkClick(markup, expectedPath) {
   assert.equal(prevented, true);
   assert.deepEqual(calls, [[expectedPath, undefined, undefined, { allowDirectory: true }]]);
 }
+
+test("本轮文件链接只用成功的工具结果，按完整路径段消歧，保留行列号", () => {
+  const tool = (toolName, path, extra = {}) => ({
+    toolName, toolStatus: "success", toolArgs: { path: "猜错.ts" }, toolResult: { details: { path, ...extra } },
+  });
+  const paths = turnFilePaths([
+    tool("Read", "src/新 文件.ts"), tool("Write", "src/新 文件.ts"),
+    tool("Read", "D:\\项目\\旧.ts"), tool("Edit", "D:\\项目\\新 文件.ts", { movedFrom: "D:\\项目\\旧.ts" }),
+    tool("Write", "del.ts"), tool("Edit", "del.ts", { deleted: true }),
+    { ...tool("Read", "failed.ts"), toolStatus: "error" }, tool("Bash", "other.ts"),
+  ]);
+  assert.deepEqual(paths, ["src/新 文件.ts", "D:/项目/新 文件.ts"]);
+  for (const tail of ["新 文件.ts", "目/新 文件.ts", "../新 文件.ts", "猜错.ts"]) {
+    assert.equal(turnFileHref(`~turn/${tail}`, paths, ROOT), null);
+  }
+  const markup = renderSanitizedMarkdown("[源码](<~turn/项目/新 文件.ts:42:3>)");
+  const href = markup.match(/<a href="([^"]+)"/)?.[1];
+  assert.ok(href?.startsWith("~turn/"));
+  const calls = [];
+  handleMarkdownFileLinkClick({ preventDefault() {} }, turnFileHref(href, paths, ROOT), ROOT, undefined, (...args) => calls.push(args));
+  assert.deepEqual(calls, [["D:/项目/新 文件.ts", undefined, undefined, { line: 42, column: 3, allowDirectory: true }]]);
+  assert.equal(decodeURIComponent(turnFileHref("~turn/src/新 文件.ts", paths, ROOT)), `${ROOT}/src/新 文件.ts`);
+  assertMarkdownLinkClick(renderSanitizedMarkdown("[输出](<~scratch/新 文件.ts>)"), "~scratch/新 文件.ts");
+});
 
 test("Windows Markdown file links survive parsing and sanitization without changing their paths", () => {
   const paths = [

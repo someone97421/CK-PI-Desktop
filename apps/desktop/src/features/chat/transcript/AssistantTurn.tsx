@@ -22,6 +22,7 @@ import { selectionMarkdownWithinRow } from "../../../lib/selection-quote";
 import { selectionAnnotationAnchorWithinRow } from "../../../lib/response-annotation-anchor";
 import { PluginInlineSlot } from "../../../components/PluginInlineSlot";
 import { inlineTurnTools } from "../../../lib/inline-turn-tools";
+import { TurnFilePathsContext, turnFilePaths } from "../../../lib/turn-file-links";
 import { IconQuote, IconChat } from "../../../components/icons";
 import { IconBranch, IconReview } from "../../../components/icons";
 import { TooltipButton } from "../../../components/ui";
@@ -311,6 +312,7 @@ export const AssistantTurn = memo(function AssistantTurn({
   const changeToolsRef = useRef(summary.changeTools);
   const changeTools = reuseReferences(changeToolsRef.current, summary.changeTools);
   changeToolsRef.current = changeTools;
+  const filePaths = useMemo(() => turnFilePaths(changeTools), [changeTools]);
   const toolsRef = useRef(summary.tools);
   const tools = reuseReferences(toolsRef.current, summary.tools);
   toolsRef.current = tools;
@@ -327,7 +329,9 @@ export const AssistantTurn = memo(function AssistantTurn({
       aria-label={t("chat.assistantMessage")}
     >
       <div className="message-col">
-        <AssistantTurnBody entry={entry} isActive={isActive} delegationsLive={delegationsLive} runtimeActivity={runtimeActivity} />
+        <TurnFilePathsContext.Provider value={filePaths}>
+          <AssistantTurnBody entry={entry} isActive={isActive} delegationsLive={delegationsLive} runtimeActivity={runtimeActivity} />
+        </TurnFilePathsContext.Provider>
         {/* Mounted with the reply slots, so a streaming turn never grows it;
             plugin entry extras stay beneath it. */}
         {complete && actionMessage ? <TurnChangesCard tools={changeTools} /> : null}

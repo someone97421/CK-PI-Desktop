@@ -15321,6 +15321,20 @@ describe("inline image placement", () => {
 });
 
 
+it("文件链接优先使用相对路径，环境显示实际工作树与宿主系统", async () => {
+  const runtime = createRuntime({ projectPath: "/project", workspaceRoot: "/isolated", scratchDir: "/scratch" });
+  try {
+    const prompt = (runtime as unknown as { agent: Agent }).agent.state.systemPrompt;
+    const system = new Map([["win32", "Windows"], ["darwin", "macOS"], ["linux", "Linux"]]);
+    expect(prompt).toContain(`Operating system: ${system.get(process.platform) ?? process.platform}\nWorkspace: /isolated`);
+    expect(prompt).toContain("[file.ts](src/file.ts:42)");
+    expect(prompt).toContain("~scratch/");
+    expect(prompt).toContain("~turn/");
+  } finally {
+    await runtime.dispose();
+  }
+});
+
 describe("local runtime with a remote tool workspace", () => {
   it("keeps the local model and dispatches workspace tools through the Host without local instruction probes", async () => {
     const call = vi.fn(async (method: string) => {
@@ -15335,6 +15349,8 @@ describe("local runtime with a remote tool workspace", () => {
     expect(internals.projectPath).toBe("/remote/project");
     expect(internals.provider.id).toBe(provider.id);
     expect(internals.agent.state.systemPrompt).not.toContain("/local/scratch");
+    expect(internals.agent.state.systemPrompt).toContain("Operating system: unknown (remote)\nWorkspace: /remote/project");
+    expect(internals.agent.state.systemPrompt).not.toContain("~scratch/");
     await runtime.dispose();
   });
 });
