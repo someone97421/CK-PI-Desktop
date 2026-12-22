@@ -1,5 +1,5 @@
 import { preservePlanHistory } from "./plan-history";
-import { isDelegationStartTool } from "./tool-display";
+import { isTaskMessage } from "./tool-display";
 import type { AgentEvent, MessageAttachment, UiMessage } from "@pi-desktop/shared";
 import { applyMessageUpdate, formatPromptPathText, locateInlinePromptPaths, voiceDurationMs } from "@pi-desktop/shared";
 import {
@@ -446,9 +446,7 @@ function isInFlightMessage(message: UiMessage): boolean {
   return message.status === "streaming" || message.toolStatus === "running";
 }
 
-export function isTaskMessage(message: UiMessage): boolean {
-  return message.role === "tool" && isDelegationStartTool(message.toolName);
-}
+export { isTaskMessage };
 
 function jsonObject(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)

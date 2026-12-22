@@ -30,6 +30,7 @@ import {
   getToolSummary,
   getToolSummaryValue,
   isDelegationStartTool,
+  isSkippedTool,
 } from "../../../lib/tool-display";
 import {
   buildToolPresentation,
@@ -142,6 +143,7 @@ export const ToolRow = memo(function ToolRow(props: ToolRowProps) {
     "toolCard",
     variant === "default" && message.toolStatus !== "denied" && message.toolName?.startsWith("plugin_") ? message.toolName : undefined,
   );
+  if (isSkippedTool(message)) return <SkippedToolRow message={message} />;
   const proposal = planSubmission(message);
   if (proposal && variant === "default" && message.toolStatus !== "denied") {
     return <PlanHistoryCard message={message} proposal={proposal} autoOpen={props.autoOpen} onUserInteraction={props.onUserInteraction} />;
@@ -153,6 +155,23 @@ export const ToolRow = memo(function ToolRow(props: ToolRowProps) {
     hostRow
   );
 }, toolRowPropsEqual);
+
+function SkippedToolRow({ message }: { message: UiMessage }) {
+  const { t } = useTranslation();
+  const summary = getToolSummary(message.toolName, message.toolArgs);
+  return (
+    <div className="tool-row status-skipped" data-message-id={message.id}>
+      <div className="tool-row-head">
+        <div className="tool-row-header" title={t("chat.toolSkippedHint")}>
+          <span className="tool-row-icon"><ToolActionIcon action={getToolAction(message.toolName)} /></span>
+          <span className="tool-row-name">{getToolDisplayName(message.toolName) || t("chat.tool")}</span>
+          {summary ? <span className="tool-row-summary">{summary}</span> : null}
+          <span className="tool-row-status" role="status">{t("chat.toolSkipped")}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function HostToolRow({
   message,

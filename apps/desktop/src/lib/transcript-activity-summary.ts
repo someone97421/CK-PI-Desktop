@@ -7,7 +7,7 @@ import {
   type ActivityReports,
 } from "./activity-group-label";
 import { backgroundJobRowOf } from "./subagent-topology";
-import { getToolAction } from "./tool-display";
+import { getToolAction, isSkippedTool } from "./tool-display";
 import { automaticToolReport } from "./tool-presentation";
 import { messageContentFacts } from "./transcript-summary";
 
@@ -17,8 +17,8 @@ const actionCache = new WeakMap<UiMessage, ActivityBucketId>();
 function cachedAction(message: UiMessage): ActivityBucketId {
   const cached = actionCache.get(message);
   if (cached) return cached;
-  const action = getToolAction(message.toolName);
-  const bucket = backgroundJobRowOf(message)?.kind === "wait" ? "waitCommand" : action;
+  const bucket = isSkippedTool(message) ? "skipped"
+    : backgroundJobRowOf(message)?.kind === "wait" ? "waitCommand" : getToolAction(message.toolName);
   actionCache.set(message, bucket);
   return bucket;
 }

@@ -2,7 +2,7 @@ import type { UiMessage } from "@pi-desktop/shared";
 import { subagentGuidance } from "./subagent-guidance";
 import { buildDelegationReply, messageThinking, type SubagentRunItem } from "./assistant-turns";
 import { delegationIdForMessage } from "./subagent-panel";
-import { isDelegationStartTool } from "./tool-display";
+import { isTaskMessage } from "./tool-display";
 import { toolResultPayload } from "./tool-presentation";
 
 type SubagentTranscriptTurn = {
@@ -33,7 +33,7 @@ function subagentCalls(messages: readonly UiMessage[], target: string) {
   let selected: UiMessage | undefined;
   let calls: UiMessage[] = [];
   for (const call of messages) {
-    if (call.role !== "tool" || !isDelegationStartTool(call.toolName)) continue;
+    if (!isTaskMessage(call)) continue;
     const payload = toolResultPayload(call);
     const rawId = payload && typeof payload === "object" && "delegationId" in payload && typeof payload.delegationId === "string"
       ? payload.delegationId : undefined;

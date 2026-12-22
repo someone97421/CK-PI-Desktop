@@ -15,7 +15,7 @@ import type { ToolAction } from "./tool-display";
  */
 
 /** Reasoning plus the tool actions, in the order a label lists them. */
-export type ActivityBucketId = "thinking" | "waitCommand" | ToolAction;
+export type ActivityBucketId = "thinking" | "waitCommand" | "skipped" | ToolAction;
 
 /**
  * Reading order, not priority.
@@ -38,6 +38,7 @@ export const ACTIVITY_BUCKET_ORDER: readonly ActivityBucketId[] = [
   "delegate",
   "use",
   "todo",
+  "skipped",
 ];
 
 /** Distinct actions a label names before it summarizes the rest. */
@@ -57,6 +58,7 @@ const BUCKET_LABEL_KEYS: Record<ActivityBucketId, string> = {
   delegate: "chat.activityBucket.delegate",
   use: "chat.activityBucket.use",
   todo: "chat.activityBucket.todo",
+  skipped: "chat.activityBucket.skipped",
 };
 
 export type ActivityBucket = {

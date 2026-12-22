@@ -8,7 +8,7 @@ import type {
 import { isStandaloneRunActivity } from "./assistant-turns";
 import { activityItemHasIssue } from "./activity-summary";
 import type { TranscriptDisplayMode } from "./transcript-display-mode";
-import { isDelegationStartTool } from "./tool-display";
+import { isTaskMessage } from "./tool-display";
 import { getAssistantTurnSummary } from "./transcript-summary";
 
 type ThinkingDisplayMode = NonNullable<AppSettings["thinkingDisplayMode"]>;
@@ -75,7 +75,7 @@ export type TurnProcessBodySegment = {
 export type TurnProcessSegment = TurnProcessRunSegment | TurnProcessBodySegment;
 
 function isDelegationGroupPart(part: Extract<AssistantTurnPart, { kind: "activity" }>): boolean {
-  return part.items.some((item) => item.kind === "tool" && isDelegationStartTool(item.message.toolName));
+  return part.items.some((item) => item.kind === "tool" && isTaskMessage(item.message));
 }
 
 function processPartKey(part: AssistantTurnPart): string {

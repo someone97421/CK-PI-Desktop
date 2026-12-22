@@ -1,6 +1,7 @@
 import { Fragment, memo } from "react";
 import type { AssistantActivityItem } from "../../../lib/assistant-turns";
 import { isDelegationActivityItem, type DelegationActivityItem, type SubagentOutcome, type SubagentTiming } from "../../../lib/subagent-topology";
+import { isSkippedTool } from "../../../lib/tool-display";
 import { reviewChangeFromMessage } from "../../../lib/workspace-review";
 import { ReviewChangeCard } from "../../../components/ReviewChangeCard";
 import { ThinkingRow } from "./shared";
@@ -52,7 +53,7 @@ const ActivityItemBlock = memo(function ActivityItemBlock({
     }
     const autoOpenLatest = isLast && item === lastItem;
     if (item.kind === "tool") {
-      if (item.message.toolName === "codemode" && !item.message.parentToolCallId) {
+      if (item.message.toolName === "codemode" && !item.message.parentToolCallId && !isSkippedTool(item.message)) {
         return <ScriptActivityRow key={item.message.id} message={item.message} calls={item.nested} onUserInteraction={onUserInteraction} />;
       }
       if (reviewChangeFromMessage(item.message)) {

@@ -10,7 +10,7 @@ import {
   runElapsedMs,
   withoutReasoningReplayPlaceholder,
 } from "@pi-desktop/shared";
-import { delegationExecutionKey, getToolAction, isDelegationStartTool } from "./tool-display";
+import { delegationExecutionKey, getToolAction, isTaskMessage } from "./tool-display";
 import { toolResultPayload } from "./tool-presentation";
 import { messageContentFacts } from "./transcript-summary";
 import { compactionMarksEqual, type TranscriptCompactionMark } from "./transcript-compaction";
@@ -135,7 +135,7 @@ export function isHiddenMetricsAssistantMessage(message: UiMessage): boolean {
 /** A `Task` start call belongs on the delegation card; parent thinking, workspace
  * tools, and lifecycle rows (TaskWait/TaskList/TaskStop) do not (D319). */
 function isDelegationStartActivity(item: AssistantActivityItem): boolean {
-  return item.kind === "tool" && isDelegationStartTool(item.message.toolName);
+  return item.kind === "tool" && isTaskMessage(item.message);
 }
 
 /**
@@ -191,7 +191,7 @@ export function delegationChainMaps(messages: readonly UiMessage[]): {
   const callByDelegationId = new Map<string, string>();
   const childOf = new Map<string, string>();
   for (const message of messages) {
-    if (message.role !== "tool" || !isDelegationStartTool(message.toolName)) {
+    if (!isTaskMessage(message)) {
       continue;
     }
     const toolCallId = message.toolCallId;

@@ -63,6 +63,34 @@ function lifecycle(toolName, details) {
   };
 }
 
+test("用户插话跳过的调用不产生委派、失败计数或续接关系，真实错误保留原因", async () => {
+  const { activitySummary } = await import("../src/lib/activity-summary.ts");
+  const { delegationChainMaps } = await import("../src/lib/assistant-turns.ts");
+  const { isSkippedTool } = await import("../src/lib/tool-display.ts");
+  const text = "Skipped because new user input is waiting.";
+  const skipped = ["Task", "TaskResume", "Bash", "plugin_example_run"].map(toolName => {
+    const item = task(`skip-${toolName}`, "error");
+    Object.assign(item.message, { toolName, isError: true, toolArgs: { delegationId: "prior" },
+      toolResult: { content: [{ type: "text", text }], details: {} } });
+    return item;
+  });
+  assert.ok(skipped.every(item => isSkippedTool(item.message)));
+  assert.equal(skipped.filter(isDelegationActivityItem).length, 0);
+  assert.equal(activitySummary(skipped).issues, 0);
+  const { cachedActivitySummary } = await import("../src/lib/transcript-activity-summary.ts");
+  assert.deepEqual(cachedActivitySummary(skipped).buckets.filter(bucket => bucket.count), [{ id: "skipped", count: 4 }]);
+  const prior = task("prior", "success", "completed");
+  assert.equal(delegationChainMaps([prior.message, ...skipped.map(item => item.message)]).childOf.size, 0);
+  const rejected = task("rejected", "error");
+  const error = "A write scope requires a local workspace and local tool execution.";
+  rejected.message.toolResult = { content: [{ type: "text", text: error }], details: { error } };
+  assert.equal(activitySummary([...skipped, rejected]).issues, 1);
+  assert.deepEqual(collectDelegationFailures([rejected]).get("rejected"), { code: "", message: error });
+  const echo = { ...skipped[0].message, isError: false, toolStatus: "success" };
+  assert.equal(isSkippedTool(echo), false);
+  assert.equal(isSkippedTool({ ...skipped[0].message, toolResult: { ...echo.toolResult, details: { error } } }), false);
+});
+
 test("同一子代理的召回轮次拥有独立状态、时间和详情定位", async () => {
   const first = task("child", "success", "completed", { executionId: "child", execution: 1, startedAt: 100, completedAt: 200 });
   const second = task("recall-call", "success", "running", { delegationId: "child", executionId: "child:2", execution: 2, startedAt: 300 });

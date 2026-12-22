@@ -1,4 +1,4 @@
-import { toolResultText } from "@pi-desktop/shared";
+import { isSteeringSkipResult, toolResultText, type UiMessage } from "@pi-desktop/shared";
 
 export type ToolAction =
   | "read"
@@ -74,6 +74,15 @@ export function isAskToolName(toolName?: string): boolean {
 export function isDelegationStartTool(toolName?: string): boolean {
   const bare = bareToolName(toolName);
   return bare === "task" || bare === "subagent" || bare === "taskresume";
+}
+
+export function isSkippedTool(message: UiMessage): boolean {
+  return (message.toolStatus === "error" || message.isError === true) && isSteeringSkipResult(message.toolResult);
+}
+
+/** 插话拦截发生在派单前，不创建子代理节点，也不续接原委派。 */
+export function isTaskMessage(message: UiMessage): boolean {
+  return message.role === "tool" && isDelegationStartTool(message.toolName) && !isSkippedTool(message);
 }
 
 /** 同一子代理的多次执行使用独立展示键，控制操作仍使用 delegationId。 */

@@ -11445,6 +11445,27 @@ describe("DesktopAgentRuntime subagents", () => {
     await runtime.dispose();
   });
 
+  it("标明外部主选和备选的作用域边界，不把禁止写入降级成无限制", async () => {
+    const external = { providerId: "mcp:fixture", modelId: "review" };
+    const host = { call: vi.fn() };
+    const runtime = createRuntime({
+      subagents: [{ ...explorer, model: external }, { ...pinned, fallbackModels: [external] }],
+      externalSubagentModels: { "mcp:fixture/review": { serverId: "fixture", modelId: "review" } },
+      scratchDir: "/scratch", host,
+    });
+    try {
+      const tool = taskTool(runtime);
+      expect(tool.description).toContain("explorer (external MCP; scope unsupported; tool access controlled by executor)");
+      expect(tool.description).toContain("reviewer (tools: Read, Bash; external MCP fallback; scope unsupported)");
+      for (const agent of ["explorer", "reviewer"]) {
+        const result = await tool.execute(`scope-${agent}`, { agent, task: "Review.", scope: { write: [] } });
+        expect(result.details.delegationId).toBeUndefined();
+        expect(result.details.error).toContain("local tool execution");
+      }
+      expect(host.call).not.toHaveBeenCalled();
+    } finally { await runtime.dispose(); }
+  });
+
   it.each([true, false])("仅在首调确定未执行时从普通模型切到 MCP（%s）", async (confirmedStartFailure) => {
     const external = { providerId: "mcp:fixture", modelId: "backup" };
     const requests: string[] = [];

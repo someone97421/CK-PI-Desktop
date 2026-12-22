@@ -1,5 +1,5 @@
 import type { AssistantActivityItem } from "./assistant-turns";
-import { getToolAction } from "./tool-display";
+import { getToolAction, isSkippedTool } from "./tool-display";
 import { runOutcome } from "./tool-presentation";
 import { isDelegationActivityItem, subagentOutcome, type SubagentOutcome } from "./subagent-topology";
 
@@ -7,6 +7,7 @@ export function activityItemHasIssue(item: AssistantActivityItem): boolean {
   if (item.kind === "hostedSearch") return item.round.status === "failed";
   if (item.kind !== "tool") return false;
   const message = item.message;
+  if (isSkippedTool(message)) return false;
   return message.toolStatus === "error" || message.toolStatus === "denied" ||
     Boolean(message.isError) ||
     (getToolAction(message.toolName) === "run" && runOutcome(message) === "failed");

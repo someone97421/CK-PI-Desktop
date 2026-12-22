@@ -1,4 +1,4 @@
-import { FILE_HOSTING_SECRET_REFS, type AppSettings } from "@pi-desktop/shared";
+import { FILE_HOSTING_SECRET_REFS, isSteeringSkipResult, type AppSettings } from "@pi-desktop/shared";
 import { resolveSessionWorkspace } from "./session-workspace";
 import type { SessionSkillScopes } from "./session-skill-scopes";
 import { userSkillsForSkillFailure } from "./skill-failure-catalog";
@@ -318,10 +318,11 @@ export function createSidecarRuntime({
             : typeof result.code === "string"
               ? result.code
               : undefined;
+        const outcome = !event.isError ? "success" : isSteeringSkipResult(event.result) ? "skipped" : "error";
         logger.app(
           "tool",
-          event.isError ? "error" : "info",
-          event.isError ? "tool execution failed" : "tool execution completed",
+          outcome === "error" ? "error" : "info",
+          outcome === "skipped" ? "tool execution skipped" : event.isError ? "tool execution failed" : "tool execution completed",
           {
             sessionId: envelope.sessionId,
             turnId: envelope.turnId ?? started?.turnId,
@@ -332,7 +333,7 @@ export function createSidecarRuntime({
             ...(resultCode ? { code: resultCode } : {}),
             data: {
               toolName: started?.toolName ?? "unknown",
-              outcome: event.isError ? "error" : "success",
+              outcome,
               durationMs: started
                 ? Math.max(0, envelope.ts - started.startedAt)
                 : undefined,

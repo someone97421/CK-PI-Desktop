@@ -2,7 +2,7 @@ import type { UiMessage } from "@pi-desktop/shared";
 import { delegationChainMaps } from "../../../lib/assistant-turns";
 import { turnUsageBreakdown } from "../../../lib/context-usage";
 import { delegationIdForMessage, recordedDelegationId } from "../../../lib/subagent-panel";
-import { isDelegationStartTool, delegationLifecycleKind } from "../../../lib/tool-display";
+import { isTaskMessage, delegationLifecycleKind } from "../../../lib/tool-display";
 import {
   collectDelegationStatuses,
   collectDelegationTimings,
@@ -86,9 +86,9 @@ export function contextDelegates(
   running: boolean,
   liveDelegationIds?: ReadonlySet<string>,
 ): readonly ContextDelegate[] {
-  const calls = messages.filter(message => message.role === "tool" && isDelegationStartTool(message.toolName));
+  const calls = messages.filter(isTaskMessage);
   if (!calls.length) return NO_DELEGATES;
-  const tools = messages.filter(message => message.role === "tool" && (isDelegationStartTool(message.toolName) || delegationLifecycleKind(message.toolName)))
+  const tools = messages.filter(message => isTaskMessage(message) || (message.role === "tool" && delegationLifecycleKind(message.toolName)))
     .map(message => ({ kind: "tool" as const, message }));
   const statuses = collectDelegationStatuses(tools, { turnLive: running, liveDelegationIds });
   const timings = collectDelegationTimings(tools);

@@ -97,6 +97,7 @@ import {
 import { Type } from "typebox";
 import {
   APP_VERSION,
+  STEERING_SKIP_REASON,
   toolResultText,
   mediaReferenceOf,
   externalMediaReferenceOf,
@@ -3182,7 +3183,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     signal?: AbortSignal,
   ): Promise<BeforeToolCallResult | undefined> {
     if (this.pendingSteering.size) {
-      return { block: true, reason: "Skipped because new user input is waiting." };
+      return { block: true, reason: STEERING_SKIP_REASON };
     }
     if (this.deferredToolNames.has(context.toolCall.name) && !this.activeDeferredToolNames.has(context.toolCall.name)) {
       return { block: true, reason: `Call ${TOOL_SEARCH_NAME} to activate ${context.toolCall.name} before using it.` };
@@ -4764,7 +4765,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     return { ...tool, execute: async (id, args, signal, update) => {
       if (this.pendingSteering.size &&
           this.activeToolCalls.has(id) && !this.mutationOwners.has(id)) {
-        return { content: [{ type: "text", text: "Skipped because new user input is waiting." }], details: {}, isError: true };
+        return { content: [{ type: "text", text: STEERING_SKIP_REASON }], details: {}, isError: true };
       }
       return tool.execute(id, args, signal, update);
     } };
@@ -5263,7 +5264,11 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         const model = definition.model
           ? `Locked primary model: ${subagentModelKey(definition.model)}; Task.model is ignored.`
           : "Primary model: inherits the session unless Task.model selects an authorized model.";
-        return `- ${definition.name} (tools: ${subagentToolsLabel(definition)}): ${definition.description} ${model} Report interval: ${definition.reportIntervalSteps === undefined ? "you must specify reportIntervalSteps when dispatching" : `fixed by user at ${definition.reportIntervalSteps} model turns`}.`;
+        const external = definition.model && isExternalSubagentModel(subagentModelKey(definition.model));
+        const externalFallback = definition.fallbackModels?.some(pin => isExternalSubagentModel(subagentModelKey(pin)));
+        const access = external ? "external MCP; scope unsupported; tool access controlled by executor"
+          : `tools: ${subagentToolsLabel(definition)}${externalFallback ? "; external MCP fallback; scope unsupported" : ""}`;
+        return `- ${definition.name} (${access}): ${definition.description} ${model} Report interval: ${definition.reportIntervalSteps === undefined ? "you must specify reportIntervalSteps when dispatching" : `fixed by user at ${definition.reportIntervalSteps} model turns`}.`;
       })
       .join("\n");
     return {
@@ -5292,7 +5297,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
             "The complete brief: goal, context the delegate cannot infer, and the exact report you want back.",
         }),
         scope: Type.Optional(Type.Object({
-          write: Type.Array(Type.String(), { description: "Narrow writes to workspace paths or explicit absolute paths in this session's scratch directory. An empty list forbids writes. Tools without enforceable paths are withheld." }),
+          write: Type.Array(Type.String(), { description: "Local execution only. Limit writes to workspace paths or absolute session scratch paths. [] forbids writes. Tools without enforceable paths are withheld." }),
         })),
         reportIntervalSteps: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
           description: "Report every N completed model turns while continuing. Required when not user-fixed." })),

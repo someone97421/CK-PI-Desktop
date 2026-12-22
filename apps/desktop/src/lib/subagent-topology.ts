@@ -3,11 +3,11 @@ import type { AssistantActivityItem } from "./assistant-turns";
 import {
   delegationLifecycleKind,
   delegationExecutionKey,
-  getToolAction,
-  isDelegationStartTool,
+  isTaskMessage,
   type DelegationLifecycleKind,
 } from "./tool-display";
 import { toolResultPayload } from "./tool-presentation";
+import { delegationIdForMessage } from "./subagent-panel";
 
 export type DelegationActivityItem = Extract<
   AssistantActivityItem,
@@ -34,11 +34,7 @@ export function isDelegationActivityItem(
   // Only the tool that STARTS a subagent is a delegation activity item (ADR
   // 0062): the lifecycle tools (TaskWait/TaskList/TaskStop, ADR 0089) drive an
   // existing delegation and must not inflate the topology's subagent counts.
-  return (
-    item.kind === "tool" &&
-    isDelegationStartTool(item.message.toolName) &&
-    getToolAction(item.message.toolName) === "delegate"
-  );
+  return item.kind === "tool" && isTaskMessage(item.message);
 }
 
 const DELEGATION_STATUSES = new Set<SubagentOutcome>([
@@ -276,6 +272,7 @@ export type DelegationFailure = {
 
 function readDelegationFailure(entry: unknown): DelegationFailure | null {
   const record = asRecord(entry);
+  if (typeof record?.error === "string" && record.error.trim()) return { code: "", message: record.error.trim() };
   const error = asRecord(record?.error);
   if (!error) return null;
   const code = typeof error.code === "string" ? error.code.trim() : "";
@@ -324,9 +321,8 @@ export function collectDelegationFailures(
   for (const item of items) {
     if (!isDelegationActivityItem(item)) continue;
     const payload = asRecord(toolResultPayload(item.message));
-    const id = delegationExecutionKey(payload);
     const failure = readDelegationFailure(payload);
-    if (typeof id === "string" && id && failure) failures.set(id, failure);
+    if (failure) failures.set(delegationIdForMessage(item.message), failure);
   }
   return failures;
 }
