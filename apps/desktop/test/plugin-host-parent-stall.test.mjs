@@ -13,6 +13,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = join(here, "..");
 register(pathToFileURL(join(here, "helpers/ts-import-hooks.mjs")));
 const { PluginRuntime } = await import("../electron/main/plugin-runtime.ts");
+const { McpServerClient } = await import("../electron/main/plugin-mcp.ts");
 const {
   MAX_SERVICE_RESTARTS,
   PLUGIN_HOST_PARENT_UNRESPONSIVE_EXIT_CODE,
@@ -24,7 +25,7 @@ const hostSrc = readFileSync(hostEntry, "utf8");
 const STALL = PLUGIN_HOST_PARENT_UNRESPONSIVE_EXIT_CODE;
 
 /** A plugin with no resident service: before #2868 it never came back. */
-function writePlainPlugin() {
+function writePlainPlugin({ permissions = [], contributes = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "pi-parent-stall-plugin-"));
   writeFileSync(
     join(dir, "manifest.json"),
@@ -34,8 +35,8 @@ function writePlainPlugin() {
       name: "Plain Plugin",
       version: "0.0.1",
       main: "main.js",
-      permissions: [],
-      contributes: {},
+      permissions,
+      contributes,
     }),
     "utf8",
   );
@@ -127,6 +128,42 @@ test("a plugin whose host gave up on a stalled main process is loaded again", as
   await until(() => audits.some((a) => a.api === "plugin.service.restart" && a.ok), "audit");
   assert.deepEqual(recoveries, [true]);
   assert.deepEqual(toasts, []);
+});
+
+test("子代理 MCP 在首次加载和心跳恢复后保留专用连接，只公开普通服务的工具", async (t) => {
+  const permissions = ["mcp.server.local"];
+  const dir = writePlainPlugin({
+    permissions,
+    contributes: {
+      settings: [{ key: "models", title: "模型", type: "string", scope: "plugin", default: "[]" }],
+      mcpServers: ["runner", "public"].map((id) => ({ id, transport: "stdio", command: "node" })),
+      subagentExecutor: { serverId: "runner", modelsSetting: "models" },
+    },
+  });
+  const { runtime, current } = setup(t);
+  const connected = [];
+  t.mock.method(McpServerClient.prototype, "connect", async function () {
+    connected.push(this);
+    return [{ name: "start", inputSchema: { type: "object" } }];
+  });
+  const executor = () => runtime.subagentExecutorClient("com.example.plain");
+  const checkRegistration = () => {
+    assert.equal(executor()?.serverId, "runner");
+    assert.ok(connected.includes(executor()));
+    assert.deepEqual(runtime.getTools().map((tool) => tool.name), ["public_start"]);
+  };
+  await runtime.loadFromPath(dir, permissions);
+  checkRegistration();
+  const first = executor();
+  const close = t.mock.method(first, "close");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  current().emitExit(STALL);
+  assert.equal(executor(), undefined);
+  assert.equal(close.mock.callCount(), 1);
+  t.mock.timers.tick(SERVICE_RESTART_BASE_MS);
+  await until(() => runtime.getLoaded("com.example.plain")?.ready, "恢复子代理插件");
+  checkRegistration();
+  assert.notEqual(executor(), first);
 });
 
 test("心跳恢复中新进程再次崩溃只通知一次", async (t) => {

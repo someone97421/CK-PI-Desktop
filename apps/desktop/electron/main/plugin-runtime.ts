@@ -4461,7 +4461,6 @@ export class PluginRuntime {
         continue;
       }
       const server = parsed.server;
-      if (server.id === loaded.manifest.contributes?.subagentExecutor?.serverId) continue;
       const permission =
         server.transport === "stdio" ? "mcp.server.local" : "mcp.server.remote";
       if (!loaded.permissions.has(permission)) {
@@ -4514,6 +4513,8 @@ export class PluginRuntime {
         closeClients();
         return;
       }
+      // 子代理执行器需要保留连接，只跳过向主模型发布普通工具。
+      if (server.id === loaded.manifest.contributes?.subagentExecutor?.serverId) continue;
       for (const tool of tools) {
         const name = pluginMcpToolKey(server.id, tool.name);
         const fullName = pluginToolName(pluginId, name);
