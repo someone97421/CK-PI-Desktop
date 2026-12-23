@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { IconArrowUp, IconClose, IconMic, IconPlay, IconStop } from "../../../components/icons";
@@ -40,10 +40,14 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
   const sending = pending !== null;
   const audio = useRef<HTMLAudioElement>(null);
   const mic = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const confirmFromKeyboard = useEffectEvent((insert: boolean) => void confirm(insert ? "insert" : "send"));
 
   useLayoutEffect(() => {
     const player = audio.current;
     if (!file || !player) return;
+    // 鼠标停止录音后按钮会卸载，只在焦点落空时接管快捷键。
+    if (document.activeElement === document.body) panelRef.current?.focus({ preventScroll: true });
     const url = URL.createObjectURL(file);
     player.src = url;
     return () => {
@@ -122,6 +126,13 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
     };
     const down = (event: KeyboardEvent) => {
       if (composing.current || event.isComposing || event.keyCode === 229) return;
+      if (file && event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.defaultPrevented &&
+          (event.target === input || event.target === panelRef.current)) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) confirmFromKeyboard(event.shiftKey);
+        return;
+      }
       // 右 Alt 参与组合键时不拦截，也不留下误触的语音草稿。
       if (recording.current?.trigger === "alt" && event.code !== "AltRight") {
         discard();
@@ -199,7 +210,8 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
     : live && !live.seconds ? (zh ? "等待麦克风…" : "Waiting for microphone…")
     : uploadHint;
   const panel = (wave || error) && (
-    <div className="voice-panel">
+    <div className="voice-panel" ref={panelRef} tabIndex={-1}
+      onMouseDown={event => { if (file || document.activeElement === editor.current) event.preventDefault(); }}>
       {wave && <div className="voice-record-bar" data-live={!!live}>
         {live ? (
           <TooltipButton type="button" className="icon-btn" tooltip={stop} onClick={finish} disabled={!live.seconds}>
@@ -235,11 +247,11 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
         </svg>
         <span className="voice-time">{String(Math.floor(seconds / 60)).padStart(2, "0")}:{String(seconds % 60).padStart(2, "0")}</span>
         {file && <TooltipButton type="button" className="voice-insert" disabled={!enabled || sending}
-          tooltip={zh ? "插入到输入框" : "Insert into message"} onClick={() => void confirm("insert")}>
+          tooltip={zh ? "插入语音（Shift+Enter）" : "Insert recording (Shift+Enter)"} onClick={() => void confirm("insert")}>
           {pending === "insert" ? "…" : zh ? "插入" : "Insert"}
         </TooltipButton>}
         {file && <TooltipButton type="button" className="send-btn" disabled={!enabled || sending} onClick={() => void confirm("send")}
-          tooltip={pending === "send" ? (zh ? "正在发送" : "Sending") : (zh ? "发送语音" : "Send voice message")}>
+          tooltip={pending === "send" ? (zh ? "正在发送" : "Sending") : (zh ? "插入语音并发送（Enter）" : "Insert recording and send (Enter)")}>
           {pending === "send" ? "…" : <IconArrowUp size={16} />}
         </TooltipButton>}
         <TooltipButton type="button" className="icon-btn" disabled={sending} onClick={discard} tooltip={zh ? "取消录音" : "Discard recording"}>
@@ -261,6 +273,7 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
       {enabled && !file && (
         <TooltipButton type="button" ref={mic} className="icon-btn icon-btn-square voice-mic"
           tooltip={label} aria-pressed={!!live}
+          onMouseDown={event => { if (document.activeElement === editor.current) event.preventDefault(); }}
           onContextMenu={(event) => event.preventDefault()}
           onPointerDown={(event) => {
             if (!remote || !event.isPrimary || event.button !== 0 || recording.current) return;

@@ -3,8 +3,8 @@ import { useTranslation } from "react-i18next";
 import { inlineMediaSizeError, serializeInlineComposerFileReferences, type ComposerPastedFile } from "@pi-desktop/shared";
 import { api } from "../../../../lib/api";
 import { materializeDraftSession, useAppStore } from "../../../../stores/app-store";
-import { readComposerDraft, writeComposerDraft } from "../../../../lib/composer-draft-cache";
-import { createFileReference, nextChipToken } from "../editor";
+import { draftFileReference, readComposerDraft, writeComposerDraft } from "../../../../lib/composer-draft-cache";
+import { createFileReference, editorSelectionRange, nextChipToken } from "../editor";
 import type { ComposerDraftController } from "./useComposerDraft";
 
 // 只缓存已确认并导入成功的引用。预览取消后 File 和缓存一起释放。
@@ -35,6 +35,7 @@ export function useVoiceSubmission(draft: ComposerDraftController, enabled: bool
     const error = !uploadsRecording && inlineMediaSizeError(file.size, file.type, { maxInlineAudioMB });
     if (error) throw new Error(error);
     const raw = draft.readLiveDraft();
+    const caret = draft.ref.current ? editorSelectionRange(draft.ref.current).start : raw.length;
     submitting.add(key);
     try {
       let attachment = uploaded.get(file);
@@ -50,17 +51,17 @@ export function useVoiceSubmission(draft: ComposerDraftController, enabled: bool
         uploaded.set(file, attachment);
       }
       assertCurrent();
+      const token = nextChipToken();
+      const chip = createFileReference(attachment.path, attachment.name, draft.referenceSessionId, { ...attachment, token });
+      const text = raw.slice(0, caret) + token + raw.slice(caret);
       if (action === "insert") {
-        const token = nextChipToken();
-        const chip = createFileReference(attachment.path, attachment.name, draft.referenceSessionId, { ...attachment, token });
-        const caret = Math.min(draft.cursor, raw.length);
-        const text = raw.slice(0, caret) + token + raw.slice(caret);
         draft.applyEditorDraft(text, [...draft.activeFileReferences, chip], caret + token.length);
         return;
       }
+      // 清理和失败恢复按原草稿比对；发送快照则保留语音 chip 在正文中的位置。
       const snapshot = draft.draftSnapshot(raw);
-      const content = serializeInlineComposerFileReferences(raw, draft.activeFileReferences);
-      const outgoing = { ...snapshot, fileReferences: [...snapshot.fileReferences, attachment] };
+      const outgoing = { text: text.trim(), fileReferences: [...snapshot.fileReferences, draftFileReference(chip)] };
+      const content = serializeInlineComposerFileReferences(text, outgoing.fileReferences);
       // 首页内容会被迁移到新会话，先清掉已确认的快照，避免成功后又出现。
       draft.clearDraftForKey(key, revision, snapshot);
       let owner = sessionId ?? null;
