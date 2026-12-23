@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Launch an isolated hands-on test preview of PI-Desktop with:
- * - Built-in Session Expert plugins loaded directly from `apps/desktop/resources/plugins/`:
+ * - Demo Session Expert fixture plugins loaded directly from `scripts/e2e/fixtures/expert-plugins/`:
  *     1. `pi.expert-rust-auditor` (`Rust Reviewer` v1.0.0 + v2.0.0 [PTC], `Cargo Release` v1.0.0)
  *     2. `pi.expert-release-guard` (`Release Checklist` v1.2.0 [Agent-only])
  *     3. `pi.expert-cn-studio` (`安全审计专家` v1.0.0 [6-char clamp], `代码助手` v1.0.0 [4-char])
@@ -376,7 +376,7 @@ async function main() {
     PI_DESKTOP_DATA_DIR: dataDir,
     PI_CODING_AGENT_DIR: join(homeDir, ".pi", "agent"),
     PI_DESKTOP_HOST_BIN: hostBin,
-    PI_DESKTOP_BUILTIN_PLUGINS_DIR: join(root, "apps", "desktop", "resources", "plugins"),
+    PI_DESKTOP_BUILTIN_PLUGINS_DIR: join(root, "scripts", "e2e", "fixtures", "expert-plugins"),
     ELECTRON_RENDERER_URL: "",
   };
   delete env.ELECTRON_RUN_AS_NODE;

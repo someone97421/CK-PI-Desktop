@@ -1,6 +1,6 @@
 # Rust Auditor Suite (`pi.expert-rust-auditor`)
 
-Bundled multi-version Session Expert plugin mirroring `examples/plugins/expert-rust-auditor` under the `pi.*` bundled plugin namespace. Demonstrates breaking-upgrade coexistence, smooth single-version auto-upgrade, per-role private capabilities, PTC sandbox projection, `ctx.state`, `beforeTurnFinish`, and `requestConfirmation`.
+Test-fixture multi-version Session Expert plugin mirroring `examples/plugins/expert-rust-auditor` under the `pi.*` fixture namespace. Not bundled with the app. Demonstrates breaking-upgrade coexistence, smooth single-version auto-upgrade, per-role private capabilities, PTC sandbox projection, `ctx.state`, `beforeTurnFinish`, and `requestConfirmation`.
 
 ## Contributed Experts
 
@@ -15,7 +15,7 @@ Bundled multi-version Session Expert plugin mirroring `examples/plugins/expert-r
 | File | Purpose |
 | --- | --- |
 | `manifest.json` | Declares `schemaVersion: 1`, `id: "pi.expert-rust-auditor"`, `permissions: ["agent.expert"]`, and `contributes.experts[]`. |
-| `main.js` | Thin bundled plugin entry module. |
+| `main.js` | Thin fixture plugin entry module. |
 | `assets/rust-reviewer.svg`, `assets/cargo-release.svg` | Static safe SVG avatars (<= 256 KiB). |
 | `experts/reviewer-v1.mjs`, `experts/v1/prompt.md` | Runtime module and prompt for `rust-reviewer` `1.0.0`. |
 | `experts/reviewer-v2.mjs`, `experts/v2/prompt.md`, `experts/v2/ffi-auditor.md` | Runtime module, main prompt, and local `ffi-auditor` subagent prompt for `rust-reviewer` `2.0.0`. |
@@ -32,4 +32,4 @@ Bundled multi-version Session Expert plugin mirroring `examples/plugins/expert-r
 
 ## Dev Load & Verification
 
-Loaded automatically as a bundled plugin from `apps/desktop/resources/plugins/pi.expert-rust-auditor`. To exercise locally, run `pnpm test:e2e:session-experts` and `pnpm test:e2e:session-experts:subagents`.
+Test fixture under `scripts/e2e/fixtures/expert-plugins/pi.expert-rust-auditor`, loaded explicitly by `scripts/launch-experts-test-preview.mjs` (not shipped in `resources/plugins`).

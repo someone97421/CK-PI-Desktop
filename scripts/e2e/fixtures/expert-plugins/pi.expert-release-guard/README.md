@@ -1,6 +1,6 @@
 # Release Guard (`pi.expert-release-guard`)
 
-Bundled multi-version Session Expert plugin mirroring `examples/plugins/expert-release-guard` under the `pi.*` bundled plugin namespace. Demonstrates multi-plugin coexistence, `agent`-only base-mode enforcement, isolated per-session `ctx.state`, and `beforeTurnFinish` `revise` / `blocked` decisions.
+Test-fixture multi-version Session Expert plugin mirroring `examples/plugins/expert-release-guard` under the `pi.*` fixture namespace. Not bundled with the app. Demonstrates multi-plugin coexistence, `agent`-only base-mode enforcement, isolated per-session `ctx.state`, and `beforeTurnFinish` `revise` / `blocked` decisions.
 
 ## Contributed Experts
 
@@ -13,7 +13,7 @@ Bundled multi-version Session Expert plugin mirroring `examples/plugins/expert-r
 | File | Purpose |
 | --- | --- |
 | `manifest.json` | Declares `schemaVersion: 1`, `id: "pi.expert-release-guard"`, `permissions: ["agent.expert"]`, and `release-checklist` `1.0.0` + `1.2.0`. |
-| `main.js` | Thin bundled plugin entry module. |
+| `main.js` | Thin fixture plugin entry module. |
 | `assets/release-checklist.svg` | Static safe SVG avatar (<= 256 KiB). |
 | `experts/checklist-v1.mjs`, `experts/v1_0/prompt.md` | Runtime module and prompt for `1.0.0`. |
 | `experts/checklist-v1_2.mjs`, `experts/v1_2/prompt.md` | Runtime module and prompt for `1.2.0`. |
@@ -29,4 +29,4 @@ Bundled multi-version Session Expert plugin mirroring `examples/plugins/expert-r
 
 ## Dev Load & Verification
 
-Loaded automatically as a bundled plugin from `apps/desktop/resources/plugins/pi.expert-release-guard`. To exercise locally, run `pnpm test:e2e:session-experts:lifecycle` and `pnpm test:e2e:session-experts:composer-ux`.
+Test fixture under `scripts/e2e/fixtures/expert-plugins/pi.expert-release-guard`, loaded explicitly by `scripts/launch-experts-test-preview.mjs` (not shipped in `resources/plugins`).

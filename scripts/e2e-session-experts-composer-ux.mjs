@@ -1274,15 +1274,15 @@ async function main() {
     await moveMouseTo(renderer, 15, 15);
     await sleep(240);
 
-    // 6b: Open fresh Draft and inspect built-in image avatar (`pi.expert-cn-studio:cn-sec-auditor` has SVG `<img>`, `cn-code-helper` uses monogram fallback `代`)!
+    // 6b: Open fresh Draft and inspect image avatar (`example.rust-auditor:rust-reviewer` has SVG `<img>`) and monogram fallback (`example.cn-auditor:cn-sec` has none).
     await clickTopNewTask(renderer);
     await clearComposerInput(renderer);
     await openPlusMenu(renderer);
     await renderer.click('[data-testid="composer-plus-summon-expert"]');
     const avatarSubmenuAudit = await renderer.until(
       () => {
-        const imgOpt = document.querySelector('[data-expert-option="pi.expert-cn-studio:cn-sec-auditor"]');
-        const fallbackOpt = document.querySelector('[data-expert-option="pi.expert-cn-studio:cn-code-helper"]');
+        const imgOpt = document.querySelector('[data-expert-option="example.rust-auditor:rust-reviewer"]');
+        const fallbackOpt = document.querySelector('[data-expert-option="example.cn-auditor:cn-sec"]');
         if (!imgOpt || !fallbackOpt) return null;
         const imgEl = imgOpt.querySelector(".expert-avatar-img");
         const fallbackAvatar = fallbackOpt.querySelector(".expert-avatar");
@@ -1294,10 +1294,10 @@ async function main() {
         };
       },
       null,
-      "built-in image avatar + monogram fallback in + submenu",
+      "example image avatar + monogram fallback in + submenu",
       5_000,
     );
-    await renderer.click('[data-expert-option="pi.expert-cn-studio:cn-sec-auditor"]');
+    await renderer.click('[data-expert-option="example.rust-auditor:rust-reviewer"]');
     await sleep(140);
     const chipImage = await renderer.run(() => {
       const chip = document.querySelector('[data-testid="composer-expert-draft-badge"]');
@@ -1321,18 +1321,18 @@ async function main() {
       };
     });
     check(
-      "6b. Built-in Expert image avatar renders `<img>` in `+` submenu, toolbar chip, and Hover Card while avatar-less Expert falls back to monogram",
+      "6b. Expert image avatar renders `<img>` in `+` submenu, toolbar chip, and Hover Card while avatar-less Expert falls back to monogram",
       Boolean(
         avatarSubmenuAudit.hasImageInMenu &&
           avatarSubmenuAudit.imgKind === "image" &&
           avatarSubmenuAudit.fallbackKind === "fallback" &&
-          avatarSubmenuAudit.fallbackText === "代" &&
+          avatarSubmenuAudit.fallbackText === "安" &&
           chipImage &&
           chipImage.src.startsWith("data:image/svg+xml;base64,") &&
           chipImage.complete &&
           cardImgAudit.cardOpen &&
           cardImgAudit.hasCardImg &&
-          cardImgAudit.cardName === "安全审计专家" &&
+          cardImgAudit.cardName === "Rust Reviewer" &&
           cardImgAudit.cardModes.length === 2,
       ),
       JSON.stringify({ avatarSubmenuAudit, chipImgOk: Boolean(chipImage?.complete), cardImgAudit }),

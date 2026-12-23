@@ -1,6 +1,6 @@
 # Chinese Expert Studio (`pi.expert-cn-studio`)
 
-Bundled Session Expert plugin providing two Chinese-labeled Experts used to verify CJK toolbar chip truncation, avatar image vs monogram fallback, small-window collapse behavior, and dual `agent` / `ptc` execution.
+Test-fixture Session Expert plugin providing two Chinese-labeled Experts used to verify CJK toolbar chip truncation, avatar image vs monogram fallback, small-window collapse behavior, and dual `agent` / `ptc` execution. Not bundled with the app.
 
 ## Contributed Experts
 
@@ -16,7 +16,7 @@ Bundled Session Expert plugin providing two Chinese-labeled Experts used to veri
 | File | Purpose |
 | --- | --- |
 | `manifest.json` | Declares `schemaVersion: 1`, `id: "pi.expert-cn-studio"`, `permissions: ["agent.expert"]`, and both Experts. |
-| `main.js` | Thin bundled plugin entry module. |
+| `main.js` | Thin fixture plugin entry module. |
 | `assets/cn-sec-auditor.svg` | Static safe SVG avatar for `cn-sec-auditor` (<= 256 KiB). |
 | `experts/cn-sec-auditor.mjs` | Entry module implementing `sec_quick_check` with per-session `ctx.state`. |
 | `experts/cn-code-helper.mjs` | Minimal entry module for `cn-code-helper`. |
@@ -31,4 +31,4 @@ Bundled Session Expert plugin providing two Chinese-labeled Experts used to veri
 
 ## Dev Load & Verification
 
-Loaded automatically as a bundled plugin from `apps/desktop/resources/plugins/pi.expert-cn-studio`. Exercise the 5-char truncation, hover card, monogram fallback, and `<= 560px` collapse behavior with `pnpm test:e2e:session-experts:composer-ux`.
+Test fixture under `scripts/e2e/fixtures/expert-plugins/pi.expert-cn-studio`, loaded explicitly by `scripts/launch-experts-test-preview.mjs` (not shipped in `resources/plugins`).

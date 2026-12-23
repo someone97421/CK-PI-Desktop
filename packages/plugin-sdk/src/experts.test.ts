@@ -547,12 +547,12 @@ describe("plugin-sdk multi-version experts validation", () => {
     ).toBeUndefined();
   });
 
-  it("validates all bundled and example Session Expert plugin manifests and avatar assets", () => {
+  it("validates all fixture and example Session Expert plugin manifests and avatar assets", () => {
     const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
     const pluginDirs = [
-      "apps/desktop/resources/plugins/pi.expert-rust-auditor",
-      "apps/desktop/resources/plugins/pi.expert-release-guard",
-      "apps/desktop/resources/plugins/pi.expert-cn-studio",
+      "scripts/e2e/fixtures/expert-plugins/pi.expert-rust-auditor",
+      "scripts/e2e/fixtures/expert-plugins/pi.expert-release-guard",
+      "scripts/e2e/fixtures/expert-plugins/pi.expert-cn-studio",
       "examples/plugins/expert-rust-auditor",
       "examples/plugins/expert-release-guard",
     ];
@@ -574,7 +574,7 @@ describe("plugin-sdk multi-version experts validation", () => {
         }
       }
     }
-    // Verify example plugins specifically declare SVG avatars matching bundled plugins.
+    // Verify example plugins specifically declare SVG avatars matching fixture plugins.
     const exRust = JSON.parse(
       readFileSync(resolve(repoRoot, "examples/plugins/expert-rust-auditor/manifest.json"), "utf8"),
     ) as { contributes: { experts: Array<{ id: string; avatar?: string }> } };
