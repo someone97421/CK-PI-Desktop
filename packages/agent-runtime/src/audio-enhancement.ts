@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { isMediaReference, type AudioUnderstanding, type VideoUnderstanding, type MediaReference, type SessionThinkingLevel, type UiMessage } from "@pi-desktop/shared";
-import { inferMedia } from "./audio-inference.js";
+import { inferMedia, MediaSizeError } from "./audio-inference.js";
 import type { RuntimeProviderConfig } from "./provider-binding.js";
 
 export type MediaEnhancement = {
@@ -69,7 +69,7 @@ export function mediaHistory(messages: UiMessage[], turns: number): TextMessage[
 
 /** 正式结果随用户附件持久化；发送失败时按相同请求复用已完成的各段。 */
 export async function prepareMedia(config: Enhancements, clips: Clip[], text: string, messages: UiMessage[],
-  scratchDir: string, signal: AbortSignal): Promise<Understanding[]> {
+  scratchDir: string, signal: AbortSignal): Promise<Array<Understanding | { sizeError: string }>> {
   const pending = new Map<string, Promise<Understanding>>();
   async function understand(clip: Clip, id: string) {
     signal.throwIfAborted();
@@ -105,7 +105,10 @@ export async function prepareMedia(config: Enhancements, clips: Clip[], text: st
   }));
   signal.throwIfAborted();
   return results.map(result => {
-    if (result.status === "rejected") throw result.reason;
+    if (result.status === "rejected") {
+      if (result.reason instanceof MediaSizeError) return { sizeError: result.reason.message };
+      throw result.reason;
+    }
     return result.value;
   });
 }

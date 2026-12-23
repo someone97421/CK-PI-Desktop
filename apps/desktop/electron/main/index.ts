@@ -866,6 +866,12 @@ const continuationServices = createAsyncContinuationServices({
   log: (message, error) => logger.app("session", "warn", message, { data: String(error) }),
   shouldNotifySession: (sessionId) => sessionCoordination.shouldCreateTaskNotification(sessionId),
   sendToast: (message) => sendToRenderer(IPC.event.toast, { message }),
+  notifyPaused: (sessionId, content) => {
+    const message = { id: crypto.randomUUID(), role: "system" as const, content, createdAt: new Date().toISOString() };
+    emitAgentEvent({ sessionId, ts: Date.now(), event: { type: "message_end", message } });
+    void persistenceOutbox.enqueue({ key: `message:${sessionId}:${message.id}`, sessionId, message }, getHost)
+      .catch(error => logger.app("persistence", "warn", "后台任务暂停通知保存失败", { sessionId, data: String(error) }));
+  },
   getLocale: () => mainState.updaterLocale,
   onSessionDrained: onBackgroundWorkDrained,
 });

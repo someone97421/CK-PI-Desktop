@@ -300,7 +300,7 @@ describe("原生媒体输入", () => {
     const wire = JSON.stringify(streamSimple.mock.calls[0][1].messages);
     expect(wire).toContain("AQID");
     const sent = mode !== "超限" && mode !== "历史";
-    expect(wire).toContain(sent ? "YWJjZGVm" : "音频未附带");
+    expect(wire).toContain(sent ? "YWJjZGVm" : "未附带");
     expect(read).toHaveBeenCalledTimes(sent ? 1 : 0);
     expect(uploadMedia).not.toHaveBeenCalled();
   });
@@ -475,15 +475,154 @@ describe("原生媒体输入", () => {
     expect(JSON.stringify(payload)).not.toMatch(/pi-external-media:|attachments\//);
   });
 
-  it("Gemini URL 上传失败后遵守默认音频上限，不读取超限文件", async () => {
+  it("Gemini URL 上传失败回落 Base64 单文件超限时省略该音视频，不读取也不阻断整轮", async () => {
     const store = new MediaStore();
     const read = vi.spyOn(store, "read");
     vi.mocked(uploadMedia).mockRejectedValueOnce(new Error("文件托管不可用"));
+    let payload: unknown;
+    const requests: unknown[] = [];
+    vi.stubGlobal("fetch", async (_input: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      requests.push(body);
+      payload = body;
+      const reply = { candidates: [{ content: { role: "model", parts: [{ text: "OK" }] }, finishReason: "STOP" }] };
+      return new Response(`data: ${JSON.stringify(reply)}\n\n`, { headers: { "content-type": "text/event-stream" } });
+    });
     const ref = { ref: `attachments/${"e".repeat(64)}`, mimeType: "audio/wav", size: 10_000_001 };
-    const context = normalizeContext({ messages: [{ role: "user", content: [mediaReferenceBlock(ref)], timestamp: 0 }] });
-    const result = await withMediaInput(google, geminiAudioUrl, undefined, store).streamSimple(model, context).result();
+    const context = normalizeContext({ messages: [{ role: "user", content: [
+      { type: "text", text: "来源：/tmp/big.wav" }, mediaReferenceBlock(ref),
+    ], timestamp: 0 }] });
+    const result = await withMediaInput(google, geminiAudioUrl, undefined, store).streamSimple(
+      { ...model, baseUrl: "https://gemini.test/v1beta" }, context, { apiKey: "fixture-key" }).result();
+    expect(result).toMatchObject({ stopReason: "stop" });
     expect(uploadMedia).toHaveBeenCalledTimes(1);
     expect(read).not.toHaveBeenCalled();
-    expect(result.errorMessage).toContain("10 MB");
+    expect(requests).toHaveLength(1);
+    expect(JSON.stringify(payload)).toContain("10 MB");
+    expect(JSON.stringify(payload)).toContain("/tmp/big.wav");
+    expect(JSON.stringify(payload)).toContain("未载入");
+    expect(JSON.stringify(payload)).not.toContain("attachments/");
+    expect(JSON.stringify(payload)).not.toContain("inlineData");
+  });
+});
+
+describe("音视频超限降级", () => {
+  it("当前轮单文件 Base64 超限省略超限项，保留正常音频、图片与来源路径且不暴露存储引用", async () => {
+    const bigRef = { ref: `attachments/${"7".repeat(64)}`, mimeType: "audio/mpeg", size: 11_000_000 };
+    const smallRef = { ref: `attachments/${"8".repeat(64)}`, mimeType: "audio/wav", size: 3 };
+    const store = new MediaStore();
+    const read = vi.spyOn(store, "read").mockResolvedValue("AQID");
+    let payload: unknown;
+    vi.stubGlobal("fetch", async (_input: unknown, init?: RequestInit) => {
+      payload = JSON.parse(String(init?.body));
+      const reply = { candidates: [{ content: { role: "model", parts: [{ text: "PartialOK" }] }, finishReason: "STOP" }] };
+      return new Response(`data: ${JSON.stringify(reply)}\n\n`, { headers: { "content-type": "text/event-stream" } });
+    });
+    const context = normalizeContext({ messages: [{ role: "user", timestamp: 0, content: [
+      { type: "text", text: "来源：/tmp/big.mp3 和 /tmp/ok.wav" },
+      mediaReferenceBlock(bigRef), mediaReferenceBlock(smallRef),
+      { type: "image", mimeType: "image/png", data: "BAUG" },
+    ] }] });
+    const result = await withMediaInput(google, { supportsAudio: true }, undefined, store)
+      .streamSimple({ ...model, input: ["text", "image"], baseUrl: "https://gemini.test/v1beta" }, context, { apiKey: "fixture-key" }).result();
+    expect(result).toMatchObject({ stopReason: "stop", content: [{ type: "text", text: "PartialOK" }] });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0][0]).toEqual(smallRef);
+    const wire = JSON.stringify(payload);
+    expect(wire).toContain("/tmp/big.mp3");
+    expect(wire).toContain("未载入");
+    expect(wire).toContain("10 MB");
+    expect(wire).toContain("AQID");
+    expect(wire).toContain("BAUG");
+    expect(wire).not.toContain("attachments/");
+  });
+
+  it("带自定义摘要的媒体块超限时保留摘要与可访问路径", () => {
+    const ref = { ref: `attachments/${"9".repeat(64)}`, mimeType: "video/mp4", size: 21_000_000 };
+    const message: Message = { role: "user", timestamp: 0, content: [
+      { type: "text", text: "已读取 /tmp/movie.mp4\n内容摘要保留", mediaRef: ref }, mediaReferenceBlock(ref),
+    ] };
+    const { sent } = capture([message], 50_000_000);
+    const wire = JSON.stringify(sent.messages);
+    expect(wire).toContain("已读取 /tmp/movie.mp4");
+    expect(wire).toContain("内容摘要保留");
+    expect(wire).toContain("未载入");
+    expect(wire).not.toContain("attachments/");
+    expect(wire).not.toContain("9".repeat(64));
+  });
+
+  it("最近的 Read 自身超过合计预算时也省略二进制而不阻断", () => {
+    const message = clip("recent", "C".repeat(16_000));
+    const { sent } = capture([message], 4000);
+    const wire = JSON.stringify(sent.messages);
+    expect(wire).not.toContain("C".repeat(16_000));
+    expect(wire).toContain("recent.mp4");
+    expect(wire).toContain("本次未附带");
+    expect(sent.messages.some(m => Array.isArray(m.content) && m.content.some(p => p.type === "image"))).toBe(false);
+  });
+
+  it("非 inlineFallback 的上传失败仍保留原错误，不静默降级或重试", async () => {
+    const store = new MediaStore();
+    vi.mocked(uploadMedia).mockRejectedValueOnce(new Error("远端存储权限不足"));
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const ref = { ref: `attachments/${"f".repeat(64)}`, mimeType: "video/mp4", size: 100 };
+    const context = normalizeContext({ messages: [{ role: "user", content: [mediaReferenceBlock(ref)], timestamp: 0 }] });
+    const result = await withMediaInput(google, { supportsVideo: true, videoTransport: "url" }, undefined, store)
+      .streamSimple(model, context).result();
+    expect(result).toMatchObject({ stopReason: "error", errorMessage: expect.stringContaining("远端存储权限不足") });
+    expect(uploadMedia).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("实际 Gemini payload 超预算时仅替换 Base64 音视频为文本，保留外链与图片且不改原对象", async () => {
+    const { options } = capture([], 1000);
+    const payload = { contents: [{ parts: [
+      { inlineData: { mimeType: "audio/wav", data: "A".repeat(2000) } },
+      { fileData: { fileUri: "https://example.com/remote.mp4", mimeType: "video/mp4" } },
+      { inlineData: { mimeType: "image/png", data: "B".repeat(100) } },
+    ] }] };
+    const result = await options!.onPayload!(payload, model) as typeof payload;
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(1000);
+    expect(result.contents[0].parts[0]).toMatchObject({ text: expect.stringContaining("未载入") });
+    expect(result.contents[0].parts[1]).toEqual({ fileData: { fileUri: "https://example.com/remote.mp4", mimeType: "video/mp4" } });
+    expect(result.contents[0].parts[2]).toEqual({ inlineData: { mimeType: "image/png", data: "B".repeat(100) } });
+    expect(payload.contents[0].parts[0]).toHaveProperty("inlineData");
+  });
+
+  it("实际 Responses payload 超预算时从较早内联音视频开始省略并保留 URL 音频", async () => {
+    const { options } = capture([], 2600);
+    const target = { ...model, api: "openai-responses" as const };
+    const payload = { input: [{ role: "user", content: [
+      { type: "input_audio", input_audio: { data: "C".repeat(3000), format: "wav" } },
+      { type: "input_audio", audio_url: "https://example.com/ok.mp3" },
+      { type: "input_video", video_url: "https://example.com/ok.mp4" },
+    ] }] };
+    const result = await options!.onPayload!(payload, target) as typeof payload;
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(2600);
+    expect(result.input[0].content).toHaveLength(3);
+    expect(result.input[0].content[0]).toMatchObject({ type: "input_text", text: expect.stringContaining("未载入") });
+    expect(result.input[0].content[1]).toEqual({ type: "input_audio", audio_url: "https://example.com/ok.mp3" });
+    expect(result.input[0].content[2]).toEqual({ type: "input_video", video_url: "https://example.com/ok.mp4" });
+  });
+});
+
+describe("辅助媒体严格模式 requireMedia", () => {
+  it("单文件回落超限或预算超限时直接报错，不发送缺失提示给模型", async () => {
+    const ref = { ref: `attachments/${"a".repeat(64)}`, mimeType: "audio/mpeg", size: 11_000_000 };
+    const store = new MediaStore();
+    vi.mocked(uploadMedia).mockRejectedValueOnce(new Error("文件托管不可用"));
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const context = normalizeContext({ messages: [{ role: "user", content: [
+      { type: "text", text: "请转写这段音频" }, mediaReferenceBlock(ref),
+    ], timestamp: 0 }] });
+    const result = await withMediaInput(google, geminiAudioUrl, undefined, store).streamSimple(
+      { ...model, baseUrl: "https://gemini.test/v1beta" }, context,
+      { apiKey: "fixture-key", ...{ requireMedia: true } }).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toMatch(/超过.*上限/);
+    expect(uploadMedia).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

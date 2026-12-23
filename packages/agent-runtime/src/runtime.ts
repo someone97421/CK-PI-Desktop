@@ -429,6 +429,7 @@ export type RuntimePromptAttachment = Omit<AgentPromptAttachment, "kind"> & {
   /** Base64 payload is transient and only crosses the sidecar for this turn. */
   data?: string;
   mediaRef?: MediaReference;
+  mediaSourcePath?: string;
   audioUnderstanding?: MessageAttachment["audioUnderstanding"];
   videoUnderstanding?: MessageAttachment["videoUnderstanding"];
   text?: string;
@@ -487,7 +488,7 @@ function promptContent(input: string | RuntimePrompt, capabilities: MediaInputCa
   if (typeof input === "string") return input;
   const text = promptText(input);
   const media = (input.attachments ?? []).flatMap((attachment) => {
-    const id = session?.register(attachment);
+    const id = attachment.kind === "file" && attachment.text ? undefined : session?.register(attachment);
     const summary = attachment.audioUnderstanding ?? attachment.videoUnderstanding;
     const fallback = summary ? (id ? summaryText(summary) : `[${attachment.videoUnderstanding ? "视频" : "音频"} · 增强模型理解] ${summary.text}`)
       : id && (id.startsWith("video_") ? `[视频 videoId=${id}]` : `[音频 audioId=${id}]`);
@@ -509,7 +510,11 @@ function promptContent(input: string | RuntimePrompt, capabilities: MediaInputCa
 function promptMediaBlock(attachment: RuntimePromptAttachment, capabilities: MediaInputCapabilities): ImageContent | MediaReferenceBlock | undefined {
   const media = mediaMimeType(attachment.mimeType, attachment.name, attachment.path);
   if ((!attachment.data && !attachment.mediaRef) || (media ? !supportsMediaMime(media, capabilities) : attachment.kind !== "image")) return undefined;
-  if (attachment.mediaRef) return mediaReferenceBlock(attachment.mediaRef);
+  if (attachment.mediaRef) {
+    const block = mediaReferenceBlock(attachment.mediaRef);
+    // 仅在提供商最终省略媒体时展示来源，不拿内部存储键当作本地路径。
+    return attachment.mediaSourcePath ? { ...block, text: `[本地媒体：${attachment.mediaSourcePath}]` } : block;
+  }
   return {
     type: "image",
     data: attachment.data!,

@@ -26,6 +26,8 @@ function harness(native, {
   const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
   const editor = read("../src/features/chat/composer/editor.ts");
   const hook = read("../src/features/chat/composer/hooks/useComposerAttachments.ts");
+  const transfer = read("../electron/shared/composer-file-transfer.ts");
+  const staging = read("../src/lib/composer-file-import.ts");
   const drafts = [], errors = [], writes = [], imported = [], transfers = [], created = [];
   const nativeReads = [], textInsertions = [];
   let revision = 0;
@@ -84,6 +86,9 @@ function harness(native, {
   };
   const code = ["clipboardFiles", "preferClipboardText", "normalizeClipboardLineEndings"]
     .map(name => extract(editor, name)).concat([
+      transfer.replaceAll("export ", ""),
+      extract(staging, "stageComposerFiles"),
+      extract(hook, "supportsLocalReference"),
       "const pasteClipboardText = " + extract(hook, "pasteClipboardText") + ";",
       "module.exports = " + extract(hook, "pasteClipboardFiles"),
     ]).join("\n");
@@ -325,4 +330,26 @@ test("remote-workspace clipboard files keep their existing attachment flow", asy
   const run = harness(null, { files: [new File(["notes"], "notes.txt", { type: "text/plain" })], largePasteAsFile: false });
   await run.paste();
   assert.equal(run.transfers.length, 1);
+});
+
+test("混合拖入先判大小：保留小文件、盘符和 UNC 原件引用的顺序，不读取大文件字节", async () => {
+  const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
+  const code = [read("../electron/shared/composer-file-transfer.ts").replaceAll("export ", ""),
+    extract(read("../src/lib/composer-file-import.ts"), "stageComposerFiles"), "stageComposerFiles"].join("\n");
+  const paths = [String.raw`C:\项目 A\大文件.mp4`, String.raw`\\server\共享\大文件.zip`, "/Volumes/媒体 A/原片.mov"];
+  const native = paths.map(path => ({ path, size: 100_000_001, arrayBuffer: assert.fail }));
+  const stage = vm.runInNewContext(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
+    IPC: { invoke: { composerPickFiles: "pick" } },
+    invoke: async (_, files) => { assert.deepEqual(Array.from(files), native); return { token: "selected" }; },
+    api: {
+      getDroppedFilePath: file => file.path,
+      importFiles: async (_, token, __, mode) => {
+        assert.equal(token, "selected"); assert.equal(mode, "path");
+        return { files: paths.map(path => ({ path, localReference: "ref" })) };
+      },
+      pasteFiles: async (_, files) => ({ files: files.map(file => ({ path: file.name })) }),
+    },
+  });
+  const result = await stage([native[0], new File(["ok"], "small.txt"), ...native.slice(1)], "s", undefined, true);
+  assert.deepEqual(Array.from(result.files, f => f.path), [paths[0], "small.txt", paths[1], paths[2]]);
 });

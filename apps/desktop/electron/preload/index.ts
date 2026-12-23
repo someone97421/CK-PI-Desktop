@@ -6,6 +6,7 @@ import { decodeStartupAnimationArgument } from "@pi-desktop/shared/startup-anima
 import { PLUGIN_REFERENCE_OFFER, PLUGIN_REFERENCE_RESULT } from "@pi-desktop/shared/plugin-reference";
 import { attachRendererHealthPort, RENDERER_HEALTH_PORT } from "../shared/renderer-health";
 import { onBrowserElement } from "./browser-element";
+import { NATIVE_DROP_SELECTION } from "../shared/composer-file-transfer";
 
 const LOCALE_ARGUMENT_PREFIX = "--pi-desktop-locale=";
 
@@ -25,6 +26,10 @@ const api = {
   onBrowserElement,
   invoke: async <T = unknown>(channel: string, ...args: unknown[]): Promise<T> => {
     assertChannel(channel);
+    if (channel === IPC.invoke.composerPickFiles && Array.isArray(args[0])) {
+      const paths = args[0].map((file: File) => webUtils.getPathForFile(file));
+      return ipcRenderer.invoke(NATIVE_DROP_SELECTION, paths) as Promise<T>;
+    }
     return ipcRenderer.invoke(channel, ...args) as Promise<T>;
   },
   on: (channel: string, listener: (...args: unknown[]) => void) => {

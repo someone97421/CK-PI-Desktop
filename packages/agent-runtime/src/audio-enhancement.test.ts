@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mediaReferenceBlock, type UiMessage } from "@pi-desktop/shared";
 import { mediaHistory, mediaIdFor, prepareMedia, SessionMedia } from "./audio-enhancement.js";
-import { inferMedia } from "./audio-inference.js";
+import { inferMedia, MediaSizeError } from "./audio-inference.js";
 import { hydrateAttachmentHistory } from "./attachment-history.js";
 import { MediaStore, mediaStore } from "./media-store.js";
 import { genericModelConfig } from "./model-capabilities.js";
@@ -12,7 +12,7 @@ import { readMediaToolResult } from "./read-media.js";
 import { toolMediaBlock } from "./tool-audio.js";
 import { readContextMessages } from "./session-history-restore.js";
 
-vi.mock("./audio-inference.js", () => ({ inferMedia: vi.fn() }));
+vi.mock("./audio-inference.js", () => ({ inferMedia: vi.fn(), MediaSizeError: class extends Error {} }));
 const provider = { id: "vendor", name: "vendor", modelId: "audio", apiKey: "", baseUrl: "", supportsReasoning: false, supportedThinkingLevels: [] };
 const config = { provider, thinkingLevel: "omit" as const, prompt: "原文和听觉细节", contextTurns: 2 };
 const clip = { name: "music.wav", mediaRef: { ref: `attachments/${"a".repeat(64)}`, size: 3, mimeType: "audio/wav" } };
@@ -61,6 +61,19 @@ it("多段按原顺序返回，部分失败重试复用成功结果，改变语�
   await prepareMedia({ ...enhancements, audioEnhancement: { ...config, thinkingLevel: "high" } }, [clip, video], "分析乐器", [], dir, new AbortController().signal);
   expect(inferMedia).toHaveBeenCalledTimes(6);
   expect(inferMedia).toHaveBeenLastCalledWith(expect.objectContaining({ thinkingLevel: "high", mediaRef: clip.mediaRef }));
+});
+
+it("辅助理解单项超限不丢失其他摘要，未理解的原件不缓存虚假结果", async () => {
+  dir = await mkdtemp(join(tmpdir(), "media-test-"));
+  const run = () => prepareMedia(enhancements, [clip, video, clip], "分析", [], dir, new AbortController().signal);
+  vi.mocked(inferMedia).mockImplementation(async input => {
+    if (input.name === video.name) throw new MediaSizeError("视频超限");
+    return "音乐";
+  });
+  expect(await run()).toMatchObject([{ audioId }, { sizeError: "视频超限" }, { audioId }]);
+  vi.mocked(inferMedia).mockResolvedValue("舞台");
+  expect(await run()).toMatchObject([{ audioId }, { videoId, text: "舞台" }, { audioId }]);
+  expect(inferMedia).toHaveBeenCalledTimes(3);
 });
 
 it("相同内容的音视频按类型独立选择模型、提示词和上下文轮数", async () => {

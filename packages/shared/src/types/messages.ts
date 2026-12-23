@@ -100,9 +100,8 @@ export type MessageAttachment = {
   mimeType?: string;
   size?: number;
   /**
-   * Bounded excerpt of a referenced conversation, written by Electron main when
-   * the prompt carries a `pi-desktop://session/<id>` link. The model reads it
-   * with the user's message; other attachment kinds never carry it.
+   * 会话引用的有界摘录，或音视频文件首次发送时降级为本地引用的原因。
+   * 不存放原始媒体数据。
    */
   text?: string;
   /**

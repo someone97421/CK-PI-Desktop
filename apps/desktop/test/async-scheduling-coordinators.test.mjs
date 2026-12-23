@@ -5,7 +5,6 @@ import { register } from "node:module";
 register(new URL("./helpers/ts-import-hooks.mjs", import.meta.url));
 
 const {
-  MAX_CONSECUTIVE_AUTO_CONTINUATIONS,
   MAX_CONSECUTIVE_IDENTICAL_FAILURES,
   backgroundBatchCompletionMessage,
   createBackgroundContinuationCoordinator,
@@ -45,51 +44,33 @@ function makeDelivery(overrides = {}) {
 // 1. ContinuationCircuitBreaker
 // ---------------------------------------------------------------------------
 
-test("circuit breaker trips after 8 consecutive auto-continuations and resets on recordUserPrompt", () => {
-  assert.equal(MAX_CONSECUTIVE_AUTO_CONTINUATIONS, 8);
+test("成功或不同错误不限制续接次数，同一失败只影响其来源", () => {
   const breaker = createContinuationCircuitBreaker();
-
-  for (let i = 1; i <= 7; i++) {
-    assert.equal(breaker.canContinue("sess-1"), true);
-    assert.equal(breaker.recordContinuation("sess-1"), true);
+  const inspect = signature => breaker.inspect("s", "bash", signature);
+  for (let i = 0; i < 20; i++) {
+    assert.equal(inspect().blocked, false);
+    inspect().record();
   }
-  // 8th auto-continuation trips the breaker.
-  assert.equal(breaker.canContinue("sess-1"), true);
-  assert.equal(breaker.recordContinuation("sess-1"), false);
-  assert.equal(breaker.canContinue("sess-1"), false);
-
-  // Other sessions remain unaffected.
-  assert.equal(breaker.canContinue("sess-2"), true);
-
-  // User prompt resets the breaker cleanly.
-  breaker.recordUserPrompt("sess-1");
-  assert.equal(breaker.canContinue("sess-1"), true);
-  assert.equal(breaker.recordContinuation("sess-1"), true);
-});
-
-test("circuit breaker trips on 3 consecutive identical failures, not on 3 distinct failures", () => {
-  assert.equal(MAX_CONSECUTIVE_IDENTICAL_FAILURES, 3);
-  const breaker = createContinuationCircuitBreaker();
-
-  // 3 different failure signatures do NOT trip the breaker.
-  assert.equal(breaker.recordContinuation("sess-diff", "ERR_A"), true);
-  assert.equal(breaker.recordContinuation("sess-diff", "ERR_B"), true);
-  assert.equal(breaker.recordContinuation("sess-diff", "ERR_C"), true);
-  assert.equal(breaker.canContinue("sess-diff"), true);
-
-  // A success clears the identical-failure streak.
-  assert.equal(breaker.recordContinuation("sess-streak", "TIMEOUT"), true);
-  assert.equal(breaker.recordContinuation("sess-streak", "TIMEOUT"), true);
-  assert.equal(breaker.recordContinuation("sess-streak"), true);
-  assert.equal(breaker.recordContinuation("sess-streak", "TIMEOUT"), true);
-  assert.equal(breaker.recordContinuation("sess-streak", "TIMEOUT"), true);
-  assert.equal(breaker.canContinue("sess-streak"), true);
-  // 3rd consecutive identical failure trips it.
-  assert.equal(breaker.recordContinuation("sess-streak", "TIMEOUT"), false);
-  assert.equal(breaker.canContinue("sess-streak"), false);
-
-  breaker.reset("sess-streak");
-  assert.equal(breaker.canContinue("sess-streak"), true);
+  for (let i = 0; i < 20; i++) {
+    assert.equal(inspect(`err-${i}`).blocked, false);
+    inspect(`err-${i}`).record();
+  }
+  for (let i = 1; i <= MAX_CONSECUTIVE_IDENTICAL_FAILURES; i++) {
+    const attempt = inspect("err");
+    assert.equal(attempt.blocked, false);
+    assert.equal(attempt.repeated?.consecutiveIdenticalFailures, i === 1 ? undefined : i);
+    attempt.record();
+  }
+  assert.equal(inspect("err").blocked, true);
+  assert.equal(inspect("other").blocked, false);
+  assert.equal(breaker.inspect("s", "subagent", "err").blocked, false);
+  assert.equal(breaker.inspect("other", "bash", "err").blocked, false);
+  assert.equal(inspect().blocked, false);
+  inspect().record();
+  assert.equal(inspect("err").repeated, undefined);
+  inspect("err").record();
+  breaker.recordUserPrompt("s");
+  assert.equal(inspect("err").repeated, undefined);
 });
 
 // ---------------------------------------------------------------------------
@@ -160,8 +141,8 @@ test("background coordinator respects tripped circuit breaker and marks jobs fai
       if (method === "backgroundContinuations.list") {
         return {
           tasks: [
-            { id: "j1", sessionId: "s-trip" },
-            { id: "j2", sessionId: "s-trip" },
+            { id: "j1", sessionId: "s-trip", state: "failed", failureKey: "a" },
+            { id: "j2", sessionId: "s-trip", state: "failed", failureKey: "b" },
           ],
         };
       }
@@ -172,9 +153,8 @@ test("background coordinator respects tripped circuit breaker and marks jobs fai
       assert.fail(`unexpected method ${method}`);
     },
   };
-  const breaker = createContinuationCircuitBreaker({ maxConsecutive: 1 });
-  breaker.recordContinuation("s-trip");
-  assert.equal(breaker.canContinue("s-trip"), false);
+  const breaker = createContinuationCircuitBreaker();
+  for (let i = 0; i < 3; i++) breaker.inspect("s-trip", "bash", "a:b").record();
 
   const coordinator = createBackgroundContinuationCoordinator({
     getHost: () => host,
@@ -219,7 +199,7 @@ test("background coordinator keeps jobs claimable on AGENT_BUSY without tripping
       assert.fail(`unexpected method ${method}`);
     },
   };
-  const breaker = createContinuationCircuitBreaker({ maxConsecutive: 2 });
+  const breaker = createContinuationCircuitBreaker();
   const coordinator = createBackgroundContinuationCoordinator({
     getHost: () => host,
     isQuitting: () => false,
@@ -237,7 +217,7 @@ test("background coordinator keeps jobs claimable on AGENT_BUSY without tripping
     coordinator.wake();
     await until(() => attempts === 1);
     assert.equal(failed.length, 0);
-    assert.equal(breaker.canContinue("s-busy"), true);
+    assert.equal(breaker.inspect("s-busy", "bash").blocked, false);
 
     busy = false;
     await until(() => !pending, 2000);
@@ -355,7 +335,7 @@ test("subagent coordinator requeues claimed deliveries on AGENT_BUSY and retries
     },
   };
 
-  const breaker = createContinuationCircuitBreaker({ maxConsecutive: 2 });
+  const breaker = createContinuationCircuitBreaker();
   const coordinator = createSubagentContinuationCoordinator({
     getSidecar: () => sidecar,
     getHost: () => host,
@@ -379,7 +359,7 @@ test("subagent coordinator requeues claimed deliveries on AGENT_BUSY and retries
     assert.equal(requeues[0].deliveries[0].delegationId, "d-busy");
     assert.equal(requeues[0].deliveries[0].deliveryId, "d-busy:2");
     queue.push(makeDelivery({ delegationId: "d-busy", deliveryId: "d-busy:3" }));
-    assert.equal(breaker.canContinue("s-busy"), true);
+    assert.equal(breaker.inspect("s-busy", "subagent").blocked, false);
 
     busy = false;
     await until(() => acknowledgements.length === 1, 2000);
@@ -392,9 +372,9 @@ test("subagent coordinator requeues claimed deliveries on AGENT_BUSY and retries
   }
 });
 
-test("subagent coordinator shares circuit breaker, trips on repeated identical subagent failures, and suppresses deliveries", async () => {
+test("子代理同类失败先反馈重复次数，第四次不再启动；成功仍会投递", async () => {
   let batch = 0;
-  let suppressedSessions = [];
+  const counts = [];
   let trippedSessions = [];
   let starts = 0;
   const host = {};
@@ -409,16 +389,12 @@ test("subagent coordinator shares circuit breaker, trips on repeated identical s
             makeDelivery({
               delegationId: `d-${batch}`,
               agentName: "fixer",
-              status: "failed",
+              status: batch === 5 ? "completed" : "failed",
               report: "Patch failed",
               error: { code: "PATCH_ERR", message: "conflict" },
             }),
           ],
         };
-      }
-      if (method === "agent.suppressSubagentDeliveries") {
-        suppressedSessions.push(params.sessionId);
-        return { ok: true };
       }
       if (method === "agent.ackSubagentDeliveries") {
         return { ok: true, acknowledged: params.ids };
@@ -436,7 +412,8 @@ test("subagent coordinator shares circuit breaker, trips on repeated identical s
     circuitBreaker: breaker,
     debounceMs: 15,
     onCircuitBreakerTripped: (sessionId) => trippedSessions.push(sessionId),
-    start: async () => {
+    start: async (_, origin) => {
+      counts.push(origin.consecutiveIdenticalFailures);
       starts += 1;
     },
   });
@@ -448,15 +425,16 @@ test("subagent coordinator shares circuit breaker, trips on repeated identical s
       coordinator.wake();
       await until(() => starts === i);
     }
-    assert.equal(breaker.canContinue("s-loop"), false);
-
-    // 4th delivery must be suppressed without claiming or starting.
+    assert.deepEqual(counts, [undefined, 2, 3]);
     batch = 4;
     coordinator.wake();
-    await until(() => suppressedSessions.length === 1);
+    await until(() => trippedSessions.length === 1);
     assert.equal(starts, 3);
     assert.deepEqual(trippedSessions, ["s-loop"]);
-    assert.deepEqual(suppressedSessions, ["s-loop"]);
+    batch = 5;
+    coordinator.wake();
+    await until(() => starts === 4);
+    assert.equal(counts.at(-1), undefined);
   } finally {
     coordinator.dispose();
   }
@@ -661,7 +639,7 @@ test("coordinators deduplicate onSettledNotify across AGENT_BUSY retries and tri
   let busy = true;
   let bashNotifies = 0;
   let attempts = 0;
-  let queue = [{ id: "j-fail-1", sessionId: "s-dedup", state: "failed", exitCode: 127 }];
+  let queue = [{ id: "j-fail-1", sessionId: "s-dedup", state: "failed", exitCode: 127, failureKey: "cmd1" }];
   const failed = [];
   const tripped = [];
   const host = {
@@ -705,12 +683,18 @@ test("coordinators deduplicate onSettledNotify across AGENT_BUSY retries and tri
 
     // 2 more identical Bash failures (exit 127) trip the 3-identical-failures breaker.
     for (const id of ["j-fail-2", "j-fail-3", "j-fail-4"]) {
-      queue = [{ id, sessionId: "s-dedup", state: "failed", exitCode: 127 }];
+      queue = [{ id, sessionId: "s-dedup", state: "failed", exitCode: 127, failureKey: "cmd1" }];
       coordinator.wake();
       await until(() => queue.length === 0, 1000);
     }
     assert.deepEqual(tripped, ["s-dedup"]);
     assert.deepEqual(failed, ["j-fail-4"]);
+    for (const job of [{ state: "failed", exitCode: 127, failureKey: "cmd2" }, { state: "exited", exitCode: 0 }]) {
+      queue = [{ id: `j-${job.state}`, sessionId: "s-dedup", ...job }];
+      coordinator.wake();
+      await until(() => queue.length === 0);
+    }
+    assert.equal(attempts, 6);
   } finally {
     coordinator.dispose();
   }
@@ -824,7 +808,7 @@ test("subagent coordinator requeues unrecognized dispatch errors with backoff an
   }
 });
 
-test("subagent coordinator retries suppression failures before notifying drained", async () => {
+test("子代理重复失败被暂停后确认投递成功才报告清空", async () => {
   let suppressAttempts = 0;
   const tripped = [];
   const drained = [];
@@ -833,20 +817,24 @@ test("subagent coordinator retries suppression failures before notifying drained
       if (method === "agent.listPendingSubagentDeliveries") {
         return { sessions: [{ sessionId: "s-blocked", ids: ["d-blocked:2"] }] };
       }
-      if (method === "agent.suppressSubagentDeliveries") {
+      if (method === "agent.claimSubagentDeliveries") {
+        return { deliveries: [makeDelivery({ deliveryId: "d-blocked:2", status: "failed" })] };
+      }
+      if (method === "agent.ackSubagentDeliveries") {
         assert.deepEqual(params.ids, ["d-blocked:2"]);
         suppressAttempts += 1;
         if (suppressAttempts < 3) {
           assert.equal(drained.length, 0, "must not report drained before suppression succeeds");
           throw new Error("sidecar transport failed");
         }
-        return { ok: true };
+        return { ok: true, acknowledged: params.ids };
       }
       assert.fail(`unexpected sidecar method ${method}`);
     },
   };
-  const breaker = createContinuationCircuitBreaker({ maxConsecutive: 1 });
-  breaker.recordContinuation("s-blocked");
+  const breaker = createContinuationCircuitBreaker();
+  const signature = JSON.stringify([JSON.stringify(["explorer", "gpt-test", "failed", null, null, "Finished analysis."])]);
+  for (let i = 0; i < 3; i++) breaker.inspect("s-blocked", "subagent", signature).record();
   const host = {};
   const coordinator = createSubagentContinuationCoordinator({
     getSidecar: () => sidecar,

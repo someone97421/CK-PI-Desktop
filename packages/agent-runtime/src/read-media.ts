@@ -70,7 +70,7 @@ export async function readMediaToolResult(
     return result(await mediaStore.putFile(path, mimeType, upload.maxBytes, signal));
   }
   const error = inlineMediaSizeError(meta.size, mimeType, capabilities);
-  if (error) return textResult(`${path}：${error}`, true);
+  if (error) return textResult(`未载入原件 ${path}（${mimeType}，${meta.size} 字节）：${error} 单段上限 ${inlineMediaLimitBytes(mimeType, capabilities)} 字节。`, true);
   const budget = mimeType.startsWith("image/") ? GEMINI_INLINE_REQUEST_BYTES : capabilities.maxInlineRequestBytes ?? Infinity;
   if (base64ByteLength(meta.size) >= budget) {
     return textResult(`媒体 ${path} 编码后达到 ${budget / 1_000_000} MB 请求上限，请缩小素材或分段读取。`, true);

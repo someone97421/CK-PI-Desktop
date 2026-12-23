@@ -10,6 +10,7 @@ import type { TFunction } from "i18next";
 import { ensureDraftSession, useAppStore } from "../../../../stores/app-store";
 import { COMPOSER_FILE_DRAG_TYPE, FILE_LINES_CLIPBOARD_TYPE, MAX_FILE_LINE_REFERENCES, browserElementFileName, parseFileLineReference, parseSessionLinks, sessionLinkSpans, type BrowserElementAttachment, type FileLineReference } from "@pi-desktop/shared";
 import { api } from "../../../../lib/api";
+import { stageComposerFiles } from "../../../../lib/composer-file-import";
 import {
   HOME_DRAFT_KEY,
   deleteComposerDraft,
@@ -39,6 +40,11 @@ import type { ComposerDraftController } from "./useComposerDraft";
 import { copyChipSelection, pasteChipSelection } from "../chip-clipboard";
 import { normalizeProjectPath } from "../../../../lib/sidebar-session-groups";
 import { onComposerBrowserElement, type SaveBrowserElement } from "../browser-element-attachment";
+
+function supportsLocalReference(sessionId?: string | null) {
+  const owner = useAppStore.getState().sessions.find(session => session.id === sessionId);
+  return !owner?.remoteWorkspace && (!owner?.source || owner.source === "desktop") && !sessionId?.startsWith("remote:");
+}
 
 type UseComposerAttachmentsOptions = {
   invalidateComposerTransforms: () => void;
@@ -185,7 +191,7 @@ export function useComposerAttachments({
       const previousReferences = snapshotReferences(sourceSessionId ?? "");
       const { sessionId: targetSessionId, draftId } = await resolveAttachmentOwner(sourceSessionId);
       const referenceSessionId = targetSessionId ?? "";
-      const imported = await api.importFiles(targetSessionId, result.token, draftId);
+      const imported = await api.importFiles(targetSessionId, result.token, draftId, supportsLocalReference(targetSessionId) ? "fallback" : false);
       if (draftId && useAppStore.getState().draftSessionId !== draftId) return;
       const chips = imported.files.map((file) => {
         const token = nextChipToken();
@@ -407,28 +413,6 @@ export function useComposerAttachments({
           if (hasNativeFileTypes) throw new Error(t("chat.directoryPasteUnavailable"));
           return;
         }
-        const payload = native ? [] : files.length
-          ? await Promise.all(
-              files.map(async (file) => ({
-                name: file.name || undefined,
-                mimeType: file.type || undefined,
-                data: await file.arrayBuffer(),
-              })),
-            )
-          : (() => {
-              const bytes = new TextEncoder().encode(text);
-              return [
-                {
-                  name: `pasted-text-${crypto.randomUUID().slice(0, 8)}.txt`,
-                  mimeType: "text/plain",
-                  recordHistory: true,
-                  data: bytes.buffer.slice(
-                    bytes.byteOffset,
-                    bytes.byteOffset + bytes.byteLength,
-                  ) as ArrayBuffer,
-                },
-              ];
-            })();
         if (draftChanged()) return;
         // Folder cards stay prompt text; only copied bytes need a durable owner.
         const { sessionId: targetSessionId, draftId } = !native || native.token
@@ -439,8 +423,7 @@ export function useComposerAttachments({
         let result;
         let skippedCount = 0;
         if (native) {
-          const owner = useAppStore.getState().sessions.find(session => session.id === targetSessionId);
-          const reference = !owner?.remoteWorkspace && (!owner?.source || owner.source === "desktop") && !targetSessionId?.startsWith("remote:");
+          const reference = supportsLocalReference(targetSessionId);
           const imported = native.token
             ? await api.importFiles(targetSessionId, native.token, draftId, reference)
             : { files: [], skippedFileIndices: [] };
@@ -454,15 +437,20 @@ export function useComposerAttachments({
             }
             return skipped.has(fileIndex++) ? null : imported.files[importedIndex++];
           }).filter(file => file != null) };
+        } else if (files.length) {
+          result = await stageComposerFiles(files, targetSessionId, draftId, supportsLocalReference(targetSessionId));
         } else {
-          result = await api.pasteFiles(targetSessionId, payload, draftId);
+          result = await api.pasteFiles(targetSessionId, [{
+            name: `pasted-text-${crypto.randomUUID().slice(0, 8)}.txt`, mimeType: "text/plain",
+            recordHistory: true, data: new TextEncoder().encode(text).buffer,
+          }], draftId);
         }
         if (draftId && useAppStore.getState().draftSessionId !== draftId) return;
         if (skippedCount) {
           showErrorToast(new Error(t("chat.pastedFilesSkipped", { count: skippedCount })));
           if (!result.files.length) return;
         }
-        if (native && readComposerDraftRevision(sourceDraftKey) !== sourceRevision) {
+        if (readComposerDraftRevision(sourceDraftKey) !== sourceRevision) {
           if (useAppStore.getState().activeSessionId === sourceSessionId) {
             sourceValue = readEditorValue(editor);
             const selection = editorSelectionRange(editor);
@@ -476,7 +464,7 @@ export function useComposerAttachments({
             previousReferences = latest?.fileReferences ?? previousReferences;
           }
         }
-        if (native && sourceSessionId && !useAppStore.getState().sessions.some(session => session.id === sourceSessionId)) return;
+        if (sourceSessionId && !useAppStore.getState().sessions.some(session => session.id === sourceSessionId)) return;
         const chips = result.files.map((file) => {
           const token = nextChipToken();
           return {
@@ -534,13 +522,14 @@ export function useComposerAttachments({
   const attachDroppedItems = async (items: ComposerDropItem[]) => {
     if (isInputBlocked || items.length === 0) return;
     const editor = draft.ref.current;
-    const sourceValue = editor ? readEditorValue(editor) : draft.valueRef.current;
-    const { start: selectionStart, end: selectionEnd } = editor
+    const revision = readComposerDraftRevision(draftKey);
+    let sourceValue = editor ? readEditorValue(editor) : draft.valueRef.current;
+    let { start: selectionStart, end: selectionEnd } = editor
       ? editorSelectionRange(editor)
       : { start: sourceValue.length, end: sourceValue.length };
     const sourceSessionId = activeSessionId;
     const sourceDraftKey = draftKey;
-    const previousReferences = snapshotReferences(sourceSessionId ?? "");
+    let previousReferences = snapshotReferences(sourceSessionId ?? "");
     const fileItems = items.filter((item) => !item.isDirectory);
     setPasting(true);
     try {
@@ -548,22 +537,22 @@ export function useComposerAttachments({
         ? await resolveAttachmentOwner(sourceSessionId)
         : { sessionId: sourceSessionId, draftId: undefined };
       const referenceSessionId = targetSessionId ?? "";
-      const pasted = fileItems.length
-        ? await api
-            .pasteFiles(
-              targetSessionId,
-              await Promise.all(
-                fileItems.map(async ({ file }) => ({
-                  name: file.name || undefined,
-                  mimeType: file.type || undefined,
-                  data: await file.arrayBuffer(),
-                })),
-              ),
-              draftId,
-            )
-            .then((result) => result.files)
-        : [];
+      const { files: pasted } = await stageComposerFiles(fileItems.map(item => item.file),
+        targetSessionId, draftId, supportsLocalReference(targetSessionId));
       if (draftId && useAppStore.getState().draftSessionId !== draftId) return;
+      if (readComposerDraftRevision(sourceDraftKey) !== revision) {
+        if (editor && draft.ref.current === editor && useAppStore.getState().activeSessionId === sourceSessionId) {
+          sourceValue = readEditorValue(editor);
+          ({ start: selectionStart, end: selectionEnd } = editorSelectionRange(editor));
+          previousReferences = snapshotReferences(sourceSessionId ?? "");
+        } else {
+          const latest = readComposerDraft(sourceDraftKey);
+          if (!latest) return;
+          sourceValue = latest.text;
+          selectionStart = selectionEnd = sourceValue.length;
+          previousReferences = latest.fileReferences;
+        }
+      }
       const chips = pasted.map((file) => {
         const token = nextChipToken();
         return {

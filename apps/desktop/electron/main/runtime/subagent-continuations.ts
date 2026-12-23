@@ -85,7 +85,7 @@ export function createSubagentContinuationCoordinator(deps: {
   log: (message: string, error: unknown) => void;
   circuitBreaker?: ContinuationCircuitBreaker;
   onSettledNotify?: (sessionId: string, deliveries: readonly SubagentDeliveryItem[]) => void;
-  onCircuitBreakerTripped?: (sessionId: string) => void;
+  onCircuitBreakerTripped?: (sessionId: string, ids: string[]) => void;
   onSessionSettledWithoutStart?: (sessionId: string) => void;
   debounceMs?: number;
 }) {
@@ -114,6 +114,7 @@ export function createSubagentContinuationCoordinator(deps: {
   let readFailures = 0;
   let dispatchFailures = 0;
   const pendingAcks = new Map<string, Set<string>>();
+  const pausedPendingAck = new Set<string>();
   const backoff = (attempt: number) =>
     Math.min(RETRY_BACKOFF_MAX_MS, 1000 * 2 ** Math.min(attempt, 5));
 
@@ -133,6 +134,7 @@ export function createSubagentContinuationCoordinator(deps: {
       }
       for (const id of ids) notifiedIds.delete(noticeKey(sessionId, id));
       pendingAcks.delete(sessionId);
+      if (pausedPendingAck.delete(sessionId)) deps.onSessionSettledWithoutStart?.(sessionId);
     }
     return allAcknowledged;
   }
@@ -172,42 +174,6 @@ export function createSubagentContinuationCoordinator(deps: {
         }
         if (entry.ids.length === 0) continue;
 
-        if (deps.circuitBreaker && !deps.circuitBreaker.canContinue(entry.sessionId)) {
-          let suppressed = false;
-          for (let attempt = 0; attempt < 3; attempt += 1) {
-            if (disposed || deps.isQuitting() || deps.getSidecar() !== sidecar) break;
-            try {
-              const result = await sidecar.call<{ ok?: boolean }>(
-                "agent.suppressSubagentDeliveries",
-                { sessionId: entry.sessionId, ids: entry.ids },
-              );
-              if (result?.ok !== false) {
-                suppressed = true;
-                break;
-              }
-              deps.log("Subagent delivery suppression was rejected", result);
-            } catch (suppressionError) {
-              deps.log("Subagent delivery suppression failed", suppressionError);
-            }
-            if (attempt < 2) {
-              await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
-            }
-          }
-          if (!suppressed) {
-            // Leave the notified state and pending work intact; retry the
-            // suppression with backoff instead of declaring the session drained.
-            retry = true;
-            retryDelay = Math.max(retryDelay, backoff(dispatchFailures));
-            dispatchFailures += 1;
-            continue;
-          }
-          dispatchFailures = 0;
-          deps.onCircuitBreakerTripped?.(entry.sessionId);
-          for (const id of entry.ids) notifiedIds.delete(noticeKey(entry.sessionId, id));
-          deps.onSessionSettledWithoutStart?.(entry.sessionId);
-          continue;
-        }
-
         // 列表只用于定位会话；领取时一并带上刚结束的执行，回执按实际领取结果生成。
         const { deliveries } = await sidecar.call<{ deliveries: SubagentDeliveryItem[] }>(
           "agent.claimSubagentDeliveries",
@@ -219,22 +185,23 @@ export function createSubagentContinuationCoordinator(deps: {
         const freshDeliveries = deliveries.filter(d => !notifiedIds.has(noticeKey(entry.sessionId, deliveryId(d))));
         if (freshDeliveries.length > 0) {
           for (const d of freshDeliveries) notifiedIds.add(noticeKey(entry.sessionId, deliveryId(d)));
-          deps.onSettledNotify?.(entry.sessionId, freshDeliveries);
         }
 
-        const allFailed = deliveries.every((d) => d.status === "failed");
-        const failureSignature = allFailed
-          ? deliveries.map((d) => `${d.agentName}:${d.error?.code ?? "FAILED"}`).join("|")
-          : undefined;
-
+        const signature = deliveries.every(d => d.status === "failed" || d.status === "timed_out")
+          ? JSON.stringify(deliveries.map(d => JSON.stringify([
+              d.agentName, d.modelId, d.status, d.error?.code, d.error?.message, d.report.slice(-1024),
+            ])).sort()) : undefined;
+        const attempt = deps.circuitBreaker?.inspect(entry.sessionId, "subagent", signature);
+        if (freshDeliveries.length && !attempt?.blocked) deps.onSettledNotify?.(entry.sessionId, freshDeliveries);
         try {
-          await deps.start(entry.sessionId, {
-            kind: "subagent",
-            id: acknowledgedIds[0],
-            ids: acknowledgedIds,
-            deliveries,
-            host,
-          });
+          // 领取后才知道本批是否全部重复失败；已领取的回执统一走确认流程。
+          if (!attempt?.blocked) {
+            await deps.start(entry.sessionId, {
+              kind: "subagent", id: acknowledgedIds[0], ids: acknowledgedIds, deliveries, host,
+              ...attempt?.repeated,
+            });
+            attempt?.record();
+          }
           const acknowledged = await acknowledgeSubagentDeliveries(
             sidecar,
             entry.sessionId,
@@ -255,15 +222,15 @@ export function createSubagentContinuationCoordinator(deps: {
               new Error("acknowledgement incomplete"),
             );
           }
-          deps.circuitBreaker?.recordContinuation(entry.sessionId, failureSignature);
+          if (attempt?.blocked) {
+            deps.onCircuitBreakerTripped?.(entry.sessionId, acknowledgedIds);
+            if (acknowledged) deps.onSessionSettledWithoutStart?.(entry.sessionId);
+            else pausedPendingAck.add(entry.sessionId);
+          }
         } catch (error) {
           const code = errorCode(error);
           if (isPermanentSubagentError(code)) {
             deps.log("Subagent continuation was permanently rejected", error);
-            deps.circuitBreaker?.recordContinuation(
-              entry.sessionId,
-              String(code ?? failureSignature ?? "ERROR"),
-            );
             const acknowledged = await acknowledgeSubagentDeliveries(
               sidecar,
               entry.sessionId,
@@ -420,6 +387,7 @@ export function createAsyncContinuationServices(deps: {
   log: (message: string, error: unknown) => void;
   shouldNotifySession: (sessionId: string) => boolean;
   sendToast: (message: string) => void;
+  notifyPaused: (sessionId: string, message: string) => void;
   getLocale: () => string;
   onSessionDrained: (sessionId: string) => void;
 }) {
@@ -427,11 +395,10 @@ export function createAsyncContinuationServices(deps: {
   const catalog = () => catalogs[resolveLocale(deps.getLocale())].taskDock;
   const hasPendingBackgroundWork = (sessionId: string) =>
     sessionHasPendingBackgroundWork(sessionId, deps.getSidecar, deps.getHost);
-
-  const notifyCircuitBreaker = (sessionId: string) => {
-    if (deps.shouldNotifySession(sessionId)) {
-      deps.sendToast(catalog().toastCircuitBreakerTripped);
-    }
+  const notifyCircuitBreaker = (sessionId: string, source: string, count: number) => {
+    const message = catalog().toastCircuitBreakerTripped;
+    deps.notifyPaused(sessionId, `${source} × ${count} · ${message}`);
+    if (deps.shouldNotifySession(sessionId)) deps.sendToast(message);
   };
 
   const backgroundContinuations = createBackgroundContinuationCoordinator({
@@ -449,7 +416,7 @@ export function createAsyncContinuationServices(deps: {
           : formatTemplate(t.toastBashFinishedMany, { count }),
       );
     },
-    onCircuitBreakerTripped: notifyCircuitBreaker,
+    onCircuitBreakerTripped: (sessionId, ids) => notifyCircuitBreaker(sessionId, "Bash", ids.length),
     onSessionSettledWithoutStart: deps.onSessionDrained,
   });
 
@@ -469,7 +436,7 @@ export function createAsyncContinuationServices(deps: {
           : formatTemplate(t.toastSubagentFinishedMany, { count: deliveries.length }),
       );
     },
-    onCircuitBreakerTripped: notifyCircuitBreaker,
+    onCircuitBreakerTripped: (sessionId, ids) => notifyCircuitBreaker(sessionId, "Task", ids.length),
     onSessionSettledWithoutStart: deps.onSessionDrained,
   });
 

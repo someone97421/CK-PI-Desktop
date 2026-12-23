@@ -274,3 +274,31 @@ test("剪贴板的本地音乐引用验证归属后存为音频附件", async t 
   assert.equal(await readFile(join(data, item.message.ref), "utf8"), "music");
   await assert.rejects(preparePromptAttachments(data, "other", undefined, [file], false, {}, "", true));
 });
+
+test("超限视频保留可读路径，音频仍直传，合计超限优先移出大文件", async t => {
+  const { data, path } = await fixture(t);
+  const files = ["small.wav", "big.mp4", "last.mp3"].map(name => ({ kind: "file", name, path: join(dirname(path), name) }));
+  await Promise.all(files.map((file, i) => writeFile(file.path, i === 1 ? "123456789" : "123")));
+  for (const limits of [{ maxInlineVideoMB: 0.000008 }, { maxInlineRequestBytes: 20 }]) {
+    const items = await preparePromptAttachments(data, sessionId, undefined, files, false,
+      { supportsAudio: true, supportsVideo: true, ...limits });
+    assert.deepEqual(items.map(item => item.mediaRef?.mimeType), ["audio/wav", undefined, "audio/mpeg"]);
+    const text = appendPromptFallbackPaths("分析", items);
+    assert.match(text, /媒体未载入.*big\.mp4.*上限/);
+    assert.doesNotMatch(text, /small\.wav|last\.mp3|attachments\//);
+    assert.equal(await readFile(items[1].fallbackPath, "utf8"), "123456789");
+  }
+});
+
+test("已存储的超限录音使用带扩展名的会话副本，不直传内部引用", async t => {
+  const { data } = await fixture(t);
+  const ref = `attachments/${"a".repeat(64)}`;
+  await mkdir(join(data, "attachments"));
+  await writeFile(join(data, ref), "voice");
+  const [item] = await preparePromptAttachments(data, sessionId, undefined,
+    [{ kind: "file", name: "pi-voice-500.wav", path: ref }], false, { supportsAudio: true, maxInlineAudioMB: 0.000004 });
+  assert.equal(item.mediaRef, undefined);
+  assert.match(item.fallbackPath, /pi-voice-500\.wav$/);
+  assert.equal(await readFile(item.fallbackPath, "utf8"), "voice");
+  assert.match(appendPromptFallbackPaths("", [item]), /pi-voice-500\.wav.*Base64/);
+});

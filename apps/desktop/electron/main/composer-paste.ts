@@ -2,6 +2,8 @@ import { MediaStore } from "@pi-desktop/agent-runtime/media-store";
 import { randomUUID } from "node:crypto";
 import {
   copyFile,
+  open,
+  unlink,
   mkdir,
   realpath,
   stat,
@@ -18,10 +20,9 @@ import {
   type ComposerPastedFile,
 } from "@pi-desktop/shared";
 
+import { composerTransferFits, MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, PASTE_CHUNK_BYTES } from "../shared/composer-file-transfer.ts";
+
 const SAFE_SESSION_ID = /^[A-Za-z0-9_-]+$/;
-const MAX_FILES = 20;
-const MAX_FILE_BYTES = 100_000_000;
-const MAX_TOTAL_BYTES = 128 * 1024 * 1024;
 const IMAGE_EXTENSIONS = new Set([
   ".avif",
   ".bmp",
@@ -184,7 +185,7 @@ export function selectImportableComposerImages(
   return files.map(({ path, size, temporary }) => {
     const name = basename(path);
     if (!temporary && !isImageFile(name, mimeTypeForPath(path))) return false;
-    if (count >= MAX_FILES || size > MAX_FILE_BYTES || totalBytes + size > MAX_TOTAL_BYTES) {
+    if (count >= MAX_FILES || !composerTransferFits(size, totalBytes)) {
       return false;
     }
     count += 1;
@@ -193,17 +194,13 @@ export function selectImportableComposerImages(
   });
 }
 
-/**
- * Copy native-picker selections into the owning session scratch directory.
- * The renderer only receives the resulting safe paths; source paths never
- * become prompt references, so arbitrary files remain inside the attachment
- * roots enforced by the main-process prompt boundary.
- */
+/** 普通选择复制到会话；仅本地桌面可为超限项提供已授权的原路径引用。 */
 export async function importComposerFiles(
   dataDir: string,
   sessionId: string,
   paths: string[],
   maxTotalBytes = MAX_TOTAL_BYTES,
+  overflow?: "stage" | ((path: string) => Promise<ComposerPastedFile>),
 ): Promise<ComposerPastedFile[]> {
   if (!SAFE_SESSION_ID.test(sessionId)) {
     throw new Error("invalid session id");
@@ -218,13 +215,14 @@ export async function importComposerFiles(
     name: string;
     mimeType: string;
     size: number;
+    useReference: boolean;
   }> = [];
   let totalBytes = 0;
   for (const [index, rawPath] of paths.entries()) {
     if (typeof rawPath !== "string" || !rawPath.trim()) {
       throw new Error("import file path is invalid");
     }
-    const requested = rawPath.trim();
+    const requested = rawPath;
     if (!isAbsolute(requested)) {
       throw new Error("import file path must be absolute");
     }
@@ -245,16 +243,16 @@ export async function importComposerFiles(
       }
       throw new Error("import file could not be read");
     }
-    if (size > MAX_FILE_BYTES) {
-      throw new Error(`imported file is too large (maximum ${MAX_FILE_BYTES} bytes)`);
-    }
-    totalBytes += size;
-    if (totalBytes > maxTotalBytes) {
+    const useReference = overflow !== "stage" && !composerTransferFits(size, totalBytes, maxTotalBytes);
+    if (useReference && !overflow) {
+      if (size > MAX_FILE_BYTES) throw new Error(`imported file is too large (maximum ${MAX_FILE_BYTES} bytes)`);
       throw new Error(`imported files are too large (maximum ${maxTotalBytes} bytes)`);
     }
+    if (!useReference) totalBytes += size;
     const mimeType = mimeTypeForPath(source);
     prepared.push({
       source,
+      useReference,
       mimeType,
       size,
       name: fileNameOf(basename(source), mimeType, index),
@@ -263,7 +261,8 @@ export async function importComposerFiles(
 
   const root = scratchPasteRoot(dataDir, sessionId);
   return Promise.all(
-    prepared.map(async ({ source, mimeType, size, name }) => {
+    prepared.map(async ({ source, mimeType, size, name, useReference }) => {
+      if (useReference && typeof overflow === "function") return overflow(source);
       const recording = name.match(/^[\w-]{22}-(pi-voice-\d+\.wav)$/)?.[1];
       if (recording && voiceDurationMs(recording, mimeType)) {
         const stored = await new MediaStore(join(dataDir, "attachments")).putFile(source, mimeType, size);
@@ -281,4 +280,60 @@ export async function importComposerFiles(
       };
     }),
   );
+}
+
+// 没有磁盘路径的浏览器 File 只能按块暂存。令牌只指向主进程独占创建的文件句柄。
+export function createComposerChunkWriter(dataDir: string) {
+  type Transfer = { owner: string; handle: Awaited<ReturnType<typeof open>>; file: ComposerPastedFile; written: number };
+  const pending = new Map<string, { transfer: Transfer; timer: NodeJS.Timeout }>();
+  async function discard({ handle, file }: Transfer) {
+    await handle.close().finally(() => unlink(file.path));
+  }
+  return async (owner: string, input: { token?: string; name: string; mimeType: string; size: number; data: ArrayBuffer }) => {
+    const bytes = bytesOf(input.data);
+    if (!SAFE_SESSION_ID.test(owner) || !bytes.length || bytes.length > PASTE_CHUNK_BYTES || !Number.isSafeInteger(input.size)) {
+      throw new Error("invalid clipboard chunk");
+    }
+    let transfer: Transfer;
+    if (input.token) {
+      const entry = pending.get(input.token);
+      if (!entry || entry.transfer.owner !== owner) throw new Error("clipboard transfer unavailable");
+      pending.delete(input.token);
+      clearTimeout(entry.timer);
+      transfer = entry.transfer;
+    } else {
+      const root = scratchPasteRoot(dataDir, owner);
+      await mkdir(root, { recursive: true });
+      const mimeType = input.mimeType || "application/octet-stream";
+      const name = fileNameOf(input.name, mimeType, 0);
+      const path = pastedOutputPath(root, name);
+      const file = { path, name, kind: "file" as const, mimeType, size: input.size };
+      transfer = { owner, file, handle: await open(path, "wx"), written: 0 };
+    }
+    try {
+      if (input.size !== transfer.file.size || transfer.written + bytes.length > input.size) throw new Error("clipboard size mismatch");
+      await transfer.handle.writeFile(bytes);
+      transfer.written += bytes.length;
+      if (transfer.written === input.size) {
+        await transfer.handle.close();
+        const { file } = transfer;
+        if (voiceDurationMs(file.name, file.mimeType)) {
+          const stored = await new MediaStore(join(dataDir, "attachments")).putFile(file.path, file.mimeType, file.size);
+          await unlink(file.path);
+          return { file: { ...file, path: stored.ref } };
+        }
+        return { file };
+      }
+      const token = randomUUID();
+      const timer = setTimeout(() => {
+        pending.delete(token);
+        void discard(transfer).catch(error => console.warn("清理未完成的附件失败", error));
+      }, 120_000).unref();
+      pending.set(token, { transfer, timer });
+      return { token };
+    } catch (error) {
+      await discard(transfer);
+      throw error;
+    }
+  };
 }

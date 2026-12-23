@@ -504,6 +504,7 @@ export function FileRefChip({
   const suffix = attachment?.lineRange ? fileLineLabel(name, attachment.lineRange).slice(name.length) : "";
   const summary = audio ? audioUnderstanding : media?.startsWith("video/") ? videoUnderstanding : undefined;
   const summaryLabel = t(audio ? "chat.audioSummary" : "chat.videoSummary");
+  const fallback = media && attachment?.text && !summary ? t("chat.mediaSizeFallback") : undefined;
   const openFile = () => onOpen(path, undefined, mimeType, { line, column });
   const [playing, setPlaying] = useState(false);
   const family = chatNodeKind({ kind, name, mimeType });
@@ -518,8 +519,8 @@ export function FileRefChip({
         className="composer-chip chat-file-chip"
         {...position}
         data-kind={family}
-        title={audio || summary ? `${summary ? summaryLabel : t("chat.previewFile")} — ${name}` : `${html ? t("chat.previewUrl") : t("chat.openFile")} — ${path}`}
-        aria-label={`${label}${suffix} — ${duration ?? path}${summary ? ` — ${summaryLabel}` : ""}`}
+        title={fallback ? `${name} — ${fallback}\n${attachment?.text}` : audio || summary ? `${summary ? summaryLabel : t("chat.previewFile")} — ${name}` : `${html ? t("chat.previewUrl") : t("chat.openFile")} — ${path}`}
+        aria-label={`${label}${suffix} — ${duration ?? path}${summary ? ` — ${summaryLabel}` : fallback ? ` — ${fallback}` : ""}`}
         onClick={audio || summary ? () => setPlaying(true) : openFile}
         onContextMenu={(event) => openFileMenu(event, { path })}
       >

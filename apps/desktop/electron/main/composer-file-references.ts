@@ -92,10 +92,10 @@ export async function pasteComposerClipboardFiles(
   return Promise.all(sources.map(async source => {
     if (!source) return null;
     const copy = importable[sourceIndex++];
-    if (source.temporary && !copy) return null;
     try {
-      const files = copy
-        ? await importComposerFiles(dataDir, sessionId, [source.path], source.size)
+      // 剪贴板临时源随时可能消失，大文件也要先复制到会话，不保留悬空路径。
+      const files = copy || source.temporary
+        ? await importComposerFiles(dataDir, sessionId, [source.path], source.size, source.temporary ? "stage" : undefined)
         : await referenceComposerFiles(dataDir, sessionId, projectPath, [source.path]);
       return files[0] ?? null;
     } catch {

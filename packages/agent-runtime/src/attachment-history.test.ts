@@ -74,6 +74,20 @@ describe("hydrateAttachmentHistory", () => {
     });
   });
 
+  it("已降级的附件在历史重放中仍为文件引用，不因可用预算变大而上传", async () => {
+    await withTempDir(async tmp => {
+      const attachmentsDir = join(tmp, "attachments");
+      const source = await new MediaStore(attachmentsDir).putBase64("AQID", "video/mp4");
+      const history = [userMessage("继续", [{ ...source, kind: "file", name: "clip.mp4", text: "超过请求上限" }])];
+      const [item] = await hydrateAttachmentHistory(history, {
+        scratchDir: tmp, attachmentsDir, supportsVision: false, supportsVideo: true, videoTransport: "url",
+      });
+      expect(item.attachments?.[0].mediaRef).toBeUndefined();
+      expect(item.content).toContain("clip.mp4");
+      expect(item.content).toContain("超过请求上限");
+    });
+  });
+
   it("音视频优先恢复原件，不支持、单文件超限或请求预算不足时保留摘要且不追加路径", async () => {
     await withTempDir(async tmp => {
       const attachmentsDir = join(tmp, "attachments");

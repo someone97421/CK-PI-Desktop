@@ -140,7 +140,8 @@ export async function hydrateAttachmentHistory(
       const external = upload && (!upload.inlineFallback || size <= upload.maxBytes);
       const limit = external ? upload.maxBytes : image ? MAX_INLINE_IMAGE_BYTES
         : inlineMediaLimitBytes(attachment.mimeType ?? "", params);
-      const canInline = media && size <= limit &&
+      // 历史恢复不把已降级的文件重新塞进预算或切换成外发上传。
+      const canInline = media && (image || !attachment.text) && size <= limit &&
         (!image || !imageExceedsInlineDimensions(probeImageDimensions(await readImageHeader(canonical))));
       if (canInline) return {
         attachment,
@@ -224,7 +225,11 @@ export async function hydrateAttachmentHistory(
           // second copy at the end; a rewritten replay copy still travels.
           formatFileInsert(item.fallbackPath!, "file").trim() !== item.attachment.inlinePath,
       )
-      .map((item) => formatFileInsert(item.fallbackPath!, "file"))
+      .map(({ attachment, fallbackPath }) => {
+        const path = formatFileInsert(fallbackPath!, "file");
+        return attachment.kind === "file" && attachment.text && mediaMimeType(attachment.mimeType)
+          ? `${path}（原消息仅提供本地引用：${attachment.text}）` : path;
+      })
       .join("")
       .trim();
     const content = message.content.trim()

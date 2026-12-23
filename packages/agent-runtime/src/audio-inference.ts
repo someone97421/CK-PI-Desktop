@@ -10,13 +10,17 @@ import {
 } from "./provider-binding.js";
 import { mergeProviderHeaders, withProviderHeaders } from "./provider-headers.js";
 
+export class MediaSizeError extends Error {}
+
 function mediaRequestError(error: unknown, provider: RuntimeProviderConfig, labelName: string): Error {
   const { code, message, details } = classifyAgentError(error);
   const status = details?.providerStatus;
   const prefix = `${labelName}模型调用失败`;
+  if (status === 413 || (status === undefined && /(?:媒体|素材|音频文件|视频文件|请求体积).{0,48}超过.{0,48}上限/.test(message))) {
+    return new MediaSizeError(`${labelName}辅助理解：素材或请求体积超过传输上限。`);
+  }
   if (typeof status !== "number") {
     if (/文件托管|图床|上传失败/.test(message)) return new Error(`${prefix}：请检查文件托管是否已开启并可用，或改用 Base64。`);
-    if (/超过.{0,48}上限/.test(message)) return new Error(`${prefix}：素材或请求体积超过传输上限，请缩小文件或分段读取。`);
     return new Error(code === "PROVIDER_ERROR" ? prefix : `${prefix}（${code}）`);
   }
   // 只展示参数错误的原因，认证和服务端异常不回显响应正文。
@@ -49,7 +53,7 @@ export async function inferMedia(input: {
   if (!supportsMediaMime(mediaRef.mimeType, capabilities)) throw new Error(`当前模型不支持原生${kind}输入`);
   if (mediaInlineBytes(mediaRef.size, mediaRef.mimeType, capabilities)) {
     const sizeError = inlineMediaSizeError(mediaRef.size, mediaRef.mimeType, capabilities);
-    if (sizeError) throw new Error(sizeError);
+    if (sizeError) throw new MediaSizeError(sizeError);
   }
 
   const providerModel = buildProviderModel(provider);
@@ -68,12 +72,12 @@ export async function inferMedia(input: {
   messages.push({ role: "user", timestamp: Date.now(), content: text.trim()
     ? [{ type: "text", text }, media] : [media] });
   const context = normalizeContext({ systemPrompt, messages });
-  const options = withProviderHeaders({
+  const options = { ...withProviderHeaders({
     signal, maxRetries: 0, disableContinuation: true,
     reasoning: requestThinkingLevel(model, input.thinkingLevel),
     maxTokens: clampOutputToContext(model, context, undefined),
     fetch: providerRequestFetch(model.api, undefined, provider.authKind),
-  }, mergeProviderHeaders(copilotRequestHeaders(provider, context), provider.headers), model.api);
+  }, mergeProviderHeaders(copilotRequestHeaders(provider, context), provider.headers), model.api), requireMedia: true };
 
   let result;
   try {

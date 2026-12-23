@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { pasteComposerClipboardFiles, referenceComposerFiles, resolveComposerFileReference } from "../electron/main/composer-file-references.ts";
+import { createComposerChunkWriter, importComposerFiles } from "../electron/main/composer-paste.ts";
 import { preparePromptAttachments, appendPromptFallbackPaths } from "../electron/main/prompt-attachments.ts";
 import { appendLocalFileReferenceContext } from "@pi-desktop/shared";
 import { consumeComposerPickerSelection, rememberComposerPickerSelection } from "../electron/main/composer-picker.ts";
@@ -252,4 +253,38 @@ test("version 1 project records remain readable", async t => {
   await writeFile(recordPath, JSON.stringify({ ...record, version: 1 }));
   const restored = await resolveComposerFileReference(data, project, path, reference.localReference);
   assert.equal(restored.path, path);
+});
+
+test("本地选择只给超限项创建引用，发送大视频时不复制原件", async t => {
+  const { root, data, project } = await fixture(t);
+  const video = join(root, "样片 & 演示.mp4");
+  const small = join(root, "notes.txt");
+  await writeFile(small, "abc");
+  const handle = await open(video, "wx");
+  await handle.truncate(100_000_001);
+  await handle.close();
+  const items = await importComposerFiles(data, "source", [small, video, small], 5,
+    async path => (await referenceComposerFiles(data, "source", project, [path]))[0]);
+  assert.deepEqual(items.map(file => !!file.localReference), [false, true, true]);
+  assert.equal(items[1].path, video);
+  const prepared = await preparePromptAttachments(data, "source", project, items, false, { supportsVideo: true });
+  assert.equal(prepared[1].message.ref, video);
+  assert.equal(prepared[1].mediaRef, undefined);
+  assert.ok(appendPromptFallbackPaths("分析", prepared).includes(video));
+  assert.ok(!(await readdir(data)).includes("attachments"));
+});
+
+test("没有原路径时按块写入会话目录，令牌不能跨会话或重复使用", async t => {
+  const { data } = await fixture(t);
+  const write = createComposerChunkWriter(data);
+  const input = { name: String.raw`..\目录\片段.mp4`, mimeType: "video/mp4", size: 6, data: Buffer.from("abc") };
+  const { token } = await write("source", input);
+  assert.ok(token);
+  const tail = { ...input, token, data: Buffer.from("def") };
+  await assert.rejects(write("other", tail), /unavailable/);
+  const { file } = await write("source", tail);
+  assert.equal(file.name, "片段.mp4");
+  assert.ok(file.path.startsWith(join(data, "scratch", "source", "pasted")));
+  assert.equal(await readFile(file.path, "utf8"), "abcdef");
+  await assert.rejects(write("source", tail), /unavailable/);
 });

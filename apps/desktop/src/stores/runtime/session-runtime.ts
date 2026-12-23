@@ -593,7 +593,8 @@ export function createSessionRuntime({ get, set }: StoreAccess): SessionRuntime 
       next,
       sessionHistoryCache.get(sessionId) ?? state.sessionHistory[sessionId],
     );
-    if (envelope.event.type === "error" && state.retainedTranscripts[sessionId]) {
+    const notice = envelope.event.type === "message_end" && envelope.event.message.role === "system" && !envelope.event.message.modelSystem;
+    if ((notice || envelope.event.type === "error") && state.retainedTranscripts[sessionId]) {
       set((current) => recordPaneTranscript(current, sessionId, next));
     }
   }

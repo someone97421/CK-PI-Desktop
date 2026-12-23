@@ -516,7 +516,7 @@ export function Composer({
   const voice = useVoiceSubmission(draft,
     modelReady && !sendBlocked && !nativeSession && !remoteSession && !revisionPlan && attachmentsAllowed && !!target,
     JSON.stringify([provider?.id, modelId, provider?.apiStyle, target?.provider.id, target?.model.id, target?.provider.apiStyle, target?.model.maxInlineAudioMB, target?.uploadsRecording]),
-    target?.model.maxInlineAudioMB, !!target?.uploadsRecording, submittingDrafts.current);
+    !!target?.uploadsRecording, submittingDrafts.current);
   const enterToSend = settings?.enterToSend ?? true;
   const nonTaskReferences = activeFileReferences.filter((reference) => reference.kind !== "task");
   const draftBodyWithoutTaskChip = stripTaskChipFromDraft(value, activeFileReferences).value;

@@ -82,6 +82,17 @@ pub(super) async fn handle(
             };
             let final_state = shared.state;
             let exit_code = shared.exit_code;
+            // 只传用于本进程去重的指纹，不把命令和输出原文放进任务列表。
+            let failure_key = (final_state == background_tasks::BackgroundTaskState::Failed).then(|| {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut hash = DefaultHasher::new();
+                (&task.workspace, &task.command_shell_id, &task.command, exit_code).hash(&mut hash);
+                let output = if shared.stderr.is_empty() { &shared.stdout } else { &shared.stderr };
+                for byte in output.iter().rev().flat_map(|line| line.bytes().rev()).take(4096) {
+                    hash.write_u8(byte);
+                }
+                format!("{:016x}", hash.finish())
+            });
             drop(shared);
             if on_abnormal_exit_only && final_state != background_tasks::BackgroundTaskState::Failed
             {
@@ -94,6 +105,7 @@ pub(super) async fn handle(
                 "sessionId": task.session_id,
                 "state": final_state,
                 "exitCode": exit_code,
+                "failureKey": failure_key,
             }));
         }
     }

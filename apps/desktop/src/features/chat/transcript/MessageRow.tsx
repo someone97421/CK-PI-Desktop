@@ -490,10 +490,10 @@ export const MessageRow = memo(function MessageRow({
       data-minimap-id={message.id}
       data-message-id={message.id}
       data-reading-anchor={readingAnchor ? message.id : undefined}
-      data-row-role={isSessionMessage ? undefined : "user"}
+      data-row-role={isSessionMessage ? undefined : message.role}
       onContextMenu={onContextMenu}
-      role="article"
-      aria-label={isSessionMessage ? t("sessionCollaboration.agentMessage") : isUser ? t("chat.userMessage") : t("chat.assistantMessage")}
+      role={message.role === "system" ? "status" : "article"}
+      aria-label={message.role === "system" ? undefined : isSessionMessage ? t("sessionCollaboration.agentMessage") : isUser ? t("chat.userMessage") : t("chat.assistantMessage")}
     >
       <div className="message-col">
         {message.sessionMessage ? <SessionMessageOrigin origin={message.sessionMessage} /> : null}

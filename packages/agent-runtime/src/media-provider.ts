@@ -28,6 +28,57 @@ function mediaUrlRejected(message = ""): boolean {
   return /file[_ ]?(?:data|uri)|inline[_ ]?data|(?:remote|external)[_ ]?(?:url|uri|file|media|link)|(?:fetch|download|access|retriev|load|read)\w*[^\n]{0,70}(?:url|uri|media|file)|(?:url|uri)[^\n]{0,60}(?:invalid|unsupported|not supported|fetch)|不支持[^\n]{0,20}(?:外链|外部链接|外部文件|文件链接|远程文件|URL|fileData|fileUri)|(?:无法|不能)(?:获取|下载|拉取|读取)[^\n]{0,20}(?:外链|链接|URL|文件|媒体)/i.test(message);
 }
 
+type JsonRecord = Record<string, unknown>;
+const isRecord = (value: unknown): value is JsonRecord => !!value && typeof value === "object" && !Array.isArray(value);
+const isAvMime = (mime: string) => mime.startsWith("audio/") || mime.startsWith("video/");
+
+/** 实际 payload 超预算时仅省略 Base64 音视频，不动外链 fileData/URL、图片和文本；返回精确字节数。 */
+function stripInlineAvPayload(payload: unknown, budget: number, bytes: number, sources: Map<string, string>) {
+  const notice = (data: string) => [sources.get(data), `[媒体未载入：实际请求超过 ${budget / 1_000_000} MB 上限。]`].filter(Boolean).join("\n");
+  if (!isRecord(payload)) return { payload, bytes };
+  if (Array.isArray(payload.contents)) {
+    const contents = payload.contents.map(item => {
+      if (!isRecord(item) || !Array.isArray(item.parts)) return item;
+      const parts = item.parts.map((part: unknown) => {
+        if (bytes <= budget || !isRecord(part) || !isRecord(part.inlineData) ||
+            typeof part.inlineData.mimeType !== "string" || !isAvMime(part.inlineData.mimeType) ||
+            typeof part.inlineData.data !== "string") return part;
+        const replacement = { text: notice(part.inlineData.data) };
+        bytes -= Buffer.byteLength(JSON.stringify(part), "utf8") - Buffer.byteLength(JSON.stringify(replacement), "utf8");
+        return replacement;
+      });
+      return { ...item, parts };
+    });
+    return { payload: { ...payload, contents }, bytes };
+  }
+  const responses = Array.isArray(payload.input);
+  const key = responses ? "input" : "messages";
+  if (!Array.isArray(payload[key])) return { payload, bytes };
+  const items = (payload[key] as unknown[]).map(item => {
+    if (!isRecord(item) || !Array.isArray(item.content)) return item;
+    const content = item.content.map((part: unknown) => {
+      if (bytes <= budget || !isRecord(part)) return part;
+      const audioData = isRecord(part.input_audio) ? part.input_audio.data : undefined;
+      const videoUrl = typeof part.video_url === "string" ? part.video_url
+        : isRecord(part.video_url) ? part.video_url.url : undefined;
+      const imageUrl = isRecord(part.image_url) ? part.image_url.url : undefined;
+      const urls = [part.audio_url, videoUrl, imageUrl];
+      const inlineUrl = urls.find((url): url is string => typeof url === "string" &&
+        (url.startsWith("data:audio/") || url.startsWith("data:video/")));
+      const data = part.type === "input_audio" && typeof audioData === "string" ? audioData : inlineUrl?.slice(inlineUrl.indexOf(",") + 1);
+      if (!data) return part;
+      const replacement = { type: responses ? "input_text" : "text", text: notice(data) };
+      bytes -= Buffer.byteLength(JSON.stringify(part), "utf8") - Buffer.byteLength(JSON.stringify(replacement), "utf8");
+      return replacement;
+    });
+    return { ...item, content };
+  });
+  return { payload: { ...payload, [key]: items }, bytes };
+}
+
+/** 辅助媒体理解可传 requireMedia：素材因体积被省略时直接报错，不把缺失提示发给模型。 */
+export type MediaRequestOptions = StreamOptions & { requireMedia?: boolean };
+
 export function withMediaInput(
   adapter: ProviderStreams,
   capabilities: MediaInputCapabilities,
@@ -38,6 +89,12 @@ export function withMediaInput(
   // Session-scoped memory: avoid repeating a 400 round-trip on every turn after a gateway rejects fileData.
   let preferInline = false;
   const toolAudio = new WeakSet<ImageContent>();
+  const sourceTexts = new WeakMap<ImageContent, string>();
+
+  function omissionText(part: ImageContent, notice: string) {
+    const source = sourceTexts.get(part);
+    return { type: "text" as const, text: source ? `${source}\n${notice}` : notice };
+  }
 
   function uploadFor(part: ImageContent, model: Model<Api>, inline = false) {
     if (inline || preferInline) return undefined;
@@ -63,7 +120,7 @@ export function withMediaInput(
     return bytes;
   }
 
-  function prepare(model: Model<Api>, context: TranscriptContext, forceInline = false) {
+  function prepare(model: Model<Api>, context: TranscriptContext, forceInline = false, requireMedia = false) {
     const gemini = model.api === "google-generative-ai";
     const chat = model.api === "openai-completions";
     const responses = model.api === "openai-responses";
@@ -78,11 +135,14 @@ export function withMediaInput(
       return { ...message, content: message.content.map((part) => {
         const mediaRef = mediaReferenceOf(part);
         if (mediaRef) {
+          const sourceText = part.type === "text" && part.text !== mediaReferenceBlock(mediaRef).text ? part.text : undefined;
           // 工具摘要与原件共用一个块；非原生模型只接收摘要，不暴露附件存储引用。
-          if (part.type === "text" && !supportsMediaMime(mediaRef.mimeType, inputs) && part.text !== mediaReferenceBlock(mediaRef).text) {
-            return { type: "text" as const, text: part.text };
+          if (part.type === "text" && !supportsMediaMime(mediaRef.mimeType, inputs) && sourceText !== undefined) {
+            return { type: "text" as const, text: sourceText };
           }
-          part = { type: "image", data: "", mimeType: mediaRef.mimeType, ...{ mediaRef } };
+          const imagePart: ImageContent = { type: "image", data: "", mimeType: mediaRef.mimeType, ...{ mediaRef } };
+          if (sourceText !== undefined) sourceTexts.set(imagePart, sourceText);
+          part = imagePart;
         }
         if (((message.role === "toolResult" && message.toolName !== "Read") ||
              (message.role === "user" && "pluginTaskReport" in message && message.pluginTaskReport === true)) &&
@@ -121,8 +181,10 @@ export function withMediaInput(
           const error = upload
             ? size > upload.maxBytes ? `媒体文件超过当前传输方式的 ${(upload.maxBytes / 1_000_000).toFixed(0)}MB 上限。` : undefined
             : inlineMediaSizeError(size, part.mimeType, capabilities);
-          if (error && toolAudio.has(part)) return { type: "text" as const, text: `[工具音频未附带：${error}]` };
-          if (error && index < lastRequest) return { type: "text" as const, text: `[历史媒体未附带：${error}]` };
+          if (error && requireMedia) externalError ??= new Error(error);
+          if (error && toolAudio.has(part)) return omissionText(part, `[工具音频未附带：${error}]`);
+          if (error && index < lastRequest) return omissionText(part, `[历史媒体未附带：${error}]`);
+          if (error && isAvMime(part.mimeType)) return omissionText(part, `[媒体未载入：${error}]`);
           if (error) externalError = new Error(error);
         }
         hasMedia = true;
@@ -137,15 +199,29 @@ export function withMediaInput(
     if (budget !== undefined) {
       let estimatedBytes = estimate({ ...context, messages }, model, forceInline);
       const newestRead = findLastMessageIndex(messages, (message) => message.role === "toolResult" && message.toolName === "Read");
-      messages = messages.map((message, index) => {
-        if (estimatedBytes <= budget || (index === newestRead && index >= lastRequest) || message.role !== "toolResult" || message.toolName !== "Read") return message;
-        return { ...message, content: message.content.map((part) => {
-          if (estimatedBytes <= budget || part.type !== "image") return part;
-          const notice = { type: "text" as const, text: `[为控制请求体积，本次未附带此 Read 的 ${part.mimeType} 二进制，来源文字仍保留；需要细查时请按原路径读取较小片段。]` };
-          estimatedBytes -= Buffer.byteLength(JSON.stringify(part), "utf8") + extraInlineBytes(part, model, forceInline) - Buffer.byteLength(JSON.stringify(notice), "utf8");
-          return notice;
-        }) };
-      });
+      let budgetTrimmed = false;
+      const trimPass = (exemptNewestRead: boolean) => {
+        for (let index = 0; index < messages.length && estimatedBytes > budget; index += 1) {
+          if (exemptNewestRead && index === newestRead && index >= lastRequest) continue;
+          const message = messages[index];
+          if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") continue;
+          const content = message.content.map((part) => {
+            if (estimatedBytes <= budget || part.type !== "image" || externalFiles.has(part.data) ||
+                uploadFor(part, model, forceInline) ||
+                (!isAvMime(part.mimeType) && !(exemptNewestRead && message.role === "toolResult" && message.toolName === "Read"))) return part;
+            budgetTrimmed = true;
+            const kind = isAvMime(part.mimeType) ? "音视频" : "媒体";
+            const notice = omissionText(part, `[${kind}未载入：请求超过 ${budget / 1_000_000} MB 上限，本次未附带 ${part.mimeType} 二进制。]`);
+            estimatedBytes += Buffer.byteLength(JSON.stringify(notice), "utf8") - Buffer.byteLength(JSON.stringify(part), "utf8") - extraInlineBytes(part, model, forceInline);
+            return notice;
+          });
+          messages[index] = { ...message, content };
+        }
+      };
+      // 先省略较早素材保留最近 Read，仍超预算时再省略最近 Read，不阻断整轮。
+      trimPass(true);
+      trimPass(false);
+      if (requireMedia && budgetTrimmed) externalError ??= new Error(`媒体素材合计超过请求体积上限（${(budget / 1_000_000).toFixed(0)}MB）`);
     }
 
     function fetchedSize(part: ImageContent): number {
@@ -210,14 +286,16 @@ export function withMediaInput(
     if (gemini && [...externalFiles.values()].some(file => (file.size ?? 0) > GEMINI_EXTERNAL_FILE_BYTES)) {
       externalError = new Error("Gemini 外链单文件上限为 15 MB，请附加本地原文件以使用 Base64。");
     }
-    return { model: wireModel, context: { ...context, messages }, hasMedia: hasMedia || (gemini && hasPayload), budget, externalFiles, externalError };
+    return { model: wireModel, context: { ...context, messages }, hasMedia: hasMedia || (gemini && hasPayload),
+      budget, externalFiles, externalError, sources: new Map<string, string>() };
   }
 
   function hydrateAndStream(
-    model: Model<Api>, rawContext: TranscriptContext, options: StreamOptions | undefined,
+    model: Model<Api>, rawContext: TranscriptContext, options: MediaRequestOptions | undefined,
     start: (prepared: ReturnType<typeof prepare>, context: TranscriptContext, files: Map<string, ExternalMediaReference>) => AssistantMessageEventStream,
   ): AssistantMessageEventStream {
-    const initial = prepare(model, rawContext, preferInline);
+    const requireMedia = options?.requireMedia === true;
+    const initial = prepare(model, rawContext, preferInline, requireMedia);
     const needsHydration = initial.context.messages.some((message) =>
       (message.role === "user" || message.role === "toolResult") && Array.isArray(message.content) &&
       message.content.some((part) => mediaReferenceOf(part) || (part.type === "image" &&
@@ -227,27 +305,35 @@ export function withMediaInput(
     async function hydrate(prepared: ReturnType<typeof prepare>, inline: boolean) {
       const { model: preparedModel, context, budget, externalFiles } = prepared;
       // 在媒体已移入相邻用户消息后计算总预算，优先保留图片和原工具文本。
-      if (budget !== undefined && estimate(context, preparedModel, inline) > budget) {
-        for (const message of context.messages) {
-          if (message.role !== "user" || !Array.isArray(message.content)) continue;
-          message.content = message.content.map(part => part.type === "image" && toolAudio.has(part)
-            ? { type: "text" as const, text: "[工具音频未附带：请求体积超限]" } : part);
-        }
-        if (estimate(context, preparedModel, inline) > budget) {
-          for (const message of context.messages) {
-            if (message.role !== "user" || !("pluginTaskReport" in message) || !Array.isArray(message.content)) continue;
-            message.content = message.content.map(part => part.type === "image"
-              ? { type: "text" as const, text: "[工具图片未附带：请求体积超限]" } : part);
-          }
-        }
-        if (estimate(context, preparedModel, inline) > budget) {
+      let contextMessages = context.messages;
+      let estimatedBytes = budget === undefined ? 0 : estimate(context, preparedModel, inline);
+      if (budget !== undefined && estimatedBytes > budget) {
+        if (requireMedia) throw new Error(`媒体请求预计超过 ${budget / 1_000_000} MB 上限。`);
+        const trim = (predicate: (message: Message, part: ImageContent) => boolean, noticeFor: (part: ImageContent) => { type: "text"; text: string }) => {
+          contextMessages = contextMessages.map((message) => {
+            if (estimatedBytes <= budget || (message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") return message;
+            return { ...message, content: message.content.map((part) => {
+              if (estimatedBytes <= budget || part.type !== "image" || !predicate(message, part)) return part;
+              const notice = noticeFor(part);
+              estimatedBytes += Buffer.byteLength(JSON.stringify(notice), "utf8") - Buffer.byteLength(JSON.stringify(part), "utf8") - extraInlineBytes(part, preparedModel, inline);
+              return notice;
+            }) };
+          });
+        };
+        trim((_message, part) => toolAudio.has(part),
+          () => ({ type: "text" as const, text: "[工具音频未附带：请求体积超限]" }));
+        trim((message, _part) => message.role === "user" && "pluginTaskReport" in message && message.pluginTaskReport === true,
+          () => ({ type: "text" as const, text: "[工具图片未附带：请求体积超限]" }));
+        trim((_message, part) => !externalFiles.has(part.data) && isAvMime(part.mimeType) && !uploadFor(part, preparedModel, inline),
+          part => omissionText(part, `[媒体未载入：${part.mimeType} 超出请求体积预算（${(budget / 1_000_000).toFixed(0)}MB），本次未附带此音视频，原有来源文字仍保留。]`));
+        if (estimatedBytes > budget) {
           throw new Error(`媒体请求预计超过 ${(budget / 1_000_000).toFixed(0)}MB 上限，请减少附件或缩小素材。`);
         }
       }
       const files = new Map(externalFiles);
       const messages: Message[] = [];
       const sent = new Set<MediaReference>();
-      for (const message of context.messages) {
+      for (const message of contextMessages) {
         options?.signal?.throwIfAborted();
         if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") {
           messages.push(message);
@@ -271,7 +357,10 @@ export function withMediaInput(
             content.push({ type: "image" as const, data: marker, mimeType: source.mimeType });
           } else {
             try {
-              content.push(ref ? { type: "image" as const, mimeType: ref.mimeType, data: await store.read(ref, options?.signal) } : part);
+              const hydrated = ref ? { type: "image" as const, mimeType: ref.mimeType, data: await store.read(ref, options?.signal) } : part;
+              const source = part.type === "image" && sourceTexts.get(part);
+              if (budget !== undefined && source && hydrated.type === "image") prepared.sources.set(hydrated.data, source);
+              content.push(hydrated);
             } catch (error) {
               if (part.type !== "image" || !toolAudio.has(part) || options?.signal?.aborted) throw error;
               content.push({ type: "text" as const, text: "[工具音频未附带：无法读取本地音轨]" });
@@ -293,7 +382,7 @@ export function withMediaInput(
         let gatewayRejectedUrl = false;
         for (const inline of attempts) {
           options?.signal?.throwIfAborted();
-          const prepared = inline && !preferInline ? prepare(model, rawContext, true) : initial;
+          const prepared = inline && !preferInline ? prepare(model, rawContext, true, requireMedia) : initial;
           if (prepared.externalError) throw prepared.externalError;
           const attempt = await hydrate(prepared, inline);
           if (!attempt) continue;
@@ -332,7 +421,7 @@ export function withMediaInput(
     return output;
   }
 
-  function requestOptions<T extends StreamOptions>(options: T | undefined, prepared: ReturnType<typeof prepare>): T | undefined {
+  function requestOptions<T extends StreamOptions>(options: (T & MediaRequestOptions) | undefined, prepared: ReturnType<typeof prepare>): T | undefined {
     const { budget, externalFiles, hasMedia } = prepared;
     if (budget === undefined && !hasMedia) return options;
     return {
@@ -343,9 +432,17 @@ export function withMediaInput(
         const replaced = await options?.onPayload?.(translated, model);
         const current = replaced ?? translated;
         if (budget === undefined) return current;
-        const bytes = Buffer.byteLength(JSON.stringify(current), "utf8");
+        let bytes = Buffer.byteLength(JSON.stringify(current), "utf8");
         if (bytes > budget) {
-          throw new Error(`媒体请求 ${(bytes / 1_000_000).toFixed(2)}MB 超过 ${(budget / 1_000_000).toFixed(0)}MB 上限（包含 Base64、历史消息及其他请求内容），请裁剪、转码或分段后重试。`);
+          if (options?.requireMedia) {
+            throw new Error(`媒体请求超过 ${(budget / 1_000_000).toFixed(0)}MB 上限（实际 ${(bytes / 1_000_000).toFixed(2)}MB），辅助媒体理解已中止。`);
+          }
+          const stripped = stripInlineAvPayload(current, budget, bytes, prepared.sources);
+          bytes = stripped.bytes;
+          if (bytes > budget) {
+            throw new Error(`媒体请求 ${(bytes / 1_000_000).toFixed(2)}MB 超过 ${(budget / 1_000_000).toFixed(0)}MB 上限（包含 Base64、历史消息及其他请求内容），请裁剪、转码或分段后重试。`);
+          }
+          return stripped.payload;
         }
         return current;
       },

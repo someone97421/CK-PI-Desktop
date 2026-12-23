@@ -167,9 +167,10 @@ export function registerAgentIpc({
   const pendingMedia = new Map<string, { sessionId: string; turnId: string; status?: AgentStatus; cancelled: boolean }>();
   function runtimeAttachments(prepared: PreparedPromptAttachment[]) {
     return prepared.filter(item => item.inlineData || item.mediaRef || item.message.lineRange || item.enhancementRef)
-      .map(({ message, inlineData, mediaRef }) => ({
+      .map(({ message, inlineData, mediaRef, fallbackPath }) => ({
         path: message.ref, name: message.name, kind: message.kind,
         mimeType: message.mimeType, size: message.size, data: inlineData, mediaRef,
+        ...(mediaRef && message.kind === "file" ? { mediaSourcePath: fallbackPath } : {}),
         audioUnderstanding: message.audioUnderstanding, videoUnderstanding: message.videoUnderstanding,
         ...(message.lineRange ? { lineRange: message.lineRange } : {}),
         ...(message.inlinePath ? { inlinePath: message.inlinePath } : {}),
@@ -193,7 +194,7 @@ export function registerAgentIpc({
       if (status) emitAgentEvent({ sessionId, turnId, ts: since, event: { type: "status", status } });
       let text = content;
       for (const { message } of prepared) if (message.inlinePath) text = text.replace(message.inlinePath, "");
-      const results = await runtime.call<(AudioUnderstanding | VideoUnderstanding)[]>("agent.prepareMedia", {
+      const results = await runtime.call<(AudioUnderstanding | VideoUnderstanding | { sizeError: string })[]>("agent.prepareMedia", {
         sessionId, requestId, scratchDir: join(dataDir, "scratch", sessionId), text: text.trim(),
         ...(status ? { audioEnhancement, videoEnhancement } : { expectedTurnId: turnId }),
         clips: targets.map(item => ({ mediaRef: item.enhancementRef, name: item.message.name })),
@@ -202,6 +203,11 @@ export function registerAgentIpc({
       if (results.length !== targets.length) throw new Error("媒体理解结果不完整");
       results.forEach((result, index) => {
         const { message } = targets[index];
+        if ("sizeError" in result) {
+          delete targets[index].enhancementRef;
+          message.text = result.sizeError;
+          return;
+        }
         if ("videoId" in result && message.mimeType?.startsWith("video/")) message.videoUnderstanding = result;
         else if ("audioId" in result && message.mimeType?.startsWith("audio/")) message.audioUnderstanding = result;
         else throw new Error("媒体理解结果与附件类型不符");
@@ -919,7 +925,7 @@ export function registerAgentIpc({
           if (getHost() !== host || getSidecar() !== sidecar || !isTurnDispatchable(req.sessionId, durableTurnId)) {
             throw new Error("Subagent continuation admission expired");
           }
-          completion = subagentBatchCompletionMessage(durableTurnId, background.deliveries);
+          completion = subagentBatchCompletionMessage(durableTurnId, background.deliveries, background.consecutiveIdenticalFailures);
           await host.call("session.appendMessage", { sessionId: req.sessionId, message: completion, turnId: durableTurnId });
           emitAgentEvent({ sessionId: req.sessionId, turnId: durableTurnId, ts: Date.now(), event: { type: "message_end", message: completion } });
           if (getHost() !== host || getSidecar() !== sidecar || !isTurnDispatchable(req.sessionId, durableTurnId)) {
@@ -953,6 +959,7 @@ export function registerAgentIpc({
             claimedIds.length > 0 ? claimedIds : batchIds,
             durableTurnId,
             snapshots,
+            background.consecutiveIdenticalFailures,
           );
           await host.call("session.appendMessage", { sessionId: req.sessionId, message: completion, turnId: durableTurnId });
           emitAgentEvent({ sessionId: req.sessionId, turnId: durableTurnId, ts: Date.now(), event: { type: "message_end", message: completion } });

@@ -2,7 +2,8 @@ import { clipboard } from "electron";
 import { registerSidebarPreferencesIpc } from "./sidebar-preferences-ipc";
 import { hasAudioHeader } from "./voice-file";
 import { clipboardTemporaryRoots, readDesktopClipboardSelection } from "../composer-clipboard-selection";
-import { pasteComposerClipboardFiles } from "../composer-file-references";
+import { pasteComposerClipboardFiles, referenceComposerFiles } from "../composer-file-references";
+import { NATIVE_DROP_SELECTION } from "../../shared/composer-file-transfer";
 import { BrowserWindow, dialog, shell, type OpenDialogOptions } from "electron";
 import { basename, dirname } from "node:path";
 import { homedir } from "node:os";
@@ -33,6 +34,7 @@ import { resolveSessionWorkspace } from "../runtime/session-workspace";
 
 import {
   importComposerFiles,
+  createComposerChunkWriter,
   saveComposerPasteFiles,
 } from "../composer-paste";
 import {
@@ -600,6 +602,11 @@ export function registerWorkspaceIpc({
     },
   );
 
+  handleWithEvent(NATIVE_DROP_SELECTION, async (event, paths: string[]) => {
+    assertMainWindowSender(event);
+    return { token: rememberComposerPickerSelection(paths, event.sender.id) };
+  });
+
   handleWithEvent(IPC.invoke.composerPickFiles, async (event) =>
     openComposerPicker(event, {
       properties: ["openFile", "multiSelections"],
@@ -624,7 +631,8 @@ export function registerWorkspaceIpc({
       assertMainWindowSender(event);
       const sessionId = await composerStorageOwner(input);
       let projectPath: string | undefined;
-      if (input.reference === true && !input.draftId) {
+      const reference = input.reference === true || input.reference === "fallback" || input.reference === "path";
+      if (reference && !input.draftId) {
         if (!host) throw new Error("host unavailable");
         const { session } = await host.call<{
           session?: { projectPath?: string; remoteWorkspace?: unknown; source?: string };
@@ -637,6 +645,9 @@ export function registerWorkspaceIpc({
       }
       const { paths, dispose } = consumeComposerPickerSelection(input.token, event.sender.id);
       try {
+        if (input.reference === "path" && !dispose) {
+          return { files: await referenceComposerFiles(dataDir, sessionId, projectPath, paths) };
+        }
         if (input.reference === true && !dispose) {
           const slots = await pasteComposerClipboardFiles(dataDir, sessionId, projectPath, paths, clipboardTemporaryRoots);
           const skippedFileIndices = slots.flatMap((file, index) => file ? [] : [index]);
@@ -645,7 +656,10 @@ export function registerWorkspaceIpc({
             ...(skippedFileIndices.length ? { skippedFileIndices } : {}),
           };
         }
-        return { files: await importComposerFiles(dataDir, sessionId, paths) };
+        const overflow = input.reference === "fallback" && !dispose
+          ? async (path: string) => (await referenceComposerFiles(dataDir, sessionId, projectPath, [path]))[0]
+          : undefined;
+        return { files: await importComposerFiles(dataDir, sessionId, paths, undefined, dispose && reference ? "stage" : overflow) };
       } finally {
         dispose?.();
       }
@@ -671,11 +685,13 @@ export function registerWorkspaceIpc({
     return readDesktopClipboardSelection(clipboard, event.sender.id, input?.promisesOnly === true);
   });
 
+  const writeChunk = createComposerChunkWriter(dataDir);
   handleWithEvent(
     IPC.invoke.composerPasteFiles,
-    async (event, input: { sessionId?: unknown; draftId?: unknown; files?: unknown } = {}) => {
+    async (event, input: { sessionId?: unknown; draftId?: unknown; files?: unknown; chunk?: Parameters<typeof writeChunk>[1] } = {}) => {
       assertMainWindowSender(event);
       const sessionId = await composerStorageOwner(input);
+      if (input.chunk) return writeChunk(sessionId, input.chunk);
       if (!Array.isArray(input.files)) {
         throw Object.assign(new Error("files must be an array"), {
           errorCode: ErrorCodes.INVALID_ARGUMENT,

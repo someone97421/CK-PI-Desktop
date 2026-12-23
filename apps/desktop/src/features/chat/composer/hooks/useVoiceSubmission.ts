@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { inlineMediaSizeError, serializeInlineComposerFileReferences, type ComposerPastedFile } from "@pi-desktop/shared";
-import { api } from "../../../../lib/api";
+import { serializeInlineComposerFileReferences, type ComposerPastedFile } from "@pi-desktop/shared";
+import { stageComposerFiles } from "../../../../lib/composer-file-import";
 import { materializeDraftSession, useAppStore } from "../../../../stores/app-store";
 import { draftFileReference, readComposerDraft, writeComposerDraft } from "../../../../lib/composer-draft-cache";
 import { createFileReference, editorSelectionRange, nextChipToken } from "../editor";
@@ -11,7 +11,7 @@ import type { ComposerDraftController } from "./useComposerDraft";
 const uploaded = new WeakMap<File, ComposerPastedFile>();
 
 export function useVoiceSubmission(draft: ComposerDraftController, enabled: boolean, modelKey: string,
-  maxInlineAudioMB: number | undefined, uploadsRecording: boolean, submitting: Set<string>) {
+  uploadsRecording: boolean, submitting: Set<string>) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const sessionId = useAppStore(s => s.activeSessionId);
@@ -32,18 +32,14 @@ export function useVoiceSubmission(draft: ComposerDraftController, enabled: bool
     };
     assertCurrent();
     if (submitting.has(key)) throw new Error(zh ? "正在发送" : "Already sending");
-    const error = !uploadsRecording && inlineMediaSizeError(file.size, file.type, { maxInlineAudioMB });
-    if (error) throw new Error(error);
     const raw = draft.readLiveDraft();
     const caret = draft.ref.current ? editorSelectionRange(draft.ref.current).start : raw.length;
     submitting.add(key);
     try {
       let attachment = uploaded.get(file);
       if (!attachment) {
-        const data = await file.arrayBuffer();
-        assertCurrent();
         const draftId = sessionId ? undefined : useAppStore.getState().draftSessionId ?? crypto.randomUUID();
-        const { files } = await api.pasteFiles(sessionId, [{ name: file.name, mimeType: file.type, data }], draftId);
+        const { files } = await stageComposerFiles([file], sessionId, draftId, true);
         attachment = files[0];
         if (!attachment || attachment.mimeType !== file.type || attachment.name !== file.name) {
           throw new Error(zh ? "录音导入失败" : "Recording import failed");

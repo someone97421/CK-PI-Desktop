@@ -7,6 +7,10 @@ on:
         description: 发布为 GitHub 预发布版本
         type: boolean
         default: false
+      local_mac_build_time:
+        description: 本地双 Mac 构建的 ISO 时间（填写后仅打包 Windows，不自动发布）
+        type: string
+        required: false
   push:
     branches: [main]
     paths:
@@ -34,16 +38,19 @@ jobs:
           node-version: 24
       - id: stamp
         name: 生成北京时间版本
+        env:
+          LOCAL_MAC_BUILD_TIME: ${{ inputs.local_mac_build_time }}
         run: |
           node --input-type=module <<'NODE'
           import { appendFileSync } from 'node:fs';
           import { buildStamp } from './scripts/prepare-build.mjs';
-          const stamp = buildStamp();
+          const stamp = buildStamp(process.env.LOCAL_MAC_BUILD_TIME || undefined);
           appendFileSync(process.env.GITHUB_OUTPUT, `time=${stamp.builtAt}\nversion=${stamp.version}\ndisplay=${stamp.displayVersion}\n`);
           NODE
 
   build:
     name: macOS ${{ matrix.arch }}
+    if: ${{ !inputs.local_mac_build_time }}
     needs: version
     strategy:
       fail-fast: false
@@ -159,7 +166,7 @@ jobs:
 
   publish:
     name: 发布安装包下载
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.local_mac_build_time
     needs: [version, build, windows]
     runs-on: ubuntu-latest
     permissions:

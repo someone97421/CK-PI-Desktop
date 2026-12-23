@@ -1258,7 +1258,7 @@ export const api = {
     invoke<{ token: string | null; canceled?: boolean }>(IPC.invoke.composerPickPhotos),
   dropPluginFile: (sessionId: string, token: string) =>
     invoke<ComposerPastedFile | null>(IPC.invoke.composerDropPluginFile, { sessionId, token }),
-  importFiles: (sessionId: string | null | undefined, token: string, draftId?: string, reference = false) =>
+  importFiles: (sessionId: string | null | undefined, token: string, draftId?: string, reference: boolean | "fallback" | "path" = false) =>
     invoke<{ files: ComposerPastedFile[]; skippedFileIndices?: number[] }>(IPC.invoke.composerImportFiles, {
       ...(sessionId ? { sessionId } : {}),
       ...(draftId ? { draftId } : {}),

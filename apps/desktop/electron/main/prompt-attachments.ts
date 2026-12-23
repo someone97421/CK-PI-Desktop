@@ -18,6 +18,7 @@ import fs from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { MediaStore, readImageHeader } from "@pi-desktop/agent-runtime/media-store";
 import { resolveComposerFileReference } from "./composer-file-references.ts";
+import { MAX_FILE_BYTES } from "../shared/composer-file-transfer.ts";
 import {
   ErrorCodes,
   appendLocalFileReferenceContext,
@@ -268,6 +269,8 @@ export async function preparePromptAttachments(
   const inputs = { ...mediaCapabilities, supportsVision };
   const enhancements = { supportsAudio: enhanceAudio, supportsVideo: enhanceVideo };
   let inlineBytes = 0;
+  const budget = mediaCapabilities.maxInlineRequestBytes;
+  const inlineMedia: Array<{ item: PreparedPromptAttachment; bytes: number }> = [];
   if (attachments.filter(attachment => attachment.lineRange !== undefined).length > MAX_FILE_LINE_REFERENCES) {
     throw Object.assign(new Error("Too many file line references"), { errorCode: ErrorCodes.INVALID_ARGUMENT });
   }
@@ -321,6 +324,21 @@ export async function preparePromptAttachments(
     const mimeType = promptMimeType(source.absolute, file ? file.mimeType : attachment.mimeType, name);
     const isImage = !file && isImagePromptAttachment(attachment, source.absolute);
     const isMedia = Boolean(mediaMimeType(mimeType, name));
+    // 大文件已通过本地引用或分块暂存进入会话，不再为直传或持久化复制整份原件。
+    if (source.size > MAX_FILE_BYTES && (file || source.root === "scratch")) {
+      const reason = isMedia && mediaInlineBytes(source.size, mimeType, inputs) > 0
+        ? inlineMediaSizeError(source.size, mimeType, inputs) : undefined;
+      prepared.push({
+        message: {
+          kind: "file", name, ref: source.absolute, mimeType, size: source.size,
+          ...(file ? { localReference: file.localReference } : {}),
+          ...(isMedia ? { text: reason ?? `超过 ${MAX_FILE_BYTES / 1_000_000} MB 导入上限。` } : {}),
+          ...(inlineSpans[index] ? { inlinePath: formatPromptPathText(attachment.path) } : {}),
+        },
+        fallbackPath: source.absolute,
+      });
+      continue;
+    }
     if (!isImage && !isMedia) {
       prepared.push({
         message: {
@@ -346,7 +364,7 @@ export async function preparePromptAttachments(
         message: { kind: "file", name, ...stored,
           ...(inlineSpans[index] ? { inlinePath: formatPromptPathText(attachment.path) } : {}) },
         enhancementRef: stored,
-        fallbackPath: displayPromptPath(source, projectPath),
+        fallbackPath: await fallbackPathForStoredAttachment(dataRoot, sessionId, source, name),
       });
       continue;
     }
@@ -357,35 +375,29 @@ export async function preparePromptAttachments(
     // A provider rejects an image past the pixel limit even when the bytes are
     // small; it takes the `@path` fallback instead of poisoning history (#1913).
     const pixelAllowed = !imageExceedsInlineDimensions(probeImageDimensions(read ?? Buffer.alloc(0)));
-    const inline = isImage ? supportsVision && (Boolean(upload) || size <= MAX_INLINE_IMAGE_BYTES) && pixelAllowed : mediaEnabled;
+    let inline = isImage ? supportsVision && (Boolean(upload) || size <= MAX_INLINE_IMAGE_BYTES) && pixelAllowed : mediaEnabled;
+    const encodedSize = inline ? mediaInlineBytes(size, mimeType, inputs) : 0;
+    let reason: string | undefined;
     if (upload && !upload.inlineFallback && size > upload.maxBytes) {
-      const mediaLabel = isImage ? "图片" : audio ? "音频" : "视频";
-      throw new Error(`${mediaLabel}超过当前传输方式的 ${(upload.maxBytes / 1_000_000).toFixed(0)}MB 文件上限。`);
+      if (isImage) throw new Error(`图片超过当前传输方式的 ${(upload.maxBytes / 1_000_000).toFixed(0)}MB 文件上限。`);
+      reason = `${audio ? "音频" : "视频"} ${size / 1_000_000} MB 超过当前传输方式的 ${upload.maxBytes / 1_000_000} MB 文件上限。`;
+    } else if (isMedia && encodedSize > 0) {
+      reason = inlineMediaSizeError(size, mimeType, inputs);
     }
-    if (inline) {
-      const encodedSize = mediaInlineBytes(size, mimeType, inputs);
-      if (mediaEnabled && encodedSize > 0) {
-        const error = inlineMediaSizeError(size, mimeType, mediaCapabilities);
-        if (error) throw new Error(`${name}：${error}`);
-      }
-      inlineBytes += encodedSize;
-      const budget = mediaCapabilities.maxInlineRequestBytes;
-      if (budget !== undefined && inlineBytes >= budget) {
-        throw new Error(`附件的 Base64 合计已达到 ${budget / 1_000_000} MB 请求上限，请减少附件、缩小文件或分段发送。`);
-      }
-    }
+    if (reason) inline = false;
+    if (inline) inlineBytes += encodedSize;
     const stored = inline
       ? await new MediaStore(join(dataRoot, "attachments")).putFile(source.absolute, mimeType, size)
       : undefined;
     if (stored) size = stored.size;
-    const ref = stored?.ref ?? (
+    const ref = stored?.ref ?? file?.path ?? (
       source.root === "attachment" && attachment.path.trim().startsWith("attachments/")
         ? attachment.path.trim()
         : await ensureAttachmentBlobFromFile(dataRoot, source.absolute));
     const inlinePath = inlineSpans[index]
       ? formatPromptPathText(attachment.path)
       : undefined;
-    const fallbackPath = inline
+    const fallbackPath = inline && !isMedia
       ? displayPromptPath(source, projectPath)
       : await fallbackPathForStoredAttachment(
           dataRoot,
@@ -393,7 +405,7 @@ export async function preparePromptAttachments(
           source,
           name,
         );
-    prepared.push({
+    const item: PreparedPromptAttachment = {
       message: {
         kind: isImage ? "image" : "file",
         name,
@@ -401,12 +413,24 @@ export async function preparePromptAttachments(
         mimeType,
         size,
         ...(inlinePath ? { inlinePath } : {}),
+        ...(reason ? { text: reason } : {}),
+        ...(file && !stored ? { localReference: file.localReference } : {}),
       },
       fallbackPath,
-      ...(inline
-        ? { mediaRef: stored! }
-        : {}),
-    });
+      ...(stored ? { mediaRef: stored } : {}),
+    };
+    prepared.push(item);
+    if (inline && isMedia && encodedSize > 0) inlineMedia.push({ item, bytes: encodedSize });
+  }
+  if (budget !== undefined && inlineBytes >= budget) {
+    // 优先移出大文件，保留尽量多的附件和正文顺序；纯图片沿用原限制。
+    for (const { item, bytes } of inlineMedia.sort((a, b) => b.bytes - a.bytes)) {
+      delete item.mediaRef;
+      item.message.text = `附件 Base64 合计达到 ${budget / 1_000_000} MB 请求上限。`;
+      inlineBytes -= bytes;
+      if (inlineBytes < budget) break;
+    }
+    if (inlineBytes >= budget) throw new Error(`附件的 Base64 合计已达到 ${budget / 1_000_000} MB 请求上限，请减少附件、缩小文件或分段发送。`);
   }
   return prepared;
 }
@@ -438,6 +462,7 @@ export function appendPromptFallbackPaths(
   attachments: readonly PreparedPromptAttachment[],
 ): string {
   const paths = attachments
+    .filter(attachment => !attachment.message.text)
     .filter((attachment) => !attachment.inlineData && !attachment.mediaRef && !attachment.enhancementRef && !attachment.message.localReference && !attachment.message.lineRange)
     // 已在正文中的原路径无需追加；历史副本的新路径仍需保留。
     .filter(
@@ -448,6 +473,8 @@ export function appendPromptFallbackPaths(
     .join("")
     .trim();
   const text = content.trim();
-  return appendLocalFileReferenceContext([text, paths].filter(Boolean).join("\n"),
+  const notices = attachments.flatMap(({ message, fallbackPath }) => message.kind === "file" && message.text
+    ? [`[媒体未载入，仅提供本地文件引用：${formatPromptPathText(fallbackPath)}；${message.size} 字节。${message.text}]`] : []);
+  return appendLocalFileReferenceContext([text, paths, ...notices].filter(Boolean).join("\n"),
     attachments.map(attachment => ({ ...attachment.message, path: attachment.fallbackPath })));
 }
