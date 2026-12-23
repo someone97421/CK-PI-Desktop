@@ -140,6 +140,7 @@ export function captureVoice(
   else void start().catch(interrupt);
   return {
     close,
+    get hasAudio() { return bytes > 0; },
     finish() {
       close();
       if (!started) return undefined;

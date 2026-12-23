@@ -32,6 +32,7 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
   const composing = useRef(false);
   const [live, setLive] = useState<VoiceWave | null>(null);
   const [clip, setClip] = useState<Preview | null>(null);
+  const [unfinished, setUnfinished] = useState<Recording | null>(null);
   const [playing, setPlaying] = useState(false);
   const [position, setPosition] = useState(0);
   const file = clip?.file;
@@ -62,31 +63,50 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
     recording.current = null;
     setLive(null);
     setClip(null);
+    setUnfinished(null);
     setPlaying(false);
     setPosition(0);
     setError("");
   }, []);
+
+  const preparePreview = useCallback((current: Recording) => {
+    try {
+      const result = current.capture.finish();
+      setUnfinished(null);
+      if (result) {
+        setClip({ ...result, modelKey: current.modelKey });
+        setError("");
+      } else if (result === null) {
+        setError(current.modelKey !== modelKey ? (zh ? "模型已切换，录音尚未开始" : "Model changed before audio was captured.")
+          : (zh ? "未录到声音，请在授权后重新录音" : "No audio captured. Allow microphone access and try again."));
+      }
+    } catch {
+      // 麦克风已关闭，保留采集缓冲以便重试封装，不重新录音。
+      setUnfinished(current);
+      setError(zh ? "无法生成录音预览，可重试" : "Could not prepare the recording. Try again.");
+    }
+  }, [modelKey, zh]);
 
   const finish = useCallback(() => {
     const current = recording.current;
     if (!current) return;
     recording.current = null;
     setLive(null);
-    const result = current.capture.finish();
-    if (result) setClip({ ...result, modelKey: current.modelKey });
-    else if (result === null) {
-      setError(current.modelKey !== modelKey ? (zh ? "模型已切换，录音尚未开始" : "Model changed before audio was captured.")
-        : (zh ? "未录到声音，请在授权后重新录音" : "No audio captured. Allow microphone access and try again."));
-    }
-  }, [modelKey, zh]);
+    preparePreview(current);
+  }, [preparePreview]);
 
   const start = useCallback((trigger: Trigger) => {
-    if (!enabled || recording.current || file) return;
+    if (!enabled || recording.current || file || unfinished) return;
     if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext || !window.AudioWorkletNode) {
       setError(zh ? "无法录音，请使用支持麦克风的浏览器和 HTTPS" : "Recording requires microphone support and a secure connection (HTTPS).");
       return;
     }
     const fail = (reason: unknown) => {
+      if (recording.current?.capture.hasAudio) {
+        finish();
+        setError(message => message || (zh ? "录音中断，已保留录到的部分" : "Recording interrupted. Partial audio kept."));
+        return;
+      }
       recording.current = null;
       setLive(null);
       setError(reason instanceof DOMException && reason.name === "NotAllowedError"
@@ -103,7 +123,7 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
     } catch (reason) {
       fail(reason);
     }
-  }, [enabled, file, modelKey, zh]);
+  }, [enabled, file, finish, modelKey, unfinished, zh]);
 
   useLayoutEffect(() => () => recording.current?.capture.close(), []);
   useLayoutEffect(() => {
@@ -112,13 +132,18 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
 
   useLayoutEffect(() => {
     const input = editor.current;
+    // 组合键只取消尚未采到音频的长按，不能抹掉已录内容。
+    const interruptAlt = () => {
+      if (recording.current?.capture.hasAudio) finish();
+      else discard();
+    };
     const editorBlur = () => {
       composing.current = false;
       if (recording.current?.trigger === "alt") finish();
     };
     const compositionStart = () => {
       composing.current = true;
-      if (recording.current?.trigger === "alt") discard();
+      if (recording.current?.trigger === "alt") interruptAlt();
     };
     const compositionEnd = () => { composing.current = false; };
     const inputChanged = (event: Event) => {
@@ -126,22 +151,25 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
     };
     const down = (event: KeyboardEvent) => {
       if (composing.current || event.isComposing || event.keyCode === 229) return;
-      if (file && event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.defaultPrevented &&
+      if (file && event.key === "Enter" && !event.ctrlKey && !event.metaKey && (!event.altKey || event.repeat) && !event.defaultPrevented &&
           (event.target === input || event.target === panelRef.current)) {
         event.preventDefault();
         event.stopPropagation();
         if (!event.repeat) confirmFromKeyboard(event.shiftKey);
         return;
       }
-      // 右 Alt 参与组合键时不拦截，也不留下误触的语音草稿。
-      if (recording.current?.trigger === "alt" && event.code !== "AltRight") {
-        discard();
-        return;
-      }
-      if (event.key === "Escape" && recording.current) {
+      if (event.key === "Escape" && (recording.current || unfinished)) {
         event.preventDefault();
         event.stopPropagation();
         discard();
+        return;
+      }
+      if (recording.current?.trigger === "alt" && event.code !== "AltRight") {
+        if (event.key === "Enter" && recording.current.capture.hasAudio) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        interruptAlt();
         return;
       }
       if (!enabled || file || event.code !== "AltRight" || event.repeat || event.defaultPrevented ||
@@ -178,7 +206,7 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
       window.removeEventListener("pagehide", finish);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [discard, editor, enabled, file, finish, start]);
+  }, [discard, editor, enabled, file, finish, start, unfinished]);
 
   async function confirm(action: "insert" | "send") {
     if (!file || !enabled || sending) return;
@@ -261,7 +289,11 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
       {hint && <span role="status">{hint}</span>}
       {error && <div className="voice-record-error" role="alert">
         {error}
-        {!wave && <TooltipButton type="button" className="icon-btn" onClick={discard} tooltip={zh ? "关闭" : "Close"}>
+        {unfinished && <button type="button" className="voice-insert" onClick={() => preparePreview(unfinished)}>
+          {zh ? "重试" : "Retry"}
+        </button>}
+        {!wave && <TooltipButton type="button" className="icon-btn" onClick={discard}
+          tooltip={unfinished ? (zh ? "取消录音" : "Discard recording") : (zh ? "关闭" : "Close")}>
           <IconClose size={16} />
         </TooltipButton>}
       </div>}
@@ -270,7 +302,7 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
   const shell = panel && (editor.current ?? mic.current)?.closest(".composer-shell");
   return (
     <>
-      {enabled && !file && (
+      {enabled && !file && !unfinished && (
         <TooltipButton type="button" ref={mic} className="icon-btn icon-btn-square voice-mic"
           tooltip={label} aria-pressed={!!live}
           onMouseDown={event => { if (document.activeElement === editor.current) event.preventDefault(); }}

@@ -179,6 +179,20 @@ test("多模态设置渲染、录音设备约束与释放", async (t) => {
   await new Promise(setImmediate);
   assert.equal(stopped, 2);
   assert.equal(closed, 2);
+
+  const recording = captureVoice(0, () => {}, assert.fail);
+  resolveInput(stream);
+  await new Promise(setImmediate);
+  assert.equal(recording.hasAudio, false);
+  port.onmessage({ data: { kind: "input-frame", samples: new Float32Array(320).fill(0.5) } });
+  assert.equal(recording.hasAudio, true);
+  recording.close();
+  const preview = recording.finish();
+  assert.equal(preview.file.type, "audio/wav");
+  assert.ok(preview.file.size > 44);
+  assert.deepEqual(await recording.finish().file.bytes(), await preview.file.bytes());
+  assert.equal(stopped, 3);
+  assert.equal(closed, 3);
 });
 
 test("输入框挂载普通录音入口，不恢复实时语音", async () => {
