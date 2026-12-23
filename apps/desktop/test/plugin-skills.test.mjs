@@ -2,8 +2,16 @@ import { readMainSourceSync } from "./helpers/source-contracts.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { register } from "node:module";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+register(new URL("./helpers/ts-import-hooks.mjs", import.meta.url));
+const { builtinSkills, PLUGIN_DEV_SKILL_ID } = await import("../electron/main/builtin-skills.ts");
+const { prepareConfigurationGuide } = await import("../electron/main/configuration-guide.ts");
+const { validateManifest } = await import("@pi-desktop/plugin-sdk");
 
 const here = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = join(here, "..");
@@ -109,12 +117,40 @@ test("the agent runtime advertises skills and rebuilds when the catalog changes"
   assert.match(sidecarSrc, /pluginSkills/);
 });
 
-test("the built-in plugin skill only activates for plugin workspaces", () => {
-  assert.match(builtinSrc, /isPluginWorkspace/);
-  assert.match(builtinSrc, /schemaVersion.*number/s);
-  assert.match(builtinSrc, /pluginPaths\.some/);
-  assert.match(builtinSrc, /if \(isPluginWorkspace\(input\.workspacePath, input\.pluginPaths\)\) ids\.push\(PLUGIN_DEV_SKILL_ID\)/);
-  assert.match(mainSrc, /builtinSkills\(\{/);
+test("本地空项目也提供插件开发索引，禁用和远程会话不提供", () => {
+  const listed = (input) => builtinSkills(input).some((skill) => skill.id === PLUGIN_DEV_SKILL_ID);
+  assert.ok(listed({}));
+  assert.ok(!listed({ disabledIds: [PLUGIN_DEV_SKILL_ID] }));
+  assert.ok(!listed({ remote: true }));
+});
+
+test("配置参考给出全局与原项目的 MCP 和技能目录，不把工作树或临时目录当成项目", async (t) => {
+  const scratchDir = await mkdtemp(join(tmpdir(), "pi-guide-"));
+  t.after(() => rm(scratchDir, { recursive: true, force: true }));
+  const projectPath = join(scratchDir, "原项目 A");
+  const input = { scratchDir, dataDir: join(scratchDir, "data"), workspaceRoot: join(scratchDir, "worktree") };
+  const guide = await readFile(await prepareConfigurationGuide({ ...input, projectPath }), "utf8");
+  const globalRoot = process.env.PI_DESKTOP_AGENTS_DIR?.trim() || join(homedir(), ".agents");
+  for (const leaf of ["skills", "servers"]) {
+    assert.ok(guide.includes(resolve(globalRoot, leaf)));
+    assert.ok(guide.includes(join(projectPath, ".agents", leaf)));
+    assert.ok(!guide.includes(join(input.workspaceRoot, ".agents", leaf)));
+  }
+  const globalOnly = await readFile(await prepareConfigurationGuide({ ...input, workspaceRoot: scratchDir }), "utf8");
+  assert.match(globalOnly, /仅加载全局配置/);
+  assert.ok(!globalOnly.includes(projectPath));
+  assert.ok(!globalOnly.includes(join(scratchDir, ".agents", "servers")));
+});
+
+test("开发手册中的普通插件和纯提示词专家示例符合 SDK 清单契约", () => {
+  const examples = [...skillDoc.matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)].map(([, json]) => JSON.parse(json));
+  const manifests = examples.filter((example) => example.schemaVersion);
+  assert.ok(manifests.some((manifest) => manifest.contributes?.experts?.length));
+  assert.ok(manifests.some((manifest) => manifest.contributes?.commands?.length));
+  for (const manifest of manifests) {
+    const result = validateManifest(manifest);
+    assert.ok(result.ok, result.error);
+  }
 });
 
 test("the built-in skill body loads through the same Skill tool", () => {
@@ -141,7 +177,7 @@ test("the built-in skill ships as a packaged resource with a dev fallback", () =
 });
 
 test("the built-in skill documents the constraints a plugin author will hit", () => {
-  assert.match(skillDoc, /^---\n/);
+  assert.match(skillDoc, /^---\r?\n/);
   assert.match(skillDoc, /description: /);
   for (const token of [
     "PluginScaffold",

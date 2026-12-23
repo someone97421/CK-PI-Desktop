@@ -121,14 +121,9 @@ test("the default imagegen skill is discoverable and loads in an ordinary sessio
   assert.ok(catalogIds.includes("pi-desktop/plugin-development"));
   const skills = builtinSkills({});
   assert.equal(skills.find((skill) => skill.id === "pi-desktop/imagegen")?.name, "imagegen");
-  assert.ok(!skills.some((skill) => skill.id === "pi-desktop/plugin-development"));
-  const pluginSkills = builtinSkills({
-    workspacePath: "/repo",
-    pluginPaths: ["/repo/example-plugin"],
-    disabledIds: ["pi-desktop/imagegen"],
-  });
-  assert.ok(!pluginSkills.some((skill) => skill.id === "pi-desktop/imagegen"));
-  assert.ok(pluginSkills.some((skill) => skill.id === "pi-desktop/plugin-development"));
+  const disabled = builtinSkills({ disabledIds: ["pi-desktop/imagegen"] });
+  assert.ok(!disabled.some((skill) => skill.id === "pi-desktop/imagegen"));
+  assert.ok(disabled.some((skill) => skill.id === "pi-desktop/plugin-development"));
   await assert.rejects(
     assertBuiltinSkillEnabled("pi-desktop/imagegen", async () => ["pi-desktop/imagegen"]),
     /disabled in Settings/,

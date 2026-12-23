@@ -74,9 +74,7 @@ export function createComposerCommandService({
     { remote = false, remoteWorkspace, userSkills: snapshot }: ComposerCommandOptions,
   ): Promise<ComposerCommand[]> => {
     const builtins = builtinSkills({
-      workspacePath: root,
       remote,
-      pluginPaths: plugins.listLoaded().map((loaded) => loaded.path),
       disabledIds: await disabledBuiltinSkills(),
     });
     const pluginSkills = plugins

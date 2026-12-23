@@ -632,8 +632,6 @@ export function createSessionLaunchRuntime({
     const legacy = await legacyPtcResources(runtimeState.host, mode, sessionId);
     const pluginSkills = [
       ...builtinSkills({
-        workspacePath: localInstructionRoot,
-        pluginPaths: plugins.listLoaded().map((loaded) => loaded.path),
         disabledIds: disabledSkillIds,
         remote: Boolean(remoteWorkspace),
       }),

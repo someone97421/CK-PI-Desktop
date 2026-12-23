@@ -18,9 +18,8 @@ const VISUALIZE = "pi-desktop/visualize";
 
 test("the visualize skill is active in local sessions and loads its contract", () => {
   assert.ok(builtinSkillCatalog().some((skill) => skill.id === VISUALIZE));
-  const local = builtinSkills({ workspacePath: "/repo" });
+  const local = builtinSkills({});
   assert.equal(local.find((skill) => skill.id === VISUALIZE)?.name, "visualize");
-  assert.ok(builtinSkills({}).some((skill) => skill.id === VISUALIZE));
   const body = loadBuiltinSkillBody(VISUALIZE).body;
   assert.match(body, /::visualize\{"path":/);
   assert.match(body, /fragment/i);
@@ -65,7 +64,7 @@ test("the skill only names tokens, classes, and libraries the bundled kit provid
 });
 
 test("remote-host sessions do not get the visualize skill", () => {
-  const remote = builtinSkills({ workspacePath: "/remote/project", remote: true });
+  const remote = builtinSkills({ remote: true });
   assert.ok(!remote.some((skill) => skill.id === VISUALIZE));
   assert.ok(remote.some((skill) => skill.id === "pi-desktop/imagegen"));
 });

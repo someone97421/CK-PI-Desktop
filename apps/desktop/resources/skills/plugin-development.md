@@ -1,11 +1,10 @@
 ---
 name: this-is-a-agent plugin development
-description: the user is writing, checking, packaging or debugging a this-is-a-agent plugin
+description: 创建、校验、打包或调试 this-is-a-agent 插件或会话专家（Session Expert）时使用。
 ---
 
-You are working inside a this-is-a-agent plugin. Use the `PluginScaffold`, `PluginCheck` and
-`PluginPack` tools instead of hand-rolling files or shell commands — they enforce the same
-rules the installer does, so anything they accept will install.
+日常配置 MCP 或 Skill 直接使用本会话配置参考，无需开发插件。开发插件时使用
+`PluginScaffold`、`PluginCheck`、`PluginPack`；清单校验、安装和运行分别验证。
 
 ## Development loop
 
@@ -33,10 +32,7 @@ Templates: `panel-basic` (a webview panel), `agent-tool-basic` (a tool the agent
   "permissions": ["ui.panel"],
   "ui": { "panel": "renderer/index.html" },
   "contributes": {
-    "commands": [{ "id": "my-plugin.hello", "title": "Say hello" }],
-    "agentTools": [{ "name": "echo_text", "description": "Echo the input" }],
-    "skills": ["skills/my-plugin.md"],
-    "settings": [{ "key": "greeting", "type": "string", "default": "Hello" }]
+    "commands": [{ "id": "my-plugin.hello", "title": "Say hello" }]
   }
 }
 ```
@@ -69,9 +65,8 @@ async function onUnload() {
 module.exports = { onLoad, onUnload };
 ```
 
-`onLoad` must finish within 15s, other hooks within 5s, agent tools within 110s. An
-uncaught error during load rolls the whole load back and leaves the plugin in `load_error`.
-Only `onLoad` and `onUnload` are fired today.
+普通插件加载（含 `onLoad`）预算 15 秒，普通工具执行预算 110 秒；加载异常会回滚。
+按实际声明导出相应钩子，普通入口、渲染器和专家模块的接口不同。
 
 ## Panel UI
 
@@ -101,13 +96,9 @@ than `top: 0`:
 Account for the same 46px value in viewport-height calculations:
 `height: calc(100dvh - var(--pi-plugin-titlebar-height, 46px))`.
 
-The panel receives `window.pluginBridge`, not `pi`. Use the fixed bridge channels such as
-`ui.showToast`, `ui.closePanel`, `ui.getNotificationPermission`,
-`ui.requestNotificationPermission`, `ui.showNativeNotification`, `plugin.getSettings`,
-`workspace.get`, `fs.readText`, `fs.stat`, `fs.readRange`, `fs.writeText`, `fs.glob`, `clipboard.readText`,
-`clipboard.getHistory`, `clipboard.writeText`, `shell.openExternal`, and `net.fetch`.
-Arbitrary Electron IPC and
-general custom panel RPC are not exposed.
+面板使用 `window.pluginBridge`，不是全局 `pi`。通过 `window.pluginBridge.invoke(channel, payload)`
+调用 `plugin.getSettings`、`workspace.get`、`fs.readText`、`net.fetch` 等宿主频道。
+宿主未处理的自定义频道转给本插件普通入口的 `onPanelInvoke(channel, payload)`，不是任意 Electron IPC。
 
 A panel opened with `"shape": "widget"` is a transparent floating surface with no drag band
 and no window controls. Its page may drive its own window through
@@ -125,7 +116,7 @@ out of the way.
 ## Renderer slots
 
 插件在宿主窗口内绘制界面时，在 manifest 声明 `renderer` ES 模块入口及
-`renderer.extension` 权限。入口导出 `onLoad(pi)`，通过
+`renderer.extension` 权限。渲染器导出的 `onLoad` 接收 `pi` 参数，通过
 `pi.slots.register({ slot, component })` 注册 React 组件；React 使用宿主
 import map，组件属性只承载数据，宿主 API 由模块保存的 `pi` 提供。
 
@@ -146,7 +137,7 @@ fails at runtime. Ask for the least you need — the plugins page shows the risk
 user.
 
 - High risk: `net.fetch`, `fs.write`, `fs.delete`, `agent.prompt.inject`,
-  `agent.tool.register`, `agent.complete`, `renderer.extension`, `session.read`,
+  `agent.tool.register`, `agent.expert`, `agent.modelContext`, `agent.complete`, `renderer.extension`, `session.read`,
   `mcp.server.local`, `mcp.server.remote`
 - Medium: `fs.read`, `clipboard.read`, `clipboard.write`, `shell.openExternal`,
   `background.service`, `bus.publish`, `bus.subscribe`, `models.list`, `usage.read`
@@ -201,16 +192,22 @@ notification permission query. Native plugin notifications do not enter the
 durable task notification inbox. Clicking a delivered notification restores and
 focuses the main window but does not activate a session.
 
-Supported host API groups are `app`, `plugin`, `commands`, `ui`, `workspace`, `fs`, `agent`,
-`services`, `bus`, `clipboard`, `shell`, `net`, and `events`. There is no host archive,
-arbitrary process, or network-server API. Skills, themes, and MCP servers are declarative
-manifest contributions rather than runtime registration APIs.
+宿主 API 以 `packages/plugin-sdk/src/index.ts` 的 `PluginHostApi` 为准，示例并非完整清单。
+普通工具使用 `agent.tool.register` 和 `pi.agent.registerTool`；技能、主题、MCP 和会话专家由清单声明。
 
 Prefer these host APIs over raw Node file or network APIs. The permission gateway covers the
 host API surface; the separate Node plugin process is not yet an operating-system capability
 sandbox, so only load code from a trusted source.
 
 ## Declarative contributions
+
+插件向模型提供上下文时声明 `agent.modelContext`：动态上下文用 `contributes.modelContext: true`
+和 `onModelContext`；会话冻结上下文用 `contributes.sessionContext: true` 和 `onSessionContext`
+（首次生成或压缩后更新），不等于跨会话记忆。
+
+普通 MCP 在 `contributes.mcpServers` 声明；仅供外部子代理的执行器另设
+`contributes.subagentExecutor: { serverId, modelsSetting }`，指向对应服务和模型选择设置。
+该服务保留连接，但不向主代理公开普通工具。仅供专家的 MCP 在专家版本内声明。
 
 For host-rendered local session context, declare `ui.contextCards` and
 `contributes.contextCards: [{ id, title, previewCount?, order?, onAction? }]`.
@@ -244,6 +241,50 @@ Themes need `ui.theme`; local and remote MCP servers need `mcp.server.local` and
 Bus publish topics and subscribe patterns must be declared under `contributes.bus` and use
 their matching permissions. Never put secrets in theme CSS, manifests, MCP literal values, or
 bus payloads.
+
+## 会话专家（Session Experts）
+
+特定会话需要专属指令、私有能力或交付前检查时，用专家而非全局提示词注入。
+按需操作指南用 Skill，独立委派用子代理。一个插件可提供多个专家。
+
+最小示例：保留普通插件 `main.js`（可仅导出 `module.exports = {};`），把专属指令写入
+`prompt.md`。纯提示词专家不需要另写专家模块。
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "local.my-expert",
+  "name": "我的专家",
+  "version": "1.0.0",
+  "main": "main.js",
+  "permissions": ["agent.expert"],
+  "contributes": {
+    "experts": [{
+      "id": "reviewer",
+      "label": "代码评审",
+      "description": "提供专项代码评审指导",
+      "latest": "1.0.0",
+      "versions": {
+        "1.0.0": {
+          "promptFile": "prompt.md",
+          "baseModes": { "allowed": ["agent", "ptc"], "preferred": "agent" }
+        }
+      }
+    }]
+  }
+}
+```
+
+在 `versions` 的对应版本下按需配置：
+
+- `baseModes` 只指定基础模式；Plan 和 Goal 是任务，不是基础模式。
+- `entry` 指向默认导出 `ExpertModule` 对象的模块，可实现 `onActivate`、`onDeactivate`、`tools`、`checks`。用 `ctx.state` 持久化会话隔离状态，不依赖进程内存。
+- `privateTools`、`privateMcpServers`、`skills` 声明私有能力，`roles` 按角色分配 `tools`、`mcp`、`skills`，不要全局注册。`subagents` 配置全局继承和专家本地子代理。
+- `checks` 声明检查及 `appliesTo`（`delivery`、`planDraft`、`goalStage`），模块的 `checks` 按检查 ID 实现处理函数。返回 `action`：`accept` 通过，`revise` 附 `message` 在本轮修正，`requestConfirmation` 附 `confirmation` 请求用户决定，`blocked` 附 `reason` 阻止交付。只对可验证的要求强制检查，提供真实证据和明确反馈。
+
+保持专家 ID 稳定，`latest` 指向已声明版本，兼顾已绑定会话的旧版本。首次发送后绑定锁定，
+用新会话验证激活、角色隔离和检查行为。宿主源码可用时，核对 `packages/plugin-sdk/src/experts.ts`
+及 `experts-validation.ts`；`examples/plugins/expert-rust-auditor` 仅参考结构，不照搬演示逻辑。
 
 ## Packaging
 

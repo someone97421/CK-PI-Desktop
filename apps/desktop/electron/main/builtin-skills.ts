@@ -5,7 +5,6 @@ import { GEN_UI_SKILL_ID } from "@pi-desktop/shared";
 import type { PluginSkillDef } from "@pi-desktop/agent-runtime";
 import type { LoadedSkillDocument } from "./skill-document";
 import { getModuleDirectory } from "./module-path";
-import { pluginWorkspaceContains } from "./plugin-workspace-contains";
 
 /**
  * Skills PI-Desktop ships itself.
@@ -39,38 +38,6 @@ function resolveBuiltinSkillPath(fileName: string): string | null {
   return null;
 }
 
-/**
- * True when this workspace looks like plugin development: a plugin manifest at
- * the root, or a plugin already loaded from inside it.
- *
- * The gate matters. A plugin-authoring primer in every session would burn
- * context for the vast majority of sessions that never write a plugin; the
- * three plugin tools stay registered regardless, and calling one puts a
- * manifest in the workspace, which activates the skill on the next prompt.
- */
-export function isPluginWorkspace(
-  workspacePath: string | null | undefined,
-  pluginPaths: string[] = [],
-): boolean {
-  if (!workspacePath) return false;
-  const manifestPath = join(workspacePath, "manifest.json");
-  if (existsSync(manifestPath)) {
-    try {
-      const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-      if (
-        manifest &&
-        typeof manifest === "object" &&
-        typeof manifest.schemaVersion === "number" &&
-        typeof manifest.main === "string"
-      ) {
-        return true;
-      }
-    } catch {
-      // An unparseable manifest is not evidence either way.
-    }
-  }
-  return pluginPaths.some((pluginPath) => pluginWorkspaceContains(workspacePath, pluginPath));
-}
 
 /** Front matter carries the skill's title and applicability line. */
 function readBuiltinSkill(fileName: string): { path: string; raw: string } | null {
@@ -84,15 +51,9 @@ function readBuiltinSkill(fileName: string): { path: string; raw: string } | nul
 }
 
 export type BuiltinSkillInput = {
-  workspacePath?: string | null;
-  /** Directories of currently loaded plugins, used to detect a dev workspace. */
-  pluginPaths?: string[];
   /** User-disabled ids are withheld from the agent and composer catalog. */
   disabledIds?: readonly string[];
-  /**
-   * The session runs on a remote host. Its tools write on that machine, which
-   * Electron Main cannot serve, so visualizations are not offered.
-   */
+  /** 可视化和插件开发工具仅在本地会话提供。 */
   remote?: boolean;
 };
 
@@ -127,13 +88,9 @@ export function builtinSkillCatalog(): PluginSkillDef[] {
  * fresh so a packaged update takes effect without a restart.
  */
 export function builtinSkills(input: BuiltinSkillInput): PluginSkillDef[] {
-  const ids: string[] = [IMAGE_GENERATION_SKILL_ID];
-  if (!input.remote) ids.push(VISUALIZE_SKILL_ID);
-  if (isPluginWorkspace(input.workspacePath, input.pluginPaths)) ids.push(PLUGIN_DEV_SKILL_ID);
-  const activeIds = new Set(ids);
-  const disabled = new Set(input.disabledIds ?? []);
+  const disabled = new Set(input.disabledIds);
   return builtinSkillCatalog().filter(
-    (skill) => activeIds.has(skill.id) && !disabled.has(skill.id),
+    ({ id }) => !disabled.has(id) && (!input.remote || id === IMAGE_GENERATION_SKILL_ID),
   );
 }
 

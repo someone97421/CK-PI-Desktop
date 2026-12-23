@@ -3029,7 +3029,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       runtime: [
         this.baseSystemPrompt,
         ...(this.configurationGuidePath ? [
-          `需要配置本应用的指令、技能、MCP 或子智能体时，先用 Read 读取配置参考文档：\`${this.configurationGuidePath}\`。`,
+          `配置本应用的 MCP、Skill、指令或子智能体时，按本会话配置参考 \`${this.configurationGuidePath}\` 直接操作；没有当前内容时先用 Read 读取。日常配置无需开发插件。`,
         ] : []),
         ...(this.visualizationsDir ? [
           `Visualization directory (absolute paths only, .html fragments only; see the ${GEN_UI_SKILL_ID} skill): \`${this.visualizationsDir}\``,

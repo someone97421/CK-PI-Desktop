@@ -24,8 +24,13 @@ export async function prepareConfigurationGuide(input: {
   const agentsRoot = resolve(process.env.PI_DESKTOP_AGENTS_DIR?.trim() || join(homedir(), ".agents"));
   const paths = [
     ["全局指令文件", join(homedir(), ".pi", "agent", "AGENTS.md")],
-    ["全局能力目录", agentsRoot],
-    ["项目配置根目录", input.projectPath || "无（仅加载全局配置）"],
+    ["全局技能目录", join(agentsRoot, "skills")],
+    ["全局 MCP 目录", join(agentsRoot, "servers")],
+    ["全局子智能体目录", join(agentsRoot, "subagents")],
+    ...(input.projectPath ? [
+      ["项目技能目录", join(input.projectPath, ".agents", "skills")],
+      ["项目 MCP 目录", join(input.projectPath, ".agents", "servers")],
+    ] : [["项目配置", "无（仅加载全局配置）"]]),
     ["实际工作目录", input.workspaceRoot],
     ["业务数据目录", input.dataDir],
   ];
