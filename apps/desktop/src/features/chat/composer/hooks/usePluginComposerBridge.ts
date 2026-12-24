@@ -18,6 +18,7 @@ type BridgeSource = {
   ref: RefObject<HTMLDivElement | null>;
   draftKey: string;
   loadedDraftKeyRef: RefObject<string>;
+  referenceCaret: (length: number) => number;
   referenceSessionId: string;
   value: string;
   valueRef: { current: string };
@@ -59,9 +60,11 @@ export function usePluginComposerBridge(source: BridgeSource): void {
           references: fileReferencesRef.current,
         };
       },
-      readForAppend() {
-        const { ref, composing, draftKey, loadedDraftKeyRef } = latest.current;
-        return ref.current?.isContentEditable && !composing && loadedDraftKeyRef.current === draftKey ? handle.read() : null;
+      readForInsertion() {
+        const { ref, composing, draftKey, loadedDraftKeyRef, referenceCaret } = latest.current;
+        if (!ref.current?.isContentEditable || composing || loadedDraftKeyRef.current !== draftKey) return null;
+        const draft = handle.read();
+        return draft && { draft, caret: referenceCaret(draft.text.length) };
       },
       focused() {
         const element = latest.current.ref.current;

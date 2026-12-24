@@ -23,6 +23,7 @@ const { draftSignature, planDraftReplacement, pluginDraftView } = await import(
 const { ComposerDraftBridge } = await import(
   "../src/features/chat/composer/plugins/draft-bridge.ts"
 );
+const { moveComposerChip } = await import("../src/features/chat/composer/hooks/useComposerChipDrag.ts");
 const { PluginRendererError } = await import("../src/plugins/renderer-error.ts");
 
 const SELF = "demo.lab";
@@ -196,6 +197,10 @@ function fakeComposer({ text = "", references = [], sessionId = SID } = {}) {
         : draftOf(state.text, state.references, state.sessionId),
     focused: () => state.focused,
     selection: () => state.selection ?? { start: state.text.length, end: state.text.length },
+    readForInsertion() {
+      const draft = this.read();
+      return draft && { draft, caret: this.selection().end };
+    },
     write: (next, nextReferences, caret, focus) => state.writes.push({ next, nextReferences, caret, focus }),
     stage: (sid, file) => {
       state.staged.push([sid, file]);
@@ -265,6 +270,39 @@ test("the generation moves with every change of the live draft, switches include
   composer.state.blocked = false;
   unregister();
   assert.throws(() => bridge.insertText("x"), refused("PLUGIN_ACTION_NO_COMPOSER"));
+});
+
+test("画布引用按光标连续插入，不替换选区或抢焦点；没有光标才追加", () => {
+  const { bridge } = quietBridge();
+  const composer = fakeComposer({ text: "甲乙丙" });
+  bridge.register(composer.handle);
+  const insert = (...labels) => bridge.insertReferences({
+    pluginId: SELF, sessionId: SID, references: labels.map(label => ({ label, send: label })),
+  });
+  composer.state.selection = { start: 0, end: 1 };
+  assert.deepEqual(insert("A", "B"), { inserted: 2 });
+  insert("C");
+  const { next, nextReferences, caret, focus } = composer.state.writes.at(-1);
+  assert.equal(next, `甲${nextReferences.map(ref => ref.token).join("")}乙丙`);
+  assert.deepEqual(nextReferences.map(ref => ref.name), ["A", "B", "C"]);
+  assert.equal(caret, 4);
+  assert.equal(focus, false);
+  composer.render(bridge);
+  composer.state.selection = null;
+  insert("D");
+  const last = composer.state.writes.at(-1);
+  assert.equal(last.next, next + last.nextReferences.at(-1).token);
+});
+
+test("拖动只移动原 chip，支持双向跨行、相邻交换和原位放下", () => {
+  const a = nextChipToken();
+  const b = nextChipToken();
+  const text = `甲${a}${b}\n🦖`;
+  assert.deepEqual(moveComposerChip(text, 1, text.length), { text: `甲${b}\n🦖${a}`, caret: text.length });
+  assert.deepEqual(moveComposerChip(text, 2, 0), { text: `${b}甲${a}\n🦖`, caret: 1 });
+  assert.deepEqual(moveComposerChip(text, 1, 3), { text: `甲${b}${a}\n🦖`, caret: 3 });
+  assert.equal(moveComposerChip(text, 1, 1), null);
+  assert.equal(moveComposerChip(text, 1, 2), null);
 });
 
 test("insertText replaces the selection and focuses; the bridge reads its write until the render", () => {

@@ -19,6 +19,7 @@ import type { CompletionController } from "./hooks/useComposerCompletions";
 import type { ComposerImagePreviewController } from "./hooks/useComposerImagePreview";
 import { ContextMenu } from "../../../components/ContextMenu";
 import { useComposerContextMenu } from "./hooks/useComposerContextMenu";
+import { useComposerChipDrag } from "./hooks/useComposerChipDrag";
 
 export type ComposerInputProps = {
   imagePreview?: ComposerImagePreviewController;
@@ -47,6 +48,7 @@ export type ComposerInputProps = {
   onSubmit: (steering?: boolean) => void;
   onInsertNewline: () => void;
   onInput: (source: string, caret: number, composing: boolean) => void;
+  onMoveChip: (text: string, caret: number) => void;
   /** Terminal-style recall; returns true when the arrow key was consumed. */
   onHistoryNavigate: (direction: "older" | "newer") => boolean;
   /** Backspace immediately after a leading `/plan` or `/goal` chip. */
@@ -87,6 +89,7 @@ export function ComposerInput({
   onSubmit,
   onInsertNewline,
   onInput,
+  onMoveChip,
   onHistoryNavigate,
   onBackspaceLeadingTaskChip,
   onCompositionStart,
@@ -96,6 +99,7 @@ export function ComposerInput({
   onBlur,
 }: ComposerInputProps) {
   const inputMenu = useComposerContextMenu({ inputRef, inputBlocked, onInsert: onInsertFromMenu });
+  const chipDrag = useComposerChipDrag(value, onMoveChip);
   const insertNewlineRef = useRef(onInsertNewline);
   insertNewlineRef.current = onInsertNewline;
   useLayoutEffect(() => {
@@ -108,6 +112,7 @@ export function ComposerInput({
       {imagePreview ? <ComposerImagePreview controller={imagePreview} /> : null}
       {imagePreview ? <ComposerImageHover controller={imagePreview} editorRef={inputRef} /> : null}
       <div className="composer-input-stage">
+        <span ref={chipDrag.marker} className="composer-chip-drop-caret" hidden aria-hidden="true" />
         {/* React does not render children into this node; the editor module
           paints atomic attachment chips imperatively. */}
         <div
@@ -124,6 +129,7 @@ export function ComposerInput({
           autoCorrect="off"
           autoCapitalize="off"
           translate="no"
+          {...chipDrag.handlers}
           onCopy={onCopy}
           onPaste={onPaste}
           onContextMenu={inputMenu.onContextMenu}

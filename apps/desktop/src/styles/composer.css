@@ -535,6 +535,19 @@
   cursor: text;
 }
 
+.composer-input[contenteditable="true"] .composer-chip[draggable="true"] {
+  cursor: grab;
+}
+
+.composer-chip-drop-caret {
+  position: absolute;
+  z-index: 1;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--ds-accent);
+  pointer-events: none;
+}
+
 /* Atomic inline attachment chip inside the editable draft: an outline tag.
    One fixed hue per node type (tokens.css) carries the 5% fill, the 42% ring,
    the badge and the hover ink, so a draft mixing files, folders, images,

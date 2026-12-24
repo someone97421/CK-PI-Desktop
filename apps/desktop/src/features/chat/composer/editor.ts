@@ -397,6 +397,7 @@ function buildChipElement(
   const chip = document.createElement("span");
   chip.className = "composer-chip";
   chip.contentEditable = "false";
+  chip.draggable = reference.kind !== "task";
   chip.dataset.token = token;
   const browserReference = browserReferenceForChip(reference);
   if (browserReference) chip.dataset.browserReference = browserReference.kind;

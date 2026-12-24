@@ -738,6 +738,12 @@ export function Composer({
               inputHistory.exitBrowsing();
               completions.handleInput(source, caret, composing);
             }}
+            onMoveChip={(text, caret) => {
+              if (composing || inputBlocked) return;
+              inputHistory.exitBrowsing();
+              invalidateComposerTransforms();
+              applyEditorDraft(text, fileReferencesRef.current, caret);
+            }}
             onHistoryNavigate={inputHistory.navigate}
             onBackspaceLeadingTaskChip={taskChip.handleBackspaceLeadingTaskChip}
             onCompositionStart={() => setComposing(true)}

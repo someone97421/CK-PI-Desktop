@@ -41,7 +41,7 @@ import {
 export type ComposerDraftHandle = {
   /** The draft as the composer holds it, or `null` while input is blocked. */
   read(): LiveDraft | null;
-  readForAppend?(): LiveDraft | null;
+  readForInsertion?(): { draft: LiveDraft; caret: number } | null;
   /** Whether the user is in the composer's input. */
   focused(): boolean;
   /** The selection in the draft text; the end of it when outside. */
@@ -148,9 +148,10 @@ export class ComposerDraftBridge {
 
   insertReferences(input: PluginReferenceOffer): { inserted: number } | null {
     const handle = this.handles.at(-1);
-    const read = handle?.readForAppend?.();
+    const read = handle?.readForInsertion?.();
     if (!handle || !read) return null;
-    const draft = this.pending?.handle === handle ? this.pending.draft : read;
+    const { draft, caret } = this.pending?.handle === handle && this.pending.draft.draftKey === read.draft.draftKey
+      ? this.pending : read;
     if (draft.sessionId !== input.sessionId) return null;
     if (!input.references.length) return { inserted: 0 };
     const used = new Set(draft.text);
@@ -166,8 +167,9 @@ export class ComposerDraftBridge {
         added.push(createPluginMark({ ...reference, pluginId: input.pluginId }, input.sessionId, token));
       }
     }
-    const text = draft.text + added.map((reference) => reference.token).join("");
-    this.commit({ handle, draft }, text, [...draft.references, ...added], text.length, false);
+    const tokens = added.map((reference) => reference.token).join("");
+    const text = draft.text.slice(0, caret) + tokens + draft.text.slice(caret);
+    this.commit({ handle, draft }, text, [...draft.references, ...added], caret + tokens.length, false);
     return { inserted: added.length };
   }
 

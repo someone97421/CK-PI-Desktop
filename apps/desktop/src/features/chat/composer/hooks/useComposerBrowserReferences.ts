@@ -54,9 +54,10 @@ export function useComposerBrowserReferences(options: Options) {
     if (!editor.contains(range.startContainer) || !editor.contains(range.endContainer)) return;
     saved.current = { draftKey, range: editorSelectionRange(editor) };
   };
-  const insertionRange = (length: number) => clampBrowserInsertionRange(
-    saved.current.draftKey === latest.current.draftKey ? saved.current.range : null, length,
-  );
+  const insertionRange = (length: number) => {
+    if (document.hasFocus() && document.activeElement === latest.current.editorRef.current) rememberSelection();
+    return clampBrowserInsertionRange(saved.current.draftKey === latest.current.draftKey ? saved.current.range : null, length);
+  };
   const rememberCaret = (caret: number) => {
     saved.current = { draftKey: latest.current.draftKey, range: { start: caret, end: caret } };
   };
@@ -164,7 +165,6 @@ export function useComposerBrowserReferences(options: Options) {
       const nextText = text.slice(0, start) + token + text.slice(start);
       current.invalidate();
       current.apply(nextText, placed.references, start + token.length, false);
-      rememberCaret(start + token.length);
       writeComposerDraft(current.draftKey, { text: nextText, fileReferences: placed.references.map(draftFileReference) });
       result = { ok: true };
     } catch (error) {

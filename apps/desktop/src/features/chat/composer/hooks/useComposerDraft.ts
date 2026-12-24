@@ -91,6 +91,7 @@ export type ComposerDraftController = {
   referenceByTokenRef: { current: Map<string, ComposerFileReference> };
   removeChipByTokenRef: { current: (token: string) => void };
   currentCaret: () => number;
+  referenceCaret: (length: number) => number;
   updateCursor: (next: number) => void;
   handleInput: (source: string, caret: number, composing?: boolean) => string;
   readLiveDraft: () => string;
@@ -676,7 +677,8 @@ export function useComposerDraft({
     valueRef.current = nextText;
     fileReferencesRef.current = nextReferences;
     setValue(nextText);
-    setCursor(caret);
+    updateCursor(caret);
+    browserReferences.rememberCaret(caret);
     setFileReferences(nextReferences);
     if (!focus) {
       const element = ref.current;
@@ -724,7 +726,6 @@ export function useComposerDraft({
       valueRef.current = nextText;
       const nextReferences = browserInsertionReferences(fileReferencesRef.current, nextText, referenceSessionId);
       applyEditorDraft(nextText, nextReferences, start + text.length, false);
-      browserReferences.rememberCaret(start + text.length);
       writeComposerDraft(draftKeyRef.current, {
         text: nextText,
         fileReferences: fileReferencesRef.current.map(draftFileReference),
@@ -877,6 +878,7 @@ export function useComposerDraft({
     referenceByTokenRef,
     removeChipByTokenRef,
     currentCaret,
+    referenceCaret: (length) => browserReferences.insertionRange(length).end,
     updateCursor,
     handleInput,
     readLiveDraft,
