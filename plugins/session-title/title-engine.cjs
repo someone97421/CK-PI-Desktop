@@ -10,6 +10,7 @@ const TITLE_PROMPT_TEMPLATE = `请为本次对话创建一个简短、描述性�
 const MAX_PROMPT_TEMPLATE_LENGTH = 20_000;
 
 const THINKING_LEVELS = new Set([
+  "omit",
   "off",
   "minimal",
   "low",
@@ -25,7 +26,7 @@ function normalizeSettings(value) {
   return {
     enabled: source.enabled !== false,
     modelKey: typeof source.modelKey === "string" ? source.modelKey.trim().slice(0, 256) : "",
-    thinkingLevel: THINKING_LEVELS.has(source.thinkingLevel) ? source.thinkingLevel : "off",
+    thinkingLevel: THINKING_LEVELS.has(source.thinkingLevel) ? source.thinkingLevel : "omit",
     promptTemplate: isValidPromptTemplate(promptTemplate) ? promptTemplate : TITLE_PROMPT_TEMPLATE,
   };
 }
@@ -54,8 +55,7 @@ function selectModel(models, preferredKey, sessionKey) {
 
 function resolveThinkingLevel(requested, model) {
   const available = Array.isArray(model?.thinkingLevels) ? model.thinkingLevels : [];
-  if (requested === "off" || available.includes(requested)) return requested;
-  return "off";
+  return available.includes(requested) ? requested : "omit";
 }
 
 function renderPrompt(template, context) {

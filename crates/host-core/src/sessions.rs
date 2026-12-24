@@ -2828,6 +2828,7 @@ pub fn auto_title_context(db: &Database, id: &str) -> Result<Option<AutoTitleCon
         return Ok(None);
     }
 
+    // 先锁定首轮再判断完成状态；纯附件的索引文本可能为 NULL，不能跳到下一轮。
     let first_user: Option<BoundedUserPromptRow> = db
         .conn()
         .query_row(
@@ -2856,10 +2857,14 @@ pub fn auto_title_context(db: &Database, id: &str) -> Result<Option<AutoTitleCon
                   THEN substr(text, length(text) - 39, 40)
                   ELSE NULL
                 END
-             FROM messages
-             WHERE session_id = ?1 AND role = 'user' AND text IS NOT NULL
-               AND (user_round = 1 OR user_round IS NULL)
-             ORDER BY seq ASC LIMIT 1",
+             FROM (
+                 SELECT seq, turn_id, COALESCE(text, '') AS text FROM messages
+                 WHERE session_id = ?1 AND role = 'user' AND (user_round = 1 OR user_round IS NULL)
+                 ORDER BY seq ASC LIMIT 1
+             ) AS first_user
+             WHERE turn_id IS NULL OR EXISTS (
+                 SELECT 1 FROM turns WHERE id = first_user.turn_id AND session_id = ?1 AND status = 'completed'
+             )",
             params![id],
             |row| {
                 Ok(BoundedUserPromptRow {
@@ -2882,19 +2887,17 @@ pub fn auto_title_context(db: &Database, id: &str) -> Result<Option<AutoTitleCon
     let user_seq = first_user.seq;
     let turn_id = first_user.turn_id.clone();
     let user_prompt = resolve_auto_title_user_prompt(&first_user);
-    if user_prompt.trim().is_empty() {
-        return Ok(None);
-    }
     let assistant_reply = {
         let mut stmt = db.conn().prepare_cached(
             "SELECT id, substr(text, 1, 500) FROM messages
              WHERE session_id = ?1 AND role = 'assistant' AND text IS NOT NULL
+               AND streaming IS NOT 1 AND is_error = 0
                AND trim(text, ' ' || char(9, 10, 13)) != ''
                AND seq > ?2
                AND (?3 IS NULL OR turn_id = ?3)
-               AND seq < COALESCE((SELECT MIN(seq) FROM messages WHERE session_id = ?1
-                   AND role = 'user' AND (user_round = 1 OR user_round IS NULL) AND seq > ?2), 9223372036854775807)
-             ORDER BY seq ASC",
+               AND (?3 IS NOT NULL OR seq < COALESCE((SELECT MIN(seq) FROM messages WHERE session_id = ?1
+                   AND role = 'user' AND (user_round = 1 OR user_round IS NULL) AND seq > ?2), 9223372036854775807))
+             ORDER BY seq DESC",
         )?;
         let mut rows = stmt.query(params![id, user_seq, turn_id])?;
         let mut found = None;
@@ -2913,6 +2916,9 @@ pub fn auto_title_context(db: &Database, id: &str) -> Result<Option<AutoTitleCon
         }
         found
     };
+    if user_prompt.trim().is_empty() && assistant_reply.is_none() {
+        return Ok(None);
+    }
     let user_prompt = truncate_title_context(&user_prompt, 1_000);
     Ok(Some(AutoTitleContext {
         session_id: id.to_string(),
@@ -6985,6 +6991,46 @@ mod tests {
         assert_eq!(context.user_prompt, "p".repeat(1_000));
         assert_eq!(context.assistant_reply, Some("r".repeat(500)));
         assert_eq!(context.model_key.as_deref(), Some("provider/model"));
+    }
+
+    #[test]
+    fn auto_title_context_uses_the_completed_first_turn_even_without_prompt_text() {
+        let db = test_db();
+        let session = create_session(&db, None, None, None, None, None).unwrap();
+        let turn = begin_turn(&db, &session.id, None, None).unwrap();
+        let append = |msg: &UiMessage| append_message(&db, &session.id, msg, Some(&turn)).unwrap();
+        append(&user_msg("u1", "", "2026-01-01T00:00:01Z"));
+        let mut reply = user_msg("a1", "我先查看附件", "2026-01-01T00:00:02Z");
+        reply.role = "assistant".into();
+        append(&reply);
+        assert!(auto_title_context(&db, &session.id).unwrap().is_none());
+
+        reply.id = "a2".into();
+        reply.content = "截图显示字体缺失".into();
+        append(&reply);
+        reply.id = "a3".into();
+        reply.parent_tool_call_id = Some("task-1".into());
+        reply.content = "子代理内部信息".into();
+        append(&reply);
+        end_turn(&db, &turn, "completed", None, None, false).unwrap();
+
+        let context = auto_title_context(&db, &session.id).unwrap().unwrap();
+        assert!(context.user_prompt.is_empty());
+        assert_eq!(context.assistant_reply.as_deref(), Some("截图显示字体缺失"));
+    }
+
+    #[test]
+    fn auto_title_context_never_replaces_a_textless_first_turn_with_a_later_turn() {
+        let db = test_db();
+        let session = create_session(&db, None, None, None, None, None).unwrap();
+        let first = user_msg("u1", "", "2026-01-01T00:00:01Z");
+        append_message(&db, &session.id, &first, None).unwrap();
+        db.conn()
+            .execute("UPDATE messages SET text = NULL WHERE id = 'u1'", [])
+            .unwrap();
+        let later = user_msg("u2", "第二轮问题", "2026-01-01T00:00:02Z");
+        append_message(&db, &session.id, &later, None).unwrap();
+        assert!(auto_title_context(&db, &session.id).unwrap().is_none());
     }
 
     #[test]

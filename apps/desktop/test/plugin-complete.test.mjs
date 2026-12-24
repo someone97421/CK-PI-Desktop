@@ -6,6 +6,7 @@ import { register } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import titleEngine from "../../../plugins/session-title/title-engine.cjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = join(here, "..");
@@ -339,6 +340,30 @@ test("agent.complete keeps the classified provider code for the plugin", async (
   const output = await tool.execute({}, { sessionId: "s" });
   assert.equal(output.code, "PROVIDER_RATE_LIMITED");
   assert.match(output.message, /429/);
+});
+
+test("标题生成默认不发思考级别，保留支持的显式选项", async () => {
+  const { normalizeSettings, resolveThinkingLevel } = titleEngine;
+  const model = { thinkingLevels: ["off", "high"] };
+  assert.equal(normalizeSettings().thinkingLevel, "omit");
+  assert.equal(normalizeSettings({ thinkingLevel: "invalid" }).thinkingLevel, "omit");
+  assert.equal(resolveThinkingLevel("off", model), "off");
+  assert.equal(resolveThinkingLevel("high", model), "high");
+  assert.equal(resolveThinkingLevel("low", model), "omit");
+  assert.equal(resolveThinkingLevel("off", { thinkingLevels: ["high"] }), "omit");
+
+  const complete = createPluginCompletion({
+    getHost: () => ({ call: async () => ({}) }),
+    async resolveAgentModel(_session, _settings, overrides) {
+      assert.equal(overrides.thinkingLevel, "omit");
+      return { ...overrides, provider: { authKind: "none" }, thinkingLevel: "off" };
+    },
+  }, async (_provider, _context, level) => {
+    assert.equal(level, "omit");
+    return { text: "标题" };
+  });
+  const thinkingLevel = resolveThinkingLevel(normalizeSettings().thinkingLevel, model);
+  assert.equal((await complete({ modelKey: "p/m", thinkingLevel })).thinkingLevel, "omit");
 });
 
 test("the public plugin completion only reads transcript context when requested", async (t) => {

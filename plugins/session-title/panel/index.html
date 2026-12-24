@@ -61,7 +61,7 @@
           followSession: "Follow session model (then default ready model)",
           modelHint: "Follow the session model when available; otherwise use your default ready model.",
           thinking: "Thinking level",
-          thinkingHint: "Unsupported levels fall back to off for the selected model.",
+          thinkingHint: "By default, or if the model doesn't support your selection, no thinking level is sent.",
           prompt: "Prompt template",
           promptHint: "Available placeholders: {{userPrompt}} and {{assistantReply}}. Conversation text is sent to the selected model through the plugin completion API.",
           promptError: "Include {{userPrompt}} in the prompt template (maximum 20,000 characters).",
@@ -70,7 +70,7 @@
           saved: "Settings saved.",
           loadError: "Could not load plugin settings.",
           saveError: "Could not save settings.",
-          thinkingLevels: ["Off", "Minimal", "Low", "Medium", "High", "Extra high", "Max"],
+          thinkingLevels: ["Omit (default)", "Off", "Minimal", "Low", "Medium", "High", "Extra high", "Max"],
           unavailable: "(unavailable; fallback will be used)",
         },
         zh: {
@@ -81,7 +81,7 @@
           followSession: "跟随会话模型（不可用时用默认可用模型）",
           modelHint: "优先使用会话模型；不可用时使用默认的已就绪模型。",
           thinking: "思考级别",
-          thinkingHint: "模型不支持所选级别时会回退为关闭。",
+          thinkingHint: "默认不发送思考参数。模型不支持所选级别时也不发送。",
           prompt: "提示词模板",
           promptHint: "可用占位符：{{userPrompt}} 和 {{assistantReply}}。对话文本会通过插件补全 API 发送给所选模型。",
           promptError: "提示词模板必须包含 {{userPrompt}}，且不超过 20,000 个字符。",
@@ -90,7 +90,7 @@
           saved: "设置已保存。",
           loadError: "无法加载插件设置。",
           saveError: "无法保存设置。",
-          thinkingLevels: ["关闭", "最少", "低", "中", "高", "超高", "最大"],
+          thinkingLevels: ["不发送（omit，默认）", "关闭", "最少", "低", "中", "高", "超高", "最大"],
           unavailable: "（不可用；将使用回退模型）",
         },
       };
@@ -126,6 +126,7 @@
         fields.modelHint.textContent = locale.modelHint;
         fields.thinkingLabel.textContent = locale.thinking;
         fields.thinkingHint.textContent = locale.thinkingHint;
+        fillThinkingLevels(fields.thinking.value);
         fields.promptLabel.textContent = locale.prompt;
         fields.promptHint.textContent = locale.promptHint;
         fields.save.textContent = locale.save;
@@ -133,7 +134,7 @@
       }
 
       function fillThinkingLevels(selected) {
-        const values = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+        const values = ["omit", "off", "minimal", "low", "medium", "high", "xhigh", "max"];
         fields.thinking.replaceChildren();
         values.forEach((value, index) => {
           const option = document.createElement("option");
@@ -141,7 +142,7 @@
           option.textContent = locale.thinkingLevels[index];
           fields.thinking.append(option);
         });
-        fields.thinking.value = values.includes(selected) ? selected : "off";
+        fields.thinking.value = values.includes(selected) ? selected : "omit";
       }
 
       function fillModels(models, selected) {
@@ -187,7 +188,7 @@
           const settings = result?.settings || {};
           fields.enabled.checked = settings.enabled !== false;
           fillModels(result?.models, settings.modelKey || "");
-          fillThinkingLevels(settings.thinkingLevel || "off");
+          fillThinkingLevels(settings.thinkingLevel);
           fields.prompt.value = String(settings.promptTemplate || "");
           updatePromptValidation();
           showStatus("");
@@ -220,9 +221,9 @@
         }
       });
 
-      bridge.on("appearance:changed", (appearance) => setLocale(appearance?.language));
-      bridge.invoke("app.getAppearance").then((appearance) => setLocale(appearance?.language)).catch(() => {});
       setLocale("en");
+      bridge.on("appearance:changed", (appearance) => setLocale(appearance?.locale));
+      bridge.invoke("app.getAppearance").then((appearance) => setLocale(appearance?.locale)).catch(() => {});
       void load();
     </script>
   </body>

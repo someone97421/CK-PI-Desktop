@@ -18,8 +18,8 @@ import type {
   PluginLlmContext,
   PluginModelInfo,
 } from "@pi-desktop/plugin-sdk";
-import type { AppSettings, ContextCompactionRecord, SessionDetail, ThinkingLevel, UiMessage } from "@pi-desktop/shared";
-import { OAUTH_AUTH_KIND, THINKING_LEVELS } from "@pi-desktop/shared";
+import type { AppSettings, ContextCompactionRecord, SessionDetail, SessionThinkingLevel, ThinkingLevel, UiMessage } from "@pi-desktop/shared";
+import { isSessionThinkingLevel, OAUTH_AUTH_KIND } from "@pi-desktop/shared";
 import type { PluginServicesDependencies } from "./services/plugin-services";
 
 export function parsePluginModelKey(modelKey: string): { providerId: string; modelId: string } | null {
@@ -31,8 +31,8 @@ export function parsePluginModelKey(modelKey: string): { providerId: string; mod
   };
 }
 
-export function asPluginThinkingLevel(value: unknown): ThinkingLevel {
-  return THINKING_LEVELS.includes(value as ThinkingLevel) ? (value as ThinkingLevel) : "off";
+export function asPluginThinkingLevel(value: unknown): SessionThinkingLevel {
+  return isSessionThinkingLevel(value) ? value : "off";
 }
 
 type ListedProvider = {
@@ -230,15 +230,17 @@ export function createPluginCompletion({ getHost, resolveAgentModel, vendorOAuth
     const sessionContext = input.includeSessionContext && input.sessionId
       ? await readPluginSessionContext(host, input.sessionId, input.stripToolName, input.signal, session)
       : undefined;
+    // 不支持推理的模型在会话配置里会被归为 off，但请求仍须遵守显式的不发送选项。
+    const thinkingLevel = input.thinkingLevel === "omit" ? "omit" : launch.thinkingLevel;
     const result = await complete(
       runtimeProvider,
       pluginCompleteContext({ ...input, sessionContext }),
-      launch.thinkingLevel,
+      thinkingLevel,
       { signal: input.signal, sessionId: launchSessionId, emptyErrorCode: "INVALID_ARGUMENT", emptyErrorMessage: "The model returned no text." },
     );
     return {
       text: result.text, modelKey: `${launch.providerId}/${launch.modelId}`,
-      thinkingLevel: launch.thinkingLevel, usage: result.usage,
+      thinkingLevel, usage: result.usage,
     };
   };
 }
