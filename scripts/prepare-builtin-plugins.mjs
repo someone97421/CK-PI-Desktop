@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -31,6 +32,17 @@ export const BUILTIN_PLUGIN_SOURCES = [
     id: "local.canvas-bridge", directory: "canvas-bridge", enabledByDefault: false,
     assets: ["panel", "README.md"], browserEntries: [],
   },
+  {
+    id: "local.blender-bridge", directory: "blender-bridge", enabledByDefault: false,
+    supported: process.platform === "darwin" && process.arch === "arm64",
+    assets: ["bridge.py", "renderer/index.html", "renderer/panel.js", "mcp/launch.sh", "mcp/server.py", "mcp/blender_bridge.py"], browserEntries: [],
+    prepareNative(source, destination) {
+      execFileSync("/usr/bin/xcrun", ["clang", "-arch", "arm64", "-mmacosx-version-min=12.0",
+        "-dynamiclib", "-fobjc-arc", "-O2", "-framework", "Cocoa", "-framework", "CoreGraphics",
+        "-install_name", "@rpath/dock.dylib", join(source, "dock.m"), "-o", join(destination, "dock.dylib")],
+      { stdio: "inherit" });
+    },
+  },
 ];
 
 export async function prepareBuiltinPlugins(root, resources = join(root, "apps/desktop/resources/plugins")) {
@@ -39,8 +51,9 @@ export async function prepareBuiltinPlugins(root, resources = join(root, "apps/d
   const scratch = process.env.PI_SCRATCH_DIR || tmpdir();
   await mkdir(scratch, { recursive: true });
   const staging = await mkdtemp(join(scratch, "builtin-plugins-"));
+  const supported = BUILTIN_PLUGIN_SOURCES.filter((plugin) => plugin.supported !== false);
   try {
-    for (const plugin of BUILTIN_PLUGIN_SOURCES) {
+    for (const plugin of supported) {
       const source = join(root, "plugins", plugin.directory);
       const destination = join(staging, plugin.id);
       const manifest = JSON.parse(await readFile(join(source, "manifest.json"), "utf8"));
@@ -52,6 +65,7 @@ export async function prepareBuiltinPlugins(root, resources = join(root, "apps/d
       for (const asset of plugin.assets) {
         await cp(join(source, asset), join(destination, asset), { recursive: true });
       }
+      plugin.prepareNative?.(source, destination);
       await build({
         entryPoints: [join(source, manifest.main)],
         outfile: join(destination, manifest.main),
@@ -80,9 +94,10 @@ export async function prepareBuiltinPlugins(root, resources = join(root, "apps/d
     for (const plugin of BUILTIN_PLUGIN_SOURCES) {
       const destination = join(resources, plugin.id);
       await rm(destination, { recursive: true, force: true });
+      if (plugin.supported === false) continue;
       await cp(join(staging, plugin.id), destination, { recursive: true });
     }
-    console.log(`已准备 ${BUILTIN_PLUGIN_SOURCES.length} 个内置插件`);
+    console.log(`已准备 ${supported.length} 个内置插件`);
   } finally {
     await rm(staging, { recursive: true, force: true });
   }

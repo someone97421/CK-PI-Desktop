@@ -24,6 +24,7 @@ apps/desktop/resources/plugins/local.codex-pet/
 apps/desktop/resources/plugins/ck.follow-up/
 apps/desktop/resources/plugins/local.antigravity-cli-subagent/
 apps/desktop/resources/plugins/local.canvas-bridge/
+apps/desktop/resources/plugins/local.blender-bridge/
 apps/desktop/resources/browse/
 
 # Local design-source exports

@@ -197,7 +197,7 @@ test("bundled plugins are packaged and located at runtime", () => {
 test("内置插件保留各自 ID 和完整资源，浏览器连接默认启用", () => {
   assert.deepEqual(BUILTIN_PLUGIN_SOURCES.map((plugin) => plugin.id), [
     "net.aiuo.session-title", "local.lan-remote-control", "local.codex-pet", "ck.follow-up",
-    "local.antigravity-cli-subagent", "local.canvas-bridge",
+    "local.antigravity-cli-subagent", "local.canvas-bridge", "local.blender-bridge",
   ]);
   for (const plugin of BUILTIN_PLUGIN_SOURCES) {
     const source = resolve("../../plugins", plugin.directory);
@@ -224,5 +224,18 @@ test("Antigravity 子代理只随包分发所需的运行文件", () => {
   assert.equal(plugin.enabledByDefault, false);
   assert.deepEqual([...plugin.assets].sort(), [
     "agy.js", "mcp-server.js", "renderer/index.html", "renderer/panel.css", "renderer/panel.js", "report-settings.js",
+  ]);
+});
+
+test("Blender 桥接仅在 Apple 芯片 Mac 内置，保留原生窗口、工作面板和 MCP 入口", () => {
+  const plugin = BUILTIN_PLUGIN_SOURCES.find(({ id }) => id === "local.blender-bridge");
+  assert.equal(plugin.supported, process.platform === "darwin" && process.arch === "arm64");
+  const source = resolve("../../plugins", plugin.directory);
+  const { contributes } = JSON.parse(read(`${source}/manifest.json`));
+  assert.equal(typeof plugin.prepareNative, "function");
+  assert.ok(existsSync(resolve(source, "dock.m")));
+  assert.deepEqual([...plugin.assets].sort(), [
+    "bridge.py", "mcp/blender_bridge.py", contributes.mcpServers[0].args[0], "mcp/server.py",
+    contributes.views[0].entry, "renderer/panel.js",
   ]);
 });
