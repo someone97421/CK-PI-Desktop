@@ -219,7 +219,7 @@ pnpm build:pi-host
 
 桌面应用随包内置以下插件：
 
-- **基础能力**：浏览器（`pi.browser`）、文件管理器（`pi.file-manager`）、终端（`pi.terminal`）、子代理观测（`local.subagent-observer`）
+- **基础能力**：浏览器（`pi.browser`）、文件管理器（`pi.file-manager`）、本地与 SSH 终端（`cc.fee.pi-terminal`）、子代理观测（`local.subagent-observer`）
 - **局域网与浏览器协作**：[局域网远程控制](plugins/lan-remote-control/README.md)（`local.lan-remote-control`，默认启用，提供本机/局域网网页与 Chrome 侧栏连接）
 - **可选内置体验**（默认关闭，可在插件页一键启用）：[画布](plugins/canvas-bridge/README.md)（`local.canvas-bridge`，支持在对话中跟进生成任务、审批卡和图音速览）、[Codex 宠物](plugins/codex-pet/README.md)（`local.codex-pet`）、会话自动命名（`net.aiuo.session-title`）、追问建议气泡（`ck.follow-up`，源码见 [`plugins/next-reply/`](plugins/next-reply/)）、[Antigravity CLI 子代理](plugins/antigravity-cli-subagent/README.md)（`local.antigravity-cli-subagent`，开发中，复用本机 `agy` 登录态执行子代理任务）
 

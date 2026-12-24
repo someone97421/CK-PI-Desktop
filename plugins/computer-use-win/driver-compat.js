@@ -17,8 +17,13 @@ function driverRequest(name, args, modern) {
     return { max_image_dimension: args.value };
   }
   if (name === "get_window_state") return { ...args, tree_format: "elements" };
+  // macOS 的启动路径归入 name；Windows 仍有独立的路径参数。
+  if (process.platform === "darwin" && name === "launch_app" && (args.launch_path || args.path)) {
+    return { name: args.launch_path || args.path };
+  }
   if (TOKEN_ACTIONS.has(name)) {
     const { element_index, snapshot_id, ...payload } = args;
+    if (name === "set_value") delete payload.delivery_mode;
     return payload;
   }
   return args;
@@ -69,8 +74,10 @@ function driverResponse(name, result, args, modern) {
     });
     return { ...result, structuredContent: { ...state, windows } };
   }
-  if (result.isError && (TOKEN_ACTIONS.has(name) || name === "drag" || name === "launch_app")) {
-    const code = state.refusal?.code || state.code;
+  if ((result.isError || state.effect === "refused") && (TOKEN_ACTIONS.has(name) || name === "drag" || name === "launch_app")) {
+    // 0.85 的动作错误也可能发生在部分执行之后，只有明确拒绝才按未发送处理。
+    if (state.delivery?.delivered_count > 0) return result;
+    const code = state.refusal?.code || state.code || (state.effect === "refused" && state.error?.code);
     const captureRefused = args.capture_id && state.effect === "refused" && /^Capture-bound click refused:/.test(result.content?.[0]?.text || "");
     if (PRE_DISPATCH_CODES.has(code) || captureRefused) {
       return { ...result, structuredContent: { ...state, delivery: "not_sent", transport_sent: false } };

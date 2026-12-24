@@ -25,16 +25,17 @@ try {
   await cp(join(shared, "skills/office-workflows.md"), join(staging, "skills/office-workflows.md"));
   const manifest = JSON.parse(await readFile(join(shared, "manifest.json"), "utf8"));
   const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-  manifest.name = "Computer Use（Mac 常驻版）";
+  manifest.name = "电脑控制（Mac 常驻版）";
   manifest.version = pkg.version;
-  manifest.description = "Mac 桌面控制，内置完整离线签名驱动，自动启动、常驻恢复和一键权限引导，支持 Apple Silicon 与 Intel。";
+  manifest.description = "适用于 Apple Silicon 和 Intel Mac，内置签名驱动，支持离线部署、自动启动、异常恢复和系统权限引导。";
   manifest.i18n["zh-CN"].name = manifest.name;
   manifest.i18n["zh-CN"].description = manifest.description;
   manifest.i18n.en.name = "Computer Use (Mac Resident)";
   manifest.i18n.en.description = "macOS desktop automation with a complete bundled signed runtime, automatic startup, recovery and permission setup. Supports Apple Silicon and Intel.";
   manifest.ui.title = { "zh-CN": manifest.name, en: manifest.i18n.en.name };
   manifest.ui.height = 740;
-  manifest.contributes.commands[0].title = `${manifest.name}: 打开面板`;
+  manifest.contributes.commands[0].title = `${manifest.name}：打开面板`;
+  manifest.contributes.commands[0].keywords.push("mac");
   // 工具声明沿用现有插件；只复用平台无关的 Office 知识。
   manifest.contributes.skills = ["skills/office-workflows.md"];
   const require = createRequire(import.meta.url);

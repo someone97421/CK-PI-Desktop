@@ -32,6 +32,7 @@
 - 按北京时间 `Asia/Shanghai` 构建开始时间计版：用户可见 `YYYYMMDD-HHMMSS`，内部 SemVer `YYMM.DDHH.MMSS`（去前导零，Windows 数字版本末尾补 `.0`，支持 2000–2099）。
 - `scripts/prepare-build.mjs` 同步各包/Cargo 版本及共享常量；`packages/shared/src/app-build.ts` 为生成文件，禁止手工修改。
 - 正式构建、开发启动、打包统一走 `scripts/build.mjs`；同一次多平台构建通过 `THIS_IS_A_AGENT_BUILD_TIME` 复用同一 ISO 时间。构建产生的版本文件改动不要自动提交。
+- macOS 本机与 Actions 的两种架构使用同一张 `CK PI Desktop Code Signing` 自签证书，签名钩子按公开指纹选取，缺失时不回退到临时签名。换构建机需从原钥匙串导出并导入同一份含私钥的 P12；Actions 使用仓库 Secrets `MAC_SIGNING_P12`（Base64）和 `MAC_SIGNING_PASSWORD`。不要重新生成同名证书，变更签名身份会影响已有系统授权。自签不等于 Apple 公证。
 - 应用内更新记录用 `fork-changelog.ts`；GitHub Release 正文以 `docs/RELEASE-NOTES.md` 为主（以当前 GitHub latest 正式发布标签到本次提交的累计实际变更为区间，中间预发布不改基线）。发布标签用内部 SemVer（如 `v2609.1622.3045`），且须附带 `latest*.yml` 与安装文件。
 
 ---

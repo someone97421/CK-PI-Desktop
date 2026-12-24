@@ -68,7 +68,7 @@ test("old child stdout and stderr cannot reach a replacement session", async () 
 test("stop during startup allows immediate restart and old startup cannot kill the replacement", async () => {
   const f = fixture();
   const first = f.runtime.start();
-  const firstRejected = assert.rejects(first, /cancelled or replaced/);
+  const firstRejected = assert.rejects(first, /启动已取消或被新的请求替代/);
   f.runtime.stop("stop during startup");
   const second = f.runtime.start();
   assert.notEqual(first, second);

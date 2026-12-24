@@ -62,8 +62,8 @@ window.piDesktop = {
   },
 };
 const rootNode = createRoot(document.getElementById("root"));
-const render = () => flushSync(() => rootNode.render(React.createElement(ComputerUseSettings, {
-  t: i18n.t.bind(i18n), settings: { computerUse: { enabled: false } }, providers: [],
+const render = (computerUse = { enabled: false }) => flushSync(() => rootNode.render(React.createElement(ComputerUseSettings, {
+  t: i18n.t.bind(i18n), settings: { computerUse }, providers: [],
   saveSettings() { throw new Error("Requesting permission must not enable computer use or create a grant"); },
 })));
 const frame = () => new Promise(requestAnimationFrame);
@@ -77,13 +77,14 @@ async function until(predicate, message) {
   throw new Error(message + ": " + document.body.textContent);
 }
 const button = () => [...document.querySelectorAll("button")]
-  .find((node) => /Accessibility not requested|Accessibility denied/.test(node.textContent));
+  .find((node) => node.textContent.includes("Accessibility not granted"));
 const message = () => document.querySelector('[role="status"]');
 function reply(data = capabilities) { requests.shift()({ ok: true, data: { ...data } }); }
 
 window.computerPermissionProbe = async () => {
   render();
-  await until(() => document.body.textContent.includes("Accessibility not requested"), "status missing");
+  await until(() => !!button(), "status missing");
+  check(!document.body.textContent.includes("not requested"), "未知的授权历史不应显示为未申请");
   check(requestCount === 0, "opening Settings requested OS permission");
   check(button(), "missing Accessibility status must be a clickable button");
   button().focus();
@@ -93,21 +94,28 @@ window.computerPermissionProbe = async () => {
   await settle();
   check(requestCount === 1, "duplicate clicks launched duplicate requests");
   check(document.querySelector('button[aria-busy="true"]')?.disabled, "pending request has no disabled busy feedback");
-  capabilities.accessibility = "not-requested";
+  capabilities.applicationAccessibility = "denied";
   reply();
   await until(() => !!button() && !button().disabled, "request button did not recover");
   check(message()?.textContent.includes("System Settings"), "still-missing permission has no manual-grant guidance");
+  check(message()?.textContent.includes("Remove the entry"), "缺少旧授权修复指引");
   await until(() => permissionTimers.size === 1, "permission follow-up timer missing");
   capabilities.applicationAccessibility = "granted";
   const beforePoll = readCount;
   [...permissionTimers.values()][0]();
-  await until(() => document.body.textContent.includes("Accessibility granted"), "app grant did not update without a focus event");
+  await until(() => document.body.textContent.includes("Only the app is authorized"), "应用授权后没有显示后端状态");
   check(readCount > beforePoll && !button(), "authorized app remained actionable");
   check(message()?.textContent.includes("backend"), "backend denial was hidden behind the app grant");
-  await until(() => permissionTimers.size === 0, "granted app kept polling");
+  check(permissionTimers.size === 1, "后端尚未授权时不应停止检查");
   capabilities.accessibility = "granted";
-  window.dispatchEvent(new Event("focus"));
-  await until(() => !message(), "backend recovery did not clear the diagnostic");
+  [...permissionTimers.values()][0]();
+  await until(() => !message() && permissionTimers.size === 0, "后端权限恢复后应移除提示并停止检查");
+  check(document.body.textContent.includes("Accessibility granted"), "完整授权未显示");
+  render({ enabled: true, defaultCapture: "a11y-and-pixels" });
+  check(document.body.textContent.includes("Screen Recording"), "截图模式缺少录屏权限提示");
+  render({ enabled: true, defaultCapture: "a11y-only" });
+  check(!document.body.textContent.includes("Screen Recording"), "仅辅助功能模式不应提示录屏");
+  render();
   delete capabilities.applicationAccessibility;
 
   capabilities.accessibility = "denied";

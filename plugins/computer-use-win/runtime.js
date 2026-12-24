@@ -1843,7 +1843,7 @@ class ComputerUseRuntime {
     revision = this._observationRevision || 0;
     const payload = { pid: target.pid, window_id: target.window_id, include_screenshot: includeScreenshot,
       include_accessibility_tree: includeTree, max_depth: Number(args.max_tree_depth) || 20,
-      max_elements: Number(args.max_tree_nodes) || 400, max_dimension: MAX_IMAGE_DIMENSION };
+      max_elements: Number(args.max_tree_nodes) || 400, max_image_dimension: MAX_IMAGE_DIMENSION };
     let result;
     let treeError = null;
     const captureContext = context || { active: true, deadline: Date.now() + RPC_TIMEOUT_MS + 10000 };
@@ -2480,7 +2480,7 @@ class ComputerUseRuntime {
   async ensureRunning() {
     if (this.status === "running" && this.child) return;
     if (this.stoppedByUser) {
-      throw new Error("Computer Use is stopped (Esc or panel). Start it from the Computer Use panel.");
+      throw new Error("电脑控制已停止，请在插件面板中点击「启动」。");
     }
     await this.start();
   }
@@ -2544,9 +2544,9 @@ class ComputerUseRuntime {
         this.lastError = why;
       }
     };
-    child.on("error", (err) => onDead(`runtime spawn failed: ${err.message}`));
+    child.on("error", (err) => onDead(`驱动启动失败：${err.message}`));
     child.on("exit", (code, signal) => {
-      onDead(`runtime exited (${signal || code})`);
+      onDead(`驱动已退出（${signal || code}）`);
     });
     try {
       const init = await this._rpcUnlocked(
@@ -2558,11 +2558,11 @@ class ComputerUseRuntime {
         },
         START_TIMEOUT_MS,
       );
-      if (this.child !== child || this.stoppedByUser) throw new Error("Driver startup was cancelled or replaced");
+      if (this.child !== child || this.stoppedByUser) throw new Error("驱动启动已取消或被新的请求替代。");
       this._write({ jsonrpc: "2.0", method: "notifications/initialized" });
       if (init?.serverInfo?.version) this.info.version = init.serverInfo.version;
       await this._cua("set_config", { key: "max_image_dimension", value: MAX_IMAGE_DIMENSION }, START_TIMEOUT_MS).catch(() => {});
-      if (this.child !== child || this.stoppedByUser) throw new Error("Driver startup was cancelled or replaced");
+      if (this.child !== child || this.stoppedByUser) throw new Error("驱动启动已取消或被新的请求替代。");
       this.status = "running";
     } catch (err) {
       if (this.child === child) {
@@ -2649,7 +2649,7 @@ class ComputerUseRuntime {
 
   _write(obj) {
     const child = this.child;
-    if (!child) throw new Error("runtime is not running");
+    if (!child) throw new Error("驱动未运行。");
     child.stdin.write(`${JSON.stringify(obj)}\n`);
   }
 
@@ -2681,7 +2681,7 @@ class ComputerUseRuntime {
 
   _rpcUnlocked(method, params, timeoutMs) {
     const child = this.child;
-    if (!child) return Promise.reject(new Error("runtime is not running"));
+    if (!child) return Promise.reject(new Error("驱动未运行。"));
     const id = this.nextId++;
     const payload = `${JSON.stringify({ jsonrpc: "2.0", id, method, params: params || {} })}\n`;
     return new Promise((resolve, reject) => {

@@ -36,7 +36,7 @@ function normalize(value) {
 
 function parseAllowlist(raw) {
   return String(raw || "")
-    .split(/[\n,;]+/)
+    .split(/[\n,;，；]+/)
     .map((item) => item.trim())
     .filter(Boolean);
 }

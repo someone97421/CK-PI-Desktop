@@ -34,6 +34,7 @@
   "devDependencies": {
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-mcp": "1.10.0",
+    "@electron/osx-sign": "1.3.3",
     "@pi-desktop/agent-host": "workspace:*",
     "@pi-desktop/agent-runtime": "workspace:*",
     "@pi-desktop/computer-use": "workspace:*",
@@ -150,6 +151,8 @@
     ],
     "mac": {
       "identity": "-",
+      "sign": "./scripts/sign-mac.mjs",
+      "timestamp": "none",
       "artifactName": "this-is-a-agent-20261214-134347-${arch}-mac.${ext}",
       "target": [
         {

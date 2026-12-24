@@ -25,7 +25,7 @@ export function ComputerUseSettings({
   saveSettings: (patch: Partial<AppSettings>) => Promise<void>;
 }) {
   const value: ComputerUseSettingsValue = settings.computerUse ?? { enabled: false };
-  const { capabilities, requesting, waiting, errorCode, requestPermission } = useComputerPermission();
+  const { capabilities, requesting, waiting, backendMissing, errorCode, requestPermission } = useComputerPermission();
   const models = useMemo(() => providers.filter((provider) => provider.enabled).flatMap((provider) =>
     provider.models.map((model) => ({
       id: `${provider.id}\u0000${model.id}`,
@@ -39,8 +39,8 @@ export function ComputerUseSettings({
   );
   const unsupported = capabilities?.backend === "unsupported";
   const accessibility = capabilities?.applicationAccessibility ?? capabilities?.accessibility;
-  const backendPermissionMissing = capabilities?.applicationAccessibility === "granted"
-    && capabilities.accessibility !== "granted";
+  const needsPermission = capabilities && needsAccessibilityRequest(capabilities);
+  const capture = value.defaultCapture ?? COMPUTER_USE_DEFAULTS.capture;
 
   const patch = (next: Partial<ComputerUseSettingsValue>) =>
     void saveSettings({ computerUse: { ...value, ...next } });
@@ -64,7 +64,7 @@ export function ComputerUseSettings({
               <Badge tone={unsupported ? "warning" : "neutral"}>
                 {unsupported ? t("computerUse.platformUnsupported") : capabilities.backend}
               </Badge>
-              {needsAccessibilityRequest(capabilities) ? (
+              {needsPermission ? (
                 <Button
                   size="sm"
                   className="computer-use-permission-button"
@@ -73,11 +73,11 @@ export function ComputerUseSettings({
                   aria-busy={requesting}
                   onClick={() => { void requestPermission(); }}
                 >
-                  {requesting ? t("computerUse.requestingPermission") : t(`computerUse.permission.${accessibility}`)}
+                  {requesting ? t("computerUse.requestingPermission") : t("computerUse.accessibilityMissing")}
                 </Button>
               ) : (
-                <Badge tone={accessibility === "granted" ? "neutral" : "warning"}>
-                  {t(`computerUse.permission.${accessibility}`)}
+                <Badge tone={accessibility === "granted" && !backendMissing ? "neutral" : "warning"}>
+                  {backendMissing ? t("computerUse.appOnly") : t(`computerUse.permission.${accessibility}`)}
                 </Badge>
               )}
             </>
@@ -86,17 +86,14 @@ export function ComputerUseSettings({
           )}
         </div>
       </SettingsRow>
-      {(waiting || errorCode) && (
+      {errorCode ? (
         <p className="computer-use-status-error" role="status">
-          {errorCode
-            ? t("computerUse.permissionRequestFailed", { code: errorCode })
-            : t("computerUse.permissionPending")}
+          {t("computerUse.permissionRequestFailed", { code: errorCode })}
         </p>
-      )}
-      {backendPermissionMissing && (
-        <p className="computer-use-status-error" role="status">
-          {t("computerUse.backendPermissionMissing")}
-        </p>
+      ) : backendMissing ? (
+        <div className="computer-use-hint" role="status">{t("computerUse.backendPermissionMissing")}</div>
+      ) : needsPermission && (value.enabled || waiting) && (
+        <div className="computer-use-hint" role="status">{t("computerUse.permissionPending")}</div>
       )}
 
       {value.enabled && (
@@ -120,7 +117,7 @@ export function ComputerUseSettings({
           <SettingsRow title={t("computerUse.capture")}>
             <SettingsMenuSelect
               label={t("computerUse.capture")}
-              value={value.defaultCapture ?? COMPUTER_USE_DEFAULTS.capture}
+              value={capture}
               onChange={(next) => patch({ defaultCapture: next === "a11y-and-pixels" ? next : "a11y-only" })}
               options={[
                 { id: "a11y-only", label: t("computerUse.captureA11yOnly") },
@@ -128,6 +125,9 @@ export function ComputerUseSettings({
               ]}
             />
           </SettingsRow>
+          {capture === "a11y-and-pixels" && capabilities?.platform === "darwin" && capabilities.capture !== "granted" && (
+            <div className="computer-use-hint" role="status">{t("computerUse.capturePermissionMissing")}</div>
+          )}
         </>
       )}
     </SettingsCard>

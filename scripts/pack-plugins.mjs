@@ -31,7 +31,7 @@ try {
   });
   const { pack } = await import(pathToFileURL(devkit).href);
   const sources = [
-    ...["pi.browser", "pi.file-manager", "pi.terminal", "local.subagent-observer"].map((id) =>
+    ...["pi.browser", "pi.file-manager", "cc.fee.pi-terminal", "local.subagent-observer"].map((id) =>
       [join(root, "apps/desktop/resources/plugins", id)]),
     ...["net.aiuo.session-title", "ck.follow-up"].map((id) => [join(builtin, id)]),
     [join(root, "plugins", "canvas-bridge")],

@@ -115,10 +115,11 @@ try {
         if (process.platform !== "win32") {
           chmodSync(join(desktop, "this-is-a-agent-macOS-open.command"), 0o755);
           // 内置 PTY 必须在打包前可执行：只读 DMG / 安装目录无法依赖运行时 chmod。
-          const terminalVendor = join(desktop, "resources/plugins/pi.terminal/vendor");
+          const terminal = join(desktop, "resources/plugins/cc.fee.pi-terminal");
+          chmodSync(join(terminal, "vendor/font-list/libs/darwin/fontlist"), 0o755);
           for (const platform of ["darwin", "linux"]) {
             for (const arch of ["arm64", "x64"]) {
-              chmodSync(join(terminalVendor, `pi-pty-${platform}-${arch}`), 0o755);
+              chmodSync(join(terminal, "bin", `${platform}-${arch}`, "fancy-pty-helper"), 0o755);
             }
           }
         }

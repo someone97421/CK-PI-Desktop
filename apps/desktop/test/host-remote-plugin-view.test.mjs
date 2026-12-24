@@ -113,15 +113,15 @@ test("调用把请求会话的项目与实际 worktree 交给原面板桥", asyn
   ]);
 });
 
-test("pi.terminal 实际入口和引用的全部 JS/CSS 可由宿主读取", async () => {
-  const root = fileURLToPath(new URL("../resources/plugins/pi.terminal/", import.meta.url));
+test("内置 PI-Terminal 的实际入口和全部 JS/CSS 可由宿主读取", async () => {
+  const root = fileURLToPath(new URL("../resources/plugins/cc.fee.pi-terminal/", import.meta.url));
   const manifest = JSON.parse(await readFile(join(root, "manifest.json"), "utf8"));
   const { request } = makeHandler(root, manifest);
   const { entry } = await request("open");
-  assert.equal(entry, "renderer/index.html");
+  assert.equal(entry, "views/index.html");
   const html = await readFile(join(root, entry), "utf8");
   const references = [...html.matchAll(/\b(?:src|href)="\.\/([^"\s]+\.(?:js|css))"/g)].map(([, path]) => path);
-  assert.equal(references.length, 8);
+  assert.deepEqual(references.sort(), ["assets/view.css", "assets/view.js", "assets/xterm.css"]);
   for (const path of [entry, ...references.map((ref) => `${dirname(entry)}/${ref}`)]) {
     const asset = await request("asset", { path });
     assert.deepEqual(Buffer.from(asset.body, "base64"), await readFile(join(root, path)), path);

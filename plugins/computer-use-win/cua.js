@@ -76,7 +76,8 @@ function probe({ refresh = false, verify = false } = {}) {
     if (process.platform !== "win32" || process.arch !== "x64") error = "此插件包仅适用于 Windows x64。";
     else if (!runtimeDir) error = "插件数据目录不可用，请重新加载插件。";
     else if (!fs.existsSync(ARCHIVE)) error = "包内运行文件缺失，请重新导入 Win 版插件包。";
-    cached = { installed: !error, bundled: true, path: binary, version: vendor.version, mcpCommand: binary, mcpArgs: ["mcp"], error };
+    // 新版默认只展示合并后的工具，插件需要独立的窗口、键鼠和状态接口。
+    cached = { installed: !error, bundled: true, path: binary, version: vendor.version, mcpCommand: binary, mcpArgs: ["mcp", "--legacy-mcp"], error };
   }
   if (verify && cached.installed && !verified) {
     try {
@@ -109,6 +110,6 @@ function doctor() {
   const info = probe({ refresh: true, verify: true });
   if (!info.installed || info.error) return { code: 1, text: info.error };
   const result = runCapture(info.mcpCommand, ["doctor"], 20_000);
-  return { code: result.status ?? 1, text: `${result.stdout}\n${result.stderr}`.trim() || result.error || `doctor exited ${result.status}` };
+  return { code: result.status ?? 1, text: `${result.stdout}\n${result.stderr}`.trim() || result.error || `诊断退出码：${result.status}` };
 }
 module.exports = { configure, probe, doctor, childEnv, stopService };

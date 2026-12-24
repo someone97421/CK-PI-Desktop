@@ -47,8 +47,15 @@
 | COMPAT-031 | 保留 | 画布桥接与旧宿主、旧服务媒体返回 | 2026-12-15 |
 | COMPAT-032 | 保留 | schema 38→40、PTC、跨轮回报及退役设置 | 2026-12-20 |
 | COMPAT-033 | 保留 | schema 40→44、任务槽、旧投递回执与回答产物 | 2026-12-22 |
+| COMPAT-034 | 保留 | 内置终端切换到 PI-Terminal-CK | 2026-12-24 |
 
 ## 仍需跟踪
+
+### COMPAT-034：内置终端切换
+
+仅分发 `cc.fee.pi-terminal`。沿用该 ID 的启用状态、作用域、设置、SSH 档案和凭据；同版或更高版本的用户副本仍优先。原 `pi.terminal` 的内置记录随启动移除，不删除其数据，也不把旧 Shell profiles 当作 SSH 档案导入。用户另行安装的旧插件仍归用户管理，出现两个入口时可在插件页停用旧版。
+
+源码在 `someone97421/PI-Terminal-CK`，更新时用 `npm ci`、`npm run builtin` 生成 `dist/stage`，整体替换 [固定版本资源](../apps/desktop/resources/plugins/cc.fee.pi-terminal/manifest.json)，保留六平台 helper、字体资源和许可证。桌面构建不访问插件源码仓库。
 
 ### COMPAT-033：schema 40→44 与会话 Epoch 2
 

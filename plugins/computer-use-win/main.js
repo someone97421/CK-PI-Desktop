@@ -102,13 +102,10 @@ async function onLoad() {
   }
   const executors = makeExecutors(runtime, loadSettings);
 
+  const manifest = require("./manifest.json");
   await pi.commands.register({
-    id: COMMAND_ID,
-    title: "Computer Use（Win 版）: 打开面板",
-    keywords: ["computer use", "cua", "desktop", "自动化", "桌面"],
-    run: async () => {
-      await pi.ui.openPanel({ title: "Computer Use（Win 版）" });
-    },
+    ...manifest.contributes.commands[0],
+    run: () => pi.ui.openPanel({ title: manifest.name }),
   });
 
   for (const tool of ALL_TOOLS) {
@@ -160,7 +157,7 @@ async function onPanelInvoke(channel, payload) {
   if (channel === "cu.state") return panelState();
   if (channel === "cu.start" || channel === "cu.repair") {
     const settings = await loadSettings();
-    if (settings.enabled === false) return fail(new Error("Plugin is disabled in settings."));
+    if (settings.enabled === false) throw new Error("请先在设置中启用电脑控制。");
     if (channel === "cu.repair") {
       runtime.stop("正在修复运行环境");
       await stopService();
@@ -170,7 +167,7 @@ async function onPanelInvoke(channel, payload) {
     return panelState();
   }
   if (channel === "cu.stop") {
-    runtime.stop("stopped from panel");
+    runtime.stop("已从面板急停");
     return panelState();
   }
   if (channel === "cu.doctor") {
@@ -183,7 +180,7 @@ async function onPanelInvoke(channel, payload) {
     await pi.plugin.setSettings({ ...settings, allowlist });
     return panelState();
   }
-  throw Object.assign(new Error(`unsupported panel channel: ${channel}`), { code: "UNSUPPORTED" });
+  throw Object.assign(new Error(`不支持的面板操作：${channel}`), { code: "UNSUPPORTED" });
 }
 
 module.exports = { onLoad, onUnload, onPanelInvoke };

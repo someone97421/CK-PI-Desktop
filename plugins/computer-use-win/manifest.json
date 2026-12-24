@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "cn.star.computer-use",
-  "name": "Computer Use（Win 版）",
-  "version": "0.5.0",
-  "description": "Windows x64 桌面控制，内置离线运行环境、Office 知识和应用操作技能，支持允许列表和急停。",
+  "name": "电脑控制（Windows 版）",
+  "version": "0.5.1",
+  "description": "适用于 Windows x64，内置离线驱动，支持桌面操作、Office 工作流、应用范围设置和急停。",
   "author": "TheFlareStar",
   "license": "MPL-2.0",
   "i18n": {
@@ -13,18 +13,18 @@
       "safetyNotes": "Runs the bundled cua-driver MCP runtime to capture windows and send mouse/keyboard input. Existing tool permissions, denylist and optional allowlist apply. Screenshots are returned to the agent; this plugin does not upload them."
     },
     "zh-CN": {
-      "name": "Computer Use（Win 版）",
-      "description": "Windows x64 桌面控制，内置离线运行环境、Office 知识和应用操作技能，支持允许列表和急停。",
-      "safetyNotes": "插件会启动包内 cua-driver MCP，可截取窗口并发送键鼠。保留工具权限、内置拒绝列表和可选允许列表。截图回给智能体，本插件不主动上传。"
+      "name": "电脑控制（Windows 版）",
+      "description": "适用于 Windows x64，内置离线驱动，支持桌面操作、Office 工作流、应用范围设置和急停。",
+      "safetyNotes": "插件通过内置驱动截取窗口并发送键鼠操作，遵循工具权限、内置拒绝列表和可选的允许列表。截图会返回给智能体，插件不会主动上传。"
     }
   },
-  "safetyNotes": "Runs the bundled cua-driver MCP runtime to capture windows and send mouse/keyboard input. Existing tool permissions, denylist and optional allowlist apply. Screenshots are returned to the agent; this plugin does not upload them.",
+  "safetyNotes": "插件通过内置驱动截取窗口并发送键鼠操作，遵循工具权限、内置拒绝列表和可选的允许列表。截图会返回给智能体，插件不会主动上传。",
   "main": "main.js",
   "ui": {
     "panel": "renderer/index.html",
     "title": {
       "en": "Computer Use (Windows)",
-      "zh-CN": "Computer Use（Win 版）"
+      "zh-CN": "电脑控制（Windows 版）"
     },
     "width": 760,
     "height": 820
@@ -33,8 +33,9 @@
     "commands": [
       {
         "id": "computer-use.open",
-        "title": "Computer Use（Win 版）: 打开面板",
+        "title": "电脑控制（Windows 版）：打开面板",
         "keywords": [
+          "电脑控制",
           "computer use",
           "cua",
           "desktop",
@@ -42,7 +43,7 @@
           "自动化",
           "桌面"
         ],
-        "category": "Productivity"
+        "category": "效率工具"
       }
     ],
     "agentTools": [
@@ -601,19 +602,19 @@
     "settings": [
       {
         "key": "enabled",
-        "title": "Enable Computer Use",
+        "title": "启用电脑控制",
         "type": "boolean",
         "default": true
       },
       {
         "key": "autoStart",
-        "title": "Start runtime when the plugin loads",
+        "title": "加载插件时自动启动驱动",
         "type": "boolean",
         "default": true
       },
       {
         "key": "allowlist",
-        "title": "Allowed apps (comma or newline; empty = all except denylist)",
+        "title": "允许操作的应用（用逗号或换行分隔，留空仅排除内置拒绝列表）",
         "type": "string",
         "default": ""
       }

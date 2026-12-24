@@ -13,7 +13,8 @@ export function applicationAccessibility(
   if (capabilities.platform !== "darwin" || capabilities.backend !== "macos-ax") return capabilities;
   const granted = systemPreferences.isTrustedAccessibilityClient(false)
     || (prompt && systemPreferences.isTrustedAccessibilityClient(true));
-  return { ...capabilities, applicationAccessibility: granted ? "granted" : "not-requested" };
+  // AX 只回答当前进程是否受信任，无法区分未申请、拒绝和更新后旧授权失效。
+  return { ...capabilities, applicationAccessibility: granted ? "granted" : "denied" };
 }
 
 /** TCC may not show another prompt, so expose the switch in System Settings. */

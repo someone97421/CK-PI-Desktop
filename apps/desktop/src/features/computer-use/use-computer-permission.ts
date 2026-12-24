@@ -2,6 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { needsAccessibilityRequest, type ComputerCapabilities } from "@pi-desktop/shared";
 import { computerUseApi } from "./computer-use-api";
 
+function backendPermissionMissing(capabilities: ComputerCapabilities) {
+  return capabilities.applicationAccessibility === "granted" && capabilities.accessibility !== "granted";
+}
+
 /** Settings owns permission requests; focus/visibility only rechecks OS state. */
 export function useComputerPermission() {
   const [capabilities, setCapabilities] = useState<ComputerCapabilities | null>(null);
@@ -30,10 +34,8 @@ export function useComputerPermission() {
       const result = await computerUseApi.capabilities();
       if (!mounted.current || revision !== sequence.current) return;
       setCapabilities(result);
-      if (!needsAccessibilityRequest(result)) {
-        setWaiting(false);
-        setErrorCode(null);
-      }
+      setErrorCode(null);
+      if (!needsAccessibilityRequest(result) && !backendPermissionMissing(result)) setWaiting(false);
     } catch (error) {
       if (mounted.current && revision === sequence.current) reportError(error);
     }
@@ -62,7 +64,7 @@ export function useComputerPermission() {
     let attempts = 0;
     // TCC can settle after focus returns. Poll briefly without prompting again.
     const timer = window.setInterval(() => {
-      if (++attempts >= 60) window.clearInterval(timer);
+      if (++attempts >= 60) setWaiting(false);
       if (document.hidden || polling || pending.current) return;
       polling = true;
       void refresh().finally(() => { polling = false; });
@@ -80,7 +82,7 @@ export function useComputerPermission() {
       const result = await computerUseApi.requestPermission();
       if (!mounted.current || revision !== sequence.current) return;
       setCapabilities(result);
-      setWaiting(needsAccessibilityRequest(result));
+      setWaiting(needsAccessibilityRequest(result) || backendPermissionMissing(result));
     } catch (error) {
       if (mounted.current && revision === sequence.current) reportError(error);
     } finally {
@@ -96,5 +98,8 @@ export function useComputerPermission() {
     }
   }, [capabilities, refresh, reportError]);
 
-  return { capabilities, requesting, waiting, errorCode, requestPermission };
+  return {
+    capabilities, requesting, waiting, errorCode, requestPermission,
+    backendMissing: capabilities !== null && backendPermissionMissing(capabilities),
+  };
 }

@@ -1,16 +1,16 @@
 {
   "name": "cua-driver",
-  "version": "0.53.0",
+  "version": "0.85.0",
   "platform": "windows-x64",
   "license": "MIT",
   "repository": "https://github.com/trycua/cua",
-  "source": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.53.0/cua-driver-rs-0.53.0-windows-x86_64.zip",
-  "sourceSha256": "9dcf88dfdd9cd75613130d23ad25a9656ed1ecacc5e4bc7f24b763d788316243",
-  "archiveSha256": "9dcf88dfdd9cd75613130d23ad25a9656ed1ecacc5e4bc7f24b763d788316243",
-  "archiveRoot": "cua-driver-rs-0.53.0-windows-x86_64",
+  "source": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.85.0/cua-driver-rs-0.85.0-windows-x86_64.zip",
+  "sourceSha256": "1e351a02c6166c6199ecbf11faf32b44e99482b0cd6d9c1e9f76d5edd39a13bc",
+  "archiveSha256": "1e351a02c6166c6199ecbf11faf32b44e99482b0cd6d9c1e9f76d5edd39a13bc",
+  "archiveRoot": "cua-driver-rs-0.85.0-windows-x86_64",
   "files": {
-    "cua-driver.exe": "6af3b8bb340caf3578af23cb34e6ec6a9cd29e0144a66801a85da7ac033f516b",
-    "cua-driver-uia.exe": "4e1475f720b27e0b53c26b8a91be8587d846cba2c5b2b8e5edeb31c2722b7b7e",
-    "cua-cursor-theme.exe": "9f5ac0583eee915341d1194c458e28238dda71f178ebb3367180d51a5c8c27d0"
+    "cua-driver.exe": "e84fedbda19b9a1db4fbbecf1efcefe5196d60ead2578bfcdd9bdb78881fcade",
+    "cua-driver-uia.exe": "a5bc9f1dc98afa53209e98fcd2f84ad2b866ff1905c4b902e0df41bda71410e5",
+    "cua-cursor-theme.exe": "3030c31dfe756920c36e0145db9763e8b64fef13156da2f2931ad88be1c865b2"
   }
 }

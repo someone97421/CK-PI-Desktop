@@ -21,7 +21,12 @@ function render(state) {
   if (!dirty) $("allowlist").value = state.allowlist || "";
   if (state.doctor) {
     $("diagnostic-card").hidden = false;
-    $("diagnostic").textContent = `${state.doctor.text || ""}\n\n权限：${JSON.stringify(p || {}, null, 2)}\n${state.stderrTail || ""}`;
+    $("diagnostic").textContent = [
+      state.doctor.text,
+      `辅助功能：${$("accessibility").textContent}`,
+      `屏幕录制：${$("screen").textContent}`,
+      state.stderrTail && `\n驱动原始日志：\n${state.stderrTail}`,
+    ].filter(Boolean).join("\n");
   }
 }
 async function action(channel, payload) {

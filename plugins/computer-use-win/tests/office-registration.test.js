@@ -12,6 +12,7 @@ function fixture(call) {
   const stopped = [];
   const module = { exports: {} };
   const mocks = {
+    "./manifest.json": manifest,
     "./runtime": { ComputerUseRuntime: class { stop() { stopped.push("desktop"); } } },
     "./policy": { parseAllowlist: () => [] },
     "./tools": { OCU_TOOLS, STOP_TOOL, makeExecutors: () => ({ get_app_state: call }) },
@@ -19,7 +20,7 @@ function fixture(call) {
   };
   const pi = {
     plugin: { getSettings: async () => ({ autoStart: false }), getDataPath: async () => { throw new Error("no path in test"); } },
-    commands: { register: async () => {}, unregister: async () => {} },
+    commands: { register: async command => assert.equal(command.title, "电脑控制（Windows 版）：打开面板"), unregister: async () => {} },
     agent: { registerTool: async (t) => registered.set(t.name, t), unregisterTool: async (name) => registered.delete(name) },
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../main.js"), "utf8"), {

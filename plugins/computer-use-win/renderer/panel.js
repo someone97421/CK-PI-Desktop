@@ -88,10 +88,10 @@ function renderDiagnostics(state) {
     [
       state.platform === "win32" ? "Windows" : state.platform,
       state.arch,
-      state.version ? `runtime ${state.version}` : null,
-      probe.version ? `cua-driver ${probe.version}` : null,
+      probe.version ? `内置驱动 ${probe.version}` : null,
+      state.version && state.version !== probe.version ? `运行版本 ${state.version}` : null,
       probe.path || state.exe,
-      probe.error ? `probe: ${probe.error}` : null,
+      probe.error ? `驱动检查失败：${probe.error}` : null,
       state.bannerActive ? "提示条显示中" : null,
     ]
       .filter(Boolean)
@@ -147,11 +147,11 @@ function render(state) {
   else if (status === "running") {
     $("controlHint").textContent = current.bannerActive
       ? "运行中：正在操作桌面，主屏顶部有提示条，按 Esc 可打断。"
-      : "运行中：Agent 可以操作桌面。";
-  } else if (status === "starting") $("controlHint").textContent = "正在启动并与运行时握手…";
+      : "助手现在可以操作桌面。";
+  } else if (status === "starting") $("controlHint").textContent = "正在连接内置驱动…";
   else if (status === "error") $("controlHint").textContent = "运行时已退出，可点『修复并启动』重试。";
   else if (current.stoppedByUser) $("controlHint").textContent = "已急停：点『启动』后可继续操作桌面。";
-  else $("controlHint").textContent = "已停止：点『启动』后 Agent 才能操作桌面。";
+  else $("controlHint").textContent = "已停止。点击「启动」后，助手才能操作桌面。";
 
   const frame = current.lastFrame;
   const img = $("frame");
@@ -171,16 +171,19 @@ function render(state) {
     tree.textContent = "";
   }
   $("frameMeta").textContent = frame
-    ? `${frame.app || "app"} · ${new Date(frame.at).toLocaleTimeString()}`
-    : "还没有截图。Agent 调用 get_app_state 后会出现在这里。";
+    ? `${frame.app || "应用"} · ${new Date(frame.at).toLocaleTimeString("zh-CN")}`
+    : "助手读取窗口状态后，截图会显示在这里。";
 
-  if (current.doctor) doctorText = String(current.doctor.text || "");
+  if (current.doctor) {
+    const result = current.doctor.code === 0 ? "诊断完成" : "诊断发现异常";
+    doctorText = `${result}\n${current.doctor.text || ""}`;
+  }
 
   renderDiagnostics(current);
-  if (doctorText) setLog("Doctor 输出", doctorText);
-  else if (localError) setLog("最近一次操作错误", localError);
+  if (localError) setLog("最近一次操作错误", localError);
+  else if (doctorText) setLog("驱动诊断结果", doctorText);
   else if (status === "error" && current.lastError) setLog("运行时错误", current.lastError);
-  else setLog("运行时 stderr", current.stderrTail);
+  else setLog("驱动原始日志", current.stderrTail);
 
   syncButtons();
 }
@@ -297,15 +300,15 @@ document.addEventListener("visibilitychange", () => {
 
 function reportMissingBridge() {
   $("status").dataset.state = "error";
-  $("statusText").textContent = "无宿主桥";
+  $("statusText").textContent = "未连接";
   $("controlHint").textContent = "";
   $("diagMeta").textContent = "未连接宿主";
   for (const id of [...ACTION_IDS, "stop"]) $(id).disabled = true;
   setLog("", "");
   showAlert(
     "error",
-    "宿主桥不可用",
-    "面板没有运行在『这是一个助手』里，读不到运行状态，也不能启停、截图或保存允许列表。请在应用内打开本面板。",
+    "未连接到助手",
+    "请在「这是一个助手」中打开电脑控制面板，查看状态或修改设置。",
     false,
   );
 }

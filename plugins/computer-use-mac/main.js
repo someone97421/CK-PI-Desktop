@@ -73,7 +73,11 @@ async function onLoad() {
   const dataPath = await pi.plugin.getDataPath();
   configure(dataPath);
   runtime.setTempDir(path.join(dataPath, "ocu-tmp"));
-  await pi.commands.register({ id: COMMAND_ID, title: "Computer Use（Mac 常驻版）: 打开面板", keywords: ["computer use", "mac", "桌面", "自动化"], run: () => pi.ui.openPanel({ title: "Computer Use（Mac 常驻版）" }) });
+  const manifest = require("./manifest.json");
+  await pi.commands.register({
+    ...manifest.contributes.commands[0],
+    run: () => pi.ui.openPanel({ title: manifest.name }),
+  });
   const executors = makeExecutors(runtime, loadSettings);
   for (const tool of ALL_TOOLS) await pi.agent.registerTool({ ...tool, execute: async (args, context) => {
     try { return await executors[tool.name](args, context); } catch (error) { return fail(error); }
@@ -127,6 +131,6 @@ async function onPanelInvoke(channel, payload) {
     await pi.plugin.setSettings({ ...settings, allowlist: String(payload?.allowlist ?? "") });
     return panelState();
   }
-  throw Object.assign(new Error(`unsupported panel channel: ${channel}`), { code: "UNSUPPORTED" });
+  throw Object.assign(new Error(`不支持的面板操作：${channel}`), { code: "UNSUPPORTED" });
 }
 module.exports = { onLoad, onUnload, onPanelInvoke };

@@ -80,10 +80,33 @@ jobs:
           rustup default stable
           rustc --version
           cargo --version
+      - name: 导入固定签名身份到本次构建的临时钥匙串
+        env:
+          SIGNING_P12: ${{ secrets.MAC_SIGNING_P12 }}
+          SIGNING_PASSWORD: ${{ secrets.MAC_SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keychain="$RUNNER_TEMP/desktop.keychain-db"
+          password=$(openssl rand -hex 32)
+          p12="$RUNNER_TEMP/desktop.p12"
+          trap 'rm -f "$p12"' EXIT
+          printf '%s' "$SIGNING_P12" | base64 -D > "$p12"
+          existing=$(security list-keychains -d user)
+          security create-keychain -p "$password" "$keychain"
+          echo "CSC_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          printf '%s\n' "$existing" | xargs security list-keychains -d user -s "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$p12" -k "$keychain" -P "$SIGNING_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
       - name: 原生编译并生成 DMG
         run: |
           node -e "if(process.arch !== '${{ matrix.arch }}') throw new Error('runner 架构不匹配: '+process.arch)"
           pnpm --filter @pi-desktop/desktop dist:mac
+      - name: 清理临时签名钥匙串
+        if: always() && env.CSC_KEYCHAIN != ''
+        run: security delete-keychain "$CSC_KEYCHAIN"
       - name: 检查架构并整理下载文件
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}

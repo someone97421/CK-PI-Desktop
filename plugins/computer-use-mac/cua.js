@@ -21,10 +21,14 @@ function configure(dataPath) {
   // macOS 禁止改写已签名的应用包，每个驱动版本解压到独立目录。
   runtimeDir = path.join(dataPath, "runtime", vendor.version);
   binary = path.join(runtimeDir, "CuaDriver.app", "Contents", "MacOS", "cua-driver");
-  const key = crypto.createHash("sha256").update(dataPath).digest("hex").slice(0, 16);
-  socket = path.join(os.tmpdir(), `pi-cu-${key}.sock`);
+  // 旧进程未完全退出时，新版 MCP 也不能误连旧版服务。
+  socket = socketFor(runtimeDir);
   cached = null;
   verified = false;
+}
+function socketFor(directory) {
+  const key = crypto.createHash("sha256").update(directory).digest("hex").slice(0, 16);
+  return path.join(os.tmpdir(), `pi-cu-${key}.sock`);
 }
 function childEnv() { return { ...process.env }; }
 function digest(file) { return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex"); }
@@ -40,9 +44,8 @@ function runCapture(exe, args, timeout = 15_000) {
 function materialize() {
   if (intact()) return;
   if (digest(ARCHIVE) !== vendor.archiveSha256) throw new Error("包内运行环境损坏，请重新导入 Mac 版插件包。");
-  // 旧版私有服务仍占用同一 socket，先停掉它，再由新版启动。
-  const legacy = path.join(dataDir, "runtime", "CuaDriver.app", "Contents", "MacOS", "cua-driver");
-  if (fs.existsSync(legacy)) runCapture(legacy, ["stop", "--socket", socket], 5000);
+  // 旧版按数据目录命名私有 socket，升级时只停止该服务，不触碰系统实例。
+  const legacySocket = socketFor(dataDir);
   fs.mkdirSync(runtimeDir, { recursive: true });
   const extracted = runCapture("/usr/bin/tar", ["-xzf", ARCHIVE, "-C", runtimeDir], 60_000);
   if (extracted.status !== 0 || extracted.error) throw new Error(extracted.error || extracted.stderr || "运行环境解压失败。");
@@ -53,6 +56,7 @@ function materialize() {
   // 保留官方应用签名，辅助功能和屏幕录制授权绑定到这份稳定路径的应用。
   const signed = runCapture("/usr/bin/codesign", ["--verify", "--deep", "--strict", path.join(runtimeDir, "CuaDriver.app")]);
   if (signed.status !== 0 || signed.error) throw new Error(signed.error || signed.stderr || "Mac 驱动签名校验失败。");
+  if (fs.existsSync(legacySocket)) runCapture(binary, ["stop", "--socket", legacySocket], 5000);
 }
 function probe({ refresh = false, verify = false } = {}) {
   if (refresh) { cached = null; verified = false; }
@@ -61,7 +65,8 @@ function probe({ refresh = false, verify = false } = {}) {
     if (process.platform !== "darwin" || !["arm64", "x64"].includes(process.arch)) error = "此插件包仅适用于 Apple Silicon 或 Intel Mac。";
     else if (!dataDir) error = "插件数据目录不可用，请重新加载插件。";
     else if (!fs.existsSync(ARCHIVE)) error = "包内运行环境缺失，请重新导入 Mac 版插件包。";
-    cached = { installed: !error, bundled: true, path: binary, version: vendor.version, mcpCommand: binary, mcpArgs: ["mcp", "--socket", socket], error };
+    // 只连接插件启动的服务，避免断线时代理自行拉起系统中其他版本的 CuaDriver.app。
+    cached = { installed: !error, bundled: true, path: binary, version: vendor.version, mcpCommand: binary, mcpArgs: ["mcp", "--legacy-mcp", "--embedded", "--socket", socket], error };
   }
   if (verify && cached.installed && !verified) {
     try {
@@ -123,7 +128,14 @@ function doctor() {
   const info = probe({ refresh: true, verify: true });
   if (!info.installed || info.error) return { code: 1, text: info.error };
   const result = runCapture(binary, ["status", "--socket", socket], 5000);
-  return { code: result.status ?? 1, text: [`驱动 ${vendor.version} · ${process.arch}`, `应用：${path.join(runtimeDir, "CuaDriver.app")}`, `私有服务：${result.stdout || result.stderr || result.error}`].join("\n") };
+  const status = result.status === 0 ? "运行中" : "未连接";
+  const detail = result.stdout || result.stderr || result.error;
+  return { code: result.status ?? 1, text: [
+    `内置驱动：${vendor.version} · ${process.arch}`,
+    `应用位置：${path.join(runtimeDir, "CuaDriver.app")}`,
+    `专用服务：${status}`,
+    detail && `驱动原始输出：${detail}`,
+  ].filter(Boolean).join("\n") };
 }
 function grantPermissions() {
   const info = probe({ verify: true });

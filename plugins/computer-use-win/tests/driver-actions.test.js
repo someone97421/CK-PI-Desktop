@@ -208,3 +208,33 @@ test("configuration follows the negotiated driver version and failed probing exi
     assert.match(f.runtime.lastError, /Fixture driver unavailable/);
   }
 });
+
+test("内置驱动使用窗口截图尺寸参数，设置控件值时只传令牌和有效字段", async () => {
+  const f = fixture(require("../vendor.json").version);
+  await f.capture({ include_screenshot: false });
+  const request = f.calls.find(call => call.name === "get_window_state").args;
+  assert.ok(request.max_image_dimension > 0);
+  assert.equal("max_dimension" in request, false);
+  const { driverRequest } = require("../driver-compat");
+  const target = { pid: 1, window_id: 2, element_token: "input", value: "中文" };
+  assert.deepEqual(driverRequest("set_value", { ...target, delivery_mode: "background", element_index: 2 }, true), target);
+});
+
+test("允许列表支持中英文标点和换行混用", () => {
+  assert.deepEqual(require("../policy").parseAllowlist("访达，备忘录；Code, Word\nExcel"), ["访达", "备忘录", "Code", "Word", "Excel"]);
+});
+
+test("新版驱动的嵌套错误仅在明确拒绝且未投递时可安全重试", async () => {
+  for (const [effect, delivered_count, retrySafe] of [["refused", 0, true], ["partial", 0, false], ["refused", 1, false]]) {
+    const f = fixture(require("../vendor.json").version);
+    await f.capture({ include_screenshot: false });
+    f.opts.result.click = { isError: true, structuredContent: {
+      effect, delivery: { mode: "background", delivered_count }, error: { code: "element_not_visible" },
+    } };
+    const result = await f.call("click", { element_index: 1 });
+    const action = result.structuredContent.action_result;
+    assert.equal(action.delivery, retrySafe ? "not_sent" : "unknown");
+    assert.equal(action.retry_safe, retrySafe);
+    assert.equal(f.calls.filter(call => call.name === "click").length, 1);
+  }
+});

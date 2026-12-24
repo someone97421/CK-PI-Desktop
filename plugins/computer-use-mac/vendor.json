@@ -1,19 +1,18 @@
 {
   "name": "cua-driver",
-  "version": "0.53.0",
+  "version": "0.85.0",
   "platform": "darwin-universal",
   "license": "MIT",
   "repository": "https://github.com/trycua/cua",
-  "source": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.53.0/cua-driver-rs-0.53.0-darwin-universal.tar.gz",
-  "sourceSha256": "ab373f68a717e66352dbc2d994569f79b50e8f4c94857358f0ef2bc8969b292e",
-  "archiveSha256": "68a923d25e98694bb9879bb740560efc4bb8cab10126fccc33fcabb316ab5ac3",
+  "source": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.85.0/cua-driver-rs-0.85.0-darwin-universal.tar.gz",
+  "sourceSha256": "7f262b7e5c14ff78ebc70f8c32c65ba0b220255b5c4ade4a1ca18efc61b27207",
+  "archiveSha256": "11712c71d8a7c54e271cd8f779c25a464eb90dbad6e2c1dea9c7bd6a692777cd",
   "files": {
-    "CuaDriver.app/Contents/CodeResources": "6f539fa37a1bf5c6af3657592e9fd44b2eaed243a3544238f5e3849d37d01412",
-    "CuaDriver.app/Contents/Info.plist": "dcd4d5b56fe454013ee31af88014a70fa469ec9c111c83c74cb23bc2655b5c20",
-    "CuaDriver.app/Contents/MacOS/cua-cursor-theme": "cba52492907d237e0e545e0cc58fae45fcadc7036b6850ef2fefe5ee7923bcd5",
-    "CuaDriver.app/Contents/MacOS/cua-driver": "4ea9354ad51ffe21ff037f48b81f56ddc4861326be01d813a36b7b08e234ec6a",
-    "CuaDriver.app/Contents/Resources/AppIcon.icns": "a23ece4fd5e883b511890fd917f3480141aa20a73ed1a862a98c50de984ab793",
-    "CuaDriver.app/Contents/_CodeSignature/CodeResources": "ed2a2713067a14f5176669ca9660a02d66867ce7fb83177fe148847e8a76d3ef",
-    "CuaDriver.app/Contents/embedded.provisionprofile": "6d0ef96f919a526c5245089d62319f53c81345a0a92cc3ef2a5911ca2e871b91"
+    "CuaDriver.app/Contents/CodeResources": "0c3954a95d0a335b46fd53a24a62ce6a422a584ed5c81c8db43ff1bb1610af3d",
+    "CuaDriver.app/Contents/Info.plist": "b4b40a6a312731621e5e3e41c063e579ae770f4583de97cf4f3f2b22cf766399",
+    "CuaDriver.app/Contents/MacOS/cua-cursor-theme": "9f7db194f16764374861563ea17a2da7c9be97ea5cbcadbcecdb4be60c012126",
+    "CuaDriver.app/Contents/MacOS/cua-driver": "064e260c45baa054cfabf49081e5771c5d66b211f6c44a3bc7889e9612103043",
+    "CuaDriver.app/Contents/Resources/AppIcon.icns": "0507ded04c8d2a4d8420d5ceefad21c1376a51c3c2894c8539068fce249a32ac",
+    "CuaDriver.app/Contents/_CodeSignature/CodeResources": "53a4ffa503611ad4f60364a8b39b1cb2baf0db1ca9abecacb5615fbc07844ef8"
   }
 }
