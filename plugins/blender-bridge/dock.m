@@ -6,7 +6,8 @@ static __weak NSWindow *mainWindow;
 static NSPanel *bar;
 static NSRect savedFrame;
 static NSWindowStyleMask savedStyle;
-static BOOL savedShadow, attached, parked, expanded, folded;
+static BOOL savedShadow, attached, parked, folded;
+static const CGFloat barWidth = 174;
 static NSPoint offset;
 static NSInteger action, hostNumber;
 static CGFloat insetRight, insetBottom;
@@ -18,7 +19,7 @@ static CGFloat top(void) { return NSMaxY(NSScreen.screens.firstObject.frame); }
 
 static void placeBar(void) {
     NSRect f = mainWindow.frame;
-    CGFloat width = folded ? 50 : 208;
+    CGFloat width = folded ? 50 : barWidth;
     CGFloat left = MIN(MAX(offset.x, 2), MAX(2, NSWidth(f) - width - 2));
     CGFloat down = MIN(MAX(offset.y, 2), MAX(2, NSHeight(f) - 38));
     [bar setFrame:NSMakeRect(NSMinX(f)+left, NSMaxY(f)-down-36, width, 36) display:YES];
@@ -48,7 +49,6 @@ static void placeBar(void) {
 }
 - (void)press:(NSButton *)sender {
     if (sender.tag == 1) action = 1;
-    if (sender.tag == 2) { expanded = !expanded; sender.title = expanded ? @"↙" : @"⛶"; }
     if (sender.tag == 3) action = 3;
     if (sender.tag == 4) {
         folded = !folded;
@@ -69,8 +69,8 @@ static void placeBar(void) {
 @end
 
 static void createBar(void) {
-    folded = expanded = NO; offset = NSMakePoint(16, 62);
-    bar = [[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,208,36)
+    folded = NO; offset = NSMakePoint(16, 62);
+    bar = [[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,barWidth,36)
         styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
         backing:NSBackingStoreBuffered defer:NO];
     bar.opaque = NO; bar.backgroundColor = NSColor.clearColor; bar.hidesOnDeactivate = NO;
@@ -80,8 +80,7 @@ static void createBar(void) {
     bar.contentView = strip;
     [strip add:4 title:@"‹" hint:@"收起或展开 · 拖动左侧圆点移动" x:17 width:28];
     [strip add:1 title:@"引用选中项" hint:@"将所选对象添加到当前对话" x:45 width:87];
-    [strip add:2 title:@"⛶" hint:@"铺满屏幕或回到面板" x:132 width:34];
-    [strip add:3 title:@"↗" hint:@"恢复为独立窗口，不关闭工程" x:169 width:34];
+    [strip add:3 title:@"↗" hint:@"恢复为独立窗口，不关闭工程" x:135 width:34];
     placeBar(); [mainWindow addChildWindow:bar ordered:NSWindowAbove];
 }
 
@@ -204,8 +203,7 @@ int ck_tick(int pid, int mode, const double *page) {
             observeFocus();
         }
         NSRect target = NSMakeRect(NSMaxX(windowFrame)-insetRight-width, NSMinY(windowFrame)+insetBottom, width, height);
-        if (expanded) target = screen.visibleFrame;
-        if (!expanded && (width < 1 || height < 1 || !NSContainsRect(windowFrame,target))) { park(); return 0; }
+        if (width < 1 || height < 1 || !NSContainsRect(windowFrame,target)) { park(); return 0; }
         BOOL changed = !NSEqualRects(mainWindow.frame, target);
         if (changed) { [mainWindow setFrame:target display:YES]; placeBar(); }
         pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;

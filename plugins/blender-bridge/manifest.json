@@ -3,7 +3,7 @@
   "id": "local.blender-bridge",
   "name": "Blender 桥接",
   "description": "在工作面板中操作原生 Blender 并引用选中对象。需要 Apple 芯片 Mac 和本机 Blender，AI 操控另需通过 uv tool 安装 blender-mcp 1.0.3。",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "enabledByDefault": false,
   "main": "main.js",
   "permissions": ["ui.view", "mcp.server.local"],
