@@ -7,8 +7,13 @@ const check = document.getElementById('check');
 const copy = document.getElementById('copy');
 const feedback = document.getElementById('feedback');
 const manual = document.getElementById('manual');
-const requiredMcp = '1.0.3';
-let canLaunch = true;
+const choose = document.getElementById('choose');
+const reset = document.getElementById('reset');
+const file = document.getElementById('file');
+const windows = navigator.platform.startsWith('Win');
+let surface;
+let shown = false;
+let canLaunch = false;
 
 function statusRow(id, ok, text) {
   const row = document.getElementById(id);
@@ -16,42 +21,58 @@ function statusRow(id, ok, text) {
   row.textContent = text;
 }
 
-async function checkEnvironment() {
+async function checkEnvironment(path) {
   if (check.disabled) return;
-  check.disabled = copy.disabled = true;
+  check.disabled = choose.disabled = reset.disabled = copy.disabled = action.disabled = true;
   check.textContent = '检测中…';
   manual.hidden = true;
   feedback.textContent = '';
   try {
-    const { blender, native, uv, mcpVersion, mcpError } = await window.pluginBridge.invoke('blender.check', { sessionId });
-    const mcp = !mcpError && mcpVersion === requiredMcp;
+    const method = path === undefined ? 'blender.check' : 'blender.setPath';
+    const { blender, blenderPath, version, custom, native, uv, mcpVersion, mcpError } =
+      await window.pluginBridge.invoke(method, { sessionId, path });
+    if (path !== undefined) warning.textContent = '';
+    const mcp = !mcpError && Boolean(mcpVersion);
     canLaunch = blender && native;
-    statusRow('blender', blender, blender ? '已安装' : '应用程序中未找到');
+    statusRow('blender', blender, blender ? version || '已安装' : custom ? '路径失效' : '未找到');
+    document.getElementById('blender').title = blenderPath || '';
+    choose.textContent = blender || custom ? '更换路径' : '选择路径';
+    choose.title = windows ? '选择 blender.exe' : '选择 Blender.app';
+    reset.hidden = !custom;
     statusRow('native', native, native ? '已就绪' : '缺失 · 请检查插件');
     statusRow('uv', uv, uv ? '已安装' : '未找到');
-    const mismatch = mcpVersion && mcpVersion !== requiredMcp;
-    statusRow('mcp', mcp, mismatch ? `${mcpVersion} · 需要 ${requiredMcp}` :
-      mcpError ? '检测失败' : mcpVersion || '未安装');
+    statusRow('mcp', mcp, mcpError ? (mcpVersion ? `${mcpVersion} · 接口检测失败` : '检测失败') : mcpVersion || '未安装');
     const tasks = [];
-    if (!blender) tasks.push('将 Blender 安装到「应用程序」');
-    if (!native) tasks.push('排查插件缺少 dock.dylib 的问题');
+    if (!blender) tasks.push(custom ? '修复 Blender 路径' : '查找本机 Blender，未安装再安装');
+    if (!native) tasks.push('修复原生窗口组件');
     if (!uv) tasks.push('安装 uv');
-    if (!mcp) tasks.push(`用 uv tool ${mcpError || mcpVersion ? '修复' : '安装'} blender-mcp==${requiredMcp}`);
-    manual.value = tasks.length ? `请帮我配置 Blender 桥接：${tasks.join('，')}，完成后验证。` :
-      `请检查 Blender 桥接，按需安装 Blender、uv 和 uv tool 版 blender-mcp==${requiredMcp}，并验证。`;
+    if (!mcp) tasks.push(`用 uv tool ${mcpError ? '修复' : '安装最新稳定版'} Blender Lab 官方 blender-mcp（projects.blender.org/lab/blender_mcp，mcp 子目录）`);
+    manual.value = tasks.length ? `请帮我配置 Blender 桥接：${tasks.join('，')}，完成后验证。` : '';
+    copy.hidden = !tasks.length;
     copy.title = manual.value;
-    copy.disabled = false;
-    if (canLaunch && !mcp) feedback.textContent = '可手动使用 Blender，AI 操控需安装匹配的 MCP。';
+    if (canLaunch && !mcp) feedback.textContent = '安装 MCP 后，请重新启用插件以加载 AI 工具。';
   } catch (err) {
-    feedback.textContent = `检测失败：${err.message}`;
+    feedback.textContent = err.message;
   } finally {
-    check.disabled = false;
+    check.disabled = choose.disabled = reset.disabled = false;
+    copy.disabled = !manual.value;
     check.textContent = '重新检测';
     if (state === 'idle') action.disabled = !canLaunch;
   }
 }
 
-check.onclick = checkEnvironment;
+check.onclick = () => checkEnvironment();
+file.accept = windows ? '.exe' : '.app';
+choose.onclick = () => file.click();
+file.onchange = () => {
+  const selected = file.files[0];
+  if (!selected) return;
+  file.value = '';
+  const path = window.pluginBridge.getDroppedFilePath(selected);
+  if (path) checkEnvironment(path);
+  else feedback.textContent = '无法读取文件路径，请重新选择。';
+};
+reset.onclick = () => checkEnvironment('');
 copy.onclick = async () => {
   try {
     await navigator.clipboard.writeText(manual.value);
@@ -60,7 +81,7 @@ copy.onclick = async () => {
     manual.hidden = false;
     manual.select();
     if (!document.execCommand('copy')) {
-      feedback.textContent = '提示词已选中，按 ⌘C 复制。';
+      feedback.textContent = `提示词已选中，按 ${windows ? 'Ctrl+C' : '⌘C'} 复制。`;
       return;
     }
     manual.hidden = true;
@@ -69,7 +90,12 @@ copy.onclick = async () => {
   feedback.textContent = '已复制，粘贴到对话中即可。';
 };
 
-const size = () => [innerWidth, innerHeight, devicePixelRatio];
+function size() {
+  if (!windows) return [innerWidth, innerHeight, devicePixelRatio];
+  if (!surface) return [0, 0, 0, 0, 0];
+  const { hwnd, bounds: { x, y, width, height } } = surface;
+  return [hwnd, x, y, width, height];
+}
 const labels = {
   idle: ['在此面板中打开原生工作区', '启动 Blender'],
   starting: ['正在连接本机窗口…', '取消吸附'],
@@ -85,7 +111,7 @@ async function request(method = 'sync', extra = {}) {
   clearTimeout(timer);
   try {
     const result = await window.pluginBridge.invoke('blender.' + method, {
-      sessionId, visible: !document.hidden, size: size(), ...extra,
+      sessionId, visible: windows ? shown : !document.hidden, size: size(), ...extra,
     });
     if (id !== seq) return;
     state = result.state;
@@ -99,16 +125,28 @@ async function request(method = 'sync', extra = {}) {
   } finally {
     if (id === seq) {
       if (state !== 'idle' && (!document.hidden || state === 'docked' || state === 'starting')) {
-        timer = setTimeout(request, document.hidden ? 15000 : state === 'starting' ? 300 : 1200);
+        timer = setTimeout(request, document.hidden && (!windows || !shown) ? 15000 : state === 'starting' ? 300 : 1200);
       }
-      action.disabled = state === 'idle' && !canLaunch;
+      action.disabled = state === 'idle' && (check.disabled || !canLaunch);
     }
   }
 }
 if (sessionId && window.pluginBridge) {
+  if (windows) {
+    window.pluginBridge.on('view:native-surface', value => {
+      shown = Boolean(value);
+      if (value) surface = value;
+      request();
+    });
+  }
   action.onclick = event => {
     if (state === 'other') return request();
     if (state === 'docked' || state === 'starting') return request('release');
+    if (windows) {
+      if (!shown) { warning.textContent = '未收到面板位置，请重新打开标签页'; return; }
+      action.disabled = true;
+      return request('dock', { dock: size() });
+    }
     if (!event.detail) { warning.textContent = '请用鼠标或触控板点击以定位面板'; return; }
     action.disabled = true;
     request('dock', { dock: [screenX, screenY, outerWidth, outerHeight,

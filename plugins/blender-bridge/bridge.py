@@ -12,14 +12,8 @@ import bpy
 from bpy.app.handlers import persistent
 
 root = Path(__file__).resolve().parent
-native = c.CDLL(str(root / 'dock.dylib'))
-native.ck_tick.argtypes = [c.c_int, c.c_int, c.POINTER(c.c_double)]
-native.ck_feedback.argtypes = [c.c_char_p]
-native.ck_feedback.restype = native.ck_release.restype = None
+windows = os.name == 'nt'
 host = int(os.environ.pop('CK_DOCK_HOST'))
-fd = 3
-os.set_inheritable(fd, False)
-os.set_blocking(fd, False)
 buffer = bytearray()
 pending = bytearray()
 page = None
@@ -28,8 +22,25 @@ attached = False
 instance = uuid.uuid4().hex
 document = uuid.uuid4().hex
 mcp = SimpleNamespace(**runpy.run_path(str(root / 'mcp/blender_bridge.py'), init_globals={
-    'resolve_reference': lambda ref: resolve(ref), 'is_visible': lambda: visible and attached,
+    'dock_session': os.environ.pop('CK_DOCK_SESSION', None),
+    'resolve_reference': lambda ref: resolve(ref),
+    'is_visible': lambda: visible and attached and (not windows or native.is_shown()),
 }))
+if windows:
+    native = SimpleNamespace(**runpy.run_path(str(root / 'dock_win.py')))
+    control = mcp.pipes.open_control(os.environ.pop('CK_DOCK_PIPE'))
+    read, write, close = control.recv, control.send, control.close
+else:
+    native = c.CDLL(str(root / 'dock.dylib'))
+    native.ck_tick.argtypes = [c.c_int, c.c_int, c.POINTER(c.c_double)]
+    native.ck_feedback.argtypes = [c.c_char_p]
+    native.ck_feedback.restype = native.ck_release.restype = None
+    fd = 3
+    os.set_inheritable(fd, False)
+    os.set_blocking(fd, False)
+    read = lambda size: os.read(fd, size)
+    write = lambda data: os.write(fd, data)
+    close = lambda: os.close(fd)
 
 
 @persistent
@@ -46,7 +57,7 @@ def emit(**data):
 def flush():
     if pending:
         try:
-            del pending[:os.write(fd, pending)]
+            del pending[:write(pending)]
         except BlockingIOError:
             # 大选区可能超过管道缓冲；下一次主线程回调继续，不阻塞 Blender。
             return
@@ -83,10 +94,13 @@ def release():
 def handle(msg):
     global page, visible
     if 'dock' in msg:
-        page = (c.c_double * 11)(*msg['dock'])
+        page = msg['dock'] if windows else (c.c_double * 11)(*msg['dock'])
         visible = True
     if 'size' in msg and page is not None:
-        page[8:] = msg['size']
+        if windows:
+            page = msg['size']
+        else:
+            page[8:] = msg['size']
         visible = msg['visible']
     if 'feedback' in msg:
         native.ck_feedback(msg['feedback'].encode())
@@ -101,7 +115,7 @@ def tick():
         flush()
         while True:
             try:
-                part = os.read(fd, 65536)
+                part = read(65536)
             except BlockingIOError:
                 break
             if not part:
@@ -120,7 +134,7 @@ def tick():
             emit(state='free', error={-1: '没有定位到面板，请保持窗口不动并重新吸附',
                                       -2: '请先恢复 Blender 主窗口再吸附'}.get(result))
             return 0.2
-        if not visible:
+        if not visible or (windows and not native.is_shown()):
             return 0.1
         if not attached:
             attached = True
@@ -138,7 +152,7 @@ def tick():
         traceback.print_exc()
     release()
     bpy.app.handlers.load_post.remove(loaded)
-    os.close(fd)
+    close()
     return None
 
 

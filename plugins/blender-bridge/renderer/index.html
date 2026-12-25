@@ -15,8 +15,10 @@ button:disabled{opacity:.55;cursor:default}
 #setup{margin-top:22px}
 header,.item{display:flex;align-items:center;justify-content:space-between;gap:8px}
 header{font-size:12px;color:#b7bbc4;margin:0 2px 7px}
-#check{color:#ffc28e;background:none;padding:4px 0;font:inherit}
-#check:enabled:hover{text-decoration:underline}
+#check,.paths button{color:#ffc28e;background:none;padding:4px 0;font:inherit}
+#check:enabled:hover,.paths button:enabled:hover{text-decoration:underline}
+.paths{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:0 10px;font-size:12px}
+.paths #reset{color:#b7bbc4}
 .list{background:#2b2c30;border:1px solid #3b3c41;border-radius:10px;padding:0 14px}
 .item{min-height:38px;text-align:left;padding:6px 0}
 .item+.item{border-top:1px solid #3b3c41}
@@ -32,13 +34,19 @@ small{font-size:11px;color:#acb0b8;margin-left:5px;white-space:nowrap}
 body[data-state=idle] #action{width:100%;margin-top:10px}
 body[data-state=docked] svg,body[data-state=docked] h1{display:none}
 </style></head>
-<body><main>
+<body>
+<main>
 <svg viewBox="0 0 64 64" fill="none" stroke="#ff993f" stroke-width="2.3" stroke-linejoin="round"><path fill="#ff993f" fill-opacity=".12" d="M32 4 57 18 57 46 32 60 7 46 7 18Z"/><path d="M7 18 32 32 57 18M32 32V60"/><path stroke-dasharray="3 4" opacity=".45" d="M32 4V32L7 46M32 32 57 46"/></svg>
 <h1>Blender</h1><p id="info">在此面板中打开原生工作区</p>
 <section id="setup" hidden aria-label="环境检测">
   <header>本机环境<button id="check" type="button">重新检测</button></header>
   <div class="list" aria-live="polite">
-    <div class="item"><div>Blender</div><span id="blender">—</span></div>
+    <div class="item"><div>Blender</div><div class="paths">
+      <span id="blender">—</span>
+      <button id="choose" type="button" disabled>选择路径</button>
+      <button id="reset" type="button" hidden>恢复自动检测</button>
+      <input id="file" type="file" hidden>
+    </div></div>
     <div class="item"><div>原生窗口组件</div><span id="native">—</span></div>
     <div class="item"><div>uv<small>安装工具</small></div><span id="uv">—</span></div>
     <div class="item"><div>Blender MCP<small>AI 操控</small></div><span id="mcp">—</span></div>

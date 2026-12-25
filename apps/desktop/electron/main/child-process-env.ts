@@ -69,6 +69,15 @@ export function pluginChildEnv(
     PI_PLUGIN_ID: pluginId,
     NODE_ENV: process.env.NODE_ENV ?? "production",
   };
+  if (pluginId === "local.blender-bridge") {
+    const keys = process.platform === "win32"
+      ? ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "APPDATA", "BLENDER_EXE", "UV_TOOL_DIR"]
+      : ["UV_TOOL_DIR"];
+    for (const key of keys) {
+      const value = process.env[key];
+      if (value) env[key] = value;
+    }
+  }
   const sshAgent = process.env.SSH_AUTH_SOCK;
   if (sshAgent && pluginId === "pi.file-manager" && pluginPath && resourcesPath) {
     try {

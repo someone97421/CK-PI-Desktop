@@ -672,6 +672,7 @@ export class PluginViewHost {
     const entry = this.visibleKey ? this.views.get(this.visibleKey) : null;
     this.visibleKey = null;
     if (entry && this.window && !this.window.isDestroyed()) {
+      this.notifyNativeSurface(entry, false);
       const children = this.window.contentView.children;
       if (children.includes(entry.view)) {
         this.window.contentView.removeChildView(entry.view);
@@ -680,9 +681,19 @@ export class PluginViewHost {
     this.emitSurface();
   }
 
+  // Windows 原生窗口按客户区 DIP 定位，不能从网页屏幕坐标反推混合 DPI 下的边界。
+  private notifyNativeSurface(entry: LiveView, visible: boolean): void {
+    if (process.platform !== "win32" || entry.pluginId !== "local.blender-bridge" || !this.window || this.window.isDestroyed()) return;
+    const page = entry.view.webContents;
+    if (!page.isDestroyed()) page.send("pi-plugin-panel-event:view:native-surface", visible ? {
+      hwnd: this.window.getNativeWindowHandle().readUInt32LE(), bounds: this.bounds,
+    } : null);
+  }
+
   private emitSurface(): void {
-    if (!this.onSurface) return;
     const entry = this.visibleKey ? this.views.get(this.visibleKey) : null;
+    if (entry) this.notifyNativeSurface(entry, true);
+    if (!this.onSurface) return;
     if (!entry) {
       this.onSurface(null);
       return;

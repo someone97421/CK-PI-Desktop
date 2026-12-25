@@ -227,15 +227,21 @@ test("Antigravity 子代理只随包分发所需的运行文件", () => {
   ]);
 });
 
-test("Blender 桥接仅在 Apple 芯片 Mac 内置，保留原生窗口、工作面板和 MCP 入口", () => {
+test("Blender 桥接在 Windows 和 Apple 芯片 Mac 内置，按平台分发窗口组件与 MCP 入口", () => {
   const plugin = BUILTIN_PLUGIN_SOURCES.find(({ id }) => id === "local.blender-bridge");
-  assert.equal(plugin.supported, process.platform === "darwin" && process.arch === "arm64");
+  const windows = process.platform === "win32";
+  assert.equal(plugin.supported, windows || (process.platform === "darwin" && process.arch === "arm64"));
   const source = resolve("../../plugins", plugin.directory);
-  const { contributes } = JSON.parse(read(`${source}/manifest.json`));
+  const manifest = JSON.parse(read(`${source}/manifest.json`));
+  const { contributes } = manifest;
   assert.equal(typeof plugin.prepareNative, "function");
   assert.ok(existsSync(resolve(source, "dock.m")));
+  if (windows) plugin.prepareNative(source, null, manifest);
+  const server = contributes.mcpServers[0];
+  assert.equal(server.command, windows ? "powershell.exe" : "sh");
+  assert.equal(server.args.at(-1), windows ? "mcp/launch.ps1" : "mcp/launch.sh");
   assert.deepEqual([...plugin.assets].sort(), [
-    "bridge.py", "mcp/blender_bridge.py", contributes.mcpServers[0].args[0], "mcp/server.py",
-    contributes.views[0].entry, "renderer/panel.js",
-  ]);
+    "bridge.py", "mcp/blender_bridge.py", server.args.at(-1), "mcp/server.py",
+    contributes.views[0].entry, "renderer/panel.js", ...(windows ? ["dock_win.py", "mcp/win_pipe.py"] : []),
+  ].sort());
 });

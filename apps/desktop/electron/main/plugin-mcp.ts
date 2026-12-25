@@ -108,6 +108,7 @@ export function mcpProcessEnv(
     }
     if (!env.PATH && env.Path) env.PATH = env.Path;
   }
+  if (pluginId === "local.blender-bridge" && hostEnv.UV_TOOL_DIR) env.UV_TOOL_DIR = hostEnv.UV_TOOL_DIR;
   const hostOwned = new Set(["PATH", "PATHEXT", "COMSPEC", "SYSTEMROOT", "PI_PLUGIN_ID"]);
   const merged: Record<string, string> = { ...env };
   for (const [key, value] of Object.entries(values)) {
@@ -360,7 +361,7 @@ export class McpServerClient {
     }
   }
 
-  async callTool(toolName: string, args: unknown, signal?: AbortSignal, beforeDispatch?: () => void): Promise<unknown> {
+  async callTool(toolName: string, args: unknown, signal?: AbortSignal, beforeDispatch?: () => void, sessionId?: string): Promise<unknown> {
     const lifecycle = this.lifecycle;
     await this.waitForConnection(signal);
     const started = Date.now();
@@ -380,7 +381,8 @@ export class McpServerClient {
       if (remaining <= 0) throw mcpError("TIMEOUT", "mcp tool call timed out");
       let result: { content?: unknown; isError?: boolean } | null;
       try {
-        result = (await this.request("tools/call", { name: toolName, arguments: args ?? {} }, remaining, signal)) as {
+        const params = { name: toolName, arguments: args ?? {}, ...(sessionId ? { _meta: { sessionId } } : {}) };
+        result = (await this.request("tools/call", params, remaining, signal)) as {
           content?: unknown; isError?: boolean;
         } | null;
       } catch (error) {

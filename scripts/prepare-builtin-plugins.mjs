@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+const windows = process.platform === "win32";
 
 export const BUILTIN_PLUGIN_SOURCES = [
   {
@@ -34,9 +36,16 @@ export const BUILTIN_PLUGIN_SOURCES = [
   },
   {
     id: "local.blender-bridge", directory: "blender-bridge", enabledByDefault: false,
-    supported: process.platform === "darwin" && process.arch === "arm64",
-    assets: ["bridge.py", "renderer/index.html", "renderer/panel.js", "mcp/launch.sh", "mcp/server.py", "mcp/blender_bridge.py"], browserEntries: [],
-    prepareNative(source, destination) {
+    supported: windows || (process.platform === "darwin" && process.arch === "arm64"),
+    assets: ["bridge.py", "renderer/index.html", "renderer/panel.js", "mcp/server.py", "mcp/blender_bridge.py",
+      ...(windows ? ["dock_win.py", "mcp/launch.ps1", "mcp/win_pipe.py"] : ["mcp/launch.sh"])], browserEntries: [],
+    prepareNative(source, destination, manifest) {
+      if (windows) {
+        const server = manifest.contributes.mcpServers[0];
+        server.command = "powershell.exe";
+        server.args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "mcp/launch.ps1"];
+        return manifest;
+      }
       execFileSync("/usr/bin/xcrun", ["clang", "-arch", "arm64", "-mmacosx-version-min=12.0",
         "-dynamiclib", "-fobjc-arc", "-O2", "-framework", "Cocoa", "-framework", "CoreGraphics",
         "-install_name", "@rpath/dock.dylib", join(source, "dock.m"), "-o", join(destination, "dock.dylib")],
@@ -61,11 +70,12 @@ export async function prepareBuiltinPlugins(root, resources = join(root, "apps/d
         throw new Error(`内置插件 ID 或默认启用状态不匹配：${plugin.directory}`);
       }
       await mkdir(destination, { recursive: true });
-      await cp(join(source, "manifest.json"), join(destination, "manifest.json"));
       for (const asset of plugin.assets) {
         await cp(join(source, asset), join(destination, asset), { recursive: true });
       }
-      plugin.prepareNative?.(source, destination);
+      const platformManifest = plugin.prepareNative?.(source, destination, manifest);
+      if (platformManifest) await writeFile(join(destination, "manifest.json"), JSON.stringify(platformManifest, null, 2) + "\n");
+      else await cp(join(source, "manifest.json"), join(destination, "manifest.json"));
       await build({
         entryPoints: [join(source, manifest.main)],
         outfile: join(destination, manifest.main),

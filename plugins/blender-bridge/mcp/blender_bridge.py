@@ -1,6 +1,5 @@
 import atexit
 import contextlib
-import fcntl
 import hashlib
 import io
 import json
@@ -10,11 +9,22 @@ import socket
 import time
 import traceback
 
+if os.name == 'nt':
+    import runpy
+    from types import SimpleNamespace
+    pipes = SimpleNamespace(**runpy.run_path(str(Path(__file__).with_name('win_pipe.py'))))
+else:
+    import fcntl
+
 _loop = None
 
 
-def endpoint():
-    plugin = hashlib.sha256(os.fsencode(Path(__file__).resolve().parent)).hexdigest()[:16]
+def endpoint(session_id=None):
+    folder = os.path.normcase(Path(__file__).resolve().parent)
+    plugin = hashlib.sha256(os.fsencode(folder)).hexdigest()[:16]
+    if os.name == 'nt':
+        session = hashlib.sha256(session_id.encode()).hexdigest()[:16]
+        return rf'\\.\pipe\ck-blender-{pipes.USER}-{plugin}-{session}'
     folder = Path(f'/tmp/ck-blender-{os.getuid()}-{plugin}')
     folder.mkdir(mode=0o700, exist_ok=True)
     info = folder.lstat()
@@ -51,7 +61,10 @@ def _execute(data, deadline):
 
 
 def _serve():
-    path = endpoint()
+    path = endpoint(dock_session if os.name == 'nt' else None)
+    if os.name == 'nt':
+        yield from pipes.serve(path, _execute)
+        return
     with path.with_suffix('.lock').open('a') as lock, socket.socket(socket.AF_UNIX) as listener:
         # 独占后才清理上次异常退出的套接字，不能抢走仍运行实例的连接。
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -4531,7 +4531,9 @@ export class PluginRuntime {
             schema: tool.inputSchema,
             execute: async (toolArgs, ctx) => this.mcpCalls.run(
               ctx?.sessionId,
-              (signal) => client.callTool(tool.name, toolArgs, signal),
+              (signal) => pluginId === "local.blender-bridge" && process.platform === "win32"
+                ? client.callTool(tool.name, toolArgs, signal, undefined, ctx?.sessionId)
+                : client.callTool(tool.name, toolArgs, signal),
               ctx?.signal,
             ),
           },

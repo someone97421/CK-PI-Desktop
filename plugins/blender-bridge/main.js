@@ -1,7 +1,11 @@
 const { spawn, execFile } = require('node:child_process');
-const { accessSync, constants, existsSync } = require('node:fs');
+const { accessSync, constants, existsSync, readFileSync, statSync } = require('node:fs');
 const { homedir } = require('node:os');
-const { join } = require('node:path');
+const { join, delimiter, basename, isAbsolute } = require('node:path');
+const run = require('node:util').promisify(execFile);
+const { createServer } = require('node:net');
+const { randomUUID } = require('node:crypto');
+const windows = process.platform === 'win32';
 const { createInterface } = require('node:readline');
 
 const viewId = 'blender';
@@ -9,9 +13,11 @@ const open = 'blender-bridge-local.open';
 const release = 'blender-bridge-local.release';
 let current;
 let lastError;
+let customPath;
 
 function send(link, data) {
-  if (link.pipe.writable) link.pipe.write(JSON.stringify(data) + '\n');
+  if (link.server?.listening) Object.assign(link.pending, data);
+  else if (link.pipe?.writable) link.pipe.write(JSON.stringify(data) + '\n');
 }
 
 function disconnect(link, reason) {
@@ -22,7 +28,8 @@ function disconnect(link, reason) {
     lastError = reason;
   }
   // 关闭控制管道让原生窗口恢复；绝不向 Blender 发送终止信号。
-  if (!link.pipe.destroyed) link.pipe.end();
+  if (link.server?.listening) link.server.close();
+  link.pipe?.destroy();
 }
 
 async function receive(link, line) {
@@ -52,42 +59,81 @@ async function receive(link, line) {
 }
 
 function executable(file) {
-  try { accessSync(file, constants.X_OK); return true; }
+  try { accessSync(file, constants.X_OK); return statSync(file).isFile(); }
   catch { return false; }
 }
 
 function findBlender() {
+  if (customPath) return executable(customPath) ? customPath : undefined;
+  if (windows) return require('./windows').findBlender();
   return ['/Applications', join(homedir(), 'Applications')]
     .map(dir => join(dir, 'Blender.app/Contents/MacOS/Blender')).find(executable);
 }
 
-function checkEnvironment() {
-  const uv = [...(process.env.PATH || '').split(':'), join(homedir(), '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']
-    .some(dir => dir && executable(join(dir, 'uv')));
-  const blender = Boolean(findBlender());
-  const native = existsSync(join(__dirname, 'dock.dylib'));
+async function blenderVersion(file) {
+  if (!file) return '';
+  // 只读版本信息，选择路径或打开面板时不执行用户选中的程序。
+  const options = { windowsHide: true, timeout: 5000 };
+  const result = windows
+    ? await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      '[Diagnostics.FileVersionInfo]::GetVersionInfo($env:BLENDER_FILE).ProductVersion'],
+      { ...options, env: { ...process.env, BLENDER_FILE: file } })
+    : await run('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', join(file, '../../Info.plist')], options);
+  return result.stdout.trim();
+}
+
+async function checkEnvironment() {
+  const uv = [...(process.env.PATH || '').split(delimiter), join(homedir(), '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']
+    .some(dir => dir && executable(join(dir, windows ? 'uv.exe' : 'uv')));
+  const file = findBlender();
+  const native = (windows ? ['dock_win.py', 'mcp/win_pipe.py'] : ['dock.dylib']).every(file => existsSync(join(__dirname, file)));
+  const { command, args } = JSON.parse(readFileSync(join(__dirname, 'manifest.json'), 'utf8')).contributes.mcpServers[0];
   // 与实际服务共用解释器路径，但不启动服务或连接工程。
-  return new Promise(resolve => {
-    execFile('/bin/sh', ['launch.sh', '--check'], { cwd: join(__dirname, 'mcp'), timeout: 5000 }, (err, stdout) => {
-      resolve({ blender, native, uv, mcpVersion: stdout.trim(), mcpError: Boolean(err) });
-    });
-  });
+  const options = { cwd: __dirname, timeout: 5000, windowsHide: true };
+  const [version, mcp] = await Promise.allSettled([
+    blenderVersion(file), run(command, [...args, windows ? '-Check' : '--check'], options),
+  ]);
+  return {
+    blender: Boolean(file), blenderPath: customPath || file, custom: Boolean(customPath),
+    version: version.status === 'fulfilled' ? version.value : '', native, uv,
+    mcpVersion: (mcp.status === 'fulfilled' ? mcp.value.stdout : mcp.reason.stdout || '').trim(),
+    mcpError: mcp.status === 'rejected',
+  };
 }
 
 function launch(sessionId) {
-  if (process.platform !== 'darwin' || process.arch !== 'arm64') throw Error('Blender 桥接需要 Apple 芯片 Mac');
+  if (!windows && (process.platform !== 'darwin' || process.arch !== 'arm64')) throw Error('需要 Windows 或 Apple 芯片 Mac');
   const exe = findBlender();
-  if (!exe) throw Error('请先将 Blender.app 放到「应用程序」');
-  const child = spawn(exe, ['--python', join(__dirname, 'bridge.py')], {
-    detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
-    env: { ...process.env, CK_DOCK_HOST: String(process.ppid), PYTHONDONTWRITEBYTECODE: '1' },
-  });
-  const link = { sessionId, state: 'starting', pipe: child.stdio[3], visible: true };
+  if (!exe) throw Error('未找到 Blender，请重新选择路径');
+  const link = { sessionId, state: 'starting', visible: true, pending: {} };
   current = link;
+  const env = { ...process.env, CK_DOCK_HOST: String(process.ppid), PYTHONDONTWRITEBYTECODE: '1' };
+  if (windows) {
+    env.CK_DOCK_PIPE = `\\\\.\\pipe\\ck-dock-${randomUUID()}`;
+    env.CK_DOCK_SESSION = sessionId;
+    link.server = createServer(pipe => {
+      if (current !== link || link.pipe) return pipe.destroy();
+      link.server.close();
+      connect(link, pipe);
+      send(link, link.pending);
+    });
+    link.server.once('error', err => disconnect(link, err.message));
+    link.server.listen(env.CK_DOCK_PIPE);
+  }
+  const child = spawn(exe, ['--python', join(__dirname, 'bridge.py')], {
+    detached: true, stdio: windows ? 'ignore' : ['ignore', 'ignore', 'ignore', 'pipe'], env,
+  });
   child.unref();
-  const fail = err => disconnect(link, err.message);
-  child.once('error', fail);
+  child.once('error', err => disconnect(link, err.message));
   child.once('exit', (code, signal) => disconnect(link, code === 0 ? null : `Blender 已退出：${signal || code}`));
+  if (!windows) connect(link, child.stdio[3]);
+  link.startTimer = setTimeout(() => disconnect(link, '未收到 Blender 启动回执，已保留独立窗口'), 30000);
+  return link;
+}
+
+function connect(link, pipe) {
+  link.pipe = pipe;
+  const fail = err => disconnect(link, err.message);
   link.pipe.on('error', fail);
   // 正常退出时管道可能先于 exit 关闭，优先保留进程退出码。
   link.pipe.once('end', () => {
@@ -98,8 +144,6 @@ function launch(sessionId) {
   const lines = createInterface({ input: link.pipe });
   lines.on('error', fail);
   lines.on('line', line => receive(link, line).catch(err => console.error('Blender:', err.message)));
-  link.startTimer = setTimeout(() => disconnect(link, '未收到 Blender 启动回执，已保留独立窗口'), 30000);
-  return link;
 }
 
 function sync(link, visible, size) {
@@ -121,6 +165,7 @@ function releaseWindow() {
 }
 
 exports.onLoad = async () => {
+  customPath = (await pi.plugin.getSettings()).blenderPath;
   await pi.commands.register({ id: open, title: '打开 Blender', run: () => pi.ui.revealView({ viewId }) });
   await pi.commands.register({ id: release, title: '恢复 Blender 独立窗口', run: releaseWindow });
 };
@@ -132,8 +177,22 @@ exports.onPanelInvoke = async (channel, payload = {}) => {
   const { sessionId, size, visible, dock } = payload;
   if (!sessionId || sessionId.startsWith('remote:')) throw Error('需要本机对话');
   if (channel === 'blender.check') return checkEnvironment();
+  if (channel === 'blender.setPath') {
+    let file = payload.path;
+    if (file !== '') {
+      if (!windows && /\.app$/i.test(file)) file = join(file, 'Contents/MacOS/Blender');
+      const name = windows ? 'blender.exe' : 'Blender';
+      if (!isAbsolute(file) || basename(file).toLowerCase() !== name.toLowerCase() || !executable(file)) {
+        throw Error(`请选择有效的 ${windows ? 'blender.exe' : 'Blender.app'}`);
+      }
+    }
+    await pi.plugin.setSettings({ blenderPath: file });
+    customPath = file;
+    lastError = null;
+    return checkEnvironment();
+  }
   if (channel === 'blender.dock') {
-    if (!Array.isArray(dock) || dock.length !== 11 || !dock.every(Number.isFinite)) throw Error('无法测量面板位置');
+    if (!Array.isArray(dock) || dock.length !== (windows ? 5 : 11) || !dock.every(Number.isFinite)) throw Error('无法测量面板位置');
     if (current && current.sessionId !== sessionId) {
       if (current.state !== 'free') throw Error('请先执行「恢复 Blender 独立窗口」');
       disconnect(current);
@@ -143,12 +202,12 @@ exports.onPanelInvoke = async (channel, payload = {}) => {
     link.state = 'starting';
     link.lastSize = null;
     send(link, { dock });
-    sync(link, true, dock.slice(8));
+    sync(link, true, windows ? dock : dock.slice(8));
   } else if (channel === 'blender.release') {
     if (current?.sessionId === sessionId) releaseWindow();
   } else if (channel === 'blender.sync') {
     if (current?.sessionId === sessionId && current.state !== 'free') {
-      if (typeof visible !== 'boolean' || !Array.isArray(size) || size.length !== 3 || !size.every(Number.isFinite)) throw Error('无效面板尺寸');
+      if (typeof visible !== 'boolean' || !Array.isArray(size) || size.length !== (windows ? 5 : 3) || !size.every(Number.isFinite)) throw Error('无效面板尺寸');
       sync(current, visible, size);
     }
   } else throw Error('未知的 Blender 面板请求');
