@@ -310,7 +310,10 @@ def ck_tick(host_pid, visible, page):
         if not user.SetWindowPos(window, 0, target[0], target[1], right - left, bottom - top, flags):
             return -2
     front = user.GetForegroundWindow()
-    set_raised(front == host and bool(user.IsWindowEnabled(window)), front)
+    # 宿主和 Blender 之间切焦时保持层级，避免宿主遮住视口直到下一轮轮询。
+    # Windows 切换前台窗口时可能短暂返回空句柄。
+    if front:
+        set_raised(front in (host, window) and bool(user.IsWindowEnabled(window)), front)
     bar.place(target, scale)
     if suspended:
         restore_dialogs()
