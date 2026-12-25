@@ -21,7 +21,13 @@ type Props = {
 };
 
 type Trigger = "click" | "alt" | number;
-type Recording = { trigger: Trigger; modelKey: string; capture: ReturnType<typeof captureVoice>; pointing?: ReturnType<typeof capturePointing> };
+type Recording = {
+  trigger: Trigger;
+  modelKey: string;
+  capture: ReturnType<typeof captureVoice>;
+  pointing?: ReturnType<typeof capturePointing>;
+  checkingBackground?: boolean;
+};
 type PendingPreview = Pick<Recording, "capture" | "modelKey"> & { pages?: Promise<{ files: File[]; failed: boolean }> };
 type Preview = VoiceWave & { file: File; modelKey: string; images: File[] | null; incomplete?: boolean };
 
@@ -65,6 +71,7 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, supportsI
   const file = clip?.file;
   const preparing = clip?.images === null;
   const [pointingFailed, setPointingFailed] = useState(false);
+  const [timedOut, setTimedOut] = useState(false);
   const [error, setError] = useState("");
   const [pending, setPending] = useState<"insert" | "send" | null>(null);
   const sending = pending !== null;
@@ -159,7 +166,11 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, supportsI
       const bridge = !remote && window.piDesktop?.voicePointing;
       setPointingFailed(false);
       const pointing = bridge && voicePointingEnabled() ? capturePointing(bridge, () => setPointingFailed(true)) : undefined;
-      const capture = captureVoice(holdMs, setLive, fail, "record", pointing?.tick);
+      setTimedOut(false);
+      const capture = captureVoice(holdMs, setLive, fail, "record", pointing?.tick, () => {
+        setTimedOut(true);
+        finish();
+      });
       recording.current = { trigger, capture, modelKey, pointing };
     } catch (reason) {
       fail(reason);
@@ -169,6 +180,7 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, supportsI
   useLayoutEffect(() => () => {
     recording.current?.capture.close();
     recording.current?.pointing?.close();
+    recording.current = null;
   }, []);
   useLayoutEffect(() => {
     if (recording.current && (!enabled || modelKey !== recording.current.modelKey)) finish();
@@ -181,9 +193,26 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, supportsI
       if (recording.current?.capture.hasAudio) finish();
       else discard();
     };
+    const checkBackground = (current: Recording) => {
+      const check = !remote && window.piDesktop?.voicePointing?.canContinueRecording;
+      if (!check) return finish();
+      if (current.checkingBackground) return;
+      current.checkingBackground = true;
+      const hold = current.trigger === "alt";
+      // 失焦后系统可能把松键发给其他程序。只跟踪本次录音，不让迟到的结果结束下一次录音。
+      const poll = async () => {
+        if (recording.current !== current) return;
+        const active = await check(hold).catch(() => false);
+        if (recording.current !== current) return;
+        if (!active) return finish();
+        if (hold || document.hidden) window.setTimeout(poll, hold ? 60 : 250);
+        else current.checkingBackground = false;
+      };
+      void poll();
+    };
     const editorBlur = () => {
       composing.current = false;
-      if (recording.current?.trigger === "alt") finish();
+      if (recording.current?.trigger === "alt") checkBackground(recording.current);
     };
     const compositionStart = () => {
       composing.current = true;
@@ -228,12 +257,12 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, supportsI
       }
     };
     const windowBlur = () => {
-      // 点击录音时允许在其他可见窗口演示；长按失焦后可能收不到松键事件。
       const current = recording.current;
-      if (current?.trigger !== "click" || !current.pointing) finish();
+      if (!current || (!remote && current.trigger === "click")) return;
+      checkBackground(current);
     };
     const visibility = () => {
-      if (document.hidden) finish();
+      if (document.hidden && recording.current) checkBackground(recording.current);
     };
     window.addEventListener("keydown", down, true);
     window.addEventListener("keyup", up, true);
@@ -255,7 +284,7 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, supportsI
       window.removeEventListener("pagehide", finish);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [discard, editor, enabled, file, finish, start, unfinished]);
+  }, [discard, editor, enabled, file, finish, remote, start, unfinished]);
 
   async function confirm(action: "insert" | "send") {
     if (!file || !clip?.images || !enabled || sending) return;
@@ -343,6 +372,7 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, supportsI
       {supportsImages === false && !!clip?.images?.length && <span role="status">
         {zh ? "当前模型未启用图片输入，可能看不到指引。" : "Image input is off. The model may not see the pointer images."}
       </span>}
+      {clip && timedOut && <span role="status">{zh ? "已达录音时长上限，已自动停止。" : "Recording stopped at the time limit."}</span>}
       {preparing && <span role="status">{zh ? "正在合成指引画面…" : "Preparing pointer images…"}</span>}
       {clip?.images && clip.images.length > 0 && <PointingPreview images={clip.images} zh={zh} disabled={sending}
         remove={() => setClip({ ...clip, images: [], incomplete: false })} />}

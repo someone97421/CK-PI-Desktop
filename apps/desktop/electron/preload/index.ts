@@ -27,6 +27,7 @@ const api = {
   onBrowserElement,
   voicePointing: {
     cursor: () => ipcRenderer.invoke(VOICE_POINTING, "cursor"),
+    canContinueRecording: holdRightAlt => ipcRenderer.invoke(VOICE_POINTING, "continue", holdRightAlt),
     frame: (previous, locator) => ipcRenderer.invoke(VOICE_POINTING, "frame", previous, locator),
   } satisfies PointingBridge,
   invoke: async <T = unknown>(channel: string, ...args: unknown[]): Promise<T> => {

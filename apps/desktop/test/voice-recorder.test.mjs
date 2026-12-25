@@ -10,11 +10,13 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-function mount({ hasAudio = true, failOnce = false } = {}) {
+function mount({ hasAudio = true, failOnce = false, check, click = false, pointing = false } = {}) {
   const input = { closest: () => null };
   const handlers = {};
   const listen = (name, fn) => { handlers[name] = fn; };
-  input.addEventListener = listen;
+  input.addEventListener = (name, fn) => listen(name === "blur" ? "editorBlur" : name, fn);
+  const document = { activeElement: input, addEventListener: listen, hidden: false };
+  const timers = [];
   const calls = [];
   const hooks = [];
   let cursor = 0;
@@ -32,9 +34,15 @@ function mount({ hasAudio = true, failOnce = false } = {}) {
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "react-i18next": { useTranslation: () => ({ i18n: { language: "zh" } }) },
     "./voice-shortcut": { rightAltRecordingEnabled: () => true },
-    "./voice-capture": { captureVoice(delay, progress, fail) {
+    "../../../components/ui": { TooltipButton: "tooltip" },
+    "./voice-pointing": { capturePointing: () => ({ close() {}, finish: async () => {
+      handlers.pages = (handlers.pages ?? 0) + 1;
+      return { files: [], failed: false };
+    } }) },
+    "./voice-capture": { voicePointingEnabled: () => pointing, captureVoice(delay, progress, fail, mode, tick, timeout) {
       calls.push(delay);
       handlers.interrupt = fail;
+      handlers.timeout = timeout;
       const wave = { seconds: 3, peaks: [0.5] };
       if (hasAudio) progress(wave);
       return {
@@ -50,8 +58,9 @@ function mount({ hasAudio = true, failOnce = false } = {}) {
   const exports = {};
   runInNewContext(compiled, {
     exports, require: id => modules[id] ?? {}, navigator: { mediaDevices: { getUserMedia: assert.fail } },
-    window: { addEventListener: listen, AudioContext: class {}, AudioWorkletNode: class {} },
-    document: { activeElement: input, addEventListener: listen },
+    window: { addEventListener: listen, AudioContext: class {}, AudioWorkletNode: class {},
+      piDesktop: { voicePointing: { canContinueRecording: check } }, setTimeout: fn => timers.push(fn) },
+    document,
   });
   const recorder = exports.VoiceRecorder({ editor: { current: input }, enabled: true, onConfirm: assert.fail });
   function render() {
@@ -71,9 +80,10 @@ function mount({ hasAudio = true, failOnce = false } = {}) {
     handlers.keydown(event);
     return event;
   };
-  render();
-  key("AltRight");
-  return { calls, handlers, key, render, release: () => handlers.keyup({ code: "AltRight", preventDefault() {} }) };
+  const initial = render();
+  if (click) initial("tooltip").onClick({});
+  else key("AltRight");
+  return { calls, handlers, key, render, timers, document, release: () => handlers.keyup({ code: "AltRight", preventDefault() {} }) };
 }
 
 test("右 Alt 正常松手、按到其他键、输入法介入及失焦都只生成一次预览", () => {
@@ -118,4 +128,62 @@ test("设备中断保留已录音频，封装失败可重试且不重新采集",
   retry.onClick();
   assert.ok(r.render()("audio"));
   assert.deepEqual(r.calls, [200, "finish", "finish"]);
+});
+
+test("Windows 指哪说哪：输入框和窗口同时失焦不打断长按，外部松键只结束一次", async () => {
+  let held = true;
+  const r = mount({ pointing: true, check: async hold => held && hold });
+  r.handlers.editorBlur();
+  r.handlers.blur();
+  await new Promise(setImmediate);
+  assert.deepEqual(r.calls, [200]);
+  assert.equal(r.timers.length, 1);
+  held = false;
+  await r.timers.shift()();
+  r.release();
+  assert.deepEqual(r.calls, [200, "finish"]);
+  assert.ok(r.render()("audio"));
+});
+
+test("Windows 点击录音：其他窗口遮挡不停止，原生窗口隐藏后停止", async () => {
+  let visible = true;
+  const r = mount({ click: true, check: async hold => visible && !hold });
+  r.handlers.blur();
+  r.document.hidden = true;
+  r.handlers.visibilitychange();
+  await new Promise(setImmediate);
+  assert.deepEqual(r.calls, [0]);
+  visible = false;
+  await r.timers.shift()();
+  assert.deepEqual(r.calls, [0, "finish"]);
+});
+
+test("Windows 失焦后的松键检查不会结束下一次录音", async () => {
+  let resolve;
+  const r = mount({ check: () => new Promise(done => { resolve = done; }) });
+  r.handlers.blur();
+  r.key("Escape");
+  r.key("AltRight");
+  resolve(false);
+  await new Promise(setImmediate);
+  assert.deepEqual(r.calls, [200, "close", 200]);
+  r.release();
+});
+
+test("普通录音与指哪说哪均可切出窗口，超时只生成预览，不发送", async () => {
+  for (const pointing of [false, true]) {
+    for (const click of [false, true]) {
+      const r = mount({ click, pointing, check: async () => true });
+      r.handlers.editorBlur();
+      r.handlers.blur();
+      await new Promise(setImmediate);
+      assert.equal(r.calls.length, 1);
+      r.handlers.timeout();
+      r.release();
+      await new Promise(setImmediate);
+      assert.deepEqual(r.calls, [click ? 0 : 200, "finish"]);
+      assert.equal(r.handlers.pages ?? 0, pointing ? 1 : 0);
+      assert.ok(r.render()("audio"));
+    }
+  }
 });

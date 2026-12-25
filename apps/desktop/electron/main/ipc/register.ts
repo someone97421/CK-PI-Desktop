@@ -330,9 +330,16 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     handleWithEvent,
     assertMainWindowSender,
   };
-  ipcMain.handle(VOICE_POINTING, (event, ...args: Parameters<typeof samplePointing>) => {
+  ipcMain.handle(VOICE_POINTING, (event, ...args: Parameters<typeof samplePointing> | ["continue", boolean]) => {
     assertMainWindowSender(event);
     if (event.senderFrame !== event.sender.mainFrame) throw new Error("仅主窗口可采集指引画面");
+    if (args[0] === "continue") {
+      const win = getMainWindow();
+      if (!win?.isVisible() || win.isMinimized()) return false;
+      if (!args[1]) return true;
+      if (process.platform !== "win32") return false;
+      return getHost()?.call<boolean>("keyboard.rightAltDown", {}, 1000) ?? false;
+    }
     return samplePointing(...args);
   });
   registerStorageIpc({ registrar, getMainWindow, restart: requestStorageRestart });

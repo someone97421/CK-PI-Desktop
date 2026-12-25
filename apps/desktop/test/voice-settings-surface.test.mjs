@@ -135,7 +135,9 @@ test("多模态设置渲染、录音设备约束与释放", async (t) => {
   }
   assert.equal(savedPatch, undefined);
 
-  const { captureVoice, selectMicrophone, voicePointingEnabled, setVoicePointing } = await server.ssrLoadModule("/src/features/chat/composer/voice-capture.ts");
+  assert.match(html, /settings\.recording\.timeout"[^>]*value="300"/);
+  const { captureVoice, selectMicrophone, voicePointingEnabled, setVoicePointing, recordingTimeoutSeconds, setRecordingTimeout } =
+    await server.ssrLoadModule("/src/features/chat/composer/voice-capture.ts");
   const storage = new Map();
   const mock = (target, key, value) => {
     const previous = Object.getOwnPropertyDescriptor(target, key);
@@ -201,6 +203,33 @@ test("多模态设置渲染、录音设备约束与释放", async (t) => {
   assert.deepEqual(await recording.finish().file.bytes(), await preview.file.bytes());
   assert.equal(stopped, 3);
   assert.equal(closed, 3);
+
+  let timer, expired = 0;
+  mock(window, "setTimeout", (fn, ms) => (timer = { fn, ms }));
+  mock(window, "clearTimeout", handle => { if (handle === timer) timer = undefined; });
+  assert.equal(recordingTimeoutSeconds(), 300);
+  const limited = captureVoice(0, () => {}, assert.fail, "record", undefined, () => expired++);
+  assert.equal(timer, undefined);
+  resolveInput(stream);
+  await new Promise(setImmediate);
+  assert.equal(timer.ms, 300000);
+  port.onmessage({ data: { kind: "input-frame", samples: new Float32Array(320) } });
+  timer.fn();
+  assert.equal(expired, 1);
+  assert.equal(timer, undefined);
+  assert.equal(stopped, 4);
+  assert.ok(limited.finish().file.size > 44);
+
+  setRecordingTimeout(1);
+  const short = captureVoice(0, () => {}, assert.fail, "record", undefined, () => expired++);
+  resolveInput(stream);
+  await new Promise(setImmediate);
+  assert.equal(timer.ms, 1000);
+  for (let i = 0; i < 55; i++) port.onmessage({ data: { kind: "input-frame", samples: new Float32Array(320) } });
+  assert.equal(expired, 2);
+  assert.equal(timer, undefined);
+  assert.equal(stopped, 5);
+  assert.ok(Math.abs(short.finish().seconds - 1) < 0.021);
 });
 
 test("输入框挂载普通录音入口，不恢复实时语音", async () => {

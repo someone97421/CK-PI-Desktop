@@ -13,6 +13,7 @@ export type PointingFrame = {
 };
 export type PointingBridge = {
   cursor(): Promise<Cursor>;
+  canContinueRecording(holdRightAlt: boolean): Promise<boolean>;
   frame(previous?: Region, locator?: Region): Promise<PointingFrame>;
 };
 

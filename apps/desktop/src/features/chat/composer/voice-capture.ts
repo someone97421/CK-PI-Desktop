@@ -7,6 +7,21 @@ export type VoiceWave = { seconds: number; peaks: number[] };
 
 const deviceKey = "pi.desktop.voiceInputDevice";
 const pointingKey = "pi.desktop.voicePointing";
+const timeoutKey = "pi.desktop.voiceRecordingTimeoutSeconds";
+export const defaultRecordingTimeout = 300;
+
+export function recordingTimeoutSeconds() {
+  try {
+    const seconds = Number(localStorage.getItem(timeoutKey));
+    return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : defaultRecordingTimeout;
+  } catch {
+    return defaultRecordingTimeout;
+  }
+}
+
+export function setRecordingTimeout(seconds: number) {
+  localStorage.setItem(timeoutKey, String(seconds));
+}
 
 export function voicePointingEnabled() {
   try {
@@ -66,11 +81,13 @@ export function captureVoice(
   fail: (error: unknown) => void,
   mode: "record" | "meter" = "record",
   onAudioFrame?: (elapsedMs: number) => void,
+  onTimeout?: () => void,
 ) {
   const context = new AudioContext();
   const chunks: Uint8Array[] = [];
   const peaks: number[] = [];
   let delay: number | undefined;
+  let timeout: number | undefined;
   let started = false;
   let bytes = 0;
   let closed = false;
@@ -82,6 +99,7 @@ export function captureVoice(
     if (closed) return;
     closed = true;
     window.clearTimeout(delay);
+    window.clearTimeout(timeout);
     stream?.getTracks().forEach((track) => track.stop());
     source?.disconnect();
     node?.disconnect();
@@ -93,6 +111,12 @@ export function captureVoice(
     if (closed) return;
     close();
     fail(error);
+  }
+
+  function expire() {
+    if (closed) return;
+    close();
+    onTimeout?.();
   }
 
   async function start() {
@@ -122,6 +146,7 @@ export function captureVoice(
     node.onprocessorerror = interrupt;
     let frames = 0;
     let level = 0;
+    const limitMs = mode === "record" && onTimeout ? recordingTimeoutSeconds() * 1000 : undefined;
     node.port.onmessage = ({ data }) => {
       if (closed || data.kind !== "input-frame") return;
       if (mode === "meter") {
@@ -137,11 +162,14 @@ export function captureVoice(
       const chunk = encodePcm16(samples);
       chunks.push(chunk);
       bytes += chunk.length;
-      onAudioFrame?.(Math.round(bytes * 500 / rate));
+      const elapsedMs = Math.round(bytes * 500 / rate);
+      onAudioFrame?.(elapsedMs);
       const index = Math.floor((chunks.length - 1) / 4);
       let peak = peaks[index] ?? 0;
       for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
       peaks[index] = peak;
+      // 后台定时器可能延迟，音频达到上限时也立即停止。
+      if (limitMs !== undefined && elapsedMs >= limitMs) return expire();
       if (chunks.length === 1 || chunks.length % 4 === 0) {
         progress({ seconds: bytes / (2 * rate), peaks: peaks.slice(-waveBars) });
       }
@@ -149,6 +177,8 @@ export function captureVoice(
     node.port.postMessage({ kind: "set-gate", captureEpoch: 1, muted: false });
     source.connect(node);
     node.connect(context.destination);
+    // 录音接通才开始倒计时；无后续音频帧时也要释放麦克风。
+    if (limitMs !== undefined && limitMs <= 0x7fffffff) timeout = window.setTimeout(expire, limitMs);
   }
 
   // iOS 在原始手势中唤醒音频上下文，确认长按后才申请麦克风。

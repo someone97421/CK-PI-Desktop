@@ -2260,6 +2260,13 @@ pub(crate) async fn handle_request(
             }))
         }
         "window.setNativeCornerPreference" => window_corner_rpc::handle(params),
+        #[cfg(windows)]
+        "keyboard.rightAltDown" => {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RMENU};
+            // 录音窗口失焦后收不到松键事件。仅查询右 Alt 当前状态，不拦截输入。
+            let down = unsafe { GetAsyncKeyState(i32::from(VK_RMENU.0)) < 0 };
+            Ok(json!(down))
+        }
         "keyboard.setGlobalShortcut" => {
             let binding = params
                 .get("binding")

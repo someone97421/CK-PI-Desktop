@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SettingsMenuSelect, type MenuSelectOption } from "../../../components/settings/SettingsMenuSelect";
-import { Button, SettingsToggle } from "../../../components/ui";
-import { captureVoice, microphoneId, selectMicrophone, setVoicePointing, voicePointingEnabled } from "../../chat/composer/voice-capture";
+import { Button, Input, SettingsToggle } from "../../../components/ui";
+import {
+  captureVoice, defaultRecordingTimeout, microphoneId, recordingTimeoutSeconds, selectMicrophone,
+  setRecordingTimeout, setVoicePointing, voicePointingEnabled,
+} from "../../chat/composer/voice-capture";
 import { rightAltRecordingEnabled, setRightAltRecording } from "../../chat/composer/voice-shortcut";
 import { SettingsCard, SettingsRow } from "../primitives";
 
@@ -13,6 +16,7 @@ export function RecordingSettings() {
   const [listFailed, setListFailed] = useState(false);
   const [shortcut, setShortcut] = useState(rightAltRecordingEnabled);
   const [pointing, setPointing] = useState(voicePointingEnabled);
+  const [timeoutSeconds, setTimeoutSeconds] = useState(recordingTimeoutSeconds);
   const [error, setError] = useState("");
   const capture = useRef<ReturnType<typeof captureVoice> | null>(null);
   const [level, setLevel] = useState<number | "waiting" | null>(null);
@@ -102,6 +106,30 @@ export function RecordingSettings() {
         <Button size="sm" onClick={level === null ? test : stop}>
           {t(level === null ? "settings.recording.test" : "settings.recording.stop")}
         </Button>
+      </SettingsRow>
+      <SettingsRow title={t("settings.recording.timeout")} description={t("settings.recording.timeoutHint", { seconds: defaultRecordingTimeout })}>
+        <div className="settings-number-control">
+          <Input type="number" min={1} step={1} inputMode="numeric" defaultValue={timeoutSeconds}
+            aria-label={t("settings.recording.timeout")} placeholder={String(defaultRecordingTimeout)}
+            onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
+            onBlur={({ currentTarget: field }) => {
+              const seconds = field.value === "" && !field.validity.badInput ? defaultRecordingTimeout : field.valueAsNumber;
+              if (!Number.isSafeInteger(seconds) || seconds < 1) {
+                field.value = String(timeoutSeconds);
+                setError("settings.recording.invalidTimeout");
+                return;
+              }
+              try {
+                setRecordingTimeout(seconds);
+                field.value = String(seconds);
+                setTimeoutSeconds(seconds);
+                setError("");
+              } catch {
+                field.value = String(timeoutSeconds);
+                setError("settings.recording.saveFailed");
+              }
+            }} />
+        </div>
       </SettingsRow>
       <SettingsRow title={t("settings.recording.shortcut")} description={t("settings.recording.shortcutHint")}>
         <SettingsToggle label={t("settings.recording.shortcut")} checked={shortcut} onChange={() => {
