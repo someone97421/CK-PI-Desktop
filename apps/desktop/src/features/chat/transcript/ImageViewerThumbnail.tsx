@@ -34,13 +34,13 @@ export type RemoteImageViewerItem = ImageViewerItemBase & {
   openInBrowser: () => void;
 };
 
-export type ImageViewerItem = LocalImageViewerItem | RemoteImageViewerItem;
+export type ImageViewerItem = LocalImageViewerItem | RemoteImageViewerItem | (ImageViewerItemBase & { kind: "preview"; url: string });
 
 /** A data URL for a readable file, the URL itself for a remote image. */
 export function useImageViewerSource(item: ImageViewerItem | undefined): string | null {
   const local = item?.kind === "local" ? item : null;
   const dataUrl = useReferencedImageDataUrl(local?.path, local?.mimeType);
-  return item?.kind === "remote" ? item.url : dataUrl;
+  return item && item.kind !== "local" ? item.url : dataUrl;
 }
 
 export function ImageViewerThumbnail({ item, selected, onSelect, className }: {

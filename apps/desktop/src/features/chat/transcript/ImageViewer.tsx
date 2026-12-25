@@ -248,7 +248,7 @@ export function ImageViewer({ items, showThumbnails = false, selectedIndex, onSe
         <div className="generated-image-viewer-actions">
           {selected.kind === "remote" ? (
             <TooltipButton type="button" onClick={() => { closeViewer(); selected.openInBrowser(); }} tooltip={t("chat.imagePreview.openInBrowser")}><IconGlobe size={18} /></TooltipButton>
-          ) : (
+          ) : selected.kind === "local" && (
             <>
               <TooltipButton type="button" onClick={() => { closeViewer(); selected.openInSidePanel(); }} tooltip={t("chat.previewFile")}><IconExternal size={18} /></TooltipButton>
               {nativeFilesAllowed ? <TooltipButton type="button" onClick={() => { if (localToolsAllowed) selected.reveal(); }} tooltip={t("settings.revealGeneratedImage")}><IconFolder size={18} /></TooltipButton> : null}

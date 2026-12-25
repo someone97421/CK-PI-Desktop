@@ -3,7 +3,9 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { IconArrowUp, IconClose, IconMic, IconPlay, IconStop } from "../../../components/icons";
 import { TooltipButton } from "../../../components/ui";
-import { captureVoice, waveBars, type VoiceWave } from "./voice-capture";
+import { ImageViewer } from "../transcript/ImageViewer";
+import { captureVoice, voicePointingEnabled, waveBars, type VoiceWave } from "./voice-capture";
+import { capturePointing } from "./voice-pointing";
 import { rightAltRecordingEnabled } from "./voice-shortcut";
 import "./voice-recorder.css";
 
@@ -13,29 +15,56 @@ type Props = {
   remote: boolean;
   enabled: boolean;
   uploadsRecording: boolean;
+  supportsImages?: boolean;
   editor: RefObject<HTMLElement | null>;
-  onConfirm: (file: File, action: "insert" | "send") => Promise<void>;
+  onConfirm: (file: File, action: "insert" | "send", images: File[]) => Promise<void>;
 };
 
 type Trigger = "click" | "alt" | number;
-type Recording = { trigger: Trigger; modelKey: string; capture: ReturnType<typeof captureVoice> };
-type Preview = VoiceWave & { file: File; modelKey: string };
+type Recording = { trigger: Trigger; modelKey: string; capture: ReturnType<typeof captureVoice>; pointing?: ReturnType<typeof capturePointing> };
+type PendingPreview = Pick<Recording, "capture" | "modelKey"> & { pages?: Promise<{ files: File[]; failed: boolean }> };
+type Preview = VoiceWave & { file: File; modelKey: string; images: File[] | null; incomplete?: boolean };
+
+function PointingPreview({ images, zh, disabled, remove }: { images: File[]; zh: boolean; disabled: boolean; remove: () => void }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const [urls, setUrls] = useState<string[]>([]);
+  const [index, setIndex] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const sources = images.map(image => URL.createObjectURL(image));
+    setUrls(sources);
+    return () => sources.forEach(url => URL.revokeObjectURL(url));
+  }, [images]);
+  const label = zh ? "指哪说哪" : "Point & Speak";
+  const size = Math.ceil(images.reduce((sum, image) => sum + image.size, 0) / 1024);
+  return <div className="voice-pointing">
+    <TooltipButton ref={button} type="button" className="voice-insert" disabled={disabled}
+      tooltip={zh ? "查看随语音发送的画面" : "Review images attached to this recording"} onClick={() => setIndex(0)}>
+      {label} · {images.length} {zh ? "张" : "img"} · {size} KB
+    </TooltipButton>
+    <TooltipButton type="button" className="icon-btn" disabled={disabled} onClick={remove}
+      tooltip={zh ? "移除全部画面，仅保留语音" : "Remove images and keep audio"}><IconClose size={14} /></TooltipButton>
+    {index !== null && <ImageViewer focusReturnRef={button} selectedIndex={index} onSelect={setIndex} onClose={() => setIndex(null)}
+      showThumbnails items={urls.map((url, i) => ({ kind: "preview", key: url, url, label: `${label} · ${i + 1}`, thumbnailText: String(i + 1) }))} />}
+  </div>;
+}
 
 export function VoiceRecorder(props: Props) {
   return <ScopedRecorder key={props.scope} {...props} />;
 }
 
-function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, onConfirm }: Props) {
+function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, supportsImages, editor, onConfirm }: Props) {
   const { t, i18n } = useTranslation();
   const zh = (i18n.resolvedLanguage ?? i18n.language).startsWith("zh");
   const recording = useRef<Recording | null>(null);
   const composing = useRef(false);
   const [live, setLive] = useState<VoiceWave | null>(null);
   const [clip, setClip] = useState<Preview | null>(null);
-  const [unfinished, setUnfinished] = useState<Recording | null>(null);
+  const [unfinished, setUnfinished] = useState<PendingPreview | null>(null);
   const [playing, setPlaying] = useState(false);
   const [position, setPosition] = useState(0);
   const file = clip?.file;
+  const preparing = clip?.images === null;
+  const [pointingFailed, setPointingFailed] = useState(false);
   const [error, setError] = useState("");
   const [pending, setPending] = useState<"insert" | "send" | null>(null);
   const sending = pending !== null;
@@ -60,6 +89,7 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
 
   const discard = useCallback(() => {
     recording.current?.capture.close();
+    recording.current?.pointing?.close();
     recording.current = null;
     setLive(null);
     setClip(null);
@@ -69,12 +99,16 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
     setError("");
   }, []);
 
-  const preparePreview = useCallback((current: Recording) => {
+  const preparePreview = useCallback((current: PendingPreview) => {
     try {
       const result = current.capture.finish();
       setUnfinished(null);
       if (result) {
-        setClip({ ...result, modelKey: current.modelKey });
+        setClip({ ...result, modelKey: current.modelKey, images: current.pages ? null : [] });
+        if (current.pages) {
+          void current.pages.then(({ files, failed }) => setClip(prev =>
+            prev?.file === result.file ? { ...prev, images: files, incomplete: failed } : prev));
+        }
         setError("");
       } else if (result === null) {
         setError(current.modelKey !== modelKey ? (zh ? "模型已切换，录音尚未开始" : "Model changed before audio was captured.")
@@ -92,7 +126,10 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
     if (!current) return;
     recording.current = null;
     setLive(null);
-    preparePreview(current);
+    const { capture, modelKey, pointing } = current;
+    if (!capture.hasAudio) pointing?.close();
+    const pages = capture.hasAudio ? pointing?.finish().catch(() => ({ files: [], failed: true })) : undefined;
+    preparePreview({ capture, modelKey, pages });
   }, [preparePreview]);
 
   const start = useCallback((trigger: Trigger) => {
@@ -107,6 +144,7 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
         setError(message => message || (zh ? "录音中断，已保留录到的部分" : "Recording interrupted. Partial audio kept."));
         return;
       }
+      recording.current?.pointing?.close();
       recording.current = null;
       setLive(null);
       setError(reason instanceof DOMException && reason.name === "NotAllowedError"
@@ -118,14 +156,20 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
     setError("");
     try {
       const holdMs = trigger === "click" ? 0 : trigger === "alt" ? 200 : 320;
-      const capture = captureVoice(holdMs, setLive, fail);
-      recording.current = { trigger, capture, modelKey };
+      const bridge = !remote && window.piDesktop?.voicePointing;
+      setPointingFailed(false);
+      const pointing = bridge && voicePointingEnabled() ? capturePointing(bridge, () => setPointingFailed(true)) : undefined;
+      const capture = captureVoice(holdMs, setLive, fail, "record", pointing?.tick);
+      recording.current = { trigger, capture, modelKey, pointing };
     } catch (reason) {
       fail(reason);
     }
-  }, [enabled, file, finish, modelKey, unfinished, zh]);
+  }, [enabled, file, finish, modelKey, remote, unfinished, zh]);
 
-  useLayoutEffect(() => () => recording.current?.capture.close(), []);
+  useLayoutEffect(() => () => {
+    recording.current?.capture.close();
+    recording.current?.pointing?.close();
+  }, []);
   useLayoutEffect(() => {
     if (recording.current && (!enabled || modelKey !== recording.current.modelKey)) finish();
   }, [enabled, modelKey, finish]);
@@ -183,6 +227,11 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
         finish();
       }
     };
+    const windowBlur = () => {
+      // 点击录音时允许在其他可见窗口演示；长按失焦后可能收不到松键事件。
+      const current = recording.current;
+      if (current?.trigger !== "click" || !current.pointing) finish();
+    };
     const visibility = () => {
       if (document.hidden) finish();
     };
@@ -192,7 +241,7 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
     input?.addEventListener("compositionstart", compositionStart);
     input?.addEventListener("compositionend", compositionEnd);
     input?.addEventListener("input", inputChanged);
-    window.addEventListener("blur", finish);
+    window.addEventListener("blur", windowBlur);
     window.addEventListener("pagehide", finish);
     document.addEventListener("visibilitychange", visibility);
     return () => {
@@ -202,19 +251,19 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
       input?.removeEventListener("compositionstart", compositionStart);
       input?.removeEventListener("compositionend", compositionEnd);
       input?.removeEventListener("input", inputChanged);
-      window.removeEventListener("blur", finish);
+      window.removeEventListener("blur", windowBlur);
       window.removeEventListener("pagehide", finish);
       document.removeEventListener("visibilitychange", visibility);
     };
   }, [discard, editor, enabled, file, finish, start, unfinished]);
 
   async function confirm(action: "insert" | "send") {
-    if (!file || !enabled || sending) return;
+    if (!file || !clip?.images || !enabled || sending) return;
     setPending(action);
     setError("");
     audio.current?.pause();
     try {
-      await onConfirm(file, action);
+      await onConfirm(file, action, clip.images);
       discard();
     } catch (reason) {
       setError(reason instanceof Error && reason.message ? reason.message : (zh ? "操作失败，请重试" : "Please try again."));
@@ -274,11 +323,11 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
           })}
         </svg>
         <span className="voice-time">{String(Math.floor(seconds / 60)).padStart(2, "0")}:{String(seconds % 60).padStart(2, "0")}</span>
-        {file && <TooltipButton type="button" className="voice-insert" disabled={!enabled || sending}
+        {file && <TooltipButton type="button" className="voice-insert" disabled={!enabled || sending || preparing}
           tooltip={zh ? "插入语音（Shift+Enter）" : "Insert recording (Shift+Enter)"} onClick={() => void confirm("insert")}>
           {pending === "insert" ? "…" : zh ? "插入" : "Insert"}
         </TooltipButton>}
-        {file && <TooltipButton type="button" className="send-btn" disabled={!enabled || sending} onClick={() => void confirm("send")}
+        {file && <TooltipButton type="button" className="send-btn" disabled={!enabled || sending || preparing} onClick={() => void confirm("send")}
           tooltip={pending === "send" ? (zh ? "正在发送" : "Sending") : (zh ? "插入语音并发送（Enter）" : "Insert recording and send (Enter)")}>
           {pending === "send" ? "…" : <IconArrowUp size={16} />}
         </TooltipButton>}
@@ -286,6 +335,20 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, editor, o
           <IconClose size={16} />
         </TooltipButton>
       </div>}
+      {live && live.seconds > 0 && recording.current?.pointing && !pointingFailed && <span role="status">
+        {recording.current.pointing.started
+          ? (zh ? "指哪说哪 · 正在采集屏幕和鼠标轨迹" : "Point & Speak · Capturing screen and pointer")
+          : (zh ? "指哪说哪 · 移动鼠标开始采集画面" : "Point & Speak · Move the pointer to start screen capture")}
+      </span>}
+      {supportsImages === false && !!clip?.images?.length && <span role="status">
+        {zh ? "当前模型未启用图片输入，可能看不到指引。" : "Image input is off. The model may not see the pointer images."}
+      </span>}
+      {preparing && <span role="status">{zh ? "正在合成指引画面…" : "Preparing pointer images…"}</span>}
+      {clip?.images && clip.images.length > 0 && <PointingPreview images={clip.images} zh={zh} disabled={sending}
+        remove={() => setClip({ ...clip, images: [], incomplete: false })} />}
+      {((live && pointingFailed) || clip?.incomplete) && <span role="status">
+        {zh ? "画面采集不完整，语音不受影响。请检查屏幕录制权限。" : "Incomplete screen capture. Audio is unaffected. Check screen recording access."}
+      </span>}
       {hint && <span role="status">{hint}</span>}
       {error && <div className="voice-record-error" role="alert">
         {error}

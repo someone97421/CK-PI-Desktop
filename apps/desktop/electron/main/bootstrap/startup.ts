@@ -38,7 +38,7 @@ import {
   type McpControlController,
   type McpControlInvokeInput,
 } from "../mcp-control";
-import { createRemoteMcpControl, REMOTE_CONNECTOR_PLUGIN_ID } from "../remote-mcp-control";
+import { createMacConnectorCredentials, createRemoteMcpControl, REMOTE_CONNECTOR_PLUGIN_ID } from "../remote-mcp-control";
 import { connectorQueueKey } from "../runtime/user-message-provenance";
 import type { ModelsDevCatalog } from "../models-dev-catalog";
 import type { AppUpdaterController } from "../updater";
@@ -85,6 +85,7 @@ export type StartupState = {
   agentHostBridge: AgentHostBridge | null;
   backendRouter: BackendRouter | null;
   desktopControl: McpControlController | null;
+  repairRemoteCredentials?: () => Promise<void>;
   mcpControl: McpControlServer | null;
 };
 
@@ -246,8 +247,16 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
       applicationVersion: APP_DISPLAY_VERSION,
       version: APP_DISPLAY_VERSION,
     });
+    const macCredentials = process.platform === "darwin" && app.isPackaged
+      ? createMacConnectorCredentials(dataDir, safeStorage) : undefined;
+    if (macCredentials) {
+      try { await macCredentials.prepare(); }
+      catch { logger.app("runtime", "warn", "远控 MCP 凭据迁移未完成，已保留原文件，可在应用菜单中修复"); }
+      state.repairRemoteCredentials = () => macCredentials.prepare(true);
+    }
     installApplicationMenu({
       locale: app.getLocale(),
+      repairRemoteCredentials: state.repairRemoteCredentials,
       dispatch: dispatchApplicationMenuCommand,
       dispatchNative: dispatchNativeMenuAction,
     });
@@ -348,7 +357,7 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
       channels: IPC.invoke,
       invokeSessionCollaboration: deps.invokeSessionCollaboration,
       invokeRemoteConnector: createRemoteMcpControl({
-        dataDir, safeStorage, getHost, getBridge: () => state.agentHostBridge, invokeIpc,
+        dataDir, safeStorage, macCredentials, getHost, getBridge: () => state.agentHostBridge, invokeIpc,
         onQuit: cleanup => app.once("will-quit", cleanup),
       }),
       onOperationComplete: async (operation, result, args, source) => {

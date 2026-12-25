@@ -1,4 +1,6 @@
 import { registerSessionModelIpc } from "./session-model-ipc";
+import { VOICE_POINTING } from "../../shared/voice-pointing";
+import { samplePointing } from "./voice-pointing";
 import { join } from "node:path";
 import { dialog, net, shell, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from "electron";
 import { err, ErrorCodes, IPC, IPC_WHITELIST, ok, type LifecycleDialogChoice, type Result } from "@pi-desktop/shared";
@@ -328,6 +330,11 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     handleWithEvent,
     assertMainWindowSender,
   };
+  ipcMain.handle(VOICE_POINTING, (event, ...args: Parameters<typeof samplePointing>) => {
+    assertMainWindowSender(event);
+    if (event.senderFrame !== event.sender.mainFrame) throw new Error("仅主窗口可采集指引画面");
+    return samplePointing(...args);
+  });
   registerStorageIpc({ registrar, getMainWindow, restart: requestStorageRestart });
   registerBrowserReferenceIpc({ registrar, sendToRenderer });
 

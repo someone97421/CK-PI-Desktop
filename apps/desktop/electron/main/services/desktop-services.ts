@@ -208,6 +208,7 @@ export function createDesktopServices({
 
   const recordPastedClipboardFiles = (files: ComposerPasteFile[]): void => {
     for (const file of files) {
+      if (file.recordHistory === false) continue;
       const bytes = bytesFromPaste(file?.data);
       if (!bytes) continue;
       const mimeType = typeof file.mimeType === "string" ? file.mimeType : "";

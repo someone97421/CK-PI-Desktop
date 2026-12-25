@@ -74,7 +74,7 @@ export function registerPluginUiIpc({
     registrar.handle(channel, fn);
   };
   // 侧栏仅允许读取这两个插件的状态，启停和设置仍由插件面板负责。
-  type SidebarStatus = { available: boolean; running: boolean; starting?: boolean; failed?: boolean };
+  type SidebarStatus = { available: boolean; running: boolean; starting?: boolean; failed?: boolean; issue?: string };
   for (const [channel, id, indicator] of [
     [IPC.invoke.pluginRemoteAccessStatus, "local.lan-remote-control", "remote.indicator"],
     [IPC.invoke.pluginComputerUseStatus, "cn.star.computer-use", "cu.indicator"],
@@ -110,12 +110,13 @@ export function registerPluginUiIpc({
         pending = readStatus()
           .then((result) => {
             const available = isAvailable();
-            const state = result as { running?: unknown; starting?: unknown; failed?: unknown } | null;
+            const state = result as { running?: unknown; starting?: unknown; failed?: unknown; issue?: unknown } | null;
             return {
               available,
               running: available && state?.running === true,
               starting: available && state?.starting === true,
               failed: available && (state?.failed === true || typeof state?.running !== "boolean"),
+              ...(available && id === "local.lan-remote-control" && typeof state?.issue === "string" ? { issue: state.issue } : {}),
             };
           })
           .catch(() => ({ available: isAvailable(), running: false, failed: true }))

@@ -54,6 +54,7 @@ test("多模态设置渲染、录音设备约束与释放", async (t) => {
       addEventListener() {},
       removeEventListener() {},
       piDesktop: {
+        voicePointing: { frame: assert.fail, cursor: assert.fail },
         on: () => () => undefined,
         invoke: async () => ({ ok: true, data: { voice: { enabled: true } } }),
       },
@@ -104,6 +105,7 @@ test("多模态设置渲染、录音设备约束与释放", async (t) => {
 
   assert.match(html, /settings\.recording\.device/);
   assert.match(html, /settings\.recording\.shortcut/);
+  assert.match(html, /settings\.recording\.pointing/);
   assert.match(html, /settings\.recording\.enable" disabled/);
   assert.match(html, /settings\.recording\.turns"[^>]*value="2"/);
   assert.doesNotMatch(html, /liveVoice/);
@@ -133,7 +135,7 @@ test("多模态设置渲染、录音设备约束与释放", async (t) => {
   }
   assert.equal(savedPatch, undefined);
 
-  const { captureVoice, selectMicrophone } = await server.ssrLoadModule("/src/features/chat/composer/voice-capture.ts");
+  const { captureVoice, selectMicrophone, voicePointingEnabled, setVoicePointing } = await server.ssrLoadModule("/src/features/chat/composer/voice-capture.ts");
   const storage = new Map();
   const mock = (target, key, value) => {
     const previous = Object.getOwnPropertyDescriptor(target, key);
@@ -141,6 +143,9 @@ test("多模态设置渲染、录音设备约束与释放", async (t) => {
     t.after(() => previous ? Object.defineProperty(target, key, previous) : delete target[key]);
   };
   mock(globalThis, "localStorage", { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) });
+  assert.equal(voicePointingEnabled(), false);
+  setVoicePointing(true);
+  assert.equal(voicePointingEnabled(), true);
   let closed = 0, stopped = 0, request, resolveInput, port;
   mock(globalThis, "AudioContext", class {
     sampleRate = 16000;
@@ -162,7 +167,7 @@ test("多模态设置渲染、录音设备约束与释放", async (t) => {
   const stream = { getTracks: () => [{ stop() { stopped++; } }], getAudioTracks: () => [{}] };
   selectMicrophone("usb");
   let peak;
-  const meter = captureVoice(0, wave => { peak = wave.peaks[0]; }, assert.fail, "meter");
+  const meter = captureVoice(0, wave => { peak = wave.peaks[0]; }, assert.fail, "meter", assert.fail);
   assert.deepEqual(request.deviceId, { exact: "usb" });
   resolveInput(stream);
   await new Promise(setImmediate);
@@ -180,14 +185,17 @@ test("多模态设置渲染、录音设备约束与释放", async (t) => {
   assert.equal(stopped, 2);
   assert.equal(closed, 2);
 
-  const recording = captureVoice(0, () => {}, assert.fail);
+  const ticks = [];
+  const recording = captureVoice(0, () => {}, assert.fail, "record", ms => ticks.push(ms));
   resolveInput(stream);
   await new Promise(setImmediate);
   assert.equal(recording.hasAudio, false);
+  assert.deepEqual(ticks, []);
   port.onmessage({ data: { kind: "input-frame", samples: new Float32Array(320).fill(0.5) } });
   assert.equal(recording.hasAudio, true);
   recording.close();
   const preview = recording.finish();
+  assert.deepEqual(ticks, [Math.round(preview.seconds * 1000)]);
   assert.equal(preview.file.type, "audio/wav");
   assert.ok(preview.file.size > 44);
   assert.deepEqual(await recording.finish().file.bytes(), await preview.file.bytes());

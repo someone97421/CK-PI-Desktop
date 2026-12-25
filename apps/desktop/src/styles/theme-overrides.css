@@ -324,3 +324,4 @@
 .remote-access-dot.is-off { background: var(--ds-text-tertiary, #888); }
 .remote-access-dot.is-starting { background: var(--ds-status-warning, #d69d35); }
 .remote-access-dot.is-failed { background: var(--ds-status-error, #d85858); }
+.remote-access-dot.is-failed:not(:empty) { display: grid; place-items: center; width: 12px; height: 12px; right: 0; bottom: 0; color: white; font: 700 10px/1 system-ui; }

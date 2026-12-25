@@ -42,6 +42,7 @@ export type ApplicationLifecycleState = {
   applicationBooted: boolean;
   pendingApplicationMenuCommands: AppMenuCommand[];
   appliedMenuSettings: string | null;
+  repairRemoteCredentials?: () => Promise<void>;
 };
 
 export type ApplicationAppearanceState = {
@@ -747,6 +748,7 @@ export function createApplicationLifecycle({
     appState.appliedMenuSettings = signature;
     installApplicationMenu({
       locale,
+      repairRemoteCredentials: appState.repairRemoteCredentials,
       keybindings,
       developerMode: devMode,
       dispatch: dispatchApplicationMenuCommand,

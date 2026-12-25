@@ -8,7 +8,7 @@ import test from "node:test";
 register(new URL("./helpers/ts-import-hooks.mjs", import.meta.url));
 const { IPC } = await import("@pi-desktop/shared");
 const { createMcpControlController, mcpControlRendererEvent } = await import("../electron/main/mcp-control.ts");
-const { createRemoteMcpControl, REMOTE_CONNECTOR_PLUGIN_ID } = await import("../electron/main/remote-mcp-control.ts");
+const { createMacConnectorCredentials, createRemoteMcpControl, REMOTE_CONNECTOR_PLUGIN_ID } = await import("../electron/main/remote-mcp-control.ts");
 const { connectorQueueKey } = await import("../electron/main/runtime/user-message-provenance.ts");
 const pluginContext = { pluginId: "local.lan-remote-control" };
 const storage = {
@@ -94,6 +94,62 @@ test("only the connector plugin reaches encrypted storage", async (t) => {
   assert.ok(!(await readFile(join(dataDir, "remote-connector-credentials.enc"), "utf8")).includes("sensitive-test-value"));
   const unavailable = await fixture(t, { safeStorage: { ...storage, isEncryptionAvailable: () => false } });
   await assert.rejects(unavailable.send(operation, []), { code: "SECURE_STORAGE_UNAVAILABLE" });
+});
+
+test("macOS 只在升级时读取一次旧凭据，后续启动、请求和写入不触发交互授权", async t => {
+  const { dataDir } = await fixture(t);
+  const file = join(dataDir, "remote-connector-credentials.enc");
+  const json = JSON.stringify({ version: 2, keys: [{ name: "原设备" }], grants: [], tokens: [], clients: [] });
+  const calls = [];
+  let decrypted = 0;
+  const legacy = { ...storage, decryptString() { decrypted++; return json; } };
+  const helper = async (action, input) => { calls.push(action); return Buffer.from(input).reverse(); };
+  const first = createMacConnectorCredentials(dataDir, legacy, helper);
+  await first.prepare();
+  assert.equal(await first.read(), null);
+  assert.deepEqual(calls, []);
+  await writeFile(file, "v10旧密文");
+  await first.prepare();
+  assert.equal((await readFile(file)).includes("原设备"), false);
+  const next = createMacConnectorCredentials(dataDir, legacy, helper);
+  await next.prepare();
+  const { send } = await fixture(t, { dataDir, macCredentials: next, safeStorage: { isEncryptionAvailable: () => assert.fail() } });
+  assert.equal(await send("connector/credentials/read", []), json);
+  await send("connector/credentials/write", [json]);
+  assert.equal(decrypted, 1);
+  assert.deepEqual(calls, ["create", "open", "open", "seal"]);
+  await next.prepare(true);
+  assert.deepEqual(calls.slice(-2), ["authorize", "open"]);
+});
+
+test("macOS 迁移失败保留旧文件，插件读写不重试授权，只有本机修复允许交互", async t => {
+  const { dataDir } = await fixture(t);
+  const file = join(dataDir, "remote-connector-credentials.enc");
+  await writeFile(file, "v10旧密文");
+  const calls = [];
+  let decrypted = 0;
+  const legacy = { ...storage, decryptString() { decrypted++; return '{"version":2}'; } };
+  const mac = createMacConnectorCredentials(dataDir, legacy, async (action, input) => {
+    calls.push(action);
+    if (action === "create") return Buffer.from("读回不匹配");
+    return Buffer.from(input).reverse();
+  });
+  await assert.rejects(mac.prepare());
+  await assert.rejects(mac.read(), { code: "SECURE_STORAGE_UNAVAILABLE" });
+  await assert.rejects(mac.write("{}"), { code: "SECURE_STORAGE_UNAVAILABLE" });
+  assert.equal(await readFile(file, "utf8"), "v10旧密文");
+  assert.equal(decrypted, 1);
+  assert.deepEqual(calls, ["create", "open"]);
+  await mac.prepare(true);
+  assert.deepEqual(calls.slice(-2), ["authorize-create", "open"]);
+  const saved = await readFile(file);
+  const locked = createMacConnectorCredentials(dataDir, legacy, async action => { calls.push(action); throw new Error("locked"); });
+  await locked.prepare();
+  await assert.rejects(locked.read());
+  await assert.rejects(locked.write("{}"));
+  assert.deepEqual(calls.slice(-2), ["open", "seal"]);
+  assert.equal(decrypted, 2);
+  assert.deepEqual(await readFile(file), saved);
 });
 
 test("idempotency shares concurrent results, rejects changed arguments, and remains actor scoped", async (t) => {

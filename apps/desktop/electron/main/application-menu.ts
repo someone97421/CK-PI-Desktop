@@ -1,4 +1,4 @@
-import { Menu, type BrowserWindow, type MenuItemConstructorOptions } from "electron";
+import { dialog, Menu, type BrowserWindow, type MenuItemConstructorOptions } from "electron";
 import {
   APP_NAME,
   KEYBOARD_SHORTCUTS,
@@ -16,6 +16,7 @@ export type ApplicationMenuOptions = {
   platform?: NodeJS.Platform;
   locale?: string;
   keybindings?: KeybindingOverrides;
+  repairRemoteCredentials?: () => Promise<void>;
   /** Adds the devtools item to the View menu (settings.developerMode). */
   developerMode?: boolean;
   dispatch: (command: AppMenuCommand) => void;
@@ -54,6 +55,7 @@ export function buildApplicationMenuTemplate({
   platform = process.platform,
   locale = "en",
   keybindings,
+  repairRemoteCredentials,
   developerMode = false,
   dispatch,
   dispatchNative,
@@ -73,6 +75,21 @@ export function buildApplicationMenuTemplate({
   };
 
   if (isMac) {
+    const zh = resolveLocale(locale) === "zh-CN";
+    const repair: MenuItemConstructorOptions[] = repairRemoteCredentials ? [{
+      label: zh ? "修复远控凭据…" : "Repair Remote Credentials…",
+      click: async (item) => {
+        item.enabled = false;
+        try {
+          await repairRemoteCredentials();
+          await dialog.showMessageBox({ message: zh ? "远控 MCP 凭据可正常访问。" : "Remote MCP credentials are accessible." });
+        } catch {
+          await dialog.showMessageBox({ type: "warning", message: zh
+            ? "未能恢复访问。请检查登录钥匙串，在授权时选择「始终允许」。原凭据未覆盖。"
+            : "Check your login keychain and choose Always Allow when prompted. Existing credentials were not overwritten." });
+        } finally { item.enabled = true; }
+      },
+    }] : [];
     template.push({
       label: APP_NAME,
       submenu: [
@@ -86,6 +103,7 @@ export function buildApplicationMenuTemplate({
           dispatch,
           accelerator("openSettings"),
         ),
+        ...repair,
         { type: "separator" },
         { role: "services" },
         { type: "separator" },

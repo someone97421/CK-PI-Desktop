@@ -16,7 +16,8 @@ async function stageChunks(file: File, sessionId?: string | null, draftId?: stri
 }
 
 /** 读取字节前分流，避免大文件先占用渲染进程内存。按原索引合并不同来源的 chip。 */
-export async function stageComposerFiles(files: readonly File[], sessionId: string | null | undefined, draftId: string | undefined, local: boolean) {
+export async function stageComposerFiles(files: readonly File[], sessionId: string | null | undefined, draftId: string | undefined,
+  local: boolean, source?: "recording") {
   if (files.length > MAX_FILES) throw new Error(`too many pasted files (maximum ${MAX_FILES})`);
   const ordinary: number[] = [];
   const native: number[] = [];
@@ -38,6 +39,7 @@ export async function stageComposerFiles(files: readonly File[], sessionId: stri
   if (ordinary.length) {
     const payload = await Promise.all(ordinary.map(async i => ({
       name: files[i].name || undefined, mimeType: files[i].type || undefined, data: await files[i].arrayBuffer(),
+      ...(source === "recording" && { recordHistory: false }),
     })));
     const result = await api.pasteFiles(sessionId, payload, draftId);
     ordinary.forEach((index, i) => { staged[index] = result.files[i]; });

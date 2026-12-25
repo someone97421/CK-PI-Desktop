@@ -6,6 +6,20 @@ export const waveBars = 36;
 export type VoiceWave = { seconds: number; peaks: number[] };
 
 const deviceKey = "pi.desktop.voiceInputDevice";
+const pointingKey = "pi.desktop.voicePointing";
+
+export function voicePointingEnabled() {
+  try {
+    return localStorage.getItem(pointingKey) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function setVoicePointing(enabled: boolean) {
+  localStorage.setItem(pointingKey, String(enabled));
+}
+
 export function microphoneId() {
   try {
     return localStorage.getItem(deviceKey) ?? "";
@@ -51,6 +65,7 @@ export function captureVoice(
   progress: (wave: VoiceWave) => void,
   fail: (error: unknown) => void,
   mode: "record" | "meter" = "record",
+  onAudioFrame?: (elapsedMs: number) => void,
 ) {
   const context = new AudioContext();
   const chunks: Uint8Array[] = [];
@@ -118,9 +133,11 @@ export function captureVoice(
         return;
       }
       const samples = resampler.push(new Float32Array(data.samples));
+      if (!samples.length) return;
       const chunk = encodePcm16(samples);
       chunks.push(chunk);
       bytes += chunk.length;
+      onAudioFrame?.(Math.round(bytes * 500 / rate));
       const index = Math.floor((chunks.length - 1) / 4);
       let peak = peaks[index] ?? 0;
       for (const sample of samples) peak = Math.max(peak, Math.abs(sample));

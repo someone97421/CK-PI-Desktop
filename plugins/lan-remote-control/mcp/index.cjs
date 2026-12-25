@@ -27,6 +27,8 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
   let settings = normalizeConfig(config);
   let running = true;
   let failure = null;
+  let loaded = false;
+  let writeFailed = false;
   let initialized;
   const sessions = new Map();
   const requests = new Set();
@@ -46,7 +48,17 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
   }
   const store = createStore({
     read: credentials?.read ?? (() => desktop.invoke({ operation: "connector/credentials/read", args: [] })),
-    write: credentials?.write ?? ((value) => desktop.invoke({ operation: "connector/credentials/write", args: [value] })),
+    async write(value) {
+      try {
+        if (credentials?.write) await credentials.write(value);
+        else await desktop.invoke({ operation: "connector/credentials/write", args: [value] });
+        writeFailed = false;
+      } catch (error) {
+        if (!writeFailed) console.warn("远控 MCP 凭据写入失败，保留已生效的授权并等待恢复");
+        writeFailed = true;
+        throw error;
+      }
+    },
     onChange: disconnect,
     onPermissionsChange(actorId, patch) {
       if (patch.read === false) completion.cancel(actorId);
@@ -77,7 +89,15 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
   });
   const oauth = createOAuth({ store, getConfig: () => settings, verifyCredentials, active: () => running && settings.enabled && settings.oauthEnabled && !!settings.externalBaseUrl });
   async function initialize() {
-    if (!initialized) initialized = store.load().then(() => { failure = null; }).catch((error) => { initialized = null; failure = error.message; throw error; });
+    if (!initialized) initialized = store.load().then(() => {
+      loaded = true;
+      failure = null;
+    }).catch(error => {
+      initialized = null;
+      if (!failure) console.warn("远控 MCP 凭据读取失败，等待自动恢复");
+      failure = "远控 MCP 凭据读取失败，将自动重试。";
+      throw error;
+    });
     return initialized;
   }
   function pathFor(pathname) {
@@ -120,7 +140,7 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
     return { ...settings, localUrl: `${base}/mcp`, oauthUrl: `${base}/mcp/oauth`,
       lanUrls: settings.allowLan ? network.listenerAddresses().filter((item) => !local(item.address)).map((item) => ({ address: item.address, keyUrl: `http://${item.address}:${port}/mcp`, oauthUrl: `http://${item.address}:${port}/mcp/oauth` })) : [],
       publicKeyUrl: settings.externalBaseUrl ? `${settings.externalBaseUrl}/mcp` : null, publicOAuthUrl: settings.externalBaseUrl ? `${settings.externalBaseUrl}/mcp/oauth` : null,
-      ...oauth.status(), error: failure };
+      ...oauth.status(), error: failure || (writeFailed ? "远控 MCP 凭据写入失败，未保存的操作需在恢复后重新执行。" : null) };
   }
   function originAllowed(req, oauthEndpoint) {
     if (!req.headers.origin || oauthEndpoint || req.headers.authorization) return true;
@@ -292,6 +312,19 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
   }
   return {
     initialize, handle, owns, status, store,
+    credentialState() {
+      if (!settings.enabled) return null;
+      if (failure) return "mcpRead";
+      if (writeFailed) return "mcpWrite";
+      return loaded ? null : "starting";
+    },
+    async recoverCredentials() {
+      if (!running || !settings.enabled) return;
+      try {
+        await initialize();
+        if (writeFailed) await store.checkpoint();
+      } catch { /* 读写处已记录故障，保留状态直到下次成功。 */ }
+    },
     wantsLan: () => running && settings.enabled && settings.allowLan,
     onDesktopEvent: (event) => events.onDesktopEvent(event),
     onTurnEnded: completion.turnEnded,

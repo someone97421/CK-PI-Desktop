@@ -59,6 +59,8 @@ function createStore({ read, write, onChange = () => {}, onPermissionsChange = (
   }
   return {
     load,
+    // 与正常写入共用队列，仅重存已生效状态，不重放失败的授权或撤销操作。
+    checkpoint: () => change(() => {}),
     list: () => ({ keys: data.keys.map(({ hash, ...item }) => item), grants: data.grants.map((item) => ({ ...item })) }),
     eventGrant: owner => data.tokens.some(token => token.grantId === owner && token.expiresAt > Date.now() && !token.used)
       ? data.grants.find(grant => grant.id === owner) : undefined,

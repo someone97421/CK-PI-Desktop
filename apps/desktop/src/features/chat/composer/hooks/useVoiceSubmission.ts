@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { serializeInlineComposerFileReferences, type ComposerPastedFile } from "@pi-desktop/shared";
 import { stageComposerFiles } from "../../../../lib/composer-file-import";
+import { MAX_FILES } from "../../../../../electron/shared/composer-file-transfer";
 import { materializeDraftSession, useAppStore } from "../../../../stores/app-store";
 import { draftFileReference, readComposerDraft, writeComposerDraft } from "../../../../lib/composer-draft-cache";
 import { createFileReference, editorSelectionRange, nextChipToken } from "../editor";
@@ -21,7 +22,7 @@ export function useVoiceSubmission(draft: ComposerDraftController, enabled: bool
   const generation = useRef(0);
   useLayoutEffect(() => () => { generation.current++; }, [scope, modelKey, enabled]);
 
-  async function onConfirm(file: File, action: "insert" | "send") {
+  async function onConfirm(file: File, action: "insert" | "send", images: File[]) {
     const epoch = generation.current;
     const revision = draft.draftRevision(key);
     const assertCurrent = () => {
@@ -36,27 +37,35 @@ export function useVoiceSubmission(draft: ComposerDraftController, enabled: bool
     const caret = draft.ref.current ? editorSelectionRange(draft.ref.current).start : raw.length;
     submitting.add(key);
     try {
-      let attachment = uploaded.get(file);
-      if (!attachment) {
-        const draftId = sessionId ? undefined : useAppStore.getState().draftSessionId ?? crypto.randomUUID();
-        const { files } = await stageComposerFiles([file], sessionId, draftId, true);
-        attachment = files[0];
-        if (!attachment || attachment.mimeType !== file.type || attachment.name !== file.name) {
-          throw new Error(zh ? "录音导入失败" : "Recording import failed");
-        }
-        uploaded.set(file, attachment);
+      const media = [file, ...images];
+      const missing = media.filter(item => !uploaded.has(item));
+      const draftId = sessionId ? undefined : useAppStore.getState().draftSessionId ?? crypto.randomUUID();
+      for (let i = 0; i < missing.length; i += MAX_FILES) {
+        const batch = missing.slice(i, i + MAX_FILES);
+        const { files } = await stageComposerFiles(batch, sessionId, draftId, true, "recording");
+        assertCurrent();
+        batch.forEach((item, index) => {
+          const imported = files[index];
+          if (!imported || imported.mimeType !== item.type || imported.name !== item.name) {
+            throw new Error(zh ? "录音或指引图片导入失败" : "Failed to import voice or pointer images");
+          }
+          uploaded.set(item, imported);
+        });
       }
-      assertCurrent();
-      const token = nextChipToken();
-      const chip = createFileReference(attachment.path, attachment.name, draft.referenceSessionId, { ...attachment, token });
-      const text = raw.slice(0, caret) + token + raw.slice(caret);
+      const chips = media.map(item => {
+        const attachment = uploaded.get(item)!;
+        return createFileReference(attachment.path, attachment.name, draft.referenceSessionId, { ...attachment, token: nextChipToken() });
+      });
+      const [attachment] = chips;
+      const tokens = chips.map(chip => chip.token).join("");
+      const text = raw.slice(0, caret) + tokens + raw.slice(caret);
       if (action === "insert") {
-        draft.applyEditorDraft(text, [...draft.activeFileReferences, chip], caret + token.length);
+        draft.applyEditorDraft(text, [...draft.activeFileReferences, ...chips], caret + tokens.length);
         return;
       }
       // 清理和失败恢复按原草稿比对；发送快照则保留语音 chip 在正文中的位置。
       const snapshot = draft.draftSnapshot(raw);
-      const outgoing = { text: text.trim(), fileReferences: [...snapshot.fileReferences, draftFileReference(chip)] };
+      const outgoing = { text: text.trim(), fileReferences: [...snapshot.fileReferences, ...chips.map(chip => draftFileReference(chip))] };
       const content = serializeInlineComposerFileReferences(text, outgoing.fileReferences);
       // 首页内容会被迁移到新会话，先清掉已确认的快照，避免成功后又出现。
       draft.clearDraftForKey(key, revision, snapshot);

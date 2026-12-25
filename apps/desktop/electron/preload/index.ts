@@ -7,6 +7,7 @@ import { PLUGIN_REFERENCE_OFFER, PLUGIN_REFERENCE_RESULT } from "@pi-desktop/sha
 import { attachRendererHealthPort, RENDERER_HEALTH_PORT } from "../shared/renderer-health";
 import { onBrowserElement } from "./browser-element";
 import { NATIVE_DROP_SELECTION } from "../shared/composer-file-transfer";
+import { VOICE_POINTING, type PointingBridge } from "../shared/voice-pointing";
 
 const LOCALE_ARGUMENT_PREFIX = "--pi-desktop-locale=";
 
@@ -24,6 +25,10 @@ function assertChannel(channel: string) {
 
 const api = {
   onBrowserElement,
+  voicePointing: {
+    cursor: () => ipcRenderer.invoke(VOICE_POINTING, "cursor"),
+    frame: (previous, locator) => ipcRenderer.invoke(VOICE_POINTING, "frame", previous, locator),
+  } satisfies PointingBridge,
   invoke: async <T = unknown>(channel: string, ...args: unknown[]): Promise<T> => {
     assertChannel(channel);
     if (channel === IPC.invoke.composerPickFiles && Array.isArray(args[0])) {

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import vm from "node:vm";
 import test from "node:test";
+import mcp from "../mcp/index.cjs";
 
 const source = await readFile(new URL("../main.cjs", import.meta.url), "utf8");
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -32,7 +33,10 @@ function host(saved = {}, options = {}) {
   };
   const runtime = {
     plugin: {
-      getSettings: async () => ({ ...saved }),
+      getSettings: async () => {
+        if (options.readFails) throw new Error("无法读取设置");
+        return { ...saved };
+      },
       setSettings: async (partial) => {
         await options.beforeWrite?.(partial);
         if (options.writeFails) throw new Error("disk unavailable");
@@ -67,18 +71,10 @@ function host(saved = {}, options = {}) {
       if (name === "./server.cjs") return { createRemoteServer: () => server };
       if (name === "./server/network.cjs") return { isAllowedBindAddress: () => true, listenerAddresses: () => [] };
       if (name === "./mcp/index.cjs") return {
-        normalizeConfig: (config = {}) => ({ enabled: false, ...config }),
-        createConnector: ({ config, saveConfig }) => {
-          let current = config;
-          return {
-            initialize: async () => {}, applyConfig: async (value) => { current = value; }, close: async () => {},
-            status: () => current,
-            panel: async (channel, input) => {
-              if (channel === "mcp.configure") { const next = { ...current, ...input }; await saveConfig(next); current = next; }
-              return { ok: true, status: current };
-            },
-          };
-        },
+        normalizeConfig: mcp.normalizeConfig,
+        createConnector: config => mcp.createConnector({ ...config, credentials: options.credentials ?? {
+          read: async () => null, write: async () => {},
+        } }),
       };
       if (name === "./browse-bridge.cjs") return { createBrowseBridge: () => ({ open() {}, stop: async () => {}, status() {}, ensureRelay() { calls.ensureRelay++; }, mintPairingCode() {} }) };
       throw new Error(`Unexpected dependency: ${name}`);
@@ -260,6 +256,7 @@ test("远控恢复失败回退本机通道，保留自动恢复意图和 IPC 订
   assert.equal(status.running, false);
   assert.equal(status.passwordConfigured, false);
   assert.equal(status.error.code, "PASSWORD_REQUIRED");
+  assert.equal((await instance.plugin.onPanelInvoke("remote.indicator")).issue, "password");
   assert.equal(status.autoStart.enabled, true);
   assert.equal(status.autoStart.pending, true);
   assert.equal(instance.calls.releases, 0);
@@ -286,5 +283,47 @@ test("MCP 设置保存失败后不会被原远控后台重试悄悄启用", asyn
   for (const [timer, run] of instance.timers) if (timer.delay === 30000) run();
   await settle();
   assert.equal(instance.saved.mcp, undefined);
+  await instance.plugin.onUnload();
+});
+
+test("MCP 凭据异常不阻塞网页，读写故障显示红标并自动恢复，不重放失败的操作", async () => {
+  let locked = true;
+  let saved;
+  const instance = host({ autoStart: true, mcp: { enabled: true } }, { credentials: {
+    read: async () => { if (locked) throw new Error("locked"); return null; },
+    write: async value => { if (locked) throw new Error("locked"); saved = JSON.parse(value); },
+  } });
+  const indicator = () => instance.plugin.onPanelInvoke("remote.indicator");
+  const tick = async () => {
+    for (const [timer, run] of instance.timers) if (timer.delay === 30000) run();
+    await settle();
+  };
+  await instance.plugin.onLoad();
+  await settle();
+  assert.deepEqual({ ...await indicator() }, { running: true, failed: true, issue: "mcpRead" });
+  locked = false;
+  await tick();
+  assert.deepEqual({ ...await indicator() }, { running: true });
+  assert.equal((await instance.plugin.onPanelInvoke("mcp.key.create", { name: "保留" })).ok, true);
+  locked = true;
+  assert.equal((await instance.plugin.onPanelInvoke("mcp.key.create", { name: "未保存" })).ok, false);
+  assert.equal((await indicator()).issue, "mcpWrite");
+  locked = false;
+  await tick();
+  assert.deepEqual({ ...await indicator() }, { running: true });
+  assert.deepEqual(saved.keys.map(item => item.name), ["保留"]);
+  assert.equal(instance.calls.starts, 1);
+  assert.equal(instance.calls.stops, 0);
+  await instance.plugin.onUnload();
+});
+
+test("远控读取设置失败显示故障，存储恢复后按原意图自动开启", async () => {
+  const instance = host({ autoStart: true }, { readFails: true });
+  await instance.plugin.onLoad();
+  assert.equal((await instance.plugin.onPanelInvoke("remote.indicator")).issue, "settings");
+  instance.options.readFails = false;
+  for (const [timer, run] of instance.timers) if (timer.delay === 30000) run();
+  await settle();
+  assert.deepEqual({ ...await instance.plugin.onPanelInvoke("remote.indicator") }, { running: true });
   await instance.plugin.onUnload();
 });

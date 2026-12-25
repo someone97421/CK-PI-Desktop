@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SettingsMenuSelect, type MenuSelectOption } from "../../../components/settings/SettingsMenuSelect";
 import { Button, SettingsToggle } from "../../../components/ui";
-import { captureVoice, microphoneId, selectMicrophone } from "../../chat/composer/voice-capture";
+import { captureVoice, microphoneId, selectMicrophone, setVoicePointing, voicePointingEnabled } from "../../chat/composer/voice-capture";
 import { rightAltRecordingEnabled, setRightAltRecording } from "../../chat/composer/voice-shortcut";
 import { SettingsCard, SettingsRow } from "../primitives";
 
@@ -12,6 +12,7 @@ export function RecordingSettings() {
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
   const [listFailed, setListFailed] = useState(false);
   const [shortcut, setShortcut] = useState(rightAltRecordingEnabled);
+  const [pointing, setPointing] = useState(voicePointingEnabled);
   const [error, setError] = useState("");
   const capture = useRef<ReturnType<typeof captureVoice> | null>(null);
   const [level, setLevel] = useState<number | "waiting" | null>(null);
@@ -111,6 +112,15 @@ export function RecordingSettings() {
           } catch { setError("settings.shortcutSaveFailed"); }
         }} />
       </SettingsRow>
+      {window.piDesktop?.voicePointing && <SettingsRow title={t("settings.recording.pointing")} description={t("settings.recording.pointingHint")}>
+        <SettingsToggle label={t("settings.recording.pointing")} checked={pointing} onChange={() => {
+          try {
+            setVoicePointing(!pointing);
+            setPointing(!pointing);
+            setError("");
+          } catch { setError("settings.recording.saveFailed"); }
+        }} />
+      </SettingsRow>}
       {error && <div role="alert" className="shortcut-error">{t(error)}</div>}
     </SettingsCard>
   );

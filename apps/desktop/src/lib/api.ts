@@ -390,6 +390,7 @@ declare global {
       invoke: <T = unknown>(channel: string, ...args: unknown[]) => Promise<Result<T>>;
       on: (channel: string, listener: (...args: unknown[]) => void) => () => void;
       onLiveVoicePort?: () => () => void;
+      voicePointing?: import("../../electron/shared/voice-pointing").PointingBridge;
       channels: typeof IPC;
       platform: NodeJS.Platform;
       /** Authoritative OS locale passed from the main process at window creation. */
@@ -1728,7 +1729,7 @@ export const api = {
   listPluginScenicThemesDestinations: () => invoke<PluginScenicThemesDestinationMeta[]>(IPC.invoke.pluginScenicThemesDestinations),
   setPluginScenicThemeBlur: (pluginId: string, themeId: string, blur: number) => invoke(IPC.invoke.pluginScenicThemesSetBlur, { pluginId, themeId, blur }),
   listPluginServices: () => invoke<PluginServiceStatus[]>(IPC.invoke.pluginServices),
-  getRemoteAccessStatus: () => invoke<{ available: boolean; running: boolean; failed?: boolean }>(IPC.invoke.pluginRemoteAccessStatus),
+  getRemoteAccessStatus: () => invoke<{ available: boolean; running: boolean; starting?: boolean; failed?: boolean; issue?: string }>(IPC.invoke.pluginRemoteAccessStatus),
   getComputerUseStatus: () => invoke<{ available: boolean; running: boolean; starting?: boolean; failed?: boolean }>(IPC.invoke.pluginComputerUseStatus),
   /**
    * Work panel views, already filtered by permission, activation scope, and

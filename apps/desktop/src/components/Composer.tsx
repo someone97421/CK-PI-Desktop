@@ -18,6 +18,7 @@ import {
   initialThinkingLevelForUnmatchedModel,
   isImageOnlyChatModel,
   keybindingDisplayParts,
+  modelMatchesFilter,
   normalizeLargePasteThreshold,
   resolveKeybinding,
   type ShortcutPlatform,
@@ -819,7 +820,8 @@ export function Composer({
             abort={abort}
             runStartedAt={activeRunStartedAt}
             runTiming={activeRunTiming}
-            voiceRecorder={<VoiceRecorder {...voice} remote={document.documentElement.dataset.webRemote === "true"} />}
+            voiceRecorder={<VoiceRecorder {...voice} remote={document.documentElement.dataset.webRemote === "true"}
+              supportsImages={selectedBinding?.supportsImages ?? (selectedModelInfo && modelMatchesFilter(selectedModelInfo, "vision"))} />}
             submit={submitFromComposer}
           />
         </div>

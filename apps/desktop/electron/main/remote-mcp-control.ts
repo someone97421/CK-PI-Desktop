@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -97,6 +98,79 @@ async function writeAtomically(path: string, contents: string | Buffer): Promise
   }
 }
 
+const macHeader = Buffer.from("CKMCP\x01");
+type CredentialAction = "create" | "seal" | "open" | "authorize" | "authorize-create";
+
+function runMacHelper(action: CredentialAction, input: Buffer): Promise<Buffer> {
+  const helper = join(process.resourcesPath, "../Helpers/ck-remote-credentials");
+  return new Promise((resolve, reject) => {
+    // 密文、明文只经过匿名管道，不放进命令行、环境变量或错误信息。
+    const child = execFile(helper, [action], {
+      encoding: "buffer", maxBuffer: 4 * 1024 * 1024, timeout: action.startsWith("authorize") ? 0 : 10_000,
+    }, (error, stdout) => {
+      if (error || !stdout.length) reject(new Error("远控凭据助手不可用"));
+      else resolve(stdout);
+    });
+    child.stdin!.on("error", reject).end(input);
+  });
+}
+
+export function createMacConnectorCredentials(dataDir: string, legacy: SecureStorage, run = runMacHelper) {
+  const path = join(dataDir, credentialsName);
+  const load = () => readFile(path).catch(error => {
+    if (isMissing(error)) return null;
+    throw error;
+  });
+  const isCurrent = (data: Buffer) => data.subarray(0, macHeader.length).equals(macHeader);
+  const unavailable = () => fail("SECURE_STORAGE_UNAVAILABLE", "远控 MCP 凭据不可用。请在本机应用菜单中选择「修复远控凭据」，再刷新此页。");
+
+  // 旧 safeStorage 解密只能由启动迁移或本机手动修复发起，不能由插件请求触发。
+  async function prepare(interactive = false) {
+    const data = await load();
+    if (data && isCurrent(data)) {
+      if (interactive) {
+        const body = data.subarray(macHeader.length);
+        await run("authorize", body);
+        await run("open", body);
+      }
+      return;
+    }
+    if (!data && !interactive) return;
+    let json = "{}";
+    if (data) {
+      if (data.toString("ascii", 0, 3) !== "v10" || !legacy.isEncryptionAvailable()) return unavailable();
+      json = legacy.decryptString(data);
+      JSON.parse(json);
+    }
+    const plain = Buffer.from(json);
+    const sealed = await run(interactive ? "authorize-create" : "create", plain);
+    if (!(await run("open", sealed)).equals(plain)) return unavailable();
+    if (data) await writeAtomically(path, Buffer.concat([macHeader, sealed]));
+  }
+
+  return {
+    prepare,
+    async read() {
+      try {
+        const data = await load();
+        if (!data) return null;
+        if (!isCurrent(data)) return unavailable();
+        return (await run("open", data.subarray(macHeader.length))).toString("utf8");
+      } catch { return unavailable(); }
+    },
+    async write(json: string) {
+      try {
+        const data = await load();
+        if (data && !isCurrent(data)) return unavailable();
+        const sealed = await run(data ? "seal" : "create", Buffer.from(json));
+        await mkdir(dataDir, { recursive: true });
+        await writeAtomically(path, Buffer.concat([macHeader, sealed]));
+        return { ok: true };
+      } catch { return unavailable(); }
+    },
+  };
+}
+
 function isReceipt(value: unknown): value is Receipt {
   if (!value || typeof value !== "object") return false;
   const { fingerprint, updatedAt, status, result } = value as Fields;
@@ -108,6 +182,7 @@ function isReceipt(value: unknown): value is Receipt {
 export function createRemoteMcpControl(options: {
   dataDir: string;
   safeStorage: SecureStorage;
+  macCredentials?: ReturnType<typeof createMacConnectorCredentials>;
   getHost: () => Pick<HostProcess, "call"> | null;
   getBridge: () => AgentHostBridge | null;
   invokeIpc: (channel: string, args: readonly unknown[]) => Promise<unknown>;
@@ -207,19 +282,25 @@ export function createRemoteMcpControl(options: {
   async function credentials(operation: string, args: readonly unknown[]) {
     const writing = operation === "connector/credentials/write";
     if (args.length !== Number(writing)) invalid("invalid credential operation arguments");
+    let json: string | undefined;
+    if (writing) {
+      json = str(args[0], "credentials JSON", 1024 * 1024);
+      try { JSON.parse(json); } catch { invalid("invalid credentials JSON"); }
+    }
+    if (options.macCredentials) {
+      return json === undefined ? options.macCredentials.read() : options.macCredentials.write(json);
+    }
     const storage = options.safeStorage;
     if (!storage.isEncryptionAvailable() || (process.platform === "linux" && storage.getSelectedStorageBackend?.() === "basic_text")) {
       return fail("SECURE_STORAGE_UNAVAILABLE", "secure storage unavailable");
     }
-    if (!writing) {
+    if (json === undefined) {
       try { return storage.decryptString(await readFile(credentialsPath)); }
       catch (error) {
         if (isMissing(error)) return null;
         return fail("CREDENTIALS_READ_FAILED", "unable to read connector credentials");
       }
     }
-    const json = str(args[0], "credentials JSON", 1024 * 1024);
-    try { JSON.parse(json); } catch { invalid("invalid credentials JSON"); }
     try {
       const encrypted = storage.encryptString(json);
       await mkdir(options.dataDir, { recursive: true });

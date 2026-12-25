@@ -61,7 +61,15 @@ function normalize(raw) {
 }
 
 async function readSettings() {
-  settings = normalize({ ...await pi.plugin.getSettings(), ...unsaved });
+  try {
+    const next = normalize({ ...await pi.plugin.getSettings(), ...unsaved });
+    await connector?.applyConfig(next.mcp);
+    settings = next;
+    if (!Object.keys(unsaved).length) settingsError = null;
+  } catch (error) {
+    settingsError = failure(error).message;
+    throw error;
+  }
 }
 
 async function persist(partial) {
@@ -178,8 +186,6 @@ async function restore() {
       try { await persist(unsaved); } catch (error) { persistenceError = error; }
     }
     const server = await ensureRemote();
-    const mcp = ensureConnector();
-    if (settings.mcp?.enabled) await mcp.initialize().catch(() => {});
     if (!active || requestedEpoch !== epoch) return;
     await subscribe();
     if (!active || requestedEpoch !== epoch) { await unsubscribe(); return; }
@@ -192,6 +198,8 @@ async function restore() {
       throw error;
     }
     if (!active || requestedEpoch !== epoch) { await stopListener(); return; }
+    // 先恢复网页与侧栏监听；MCP 的钥匙串或文件故障不能阻塞它们。
+    if (settings.mcp?.enabled) void ensureConnector().recoverCredentials();
     if (persistenceError) throw persistenceError;
     lastError = null;
     retryCount = 0;
@@ -223,6 +231,20 @@ function status() {
     renderer: { ready: rendererRoot !== null },
     error: initializationError || lastError || base.error || null,
   };
+}
+
+function indicator() {
+  const state = status();
+  const running = state.running;
+  let issue = null;
+  if (state.settingsError) issue = "settings";
+  else if ((settings.autoStart && !running) || (settings.mcp?.enabled && !state.localRunning) || state.restartRequired) {
+    const code = state.error?.code;
+    issue = code === "PORT_IN_USE" || code === "EADDRINUSE" ? "port"
+      : code === "PASSWORD_REQUIRED" ? "password" : "listener";
+  } else if (settings.mcp?.enabled) issue = connector?.credentialState() ?? null;
+  if (issue === "starting") return { running, starting: true };
+  return issue ? { running, failed: true, issue } : { running };
 }
 
 async function start(input) {
@@ -268,7 +290,7 @@ async function onPanelInvoke(channel, payload) {
       case "remote.status":
       case "remote.refresh":
         return { ok: true, status: status() };
-      case "remote.indicator": return { running: status().running === true };
+      case "remote.indicator": return indicator();
       case "remote.start": return await start(input);
       case "remote.stop": return await stop();
       case "remote.link": return status().running ? remote.createLink() : { ok: false, error: { code: "NOT_RUNNING", message: "请先开启访问" } };
@@ -305,7 +327,6 @@ function onSettingsChanged() {
     try {
       const previous = settings;
       await readSettings();
-      if (connector) await connector.applyConfig(settings.mcp);
       if (active) {
         if (remote?.getStatus().running && previous.port !== settings.port) await remote.stop();
         await restore();
@@ -321,9 +342,15 @@ function startLiveness() {
       if (!active) return;
       try {
         if (Object.keys(unsaved).length) await persist(unsaved);
+        else if (settingsError) {
+          await readSettings();
+          await restore();
+          return;
+        }
         if (!retryTimer) {
           const current = remote?.getStatus();
           if (!current?.running || current.restartRequired || current.remoteAccess !== settings.autoStart) await restore();
+          else if (settings.mcp?.enabled && connector?.credentialState()) await connector.recoverCredentials();
         }
       } catch (error) { lastError = failure(error); }
     });

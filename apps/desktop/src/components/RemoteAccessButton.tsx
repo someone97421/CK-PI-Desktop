@@ -11,7 +11,7 @@ const entries = {
     nav: "remote-access",
     readStatus: api.getRemoteAccessStatus,
     Icon: IconMonitor,
-    labels: { on: "nav.remoteOn", off: "nav.remoteOff", starting: "nav.remoteOn", failed: "nav.remoteUnavailable" },
+    labels: { on: "nav.remoteOn", off: "nav.remoteOff", starting: "nav.remoteStarting", failed: "nav.remoteUnavailable" },
   },
   computer: {
     pluginId: "cn.star.computer-use",
@@ -22,7 +22,13 @@ const entries = {
   },
 } as const;
 
-type Status = { available: boolean; running: boolean; starting?: boolean; failed?: boolean };
+type Status = Awaited<ReturnType<typeof api.getRemoteAccessStatus>>;
+
+const remoteIssues = new Map<string, string>([
+  ["port", "nav.remotePortBusy"], ["password", "nav.remotePasswordMissing"],
+  ["listener", "nav.remoteListenerFailed"], ["settings", "nav.remoteSettingsFailed"],
+  ["mcpRead", "nav.remoteMcpReadFailed"], ["mcpWrite", "nav.remoteMcpWriteFailed"],
+]);
 
 /** 入口在宿主侧栏，管理面板及启停仍由插件拥有。 */
 export function RemoteAccessButton({ kind = "remote" }: { kind?: keyof typeof entries }) {
@@ -40,7 +46,7 @@ export function RemoteAccessButton({ kind = "remote" }: { kind?: keyof typeof en
         const result = await entry.readStatus();
         if (!disposed) setStatus(result);
       } catch {
-        if (!disposed) setStatus((previous) => ({ ...previous, running: false, starting: false, failed: true }));
+        if (!disposed) setStatus((previous) => ({ available: previous.available, running: false, failed: true }));
       } finally { pending = false; }
     };
     void refresh();
@@ -59,7 +65,8 @@ export function RemoteAccessButton({ kind = "remote" }: { kind?: keyof typeof en
   }, [entry]);
   if (!status.available) return null;
   const state = status.failed ? "failed" : status.starting ? "starting" : status.running ? "on" : "off";
-  const label = t(entry.labels[state]);
+  const issue = kind === "remote" && status.failed && status.issue ? remoteIssues.get(status.issue) : undefined;
+  const label = issue ? t(issue) : t(entry.labels[state]);
   const Icon = entry.Icon;
   return (
     <TooltipButton type="button" className="footer-action remote-access-action" tooltip={label} ariaLabel={label}
@@ -70,7 +77,7 @@ export function RemoteAccessButton({ kind = "remote" }: { kind?: keyof typeof en
           .finally(() => setOpening(false));
       }}>
       <Icon size={14} aria-hidden />
-      <span className={`remote-access-dot is-${state}`} aria-hidden />
+      <span className={`remote-access-dot is-${state}`} aria-hidden>{kind === "remote" && status.failed ? "!" : null}</span>
     </TooltipButton>
   );
 }

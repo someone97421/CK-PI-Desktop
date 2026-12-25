@@ -72,6 +72,7 @@ export class MainProcessState {
   mcpControl: McpControlServer | null = null;
   agentHostBridge: AgentHostBridge | null = null;
   desktopControl: McpControlController | null = null;
+  repairRemoteCredentials?: () => Promise<void>;
   backendRouter: BackendRouter | null = null;
 
   quitting = false;
@@ -333,6 +334,7 @@ export class MainProcessState {
         self.applicationBooted = value;
       },
       pendingApplicationMenuCommands: this.pendingApplicationMenuCommands,
+      get repairRemoteCredentials() { return self.repairRemoteCredentials; },
       get appliedMenuSettings() {
         return self.appliedMenuSettings;
       },
@@ -414,6 +416,8 @@ export class MainProcessState {
       set backendRouter(value) {
         self.backendRouter = value;
       },
+      get repairRemoteCredentials() { return self.repairRemoteCredentials; },
+      set repairRemoteCredentials(value) { self.repairRemoteCredentials = value; },
       get desktopControl() {
         return self.desktopControl;
       },
