@@ -10,6 +10,7 @@ export type SettingsTabId = SettingsDestinationId | "general" | "ai";
 export type SettingsDestinationId =
   | "appearance"
   | "chat"
+  | "notifications"
   | "behavior"
   | "system"
   | "shortcuts"
@@ -59,6 +60,14 @@ export type SettingsNavEntry = {
   /** Localized Experimental badge shown beside the rail row and page title. */
   experimentalBadgeKey?: string;
 };
+
+export const NOTIFICATION_SOUND_GROUPS = [
+  { title: "playback", items: ["enabled", "backgroundOnly"] },
+  { title: "tasks", items: ["taskCompleted", "taskFailed"] },
+  { title: "requests", items: ["ask", "permission", "plan"] },
+  { title: "feedback", items: ["success", "info", "warning", "error"] },
+  { title: "plugins", items: ["pluginToast", "pluginNative", "pluginPermission"] },
+] as const;
 
 export const SETTINGS_NAV: SettingsNavEntry[] = [
   {
@@ -135,6 +144,15 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
       "settings.contextRetainedTurns",
       "settings.contextRetainedTurnsDesc",
     ],
+  },
+  {
+    id: "notifications",
+    labelKey: "settings.nav.notifications",
+    titleKey: "settings.sounds.title",
+    group: "preferences",
+    keywordKeys: NOTIFICATION_SOUND_GROUPS.flatMap(({ title, items }) =>
+      [title, ...items].map((key) => `settings.sounds.${key}`),
+    ),
   },
   {
     id: "voice",

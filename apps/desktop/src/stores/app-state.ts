@@ -64,7 +64,8 @@ export type ToastItem = {
   variant: ToastVariant;
   /** Auto-dismiss delay in ms; 0 keeps the toast until dismissed. */
   duration: number;
-  /** Notification chime is enabled by default. */
+  source?: "plugin";
+  /** false 表示此提示已由其他通知入口处理声音。 */
   sound: boolean;
   /** Optional conversation opened when the user activates the toast. */
   sessionId?: string;
@@ -72,6 +73,7 @@ export type ToastItem = {
 
 export type ToastOptions = {
   variant?: ToastVariant;
+  source?: "plugin";
   /** Override the variant default (4s, error 8s); 0 disables auto-dismiss. */
   duration?: number;
   /** Suppress the default soft chime when another notification surface already played it. */

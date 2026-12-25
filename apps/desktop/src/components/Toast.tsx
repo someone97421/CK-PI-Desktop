@@ -19,6 +19,7 @@ import {
 } from "./icons";
 import { Button, TooltipButton } from "./ui";
 import {
+  type NotificationSound,
   playNotificationChime,
   shouldPlayToastSound,
 } from "../lib/notification-sound";
@@ -207,13 +208,15 @@ export function ToastHost({ anchorElement }: ToastHostProps = {}) {
 
   useEffect(() => {
     const nextVisibleIds = new Set<number>();
-    let shouldPlay = false;
+    const sounds: NotificationSound[] = [];
     for (const toast of toasts) {
       nextVisibleIds.add(toast.id);
-      if (shouldPlayToastSound(toast, visibleToastIds.current)) shouldPlay = true;
+      if (shouldPlayToastSound(toast, visibleToastIds.current)) {
+        sounds.push(toast.source === "plugin" ? "pluginToast" : toast.variant);
+      }
     }
     visibleToastIds.current = nextVisibleIds;
-    if (shouldPlay) playNotificationChime();
+    if (sounds.length) playNotificationChime(useAppStore.getState().settings?.notificationSounds, ...sounds);
   }, [toasts]);
 
   // The host is attached in an effect, so the first render deliberately paints

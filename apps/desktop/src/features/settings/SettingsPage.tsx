@@ -29,6 +29,7 @@ import {
 import { pluginViewIcon } from "../../lib/plugin-view-icons";
 import {
   IconArchive,
+  IconBell,
   IconBookOpen,
   IconBot,
   IconChat,
@@ -52,6 +53,7 @@ import { KeyboardShortcutsSection } from "../../components/settings/KeyboardShor
 import { VoiceSettingsSection } from "./voice/VoiceSettingsSection";
 import { AppearanceSettings } from "./pages/AppearanceSettings";
 import { ConversationSettings } from "./pages/ConversationSettings";
+import { NotificationSettings } from "./pages/NotificationSettings";
 import { AgentBehaviorSettings } from "./pages/AgentBehaviorSettings";
 import { SystemSettings } from "./pages/SystemSettings";
 import { ProjectsPage } from "../../pages/ProjectsPage";
@@ -266,6 +268,7 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
       // Semantic Lucide glyphs for the settings destinations.
       appearance: <IconPalette size={14} />,
       chat: <IconChat size={14} />,
+      notifications: <IconBell size={14} />,
       behavior: <IconSparkles size={14} />,
       system: <IconSliders size={14} />,
       voice: <IconMic size={14} />,
@@ -317,7 +320,7 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
 
   const activeNavItem = navItems.find((item) => item.id === tab);
   const activeTitleKey = activeNavItem?.titleKey ?? "settings.title";
-  const tabNeedsSettings = ["appearance", "chat", "behavior", "system", "voice", "shortcuts", "agent", "instructions"].includes(tab);
+  const tabNeedsSettings = ["appearance", "chat", "notifications", "behavior", "system", "voice", "shortcuts", "agent", "instructions"].includes(tab);
 
   return (
     <div
@@ -489,6 +492,10 @@ export function SettingsPage({ compact = false }: { compact?: boolean }) {
 
           {tab === "chat" && settings && (
             <ConversationSettings settings={settings} saveSettings={saveSettings} />
+          )}
+
+          {tab === "notifications" && settings && (
+            <NotificationSettings settings={settings} saveSettings={saveSettingsPatch} />
           )}
 
           {tab === "behavior" && settings && (

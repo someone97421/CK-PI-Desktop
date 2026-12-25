@@ -31,7 +31,7 @@ export function createInteractivePromptNotifier(
       title = i18n.t("notifications.planApprovalTitle", { sessionTitle });
       body = i18n.t("notifications.planApprovalBody");
     }
-    playNotificationChime();
+    playNotificationChime(get().settings?.notificationSounds, kind);
     if (kind === "ask") {
       get().showToast(`${title}: ${body}`, {
         variant: "info",

@@ -318,6 +318,7 @@ export function createInteractionSlice({
             message,
             variant,
             duration,
+            source: options?.source,
             sound: options?.sound !== false,
             sessionId: options?.sessionId,
           },

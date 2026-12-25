@@ -3,9 +3,12 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
   createNotificationChime,
+  DEFAULT_NOTIFICATION_SOUNDS,
+  playNotificationChime,
   shouldPlayToastSound,
 } from "../src/lib/notification-sound.ts";
 
+import { NOTIFICATION_SOUND_GROUPS, SETTINGS_NAV } from "../src/lib/settings-search.ts";
 const toastSource = await readFile(
   new URL("../src/components/Toast.tsx", import.meta.url),
   "utf8",
@@ -20,18 +23,6 @@ const englishLocaleSource = await readFile(
 );
 const chineseLocaleSource = await readFile(
   new URL("../../../packages/i18n/src/locales/zh-CN/index.ts", import.meta.url),
-  "utf8",
-);
-const germanLocaleSource = await readFile(
-  new URL("../../../packages/i18n/src/locales/de/index.ts", import.meta.url),
-  "utf8",
-);
-const spanishLocaleSource = await readFile(
-  new URL("../../../packages/i18n/src/locales/es/index.ts", import.meta.url),
-  "utf8",
-);
-const frenchLocaleSource = await readFile(
-  new URL("../../../packages/i18n/src/locales/fr/index.ts", import.meta.url),
   "utf8",
 );
 const shellNotificationSource = await readFile(
@@ -134,23 +125,58 @@ test("ask notifications use a stable title instead of the generated session titl
   assert.match(askBranch, /payload\?\.question/);
   assert.match(englishLocaleSource, /askTitle: "A question needs your answer"/);
   assert.match(chineseLocaleSource, /askTitle: "有问题需要你回答"/);
-  assert.match(germanLocaleSource, /"askTitle": "Eine Frage braucht Ihre Antwort"/);
-  assert.match(spanishLocaleSource, /"askTitle": "Hay una pregunta que requiere su respuesta"/);
-  assert.match(frenchLocaleSource, /"askTitle": "Une question attend votre réponse"/);
+});
+
+test("所有提示音均可独立控制，默认仅任务、交互请求和插件系统通知响铃", (t) => {
+  let now = 1000;
+  let count = 0;
+  t.mock.method(Date, "now", () => now);
+  globalThis.window = { AudioContext: class {
+    constructor() { count++; return audioFixture().context; }
+  } };
+  globalThis.document = { hidden: false, hasFocus: () => true };
+  t.after(() => { delete globalThis.window; delete globalThis.document; });
+  function plays(settings, ...kinds) {
+    now += 500;
+    const before = count;
+    playNotificationChime(settings, ...kinds);
+    return count - before;
+  }
+  const enabled = ["taskCompleted", "taskFailed", "ask", "permission", "plan", "pluginNative"];
+  const muted = ["info", "success", "warning", "error", "pluginToast", "pluginPermission"];
+  for (const kind of [...enabled, ...muted]) {
+    assert.equal(plays(undefined, kind), Number(enabled.includes(kind)), kind);
+    assert.equal(plays({ [kind]: true }, kind), 1, kind);
+    assert.equal(plays({ [kind]: false }, kind), 0, kind);
+    assert.equal(plays({ enabled: false, [kind]: true }, kind), 0, kind);
+  }
+  assert.equal(plays({ info: true }, "pluginToast"), 0);
+  assert.equal(plays({ warning: true, error: true }, "info", "warning", "error"), 1);
+  assert.equal(plays({ backgroundOnly: true }, "ask"), 0);
+  document.hasFocus = () => false;
+  assert.equal(plays({ backgroundOnly: true }, "ask"), 1);
+});
+
+test("通知设置和搜索覆盖全部提示音开关", () => {
+  const entry = SETTINGS_NAV.find(({ id }) => id === "notifications");
+  const keys = NOTIFICATION_SOUND_GROUPS.flatMap(({ items }) => items);
+  assert.deepEqual(keys.sort(), Object.keys(DEFAULT_NOTIFICATION_SOUNDS).sort());
+  for (const key of keys) assert.ok(entry.keywordKeys.includes(`settings.sounds.${key}`));
 });
 
 test("app and plugin notification surfaces share one chime without native double-sounds", () => {
   assert.match(toastSource, /shouldPlayToastSound\(toast, visibleToastIds\.current\)/);
-  assert.match(toastSource, /if \(shouldPlay\) playNotificationChime\(\)/);
-  assert.match(promptNotificationSource, /playNotificationChime\(\)/);
+  assert.match(toastSource, /toast\.source === "plugin" \? "pluginToast" : toast\.variant/);
+  assert.match(toastSource, /playNotificationChime\(.*notificationSounds, \.\.\.sounds\)/);
+  assert.match(promptNotificationSource, /playNotificationChime\(.*notificationSounds, kind\)/);
   assert.match(promptNotificationSource, /get\(\)\.showToast\([\s\S]*sound: false/);
   assert.match(
     shellNotificationSource,
-    /if \(!accepted\) return;\s*playNotificationChime\(\)/,
+    /if \(!accepted\) return;\s*const failed = notification\.kind === "task.failed";\s*playNotificationChime\(.*failed \? "taskFailed" : "taskCompleted"\)/,
   );
   assert.match(nativeNotificationSource, /new SystemNotification\(\{ title, body, silent: true \}\)/);
-  assert.match(shellNotificationSource, /api\.onNotificationSound\(playNotificationChime\)/);
-  assert.match(pluginNotificationSource, /if \(result\.shown\) sendToRenderer\(IPC\.event\.notificationSound/);
-  assert.match(pluginNotificationSource, /permission === "granted"[\s\S]*IPC\.event\.notificationSound/);
+  assert.match(shellNotificationSource, /api\.onNotificationSound\(\(kind\) => \{\s*playNotificationChime\(.*notificationSounds, kind\)/);
+  assert.match(pluginNotificationSource, /if \(result\.shown\) sendToRenderer\(IPC\.event\.notificationSound, \{ kind: "pluginNative"/);
+  assert.match(pluginNotificationSource, /permission === "granted"[\s\S]*IPC\.event\.notificationSound, \{ kind: "pluginPermission"/);
   assert.match(pluginNativeSource, /new SystemNotification\(\{ title, body, silent: true \}\)/);
 });

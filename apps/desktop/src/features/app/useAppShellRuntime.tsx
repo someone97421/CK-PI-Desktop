@@ -757,8 +757,10 @@ export function useAppShellRuntime() {
       useAppStore.getState().applyTodosChanged(snapshot),
     );
     // Host-pushed toasts (plugin runtime etc.) are informational.
-    const offToast = api.onToast((message) => showToast(message));
-    const offNotificationSound = api.onNotificationSound(playNotificationChime);
+    const offToast = api.onToast((message, source) => showToast(message, { source }));
+    const offNotificationSound = api.onNotificationSound((kind) => {
+      playNotificationChime(useAppStore.getState().settings?.notificationSounds, kind);
+    });
     // The first plaintext hop to an endpoint the user typed. The shell owns the
     // wording, and recording `insecureNoticeAcknowledged` keeps it to once; a
     // failed write only means the notice shows again.
@@ -883,8 +885,8 @@ export function useAppShellRuntime() {
       // to a row that is already present/acknowledged. Do not surface a native
       // banner for an event the store intentionally rejected.
       if (!accepted) return;
-      playNotificationChime();
       const failed = notification.kind === "task.failed";
+      playNotificationChime(useAppStore.getState().settings?.notificationSounds, failed ? "taskFailed" : "taskCompleted");
       const title = t(
         failed ? "notifications.failedTitle" : "notifications.completedTitle",
         { sessionTitle: notification.sessionTitle },

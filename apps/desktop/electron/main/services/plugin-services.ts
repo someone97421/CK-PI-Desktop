@@ -408,22 +408,23 @@ export function createPluginServices({
         promptEnhancementUserTemplate: settings.promptEnhancementUserTemplate,
       };
     },
-    showToast: (message) => sendToRenderer(IPC.event.toast, { message }),
+    showToast: (message) => sendToRenderer(IPC.event.toast, { message, source: "plugin" }),
     notify: (input) =>
       sendToRenderer(IPC.event.toast, {
+        source: "plugin",
         message: `${input.title}${input.body ? `: ${input.body}` : ""}`,
       }),
     getNotificationPermission: getPluginNotificationPermission,
     requestNotificationPermission: async () => {
       const permission = await requestPluginNotificationPermission();
       if (permission === "granted") {
-        sendToRenderer(IPC.event.notificationSound, {});
+        sendToRenderer(IPC.event.notificationSound, { kind: "pluginPermission" });
       }
       return permission;
     },
     showNativeNotification: async (input) => {
       const result = await showPluginNativeNotification(input);
-      if (result.shown) sendToRenderer(IPC.event.notificationSound, {});
+      if (result.shown) sendToRenderer(IPC.event.notificationSound, { kind: "pluginNative" });
       return result;
     },
     openExternal: async (url) => {
@@ -590,6 +591,7 @@ export function createPluginServices({
         data: { ok, message },
       });
       sendToRenderer(IPC.event.toast, {
+        source: "plugin",
         message: ok ? `Reloaded ${name}` : `Reload failed: ${name} — ${message ?? ""}`,
       });
       // Views and panels were loaded from the previous revision of the plugin's files.

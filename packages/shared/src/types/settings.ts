@@ -152,6 +152,15 @@ export type AppSettings = {
   keepAwakeWhileRunning?: boolean;
   autoLaunch?: boolean;
   silentStartup?: boolean;
+  /** 仅控制提示音，不影响视觉通知或媒体播放。缺失的分类使用客户端默认值。 */
+  notificationSounds?: Partial<Record<
+    | "enabled" | "backgroundOnly"
+    | "taskCompleted" | "taskFailed"
+    | "ask" | "permission" | "plan"
+    | "success" | "info" | "warning" | "error"
+    | "pluginToast" | "pluginNative" | "pluginPermission",
+    boolean
+  >>;
   foregroundCacheWarmingEnabled?: boolean;
   /** Configured command shell for the agent Bash protocol tool. */
   defaultCommandShell?: CommandShellId;

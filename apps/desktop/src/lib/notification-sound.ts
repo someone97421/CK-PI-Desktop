@@ -1,3 +1,25 @@
+import type { AppSettings } from "@pi-desktop/shared";
+
+type Preferences = NonNullable<AppSettings["notificationSounds"]>;
+export type NotificationSound = Exclude<keyof Preferences, "enabled" | "backgroundOnly">;
+
+export const DEFAULT_NOTIFICATION_SOUNDS: Required<Preferences> = {
+  enabled: true,
+  backgroundOnly: false,
+  taskCompleted: true,
+  taskFailed: true,
+  ask: true,
+  permission: true,
+  plan: true,
+  success: false,
+  info: false,
+  warning: false,
+  error: false,
+  pluginToast: false,
+  pluginNative: true,
+  pluginPermission: false,
+};
+
 /** Soft, best-effort in-app chime for notification and toast surfaces. */
 export type NotificationAudioContext = Pick<
   AudioContext,
@@ -31,7 +53,7 @@ function browserAudioContext(): NotificationAudioContext | undefined {
 
 export function createNotificationChime(
   createContext: NotificationAudioContextFactory = browserAudioContext,
-  now: () => number = Date.now,
+  now: () => number = () => Date.now(),
 ): () => void {
   let lastPlayedAt = Number.NEGATIVE_INFINITY;
 
@@ -78,7 +100,15 @@ export function createNotificationChime(
   };
 }
 
-export const playNotificationChime = createNotificationChime();
+const chime = createNotificationChime();
+
+// 同批提示合并成一次播放；静音事件不占用原有的防连响间隔。
+export function playNotificationChime(preferences: Preferences | undefined, ...sounds: NotificationSound[]) {
+  const settings = { ...DEFAULT_NOTIFICATION_SOUNDS, ...preferences };
+  if (!settings.enabled || !sounds.some((sound) => settings[sound])) return;
+  if (settings.backgroundOnly && !document.hidden && document.hasFocus()) return;
+  chime();
+}
 
 export function shouldPlayToastSound(
   toast: { id: number; sound?: boolean },

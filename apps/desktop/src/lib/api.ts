@@ -2183,11 +2183,12 @@ export const api = {
       listener(payload as TrustedExtensionStatusEvent),
     );
   },
-  onToast: (listener: (message: string) => void) => {
+  onToast: (listener: (message: string, source?: "plugin") => void) => {
     if (!window.piDesktop?.on) return () => undefined;
-    return window.piDesktop.on(IPC.event.toast, (payload) =>
-      listener((payload as { message: string }).message),
-    );
+    return window.piDesktop.on(IPC.event.toast, (payload) => {
+      const { message, source } = payload as { message: string; source?: "plugin" };
+      listener(message, source);
+    });
   },
   onInsecureEndpointNotice: (listener: (payload: { host: string }) => void) => {
     if (!window.piDesktop?.on) return () => undefined;
@@ -2209,9 +2210,11 @@ export const api = {
       listener((payload as { notification: AppNotification }).notification),
     );
   },
-  onNotificationSound: (listener: () => void) => {
+  onNotificationSound: (listener: (kind: "pluginNative" | "pluginPermission") => void) => {
     if (!window.piDesktop?.on) return () => undefined;
-    return window.piDesktop.on(IPC.event.notificationSound, () => listener());
+    return window.piDesktop.on(IPC.event.notificationSound, (payload) =>
+      listener((payload as { kind: "pluginNative" | "pluginPermission" }).kind),
+    );
   },
 
   // --- Remote hosts (R2b pairing UX) -----------------------------------------
