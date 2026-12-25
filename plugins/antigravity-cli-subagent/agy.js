@@ -51,6 +51,7 @@ class Acp {
     if (sandbox) args.push('--sandbox');
     if (autoApprove) args.push('--dangerously-skip-permissions');
     this.child = spawn(context.command, args, { cwd, env: context.env, detached: this.detached, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.childClosed = new Promise(resolve => this.child.once('close', resolve));
     this.lines = createInterface({ input: this.child.stdout });
     this.lines.on('line', line => this.receive(line));
     this.child.stderr.resume();
@@ -122,7 +123,7 @@ class Acp {
   }
 
   close() {
-    if (this.closed) return;
+    if (this.closed) return this.childClosed;
     this.closed = true;
     this.disconnect(new Error('Antigravity CLI 连接已关闭。'));
     this.lines.close();
@@ -137,6 +138,7 @@ class Acp {
     };
     signal('SIGTERM');
     if (this.detached && this.child.pid) setTimeout(() => signal('SIGKILL'), 750);
+    return this.childClosed;
   }
 }
 

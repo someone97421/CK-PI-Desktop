@@ -75,7 +75,13 @@ async function probeModel(model, withAcp) {
         await acp.request('session/close', { sessionId }, 2000).catch(() => {});
       }
     });
-  } finally { await rm(cwd, { recursive: true, force: true }); }
+  } finally {
+    try {
+      await rm(cwd, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
+    } catch (error) {
+      console.warn('Antigravity CLI 测活临时目录清理失败：', error.message);
+    }
+  }
 }
 
 module.exports = { INSTALL_URL, cliStatus, googleLoginUrl, probeModel, readQuota };

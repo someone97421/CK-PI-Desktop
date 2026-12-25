@@ -22,7 +22,11 @@ async function withAcp(cwd, action) {
   const acp = new Acp(selectContext(), cwd);
   clients.add(acp);
   try { return await action(acp); }
-  finally { clients.delete(acp); acp.close(); }
+  finally {
+    clients.delete(acp);
+    // Windows 在子进程退出前仍可能占用工作目录，异常退出时也不能无限等待。
+    await Promise.race([acp.close(), new Promise(resolve => setTimeout(resolve, 2000).unref())]);
+  }
 }
 
 function refresh() {
