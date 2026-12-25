@@ -6,6 +6,7 @@ import { app, dialog } from "electron";
 import { globalInstructionPath } from "@pi-desktop/agent-runtime";
 import {
   APPEARANCE_KEYS, CONFIG_SCOPES, CONFIG_SCOPE_LABELS, KEYBOARD_SHORTCUTS, SUBAGENT_THINKING_LEVELS,
+  isSessionThinkingLevel,
   PORTABLE_SETTING_SCOPES, exportPortableSettings, parsePortableSettings, portableSettingLabel,
   defaultCommandShellForPlatform, isAllowedKeybinding, isReservedKeybinding, isReportIntervalSteps,
   parseProviderExportFile, planProviderImport,
@@ -81,7 +82,10 @@ function parseFile(raw: string): ConfigExportFile {
     file.models.providers = parsed.file;
     if (planProviderImport([], parsed.file.providers).duplicates.length) invalid("模型配置存在重复提供商名称");
     const keys = ["defaultProviderId", "defaultModelId", "compactionProviderId", "compactionModelId"];
-    if (Object.entries(file.models.defaults).some(([k, v]) => !keys.includes(k) || typeof v !== "string")) invalid("默认模型不正确");
+    if (Object.entries(file.models.defaults).some(([k, v]) =>
+      k === "defaultThinkingLevel" || k === "compactionThinkingLevel"
+        ? v != null && !isSessionThinkingLevel(v)
+        : !keys.includes(k) || typeof v !== "string")) invalid("默认模型不正确");
   }
   if (file.subagents !== undefined) {
     const s = file.subagents;
@@ -135,6 +139,8 @@ export async function exportConfig({ host, appearanceMedia }: Dependencies, scop
     file.models = { providers: collected.file, defaults: {
       defaultProviderId: settings.defaultProviderId ?? "", defaultModelId: settings.defaultModelId ?? "",
       compactionProviderId: settings.compactionProviderId ?? "", compactionModelId: settings.compactionModelId ?? "",
+      ...(settings.defaultThinkingLevel && { defaultThinkingLevel: settings.defaultThinkingLevel }),
+      ...(settings.compactionThinkingLevel && { compactionThinkingLevel: settings.compactionThinkingLevel }),
     } };
     file.providerRefs = collected.providers.map(({ id, name, ownerPluginId }) => ({ id, name, ownerPluginId }));
   }
@@ -246,12 +252,19 @@ export async function importConfig({ host, saveSettings, appearanceMedia, valida
       await removeImportedProviders(host, [provider], providers, saveSettings);
       providers = providers.filter((row) => row.id !== provider.id);
     } });
-    for (const [pk, mk] of [["defaultProviderId", "defaultModelId"], ["compactionProviderId", "compactionModelId"]] as const) {
+    for (const [pk, mk, tk] of [
+      ["defaultProviderId", "defaultModelId", "defaultThinkingLevel"],
+      ["compactionProviderId", "compactionModelId", "compactionThinkingLevel"],
+    ] as const) {
       const defaults = file.models.defaults;
       if (defaults[pk] === undefined || defaults[mk] === undefined) continue;
       let unchanged = false;
       try { unchanged = resolveProvider(defaults[pk]!) === (settings[pk] ?? "") && defaults[mk] === (settings[mk] ?? ""); } catch { /* 新提供商将在前面的操作中建立。 */ }
-      if (!unchanged) add(pk === "defaultProviderId" ? "默认模型" : "压缩模型", !!settings[pk] || !!settings[mk], () => saveSettings({ [pk]: resolveProvider(defaults[pk]!), [mk]: defaults[mk] }));
+      const level = defaults[tk] ?? null;
+      if (!unchanged || level !== (settings[tk] ?? null)) {
+        add(pk === "defaultProviderId" ? "默认模型" : "压缩模型", !!settings[pk] || !!settings[mk],
+          () => saveSettings({ [pk]: resolveProvider(defaults[pk]!), [mk]: defaults[mk], [tk]: level }));
+      }
     }
   }
   if (file.subagents) {

@@ -518,8 +518,9 @@ export async function generateCompactionSummary(input: {
  */
 export function compactionThinkingLevel(
   provider: RuntimeProviderConfig,
-  requested: ThinkingLevel | "omit",
+  sessionLevel: ThinkingLevel | "omit",
 ): ThinkingLevel | undefined {
+  const requested = provider.compactionThinkingLevel ?? sessionLevel;
   const level = clampThinkingLevel(provider, requested);
   return requested === "omit" || level === "omit" ? undefined : level;
 }

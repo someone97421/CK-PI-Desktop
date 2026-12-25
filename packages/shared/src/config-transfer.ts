@@ -30,7 +30,9 @@ export type ConfigExportFile = {
   instructions?: string;
   models?: {
     providers: ProviderExportFile;
-    defaults: Pick<AppSettings, "defaultProviderId" | "defaultModelId" | "compactionProviderId" | "compactionModelId">;
+    defaults: Pick<AppSettings,
+      "defaultProviderId" | "defaultModelId" | "defaultThinkingLevel" |
+      "compactionProviderId" | "compactionModelId" | "compactionThinkingLevel">;
   };
   /** 将本机提供商 ID 映射为名称，导入时重新绑定目标机器的 ID。 */
   providerRefs?: { id: string; name: string; ownerPluginId?: string | null }[];

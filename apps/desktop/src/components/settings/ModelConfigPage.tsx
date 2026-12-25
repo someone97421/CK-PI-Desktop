@@ -17,6 +17,7 @@ import {
   imageGenerationBindings,
   isImageOnlyChatModel,
   modelWireIdsEqual,
+  sessionThinkingMenuLevels,
   type ImageGenerationBinding,
   type ModelBinding,
   type ModelInfo,
@@ -25,6 +26,8 @@ import {
 import { useAppStore } from "../../stores/app-store";
 import { api } from "../../lib/api";
 import { flushSettingsWrites, saveSettingsPatch } from "../../lib/settings-save";
+import { providerThinkingLevels } from "../../lib/session-thinking";
+import { thinkingLevelForProvider, thinkingProviderForModel } from "../../features/chat/composer/model";
 import { providerDisplayName, providerSearchText } from "../../lib/provider-display";
 import { useRowBusy } from "../../hooks/use-row-busy";
 import { Button, Input, cx } from "../ui";
@@ -39,6 +42,7 @@ import {
   IconSearch,
 } from "../icons";
 import { AnchoredMenu } from "./AnchoredMenu";
+import { SettingsMenuSelect } from "./SettingsMenuSelect";
 import {
   defaultModelOptions,
   displayedDefaultModelId,
@@ -292,6 +296,39 @@ export function ModelConfigPage() {
     !isImageOnlyChatModel(imageGenerationCandidates, compactionProvider.id, compactionModelId,
       providerModels[compactionProvider.id]?.find((model) => sameWireId(model.modelId, compactionModelId)));
 
+  const thinkingLevelRow = (
+    field: "defaultThinkingLevel" | "compactionThinkingLevel",
+    provider: ProviderPublic,
+    modelId: string,
+  ) => {
+    const capabilities = thinkingProviderForModel(provider, modelId, providerModels[provider.id]);
+    const levels = sessionThinkingMenuLevels(providerThinkingLevels(capabilities));
+    if (levels.length <= 1) return null;
+    const isDefault = field === "defaultThinkingLevel";
+    const label = t(isDefault ? "settings.defaultModelThinkingLevel" : "settings.compactionThinkingLevel");
+    const level = settings[field];
+    return (
+      <div className="settings-row">
+        <div className="settings-row-copy">
+          <div className="settings-row-title">{label}</div>
+        </div>
+        <SettingsMenuSelect
+          label={label}
+          value={level == null ? "inherit" : thinkingLevelForProvider(capabilities, level)}
+          options={[
+            { id: "inherit", label: t(isDefault ? "settings.thinkingModelDefault" : "settings.thinkingFollowSession") },
+            ...levels.map((id) => ({ id, label: id === "omit" ? t("settings.reasoningEffortOmit") : id })),
+          ]}
+          onChange={(id) => {
+            const next = levels.find((candidate) => candidate === id) ?? null;
+            void saveSettingsPatch({ [field]: next }).catch((error) => {
+              showToast(error instanceof Error ? error.message : String(error), { variant: "error" });
+            });
+          }}
+        />
+      </div>
+    );
+  };
 
   const setDefaultModel = async (provider: ProviderPublic, modelId: string) => {
     if (isImageOnlyChatModel(
@@ -305,10 +342,12 @@ export function ModelConfigPage() {
     )) return;
     if (!rowBusy.begin(provider.id)) return;
     try {
-      await api.setSettings({
-        ...settings,
+      const sameBinding = provider.id === settings.defaultProviderId &&
+        modelWireIdsEqual(modelId, effectiveDefaultModelId ?? "");
+      await saveSettingsPatch({
         defaultProviderId: provider.id,
         defaultModelId: modelId,
+        ...(!sameBinding && { defaultThinkingLevel: null }),
       });
       await refreshProviders();
       showToast(t("settings.defaultUpdated"), { variant: "success" });
@@ -335,9 +374,12 @@ export function ModelConfigPage() {
     const busyKey = provider?.id ?? "compaction:follow";
     if (!rowBusy.begin(busyKey)) return;
     try {
+      const sameBinding = provider && provider.id === settings.compactionProviderId &&
+        modelWireIdsEqual(modelId, compactionModelId);
       await saveSettingsPatch({
         compactionProviderId: provider?.id ?? "",
         compactionModelId: provider ? modelId : "",
+        ...(!sameBinding && { compactionThinkingLevel: null }),
       });
       showToast(t("settings.compactionModelUpdated"), { variant: "success" });
     } catch (error) {
@@ -383,6 +425,7 @@ export function ModelConfigPage() {
             ...settings,
             defaultProviderId: saved.id,
             defaultModelId: firstModelId,
+            defaultThinkingLevel: null,
           };
           await api.setSettings(nextSettings);
           useAppStore.setState({ settings: nextSettings });
@@ -428,6 +471,7 @@ export function ModelConfigPage() {
           if (replacement) {
             nextSettings.defaultProviderId = saved.id;
             nextSettings.defaultModelId = replacement.modelId;
+            nextSettings.defaultThinkingLevel = null;
           }
         }
         await api.setSettings(nextSettings);
@@ -453,6 +497,7 @@ export function ModelConfigPage() {
             ...settings,
             defaultProviderId: saved.id,
             defaultModelId: firstModelId ?? "",
+            defaultThinkingLevel: null,
           });
         }
         showToast(t("settings.providerSaved"), { variant: "success" });
@@ -891,6 +936,8 @@ export function ModelConfigPage() {
               </div>
             </AnchoredMenu>
           </div>
+          {defaultProviderReady && effectiveDefaultModelId &&
+            thinkingLevelRow("defaultThinkingLevel", defaultProvider, effectiveDefaultModelId)}
           <div className="settings-row model-default-row">
             <div className="settings-row-copy model-default-copy">
               <div className="settings-row-title model-default-label" title={t("settings.compactionModelFollowHint")}>
@@ -1031,6 +1078,8 @@ export function ModelConfigPage() {
               </div>
             </AnchoredMenu>
           </div>
+          {compactionPinRunnable &&
+            thinkingLevelRow("compactionThinkingLevel", compactionProvider, compactionModelId)}
         </div>
       </section>
 

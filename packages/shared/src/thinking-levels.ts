@@ -1,12 +1,25 @@
 import {
   SESSION_THINKING_LEVELS,
   THINKING_LEVELS,
+  modelWireIdsEqual,
   type SessionThinkingLevel,
   type ThinkingLevel,
 } from "./types.js";
 
 export function isSessionThinkingLevel(value: unknown): value is SessionThinkingLevel {
   return typeof value === "string" && (SESSION_THINKING_LEVELS as readonly string[]).includes(value);
+}
+
+/** 仅在实际使用应用默认绑定时覆盖模型自己的初始等级。 */
+export function appDefaultThinkingLevel(
+  settings: { defaultProviderId?: unknown; defaultModelId?: unknown; defaultThinkingLevel?: unknown } | null | undefined,
+  providerId?: string,
+  modelId?: string,
+): SessionThinkingLevel | undefined {
+  if (!providerId || !modelId || providerId !== settings?.defaultProviderId ||
+      !isSessionThinkingLevel(settings.defaultThinkingLevel)) return undefined;
+  return !settings.defaultModelId || (typeof settings.defaultModelId === "string" && modelWireIdsEqual(modelId, settings.defaultModelId))
+    ? settings.defaultThinkingLevel : undefined;
 }
 
 /** Map omit onto bookkeeping `off` for APIs that only accept canonical levels. */

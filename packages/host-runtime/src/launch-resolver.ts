@@ -5,6 +5,7 @@ import {
   CODEX_CONTEXT_STRATEGY,
   DEFAULT_CONTEXT_STRATEGY,
   resolveContextRetention,
+  appDefaultThinkingLevel,
   ErrorCodes,
   OAUTH_AUTH_KIND,
   isActiveInProject,
@@ -266,6 +267,7 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
       normalizeThinkingLevel(
         overrides.thinkingLevel ??
           (provider.id === requestedProviderId ? session.thinkingLevel : undefined) ??
+          appDefaultThinkingLevel(settings, provider.id, modelId) ??
           storedModel?.defaultThinkingLevel,
       ),
     );

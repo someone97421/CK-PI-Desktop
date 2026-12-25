@@ -13,6 +13,8 @@ import {
   JEV_API_KEY_SECRET_REF,
   imageGenerationBindings,
   isImageOnlyChatModel,
+  appDefaultThinkingLevel,
+  isSessionThinkingLevel,
   modelWireIdsEqual,
   normalizeBuiltinMode,
   parsePluginSubagentModels,
@@ -433,6 +435,7 @@ export function createSessionLaunchRuntime({
       normalizeThinkingLevel(
         overrides.thinkingLevel ??
           (provider.id === requestedProviderId ? session.thinkingLevel : undefined) ??
+          appDefaultThinkingLevel(settings, provider.id, modelId) ??
           storedModel?.defaultThinkingLevel,
       ),
     );
@@ -537,8 +540,9 @@ export function createSessionLaunchRuntime({
     const sessionCompactionModel = getSessionCompactionModel(dataDir, sessionId);
     const resolveAux = (providerId?: string, modelId?: string) =>
       resolveAuxiliaryProvider(providers.providers, settings, providerId, modelId);
-    const compactionProvider = (sessionCompactionModel && await resolveAux(sessionCompactionModel.providerId, sessionCompactionModel.modelId))
-      ?? await resolveAux(settings.compactionProviderId, settings.compactionModelId);
+    const sessionCompaction = sessionCompactionModel &&
+      await resolveAux(sessionCompactionModel.providerId, sessionCompactionModel.modelId);
+    const compactionProvider = sessionCompaction ?? await resolveAux(settings.compactionProviderId, settings.compactionModelId);
     const { audioEnhancement, videoEnhancement } = await resolveMediaEnhancements(runtimeProvider, providers.providers, settings);
     const projectPath =
       session.projectPath?.trim() || session.temporaryWorkspacePath?.trim() || undefined;
@@ -944,7 +948,9 @@ export function createSessionLaunchRuntime({
         customSystemPrompt,
         projectInstructions,
         projectMemory,
-        compactionProvider,
+        compactionProvider: compactionProvider && !sessionCompaction && isSessionThinkingLevel(settings.compactionThinkingLevel)
+          ? { ...compactionProvider, compactionThinkingLevel: settings.compactionThinkingLevel }
+          : compactionProvider,
         audioEnhancement,
         videoEnhancement,
         provider: runtimeProvider,

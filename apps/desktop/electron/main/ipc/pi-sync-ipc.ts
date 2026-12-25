@@ -85,11 +85,13 @@ export function registerPiSyncIpc({
     const settings = await host.call<{
       defaultProviderId?: string;
       defaultModelId?: string;
+      defaultThinkingLevel?: string | null;
     }>("settings.get");
     const defaultProviderId = settings?.defaultProviderId;
     const defaultModelId = settings?.defaultModelId;
     const defaultRow = rows.find((provider) => provider.id === defaultProviderId);
     const defaultThinkingLevel =
+      settings?.defaultThinkingLevel ??
       defaultRow?.models?.find((model) => model.id === defaultModelId)
         ?.defaultThinkingLevel ?? null;
 

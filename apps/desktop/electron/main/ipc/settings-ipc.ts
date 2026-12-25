@@ -26,6 +26,7 @@ import { setAutoLaunch } from "../auto-launch";
 const CACHE_WARMING_SETTINGS = [
   "codemodeEnabled", "backgroundJobContinuationEnabled", "contextStrategy", "contextRetainedTurns", "defaultCommandShell", "jevEnabled",
   "runStatusReminderMinutes", "compactionProviderId", "compactionModelId",
+  "defaultThinkingLevel", "compactionThinkingLevel",
   "defaultProviderId", "defaultModelId", "defaultMode", "language",
   "imageGeneration", "imageGenerationModels", "computerUse",
   "fileHosting", "audioEnhancement", "videoEnhancement",

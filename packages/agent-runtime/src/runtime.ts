@@ -8628,6 +8628,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     this.compactionRequestShape = undefined;
     this.compactionShapeLogged = false;
     const { model, provider } = binding;
+    const thinkingLevel = compactionThinkingLevel(provider, binding.thinkingLevel);
     const models = withCompactionRequestHeaders(
       binding.models,
       provider,
@@ -8649,9 +8650,9 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         // compaction adapter calls `completeSimple` directly instead of
         // `streamFn`, so headers have to ride on the collection.
         models,
-        binding.thinkingLevel === "omit" ? omitThinkingModel(model) : model,
+        thinkingLevel === undefined ? omitThinkingModel(model) : model,
         undefined,
-        compactionThinkingLevel(provider, binding.thinkingLevel),
+        thinkingLevel,
         // Without a policy pi-ai returns the first failed response as-is, which
         // made a single dropped stream or 503 discard the whole summary (#543).
         // pi's classifier decides what is transient; the waits honour `signal`.

@@ -64,9 +64,11 @@ export async function removeImportedProviders(
   const patch: Partial<AppSettings> = {};
   if (settings.defaultProviderId && ids.has(settings.defaultProviderId)) {
     patch.defaultProviderId = ""; patch.defaultModelId = "";
+    patch.defaultThinkingLevel = null;
   }
   if (settings.compactionProviderId && ids.has(settings.compactionProviderId)) {
     patch.compactionProviderId = ""; patch.compactionModelId = "";
+    patch.compactionThinkingLevel = null;
   }
   if (settings.imageGeneration && ids.has(settings.imageGeneration.providerId)) patch.imageGeneration = null;
   if (settings.imageGenerationModels?.some((binding) => ids.has(binding.providerId))) {

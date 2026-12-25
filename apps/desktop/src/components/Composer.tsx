@@ -14,6 +14,7 @@ import type {
 import {
   KEYBOARD_SHORTCUTS,
   imageGenerationBindings,
+  appDefaultThinkingLevel,
   initialThinkingLevelForBinding,
   initialThinkingLevelForUnmatchedModel,
   isImageOnlyChatModel,
@@ -477,6 +478,7 @@ export function Composer({
   const sessionThinkingLevel =
     activeSession?.thinkingLevel ??
     (!activeSession ? draftConfiguration?.thinkingLevel : undefined) ??
+    (!activeSession ? appDefaultThinkingLevel(settings, provider?.id, modelId) : undefined) ??
     draftThinkingLevel;
   const configuredThinkingLevel = isThinkingLevel(sessionThinkingLevel)
     ? sessionThinkingLevel

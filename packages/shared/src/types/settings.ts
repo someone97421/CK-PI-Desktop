@@ -106,6 +106,7 @@ export type AppSettings = {
   computerUse?: import("../computer-use.js").ComputerUseSettings;
   defaultProviderId?: string;
   defaultModelId?: string;
+  defaultThinkingLevel?: SessionThinkingLevel | null;
   /**
    * Optional model for context compaction. Empty strings (or absent fields)
    * mean compaction follows the current session's main model; a set pair
@@ -115,6 +116,7 @@ export type AppSettings = {
    */
   compactionProviderId?: string;
   compactionModelId?: string;
+  compactionThinkingLevel?: SessionThinkingLevel | null;
   /** Compact before sending after this many idle minutes; 0 or absent disables it. */
   preSendCompactIdleMinutes?: number;
   /** Compact before sending with a different model; absent means false. */

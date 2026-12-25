@@ -67,6 +67,7 @@ export type RuntimeProviderConfig = {
   apiStyle?: string;
   supportsReasoning: boolean;
   supportedThinkingLevels: ThinkingLevel[];
+  compactionThinkingLevel?: ThinkingLevel | "omit";
   /** Effective Pi model metadata resolved by Electron main. */
   modelConfig?: ModelConfig;
   fileHosting?: FileHostingSettings;

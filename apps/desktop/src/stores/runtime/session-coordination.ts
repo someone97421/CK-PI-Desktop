@@ -6,6 +6,7 @@ import type {
 } from "@pi-desktop/shared";
 import {
   contextCompactionMark,
+  appDefaultThinkingLevel,
   initialThinkingLevelForBinding,
   initialThinkingLevelForUnmatchedModel,
   normalizeBaseMode,
@@ -383,7 +384,8 @@ export function createSessionCoordination({
       created = await api.createSession({
         title: untitledTaskTitle(),
         mode: selectedExpert ? expertDraft.baseMode : normalizeBaseMode(draftConfig?.mode ?? settings?.defaultMode),
-        thinkingLevel: draftConfig?.thinkingLevel ?? defaultThinkingLevel,
+        thinkingLevel: draftConfig?.thinkingLevel ??
+          appDefaultThinkingLevel(settings, inherited.providerId, inherited.modelId) ?? defaultThinkingLevel,
         ...(!projectPath && draftSessionId ? { draftId: draftSessionId } : {}),
         ...(projectPath ? {} : temporaryWorkspacePath ? { temporaryWorkspacePath } : {}),
         permissionMode: draftConfig?.permissionMode,

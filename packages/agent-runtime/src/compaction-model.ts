@@ -53,7 +53,9 @@ export function resolveCompactionProvider(
   // Extension agents own their transport and real model outside this binding.
   if (session.extensionAgentKey) return undefined;
   if (!candidate || !compactionProviderAvailable(candidate)) return undefined;
-  if (candidate.id === session.id && candidate.modelId === session.modelId) return undefined;
+  if (candidate.id === session.id && candidate.modelId === session.modelId) {
+    return candidate.compactionThinkingLevel == null ? undefined : candidate;
+  }
   return compactionModelCompatible(session, candidate) ? candidate : undefined;
 }
 
@@ -66,6 +68,7 @@ export function compactionProvidersEqual(
   return (
     left.id === right.id &&
     left.modelId === right.modelId &&
+    left.compactionThinkingLevel === right.compactionThinkingLevel &&
     (left.vendorKey ?? "") === (right.vendorKey ?? "") &&
     (left.baseUrl ?? "") === (right.baseUrl ?? "") &&
     left.apiKey === right.apiKey &&
