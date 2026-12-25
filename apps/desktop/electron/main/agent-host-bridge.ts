@@ -1,4 +1,5 @@
-import { backgroundContinuationRequest } from "./runtime/background-continuations";
+import { backgroundContinuationRequest, subagentBatchKey } from "./runtime/background-continuations";
+import { createRequestLifecycle } from "./runtime/request-lifecycle";
 import {
   AgentHost,
   RacpError,
@@ -53,6 +54,8 @@ export type AgentHostBridgeOptions = {
   isSessionBusy?: (sessionId: string) => boolean;
   /** Apply a main-owned next-turn draft before reading permission ceilings. */
   prepareSessionForTurn?: (sessionId: string) => Promise<void>;
+  onRequestIdle?: (sessionId: string, turnId: string) => void;
+  isQuitting?: () => boolean;
   /** Renderer fan-out for queue changes (`agent/event/queueChanged`). */
   onQueueChange?: (event: AgentQueueChangedEvent) => void;
   /**
@@ -95,6 +98,15 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
  * move handler logic into the module; the wire contract does not change.
  */
 export function createAgentHostBridge(options: AgentHostBridgeOptions) {
+  const requests = createRequestLifecycle({
+    busy: sessionId => !!options.isSessionBusy?.(sessionId),
+    released(sessionId, turnId) {
+      if (options.isQuitting?.()) return;
+      options.onRequestIdle?.(sessionId, turnId);
+      agentHost.kick(sessionId);
+    },
+    log: error => options.log("warn", "Request reconciliation failed", { error: String(error) }),
+  });
   const abortingSessions = new Set<string>();
   const resolvingViaModule = new Set<string>();
 
@@ -224,8 +236,9 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
       await options.steeringJournal?.complete(queuedTurnId);
     },
     isBusy(sessionId: string) {
-      return options.isSessionBusy?.(sessionId) ?? false;
+      return !!options.isQuitting?.() || !!options.isSessionBusy?.(sessionId) || requests.settling(sessionId);
     },
+    isWaitingForResults: requests.waiting,
   };
 
   const approvals: ApprovalPort = {
@@ -366,6 +379,7 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
 
   return {
     agentHost,
+    requests,
     attach: (sessionId: string) => forIpc(() => agentHost.attach(DESKTOP_PRINCIPAL, {
       sessionId, role: "owner", includeSnapshot: false,
     })),
@@ -385,7 +399,12 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
         [TRUSTED_BACKGROUND_CONTINUATION]: continuation,
         sessionId, admission: "reject_if_busy",
         input: { text: "Background job result ready" },
-        context: { requestId: `background-continuation-${continuation.id}` },
+        context: {
+          requestId: `background-continuation-${continuation.id}`,
+          ...(continuation.kind === "subagent"
+            ? { idempotencyKey: `task-report-${subagentBatchKey(sessionId, continuation.ids)}` }
+            : {}),
+        },
       });
     },
 

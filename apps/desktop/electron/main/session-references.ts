@@ -86,13 +86,23 @@ function referenceScope(session: Pick<ReferencedSession, "projectPath" | "projec
     : `temporary:${canonicalProject(session.temporaryWorkspacePath)}`;
 }
 
-/** 旧会话可能只保存变更前的主目录。共享根目录不能用来推断项目身份。 */
+/** 旧会话可能只保存变更前的主目录。原项目持有主根，副根仅在归属唯一时可用于解析。 */
 async function localProjectRoots(host: HostProcess, path: string): Promise<Set<string>> {
   const { groups } = await host.call<{ groups: ProjectGroupRecord[] }>("project.groups.list", {});
-  const roots = groups.filter(group => !group.remote).map(group => new Set(group.roots.map(root => canonicalProject(root.path))));
-  const matches = roots.filter(group => group.has(path));
-  if (matches.length !== 1) return new Set();
-  return new Set([...matches[0]].filter(root => !roots.some(group => group !== matches[0] && group.has(root))));
+  const owners = new Map<string, ProjectGroupRecord | null>();
+  const local = groups.filter(group => !group.remote);
+  for (const group of local) {
+    for (const root of group.roots) {
+      const key = canonicalProject(root.path);
+      owners.set(key, owners.has(key) ? null : group);
+    }
+  }
+  for (const group of local) {
+    if (!group.projectKey) owners.set(canonicalProject(group.primaryPath), group);
+  }
+  const owner = owners.get(path);
+  if (!owner || owner.projectKey) return new Set();
+  return new Set(owner.roots.map(root => canonicalProject(root.path)).filter(key => owners.get(key) === owner));
 }
 
 /**

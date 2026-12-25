@@ -10,6 +10,8 @@ import type {
   AppVersionInfo,
   AskToolResolution,
   Mode,
+  LiveContextWindowEntry,
+  LiveContextWindowMetadata,
   ModelInfo,
   OnboardingState,
   PermissionMode,
@@ -183,6 +185,7 @@ export type AppState = {
   isRunning: boolean;
   /** Run state per session id — sessions run independent agents. */
   runningSessions: Record<string, boolean>;
+  requestTurnIds: Record<string, string[] | undefined>;
   /** Runtime-owned phase for explaining quiet intervals in active turns. */
   agentStatuses: Record<string, AgentStatus>;
   /** Latest in-memory result for each session, used by the active transcript. */
@@ -196,6 +199,14 @@ export type AppState = {
   rememberModel: (model: { providerId?: string; modelId?: string }) => void;
   /** Discovered model lists per provider id (composer model menu). */
   providerModels: Record<string, ModelInfo[]>;
+  liveContextWindows: Record<string, LiveContextWindowEntry>;
+  setLiveContextWindow: (
+    providerId: string,
+    modelId: string,
+    contextWindow: number,
+    metadata?: LiveContextWindowMetadata | string,
+    probeStartedAt?: number,
+  ) => void;
   workspace?: ProjectWorkspace | null;
   onboarding?: OnboardingState;
   plugins: PluginSummary[];
@@ -383,6 +394,8 @@ export type AppState = {
   }) => SessionSummary[];
   getSortedProjects: () => ProjectWorkspace[];
   refreshProviders: () => Promise<void>;
+  setModelContextPercent: (providerId: string, modelId: string, percent: number) => Promise<boolean>;
+  pendingModelContextSave: (sessionId: string) => Promise<boolean> | undefined;
   /** Load a provider's model list into the cache (no-op when cached). */
   loadProviderModels: (providerId: string) => Promise<void>;
   refreshPlugins: () => Promise<void>;

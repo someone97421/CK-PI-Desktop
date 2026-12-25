@@ -66,8 +66,11 @@ import {
 import { getExtraMessageAttachments } from "./extra-attachments";
 import { directionAttr } from "../../../lib/text-direction";
 import { CollapsibleUserText } from "./CollapsibleUserText";
+import { splitChatText } from "../../../lib/chat-links";
 import { browserReferenceTooltip } from "../composer/browser-references";
 import { TranscriptImageGallery } from "./transcript-image-gallery";
+
+const USER_PREVIEW_LIMIT = 1024;
 
 type MessageReference = { kind: "browser"; reference: BrowserReference } | { kind: "plugin"; reference: PluginReference };
 type MessageReferenceSpan = MessageReference & { start: number; end: number };
@@ -386,10 +389,13 @@ export const MessageRow = memo(function MessageRow({
     </span>
   ) : null;
 
-  const renderUserParagraphs = () => {
+  const commandChip = editableUserMessage && message.command && !invocation ? message.command : undefined;
+  const displayText = commandChip ?? visibleUserText;
+  const previewEnd = /[\uD800-\uDBFF]/.test(displayText.charAt(USER_PREVIEW_LIMIT - 1)) ? USER_PREVIEW_LIMIT - 1 : USER_PREVIEW_LIMIT;
+  const renderUserParagraphs = (limit?: number) => {
     const paragraphs: ReactNode[] = [];
     let paragraphStart = 0;
-    for (const paragraph of paragraphText.match(/[^\n]*(?:\n+|$)/g) ?? []) {
+    for (const paragraph of paragraphText.slice(0, limit).match(/[^\n]*(?:\n+|$)/g) ?? []) {
       if (!paragraph) continue;
       const start = paragraphStart;
       const end = start + paragraph.length;
@@ -398,9 +404,26 @@ export const MessageRow = memo(function MessageRow({
         <span key={start} dir={directionAttr(paragraph)} style={{ display: "block", textAlign: "start" }}>
           {userContentParts.map((part, index) => {
             if (part.end <= start || part.start >= end) return null;
-            if (part.kind !== "text") return renderContentPart(part, index, `paragraph-${start}`);
+            if (part.kind !== "text") return limit !== undefined && part.end > limit
+              ? null : renderContentPart(part, index, `paragraph-${start}`);
             const sliceStart = Math.max(start, part.start);
             const sliceEnd = Math.min(end, part.end);
+            if (sliceEnd === limit && sliceEnd < part.end) {
+              // 截断的链接不能被重新解析为另一个可点击目标。
+              let offset = sliceStart;
+              let safeEnd = sliceStart;
+              for (const segment of splitChatText(part.text.slice(sliceStart - part.start), workspaceRoot)) {
+                offset += segment.text.length;
+                if (offset > sliceEnd) break;
+                if (segment.kind === "target") safeEnd = offset;
+              }
+              return <span key={`paragraph-${start}-${index}`}>
+                {safeEnd > sliceStart ? renderContentPart({ ...part, start: sliceStart, end: safeEnd,
+                  text: visibleUserText.slice(sliceStart, safeEnd) }, index, `paragraph-${start}`) : null}
+                <span data-source-start={userSourceOffset < 0 ? undefined : userSourceOffset + safeEnd}
+                  data-source-end={userSourceOffset < 0 ? undefined : userSourceOffset + sliceEnd}>{visibleUserText.slice(safeEnd, sliceEnd)}</span>
+              </span>;
+            }
             return renderContentPart({
               ...part,
               start: sliceStart,
@@ -554,8 +577,13 @@ export const MessageRow = memo(function MessageRow({
             ) : isUser ? (
               <TranscriptImageGallery>
                 {visibleUserText || message.command ? (
-                  <CollapsibleUserText messageId={message.id} dir={userTextDirection}>
-                    {editableUserMessage && message.command && !invocation ? (
+                  <CollapsibleUserText messageId={message.id} dir={userTextDirection}
+                    preview={displayText.length > USER_PREVIEW_LIMIT ? <>
+                      {commandChip ? <code className="chat-command-chip">{commandChip.slice(0, previewEnd)}</code>
+                        : renderUserParagraphs(previewEnd)}
+                      {attachmentChips}
+                    </> : undefined}>
+                    {() => commandChip ? (
                       <>
                         <code
                           className="chat-command-chip"

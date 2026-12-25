@@ -2247,7 +2247,7 @@ export function Sidebar({
           ) : null}
           <WorktreeBadge worktree={session.worktree} sessionId={session.id} />
           <span className="thread-item-title">{deleting ? t("nav.deletingTask", { title }) : title}</span>
-          {options?.global ? (
+          {options?.global && lastReplyDate ? (
             <span
               className={cx("thread-item-project", normalizedProjectPath && "is-project")}
               title={normalizedProjectPath ? owningProject : undefined}
@@ -2260,6 +2260,10 @@ export function Sidebar({
         <div className={cx("thread-item-meta", sessionMenu === session.id && "is-menu-open")}>
           {lastReplyDate ? (
             <span className="thread-item-last-reply">{lastReplyDate}</span>
+          ) : options?.global ? (
+            <span className="thread-item-project thread-item-last-reply" title={normalizedProjectPath ? owningProject : undefined}>
+              {owningProject}
+            </span>
           ) : null}
           <TooltipButton
             type="button"

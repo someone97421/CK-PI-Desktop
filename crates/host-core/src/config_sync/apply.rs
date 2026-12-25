@@ -75,9 +75,7 @@ fn mapped_group_id(
             bail!("CONFIG_SYNC_MAPPING_REQUIRED: duplicate project group identity");
         }
         if let Some(group) = groups.iter().find(|g| &g.id == local_id && !g.legacy) {
-            if group.primary_path != primary {
-                bail!("CONFIG_SYNC_MAPPING_REQUIRED: project group folder changed");
-            }
+            // 已绑定的组按逻辑身份同步，主目录排序变化不能新建或覆盖其他组。
             return Ok(Some(group.id.clone()));
         }
     }

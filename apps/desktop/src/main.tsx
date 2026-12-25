@@ -8,6 +8,9 @@ import { MAC_TRAFFIC_LIGHT_EDGE_DIP } from "@pi-desktop/shared";
 import { installScrollbarReveal } from "./lib/scrollbar-reveal";
 import { initializeWebPreloadBridge } from "./lib/web-preload-bridge";
 import "./styles/globals.css";
+import { installDevReactMeasureGuard } from "./lib/dev-react-measure-guard";
+
+if (import.meta.env.DEV) installDevReactMeasureGuard();
 
 async function bootRenderer() {
   await initializeWebPreloadBridge();

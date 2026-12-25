@@ -41,6 +41,7 @@ import {
 } from "./TranscriptMenu";
 import {
   getAssistantTurnSummary,
+  getRequestSummary,
   getAssistantTurnContent,
   reuseReferences,
 } from "../../../lib/transcript-summary";
@@ -67,6 +68,9 @@ function assistantTurnPropsEqual(
     previous.entry.id !== next.entry.id ||
     previous.entry.anchorId !== next.entry.anchorId ||
     previous.entry.task !== next.entry.task ||
+    previous.entry.continues !== next.entry.continues ||
+    previous.entry.earlierSegments !== next.entry.earlierSegments ||
+    previous.entry.reports !== next.entry.reports ||
     previous.entry.sourceMessages !== next.entry.sourceMessages ||
     previous.entry.modelMessages !== next.entry.modelMessages ||
     previous.entry.finalMessageId !== next.entry.finalMessageId ||
@@ -161,6 +165,7 @@ type TranscriptHistoryProps = {
   liveDelegations?: ReadonlyMap<string, true>;
   /** The running session's live turn, when it renders inside the history list (#1949). */
   liveTurnId?: string;
+  activeEntries?: ReadonlySet<string>;
 };
 
 /**
@@ -176,6 +181,7 @@ export const TranscriptHistory = memo(function TranscriptHistory({
   isRunning,
   liveDelegations,
   liveTurnId,
+  activeEntries,
 }: TranscriptHistoryProps) {
   return (
     <>
@@ -184,7 +190,7 @@ export const TranscriptHistory = memo(function TranscriptHistory({
           key={transcriptEntryKey(entry)}
           entry={entry}
           isRunning={isRunning}
-          isActive={entry.kind === "assistant-turn" && entry.id === liveTurnId}
+          isActive={entry.kind === "assistant-turn" && (activeEntries?.has(entry.id) ?? entry.id === liveTurnId)}
           delegationsLive={entry.kind === "assistant-turn" && liveDelegations?.has(entry.id)}
         />
       ))}
@@ -195,6 +201,7 @@ export const TranscriptHistory = memo(function TranscriptHistory({
     previous.isRunning !== next.isRunning ||
     previous.liveDelegations !== next.liveDelegations ||
     previous.liveTurnId !== next.liveTurnId ||
+    previous.activeEntries !== next.activeEntries ||
     previous.entries.length !== next.entries.length
   ) {
     return false;
@@ -262,13 +269,15 @@ export const AssistantTurn = memo(function AssistantTurn({
   const summary = getAssistantTurnSummary(entry);
   const messages = summary.messages;
   const hasError = summary.hasError;
-  const { actionMessage, metaMessage, latestUsageMessage, usage, responseDurationMs, responseOutputTokens } = summary;
+  const { actionMessage } = summary;
+  const request = getRequestSummary(entry);
+  const { metaMessage, latestUsageMessage, usage, responseDurationMs, responseOutputTokens } = request;
   const modelSource = metaMessage?.modelId ? metaMessage : latestUsageMessage;
   const modelId = modelSource?.modelId;
   const responseModelId = modelSource?.responseModelId;
   const complete = task
     ? task.status === "completed" && summary.hasContent && Boolean(actionMessage)
-    : !isActive && !summary.hasError && summary.hasContent && Boolean(actionMessage);
+    : !entry.continues && !isActive && !summary.hasError && summary.hasContent && Boolean(actionMessage);
   // A live reply is joined only on menu/copy demand. Finished reply plugins
   // still receive exactly the text that the completed turn's Copy action uses.
   const content = useMemo(
@@ -311,12 +320,12 @@ export const AssistantTurn = memo(function AssistantTurn({
     });
   };
 
-  const changeToolsRef = useRef(summary.changeTools);
-  const changeTools = reuseReferences(changeToolsRef.current, summary.changeTools);
+  const changeToolsRef = useRef(request.changeTools);
+  const changeTools = reuseReferences(changeToolsRef.current, request.changeTools);
   changeToolsRef.current = changeTools;
   const filePaths = useMemo(() => turnFilePaths(changeTools), [changeTools]);
-  const toolsRef = useRef(summary.tools);
-  const tools = reuseReferences(toolsRef.current, summary.tools);
+  const toolsRef = useRef(request.tools);
+  const tools = reuseReferences(toolsRef.current, request.tools);
   toolsRef.current = tools;
   const inlineTurns = useMemo(() => inlineTurnTools(tools), [tools]);
 
@@ -337,15 +346,16 @@ export const AssistantTurn = memo(function AssistantTurn({
         {/* Mounted with the reply slots, so a streaming turn never grows it;
             plugin entry extras stay beneath it. */}
         {complete && actionMessage ? <TurnChangesCard tools={changeTools} /> : null}
-        {!isActive && (!task || settledTask) && (metaMessage || usage) ? (
+        {!entry.continues && !isActive && (!task || settledTask) && (metaMessage || usage) ? (
           <MessageMeta
             modelId={modelId}
             responseModelId={responseModelId}
             usage={usage}
-            usageByModel={summary.usageByModel}
+            usageByModel={request.usageByModel}
+            legacyUsage={request.legacyUsage}
             responseDurationMs={responseDurationMs}
             responseOutputTokens={responseOutputTokens}
-            responseOutputEstimated={summary.responseOutputEstimated}
+            responseOutputEstimated={request.responseOutputEstimated}
           />
         ) : null}
         {(content || hasError) && actionMessage && !transcriptReadOnly ? (

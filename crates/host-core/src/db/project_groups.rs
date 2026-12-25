@@ -15,7 +15,14 @@ fn is_missing_root(path: &str) -> bool {
     std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
-const GROUP_NAMESPACE: &str = "projectGroups";
+pub(super) const GROUP_NAMESPACE: &str = "projectGroups";
+
+#[derive(Debug, thiserror::Error)]
+#[error("primary folder belongs to project {owner_name}: {path}")]
+pub(crate) struct ProjectPrimaryConflict {
+    pub owner_name: String,
+    pub path: String,
+}
 const GROUP_MEMORY_NAMESPACE: &str = "projectGroupMemory";
 const GROUP_INSTRUCTIONS_NAMESPACE: &str = "projectGroupInstructions";
 pub const MAX_PROJECT_GROUP_NAME_CHARS: usize = 80;
@@ -265,7 +272,9 @@ impl Database {
             group.primary_path = group.roots[0].path.clone();
             for path in &group.detached_paths {
                 if let Some(path) = canonical_project_path(path) {
-                    used_paths.insert(path);
+                    if !project_path_owns_data(&self.conn, &path)? {
+                        used_paths.insert(path);
+                    }
                 }
             }
             groups.push(group);
@@ -294,11 +303,12 @@ impl Database {
         Ok(Self::primary_owner(&self.list_project_groups()?, &canonical)?.cloned())
     }
 
-    fn primary_owner<'a>(
+    pub(super) fn primary_owner<'a>(
         groups: &'a [ProjectGroupRecord],
         path: &str,
     ) -> Result<Option<&'a ProjectGroupRecord>> {
-        let mut owners = groups.iter().filter(|group| group.identity() == path);
+        let key = super::project_path_key(path);
+        let mut owners = groups.iter().filter(|group| super::project_path_key(group.identity()) == key);
         let owner = owners.next();
         if owners.next().is_some() {
             return Err(anyhow!(
@@ -320,7 +330,7 @@ impl Database {
         }
         let mut members = groups
             .iter()
-            .filter(|group| group.roots.iter().skip(1).any(|root| root.path == path));
+            .filter(|group| group.roots.iter().skip(1).any(|root| super::project_path_key(&root.path) == super::project_path_key(path)));
         Ok(members.next().filter(|_| members.next().is_none()))
     }
 
@@ -336,7 +346,7 @@ impl Database {
     }
 
     fn needs_local_identity(groups: &[ProjectGroupRecord], path: &str, id: &str) -> bool {
-        groups.iter().any(|group| group.id != id && group.identity() == path)
+        groups.iter().any(|group| group.id != id && super::project_path_key(group.identity()) == super::project_path_key(path))
     }
 
     // 在借用前固定旧项目的归属。普通副目录加入后也可能有会话，不能在读取时猜测。
@@ -349,7 +359,7 @@ impl Database {
         for group in &mut groups {
             if !group.legacy
                 || Some(group.id.as_str()) == current_id
-                || !secondary.contains(&group.primary_path)
+                || !secondary.iter().any(|path| super::project_path_key(path) == super::project_path_key(&group.primary_path))
                 || !project_path_owns_data(&self.conn, &group.primary_path)?
             {
                 continue;
@@ -401,9 +411,13 @@ impl Database {
             .ok_or_else(|| anyhow!("project group requires at least one folder"))?;
         let transaction = self.conn.unchecked_transaction()?;
         let groups = self.prepare_group_roots(&canonical_paths[1..], None)?;
+        self.ensure_new_group_shares_only_owned_folders(&groups, &canonical_paths)?;
         let id = Uuid::new_v4().to_string();
         let project_key = Self::needs_local_identity(&groups, primary, &id)
             .then(|| self.create_local_identity(&id, name)).transpose()?;
+        if project_key.is_none() {
+            self.ensure_primary_available(primary, None, false)?;
+        }
 
         let now = now_ms();
         let roots = canonical_paths
@@ -525,10 +539,15 @@ impl Database {
         };
         let mut ordered = vec![primary.clone()];
         ordered.extend(selected.into_iter().filter(|path| path != &primary));
+        let groups = self.list_project_groups()?;
+        self.ensure_added_roots_keep_their_owner(&current, &groups, &ordered, &primary)?;
         let groups = self.prepare_group_roots(&ordered[1..], Some(&current.id))?;
         let id = if current.legacy { Uuid::new_v4().to_string() } else { current.id.clone() };
         let mut project_key = current.project_key.clone();
-        if project_key.is_none() && Self::needs_local_identity(&groups, &primary, &current.id) {
+        let primary_key = super::project_path_key(&primary);
+        if project_key.is_none() && groups.iter().any(|group| {
+            !group.legacy && group.id != current.id && super::project_path_key(group.identity()) == primary_key
+        }) {
             let key = self.create_local_identity(&id, name)?;
             // 提升共享目录时只能迁移本组原有会话，不能接管目标目录的数据。
             self.conn.execute(
@@ -538,21 +557,21 @@ impl Database {
             )?;
             project_key = Some(key);
         }
-        let other_roots: std::collections::HashSet<_> = groups.into_iter()
+        let other_roots: std::collections::HashSet<_> = groups.iter()
             .filter(|group| !group.legacy && group.id != current.id)
-            .flat_map(|group| group.roots.into_iter().map(|root| root.path))
+            .flat_map(|group| group.roots.iter().map(|root| super::project_path_key(&root.path)))
             .collect();
 
         let removed = current
             .roots
             .iter()
             .map(|root| root.path.as_str())
-            .filter(|path| !ordered.iter().any(|candidate| candidate == path))
+            .filter(|path| !ordered.iter().any(|candidate| super::project_path_key(candidate) == super::project_path_key(path)))
             .collect::<Vec<_>>();
         // An edit that leaves one root is an explicit relocation only when the
         // project being replaced no longer exists on disk; replacing a folder
         // that still exists keeps the detach semantics below (#2469).
-        let relocation_source = if project_key.is_some() || other_roots.contains(&current_primary)
+        let relocation_source = if project_key.is_some()
             || ordered.len() != 1 || !Path::new(&primary).is_dir() {
             None
         } else if current.roots.len() == 1 {
@@ -566,7 +585,7 @@ impl Database {
             // otherwise the stale root detaches as before.
             let mut stale = Vec::new();
             for path in &removed {
-                if (*path == current_primary || !other_roots.contains(*path))
+                if (*path == current_primary || !other_roots.contains(&super::project_path_key(path)))
                     && is_missing_root(path)
                     && project_path_owns_data(&self.conn, path)?
                 {
@@ -588,9 +607,15 @@ impl Database {
             }
             _ => None,
         };
+        if project_key.is_none() {
+            self.ensure_primary_available(&primary, Some(&current.id), relocation_source.is_some())?;
+        }
+        if current.project_key.is_none() && current_primary != primary && relocation_source.as_deref() != Some(&current_primary) {
+            self.ensure_detached_root_keeps_owner(&groups, &current.id, &current_primary)?;
+        }
         let mut removed_without_sessions = Vec::new();
         for path in &removed {
-            if relocation_source.as_deref() == Some(*path) || other_roots.contains(*path) {
+            if relocation_source.as_deref() == Some(*path) || other_roots.contains(&super::project_path_key(path)) {
                 continue;
             }
             let has_sessions: bool = self.conn.query_row(
@@ -608,6 +633,7 @@ impl Database {
         }
         if let Some(source) = relocation_source.as_deref() {
             relocate_project_path(&self.conn, source, &primary)?;
+            self.rewrite_shared_root_registrations(&groups, &current.id, source, &primary)?;
         } else {
             for path in ordered.iter().skip(usize::from(project_key.is_some())) {
                 self.ensure_project(path, false)?;

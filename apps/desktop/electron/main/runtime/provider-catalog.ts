@@ -26,6 +26,7 @@ import {
 import {
   mediaCapabilitiesForProvider,
   capabilitiesFromModelConfig,
+  modelConfigWithContextPercent,
   modelConfigWithBinding,
   type ModelConfig,
   visionFromModelConfig,
@@ -121,9 +122,9 @@ export function createProviderCatalogRuntime({
     const modelConfig = modelsDevCatalog.modelConfigFor({
       providerId: provider.id, vendorKey: provider.vendorKey, baseUrl: provider.baseUrl, modelId,
     }, catalogModelConfig);
-    const effectiveModelConfig = effectiveConfigWithBinding(
-      modelConfig,
-      bindingForModel(provider, modelId),
+    const binding = bindingForModel(provider, modelId);
+    const effectiveModelConfig = modelConfigWithContextPercent(
+      effectiveConfigWithBinding(modelConfig, binding), binding?.contextWindowPercent,
     );
     return {
       modelConfig: effectiveModelConfig,

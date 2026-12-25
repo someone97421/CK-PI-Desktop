@@ -1,4 +1,5 @@
-import type { UiMessage } from "@pi-desktop/shared";
+import type { SubagentLiveSummary, UiMessage } from "@pi-desktop/shared";
+import { liveSubagentOutcome } from "./subagent-live";
 import type { AssistantActivityItem } from "./assistant-turns";
 import {
   delegationLifecycleKind,
@@ -19,6 +20,7 @@ export type SubagentOutcome =
   | "completed"
   | "timed_out"
   | "aborted"
+  | "unconfirmed"
   | "failed"
   | "stopped"
   | "denied";
@@ -203,7 +205,7 @@ export function delegationTimingBounds(
  */
 export function collectDelegationStatuses(
   items: readonly AssistantActivityItem[],
-  options?: { turnLive?: boolean; liveDelegationIds?: ReadonlySet<string> },
+  options?: { turnLive?: boolean; liveDelegationIds?: ReadonlySet<string>; liveSubagents?: ReadonlyMap<string, SubagentLiveSummary> },
 ): ReadonlyMap<string, SubagentOutcome> {
   const statuses = new Map<string, SubagentOutcome>();
   for (const item of items) {
@@ -232,6 +234,8 @@ export function collectDelegationStatuses(
     const payload = asRecord(toolResultPayload(item.message));
     const status = asDelegationStatus(payload?.status);
     const id = delegationExecutionKey(payload);
+    const live = id && options?.liveSubagents?.get(id);
+    if (id && live && (!statuses.has(id) || statuses.get(id) === "running")) statuses.set(id, liveSubagentOutcome(live));
     if (typeof id === "string" && id && status && status !== "running") {
       statuses.set(id, status);
     }
@@ -243,7 +247,7 @@ export function collectDelegationStatuses(
       const payload = asRecord(toolResultPayload(item.message));
       const id = delegationExecutionKey(payload);
       if (typeof id !== "string" || !id) continue;
-      if (liveIds?.has(id) && (!statuses.has(id) || statuses.get(id) === "running")) {
+      if ((liveIds?.has(id) || options.liveSubagents?.has(id)) && (!statuses.has(id) || statuses.get(id) === "running")) {
         statuses.set(id, "running");
         continue;
       }
@@ -272,28 +276,35 @@ export type DelegationFailure = {
 
 function readDelegationFailure(entry: unknown): DelegationFailure | null {
   const record = asRecord(entry);
-  if (typeof record?.error === "string" && record.error.trim()) return { code: "", message: record.error.trim() };
   const error = asRecord(record?.error);
-  if (!error) return null;
-  const code = typeof error.code === "string" ? error.code.trim() : "";
-  const message = typeof error.message === "string" ? error.message.trim() : "";
+  const rawCode = error?.code ?? record?.errorCode;
+  const rawMessage = error?.message ?? record?.errorMessage ?? record?.error;
+  const code = typeof rawCode === "string" ? rawCode.trim() : "";
+  const message = typeof rawMessage === "string" ? rawMessage.trim() : "";
   if (!code && !message) return null;
   return { code, message };
 }
 
-/**
- * Why each settled delegation failed, keyed by delegation id.
- *
- * {@link collectDelegationStatuses} says *that* a subagent ended as `failed`,
- * `timed_out`, or `aborted`; this says why, from the same lifecycle rows and
- * with the same last-write-wins rule. A delegate that fails before emitting a
- * message row has no other carrier for its reason, which is what left a failed
- * subagent's detail panel showing steps and no explanation.
- */
-export function collectDelegationFailures(
-  items: readonly AssistantActivityItem[],
-): ReadonlyMap<string, DelegationFailure> {
-  const failures = new Map<string, DelegationFailure>();
+export type DelegationResult = Partial<DelegationFailure> & Pick<SubagentLiveSummary, "report" | "reportKind">;
+
+/** 同一执行的报告和错误可能来自不同回执，后到的状态行不应清空报告正文。 */
+export function collectDelegationResults(items: readonly AssistantActivityItem[]): ReadonlyMap<string, DelegationResult> {
+  const results = new Map<string, DelegationResult>();
+  const collect = (id: string | undefined, value: unknown) => {
+    const record = asRecord(value);
+    if (!id || !record) return;
+    const failure = readDelegationFailure(record);
+    const report = typeof record.report === "string" ? record.report.trim() : "";
+    const kind = record.reportKind;
+    if (!failure && !report) return;
+    const previous = results.get(id);
+    results.set(id, {
+      ...previous,
+      ...(failure && (failure.message || failure.code !== previous?.code) ? failure : {}),
+      ...(report ? { report } : {}),
+      ...(kind === "final" || kind === "partial" || kind === "diagnostic" ? { reportKind: kind } : {}),
+    });
+  };
   for (const item of items) {
     if (item.kind !== "tool") continue;
     // Read the row before the guard narrows `item` away: every tool item is a
@@ -305,24 +316,22 @@ export function collectDelegationFailures(
     for (const entries of [payload.delegations, payload.stopped]) {
       if (!Array.isArray(entries)) continue;
       for (const entry of entries) {
-        const record = asRecord(entry);
-        const id = delegationExecutionKey(record);
-        if (typeof id !== "string" || !id) continue;
-        const failure = readDelegationFailure(entry);
-        if (failure) failures.set(id, failure);
+        collect(delegationExecutionKey(asRecord(entry)), entry);
       }
     }
   }
-  for (const snapshot of executionSnapshots(items)) {
-    const key = delegationExecutionKey(snapshot);
-    const failure = readDelegationFailure(snapshot);
-    if (key && failure) failures.set(key, failure);
-  }
+  for (const snapshot of executionSnapshots(items)) collect(delegationExecutionKey(snapshot), snapshot);
   for (const item of items) {
     if (!isDelegationActivityItem(item)) continue;
-    const payload = asRecord(toolResultPayload(item.message));
-    const failure = readDelegationFailure(payload);
-    if (failure) failures.set(delegationIdForMessage(item.message), failure);
+    collect(delegationIdForMessage(item.message), toolResultPayload(item.message));
+  }
+  return results;
+}
+
+export function collectDelegationFailures(items: readonly AssistantActivityItem[]): ReadonlyMap<string, DelegationFailure> {
+  const failures = new Map<string, DelegationFailure>();
+  for (const [id, { code, message }] of collectDelegationResults(items)) {
+    if (code || message) failures.set(id, { code: code ?? "", message: message ?? "" });
   }
   return failures;
 }
@@ -497,7 +506,7 @@ export function summarizeSubagentActivity(
   const outcomes = [...latest.values()].map(({ item }) => subagentOutcome(item.message, statuses));
   return {
     total: outcomes.length,
-    finished: outcomes.filter((outcome) => outcome !== "running").length,
+    finished: outcomes.filter((outcome) => outcome !== "running" && outcome !== "unconfirmed").length,
     running: outcomes.filter((outcome) => outcome === "running").length,
     issues: outcomes.filter(
       (outcome) => outcome === "failed" || outcome === "denied",

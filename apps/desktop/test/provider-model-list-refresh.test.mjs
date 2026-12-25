@@ -27,6 +27,7 @@ test("刷新目录保留已选模型的聊天入口与可编辑绑定", async (t
   row.models.push({
     ...bindingForCustomModel("gpt-6-astra"),
     contextWindow: 1_000_000,
+    contextWindowPercent: 20,
     contextWindowSource: "user",
   });
   let served = ["claude-sonnet-4-5", "gpt-6-sol", "gpt-6-astra"];
@@ -116,6 +117,8 @@ test("刷新目录保留已选模型的聊天入口与可编辑绑定", async (t
   const enrichedAstra = runtime.enrichProvider(row).models.find((model) => model.id === "gpt-6-astra");
   assert.equal(enrichedAstra.contextWindow, 1_000_000, "runtime keeps the explicit user binding");
   assert.equal(enrichedAstra.contextWindowSource, "user");
+  assert.equal(enrichedAstra.contextWindowPercent, 20);
+  assert.equal(persisted.find(model => model.id === "gpt-6-astra").contextWindowPercent, 20);
   assert.equal(selectionSnapshot.rows.find((model) => model.id === "gpt-6-astra").binding.contextWindow, 1_000_000,
     "the selected settings row keeps the user's effective value");
   assert.equal(resolveContextWindow(
@@ -123,7 +126,7 @@ test("刷新目录保留已选模型的聊天入口与可编辑绑定", async (t
     "gpt-6-astra",
     { [row.id]: discovery.models },
     [runtime.enrichProvider(row)],
-  ), 1_000_000, "context usage follows the selected account binding");
+  ), 200_000, "context usage applies the cap to the selected account binding, not the catalog");
   served = ["gpt-6-sol", "new-model"];
   row.models.push(bindingForCustomModel("new-model"));
   const html = await refresh();

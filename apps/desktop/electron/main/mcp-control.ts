@@ -45,6 +45,8 @@ export type McpControlInvokeInput = {
   confirm?: boolean;
   /** Internal origin used to keep plugin background work from stealing focus. */
   source?: "mcp" | "plugin";
+  /** 仅由宿主传入，不从插件参数读取。 */
+  userGesture?: boolean;
   connectorRequest?: true;
   /** Supplied only by PluginRuntime, never copied from plugin/MCP arguments. */
   pluginContext?: { pluginId: string; sessionId?: string; turnId?: string; invocationId?: string };
@@ -492,7 +494,7 @@ export const MCP_CONTROL_BLOCKED_CHANNEL_KEYS = [
   "menuRendererReady",
   "traySetSessionPreferences",
   "providersCreate",
-  "providersUpdate",
+  "providersUpdate", "providersSetModelContextPercent",
   "providersDelete",
   "providersTest",
   // A key check spends a credential the control surface must not hold.
@@ -805,6 +807,7 @@ export function createMcpControlController(options: {
     result: unknown,
     args: readonly unknown[],
     source?: McpControlInvocationSource,
+    userGesture?: boolean,
   ) => void | Promise<void>;
 }): McpControlController {
   const gatewayAttachments = options.gatewayAttachments
@@ -855,7 +858,7 @@ export function createMcpControlController(options: {
         : operation.channel === "internal:gateway-attachment"
           ? await gatewayAttachments({ ...input, args: sanitized })
           : await options.invoke(operation.channel, sanitized);
-      await options.onOperationComplete?.(operation, result, sanitized, input.source);
+      await options.onOperationComplete?.(operation, result, sanitized, input.source, input.userGesture === true);
       return result;
     },
   };

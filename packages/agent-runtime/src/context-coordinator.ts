@@ -5,7 +5,13 @@ import {
   CODEX_CONTEXT_STRATEGY, DEFAULT_CONTEXT_STRATEGY, pluginStrategyKey,
   TRUSTED_EXTENSION_HANDLER_TIMEOUT_MS, type TrustedExtensionSpec,
 } from "@pi-desktop/shared";
-import { automaticCompactionThresholdFor, type ContextBudget } from "./context-budget.js";
+import {
+  automaticCompactionThresholdFor,
+  codexAutoCompactionThreshold,
+  piDesktopAutoCompactionThreshold,
+  type ContextBudget,
+  type ContextBudgetLimits,
+} from "./context-budget.js";
 import { applyContextPlan, contextUnits } from "./context-plan.js";
 import { strategyContext, type StagedStrategyState } from "./context-strategy-state.js";
 import { HandlerLifecycle } from "./extensions/handler-lifecycle.js";
@@ -25,6 +31,7 @@ type Projection = { messages: AgentMessage[]; summary?: string; strategyState?: 
 type BudgetFor = (messages: AgentMessage[], basis: "history" | "projection") => ContextBudget;
 type Policy = {
   checkpointDetails?: { retainedTailShape?: typeof COMPACTION_RETAINED_TAIL_SHAPE; retainedTailBeforeSummary?: true };
+  autoCompactAt?: (limits: Pick<ContextBudgetLimits, "inputLimit" | "hardLimit">) => number;
   project(input: Input, signal?: AbortSignal): Promise<Projection>;
   retain: typeof selectRetainedTurns;
 };
@@ -32,11 +39,15 @@ type Policy = {
 const builtinPolicies = new Map<string, Policy>([
   [DEFAULT_CONTEXT_STRATEGY, {
     checkpointDetails: {},
+    autoCompactAt: (limits) =>
+      Math.max(1, Math.min(piDesktopAutoCompactionThreshold(limits.inputLimit), limits.hardLimit)),
     project: async ({ messages }) => ({ messages }),
     retain: (messages, active, _turns, budget) => selectRetainedTurns(messages, active, 0, budget),
   }],
   [CODEX_CONTEXT_STRATEGY, {
     checkpointDetails: { retainedTailShape: COMPACTION_RETAINED_TAIL_SHAPE, retainedTailBeforeSummary: true },
+    autoCompactAt: (limits) =>
+      Math.max(1, Math.min(codexAutoCompactionThreshold(limits.inputLimit), limits.hardLimit)),
     project: async ({ messages }) => ({ messages }),
     retain: selectRetainedTurns,
   }],
@@ -87,6 +98,16 @@ export class ContextCoordinator {
 
   matches(id?: string, turns: number | "auto" = "auto") {
     return this.id === (id ?? DEFAULT_CONTEXT_STRATEGY) && this.turns === turns;
+  }
+
+  autoCompactThreshold(
+    budget: Pick<ContextBudget, "hardLimit"> &
+      Partial<Pick<ContextBudget, "inputLimit" | "autoCompactAt" | "contextWindow" | "requestHeadroom">>,
+  ): number {
+    if (this.policy.autoCompactAt && typeof budget.inputLimit === "number" && Number.isFinite(budget.inputLimit) && budget.inputLimit > 0) {
+      return this.policy.autoCompactAt({ inputLimit: budget.inputLimit, hardLimit: budget.hardLimit });
+    }
+    return automaticCompactionThresholdFor(budget, this.usesCheckpoints ? this.id : undefined);
   }
 
   retain(messages: AgentMessage[], active: boolean, budget: number) {
@@ -167,7 +188,7 @@ export class ContextCoordinator {
     const units = contextUnits(messages, manual);
     const request: ContextStrategyRequest = {
       reason, entries: units.map((unit) => unit.view),
-      budget: { tokens: budget.tokens, hardLimit: budget.hardLimit, compactAt: automaticCompactionThresholdFor(budget) },
+      budget: { tokens: budget.tokens, hardLimit: budget.hardLimit, compactAt: this.autoCompactThreshold(budget) },
     };
     try {
       return await this.lifecycle.run(async () => {

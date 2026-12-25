@@ -983,6 +983,8 @@ fn truncate_display_text(text: String, limit: usize) -> (String, bool) {
     )
 }
 
+mod display_preview;
+
 struct DisplayPreview {
     remaining: usize,
     truncated: bool,
@@ -1116,7 +1118,7 @@ fn cap_record_blocks_for_display(record: &mut MessageRecord, limit: usize) {
                     *args = DisplayPreview::new(limit).take(args.take());
                 }
                 if let Some(result) = object.get_mut("result") {
-                    *result = DisplayPreview::new(limit).tool_result(result.take());
+                    *result = display_preview::preview_result(result.take(), limit);
                 }
                 if let Some(text) = object.get_mut("text") {
                     cap_record_block_value(text, &mut text_budget);
@@ -4227,19 +4229,10 @@ pub fn append_compaction(
     transcripts::append_compaction(db.data_dir(), session_id, &session_created, compaction)
 }
 
+mod truncate;
+
 fn compaction_valid_for_records(compaction: &CompactionRecord, records: &[MessageRecord]) -> bool {
-    let Some(through_index) = records
-        .iter()
-        .position(|record| record.id == compaction.through_message_id)
-    else {
-        return false;
-    };
-    compaction.first_kept_message_id.as_ref().is_none_or(|id| {
-        records
-            .iter()
-            .position(|record| &record.id == id)
-            .is_some_and(|index| index <= through_index)
-    })
+    compaction.anchored_in(|id| records.iter().position(|record| record.id == id))
 }
 
 /// Store in full every regenerate family this rewrite is about to drop.
@@ -4407,6 +4400,9 @@ pub fn truncate_from(
     from_message_id: Option<&str>,
     truncate_before: Option<i64>,
 ) -> Result<TruncateFromResult> {
+    if let Some(result) = truncate::cut_suffix(db, session_id, from_message_id, truncate_before)? {
+        return Ok(result);
+    }
     let Some(detail) = get_session(db, session_id)? else {
         return Err(anyhow!("NOT_FOUND: session not found"));
     };
@@ -5498,9 +5494,11 @@ pub(crate) fn connector_subtasks(db: &Database, session_id: &str, limit: i64) ->
         let message = record_to_ui(record);
         let Some(details) = message.tool_result.as_ref().and_then(|result| result.get("details")) else { continue; };
         let Some(id) = details.get("delegationId").and_then(Value::as_str) else { continue; };
-        if !seen.insert(id.to_string()) { continue; }
+        let execution = details["execution"].as_u64().unwrap_or(1);
+        if !seen.insert((id.to_string(), execution)) { continue; }
         items.push(json!({
             "delegationId": id, "runId": turn_id, "messageId": message_id,
+            "execution": execution,
             "status": details.get("status"), "agentName": details.get("agentName"),
             "startedAt": details.get("startedAt"), "completedAt": details.get("completedAt"),
         }));

@@ -11,6 +11,7 @@
  * - Explicit `Stop All` (`suppressDelivery: true`) or `disposeSession` aborts
  *   running subagents and suppresses any pending automatic delivery.
  */
+import { delegationReport, safeDelegationFailure } from "./delegation-report.js";
 import type { SubagentDeliveryItem, SubagentLiveSummary } from "@pi-desktop/shared";
 
 const SUBAGENT_STOP_SETTLE_MS = 2_000;
@@ -20,6 +21,7 @@ const SUBAGENT_DISPOSE_RETRY_LIMIT = 5;
 export interface ScheduledDelegationResult {
   status: "completed" | "failed" | "aborted" | "timed_out";
   report: string;
+  reportKind?: SubagentDeliveryItem["reportKind"];
   error?: { code?: string; message: string; resumeId?: string };
 }
 
@@ -49,6 +51,7 @@ export interface ScheduledDelegation {
 }
 
 export type SubagentSchedulerHooks = {
+  onLifecycle?: (event: { sessionId: string; phase: "started" | "settled"; summary: SubagentLiveSummary; delivery?: SubagentDeliveryItem }) => void;
   /** 桌面运行时负责停止执行器、撤销持久化召回；调度器统一等待收尾。 */
   requestStop?: (sessionId: string, ids: string[]) => Promise<unknown> | undefined;
   onStatusChanged?: (sessionId: string, subagents: SubagentLiveSummary[]) => void;
@@ -158,12 +161,28 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
     return [...this.sessions.keys()].filter((id) => this.activeCount(id) > 0);
   }
 
-  hasActiveOrPending(sessionId: string): boolean {
+  hasActiveOrPending(sessionId: string, received?: ReadonlySet<string>, sources?: Set<string>): boolean {
+    let pending = false;
+    const include = (turnId?: string) => {
+      pending = true;
+      if (turnId) sources?.add(turnId);
+    };
     for (const entry of this.sessionBuckets(sessionId)) {
       this.sweepExpiredLeases(sessionId, entry);
-      if (entry.pendingDeliveries.size > 0 || entry.inFlight.size > 0) return true;
+      for (const [id, item] of entry.pendingDeliveries) if (!received?.has(id)) include(item.originTurnId);
+      for (const [id, lease] of entry.inFlight) if (!received?.has(id)) include(lease.item.originTurnId);
       for (const record of entry.delegations.values()) {
-        if (record.status === "running") return true;
+        if (record.status === "running") include(record.taskTurnId);
+      }
+    }
+    return pending;
+  }
+
+  hasAnyActiveOrPending(): boolean {
+    for (const id of new Set([...this.sessions.keys(), ...this.tombstones.keys()])) {
+      for (const bucket of this.sessionBuckets(id)) {
+        if (bucket.pendingDeliveries.size || bucket.inFlight.size) return true;
+        for (const record of bucket.delegations.values()) if (record.status === "running") return true;
       }
     }
     return false;
@@ -172,9 +191,12 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
   listSummaries(sessionId: string): SubagentLiveSummary[] {
     const entry = this.sessions.get(sessionId);
     if (!entry || entry.disposing) return [];
-    const summaries: SubagentLiveSummary[] = [];
-    for (const record of entry.delegations.values()) {
-      summaries.push({
+    return [...entry.delegations.values()].map(record => this.summary(sessionId, record)).sort((a, b) => b.startedAt - a.startedAt);
+  }
+
+  private summary(sessionId: string, record: T): SubagentLiveSummary {
+    const failure = record.result?.error && safeDelegationFailure(record.result.error);
+    return {
         delegationId: record.delegationId,
         ...(record.execution && record.execution > 1
           ? { execution: record.execution, executionId: deliveryIdFor(record) } : {}),
@@ -192,11 +214,20 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
         ...(record.parentToolCallId ? { parentToolCallId: record.parentToolCallId } : {}),
         ...(record.taskTurnId ? { taskTurnId: record.taskTurnId } : {}),
         ...(record.stopRequested ? { stopRequested: true } : {}),
-        ...(record.result?.error?.message ? { error: record.result.error.message } : {}),
-      });
-    }
-    summaries.sort((a, b) => b.startedAt - a.startedAt);
-    return summaries;
+        ...(failure ? { error: failure.message, errorCode: failure.code } : {}),
+    };
+  }
+
+  private readonly started = new WeakMap<T, string>();
+  private readonly settled = new WeakMap<T, string>();
+
+  recordStarted(sessionId: string, record: T): void {
+    const id = deliveryIdFor(record);
+    if (record.status !== "running" || this.started.get(record) === id || this.settled.get(record) === id ||
+        this.sessions.get(sessionId)?.delegations.get(record.delegationId) !== record) return;
+    this.started.set(record, id);
+    this.hooks.onLifecycle?.({ sessionId, phase: "started", summary: this.summary(sessionId, record) });
+    this.notifyStatusChanged(sessionId);
   }
 
   notifyStatusChanged(sessionId: string): void {
@@ -209,8 +240,17 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
    * truncation), queues a delivery payload and wakes the continuation coordinator.
    */
   recordSettled(sessionId: string, record: T): void {
+    const deliveryId = deliveryIdFor(record);
+    if (record.status === "running" || this.settled.get(record) === deliveryId) return;
+    this.settled.set(record, deliveryId);
+    const notifySettlement = (delivery?: SubagentDeliveryItem) => {
+      if (this.started.get(record) === deliveryId) {
+        this.hooks.onLifecycle?.({ sessionId, phase: "settled", summary: this.summary(sessionId, record), ...(delivery ? { delivery } : {}) });
+      }
+    };
     const tombstone = this.findTombstone(sessionId, record);
     if (tombstone) {
+      notifySettlement();
       tombstone.delegations.delete(record.delegationId);
       this.finalizeTombstone(sessionId, tombstone);
       return;
@@ -219,40 +259,35 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
     if (!existing && this.disposedSessions.has(sessionId)) return;
     const entry = existing ?? this.bucket(sessionId);
     if (entry.disposing) {
+      notifySettlement();
       entry.delegations.delete(record.delegationId);
       this.finalizeDisposedSession(sessionId, entry);
       return;
     }
-    if (!record.suppressDelivery && !record.reportDelivered && record.status !== "running") {
-      const deliveryId = deliveryIdFor(record);
+    if (!record.suppressDelivery && !record.reportDelivered) {
       const completedAt = record.completedAt ?? Date.now();
-      const defaultReport =
-        record.status === "stopped"
-          ? `Subagent ${record.agentName} (${record.delegationId}) was stopped by the user before completion.`
-          : `(${record.status} without a report)`;
-      const report = record.result?.report?.trim()
-        ? record.status === "stopped"
-          ? `Subagent ${record.agentName} (${record.delegationId}) was stopped by the user.\n\nPartial output:\n${record.result.report}`
-          : record.result.report
-        : defaultReport;
-
+      const result = record.result;
+      const payload = delegationReport(record.status === "stopped" ? "aborted" : record.status,
+        result?.reportKind === "diagnostic" ? "" : result?.report ?? "", result?.error);
+      if (result?.reportKind === "diagnostic" && result.report) payload.report = result.report;
+      if (record.status === "stopped" && !result?.report) payload.report = "The subagent was stopped by the user before completion.";
       entry.pendingDeliveries.set(deliveryId, {
         ...(deliveryId !== record.delegationId ? { deliveryId } : {}),
         delegationId: record.delegationId,
         agentName: record.agentName,
         status: record.status,
-        report,
+        ...payload,
         turns: record.turns,
         toolCalls: record.toolCalls,
         durationMs: Math.max(0, completedAt - record.startedAt),
         modelId: record.modelId,
         ...(record.parentToolCallId ? { parentToolCallId: record.parentToolCallId } : {}),
         ...(record.taskTurnId ? { originTurnId: record.taskTurnId } : {}),
-        ...(record.result?.error ? { error: record.result.error } : {}),
       });
-      this.hooks.onDeliveriesReady?.(sessionId);
     }
-
+    const delivery = entry.pendingDeliveries.get(deliveryId);
+    notifySettlement(delivery);
+    if (delivery) this.hooks.onDeliveriesReady?.(sessionId);
     this.notifyStatusChanged(sessionId);
   }
 

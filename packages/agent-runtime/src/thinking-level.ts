@@ -77,6 +77,7 @@ export type ModelConfig = {
   input: Array<"text" | "image">;
   /** Published context window retained only as a fallback, not an override cap. */
   catalogContextWindow?: number;
+  ceilingContextWindow?: number;
   contextWindow: number;
   maxTokens: number;
   /**

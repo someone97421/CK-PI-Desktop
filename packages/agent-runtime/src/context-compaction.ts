@@ -10,7 +10,8 @@
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { compact } from "./pi-runtime-compaction-summary.js";
 import { ESTIMATED_TEXT_CHARS_PER_TOKEN, estimateTokens } from "./pi-runtime-estimates.js";
-import type { ContextBudget } from "./context-budget.js";
+import { contextBudgetLimitsFor, type ContextBudget } from "./context-budget.js";
+import { createSummaryRequestBudget } from "./compaction-summary-budget.js";
 import type { CompactionPreparation, FileOperations } from "./pi-runtime-types.js";
 import { collectMessageFileOperations } from "./pi-runtime-compaction-plan.js";
 import { PI_FILE_OP_TOOL_NAMES } from "./pi-file-ops.js";
@@ -18,12 +19,10 @@ import type { Api, Model, Models, UserMessage } from "@earendil-works/pi-ai";
 import type { ThinkingLevel } from "@pi-desktop/shared";
 import { assistantContent } from "./agent-messages.js";
 import { withCompactionRequestHeaders } from "./compaction-request.js";
-import {
-  DEFAULT_MAX_TOKENS,
-  type RuntimeProviderConfig,
-} from "./provider-binding.js";
+import type { RuntimeProviderConfig } from "./provider-binding.js";
+import { summaryPromptLimit } from "./compaction-summary-plan.js";
 import { clampThinkingLevel, omitThinkingModel } from "./thinking-level.js";
-import { effectiveModelContextWindow, estimateOutputCapInputTokens, truncateTextWithinOutputCap } from "./output-cap.js";
+import { estimateOutputCapInputTokens, truncateTextWithinOutputCap } from "./output-cap.js";
 
 import {
   COMPACTION_SUMMARY_RETRY_POLICY,
@@ -32,7 +31,6 @@ import {
 
 export const COMPACTION_FALLBACK_KEEP_RECENT_RATIO = 0.25;
 export const COMPACTION_FALLBACK_MAX_SUMMARY_CHARS = 12_000;
-export const COMPACTION_SUMMARY_PROMPT_SAFETY_TOKENS = 2_048;
 export const COMPACTION_FALLBACK_MARKER =
   "[automatic context recovery: older context was omitted after summary generation failed]";
 /** Stored in place of a carried-forward summary when a fallback had none. */
@@ -331,49 +329,14 @@ export function prepareLinearCheckpointPreparation(input: {
   };
 }
 
-/**
- * Whether the summary request itself would cross the summary model's window.
- *
- * The summary is issued by the selected summary model, so the request this
- * guard predicts has to be measured against that model's own window and output
- * budget, not the session model's. pi-agent-core caps the summary output at 80%
- * of the preparation's reserve — the session model's request headroom, which
- * stays the ceiling — so the summary model's own `maxTokens` can only lower it.
- * A caller that follows the session model reproduces the previous numbers
- * exactly: a compatible candidate's window is never smaller.
- *
- * When this returns true the caller must not issue the request at all: a
- * delegate with a huge tool output and a small fallback window falls back to a
- * retained-tail checkpoint instead of sending an oversized prompt.
- */
+/** 子代理与主轮按同一个摘要模型窗口和输出预算检查输入。 */
 export function compactionSummaryWouldExceedBudget(
-  preparation: Pick<
-    CompactionPreparation,
-    "messagesToSummarize" | "previousSummary"
-  > & {
-    turnPrefixMessages?: readonly AgentMessage[];
-    isSplitTurn?: boolean;
-  },
-  budget: Pick<ContextBudget, "hardLimit" | "requestHeadroom">,
-  summaryModel: Pick<Model<Api>, "contextWindow" | "maxTokens">,
+  preparation: CompactionPreparation,
+  summaryModel: Model<Api>,
 ): boolean {
-  const contextWindow = effectiveModelContextWindow(summaryModel);
-  const modelOutputBudget = Math.min(
-    Math.floor(budget.requestHeadroom * 0.8),
-    Math.max(1, Math.round(summaryModel.maxTokens || DEFAULT_MAX_TOKENS)),
-  );
-  const summaryInputLimit = Math.max(
-    1,
-    contextWindow - modelOutputBudget - COMPACTION_SUMMARY_PROMPT_SAFETY_TOKENS,
-  );
-  return (
-    estimateSummaryPromptTokens({
-      messagesToSummarize: preparation.messagesToSummarize as AgentMessage[],
-      turnPrefixMessages: (preparation.turnPrefixMessages as AgentMessage[]) ?? [],
-      isSplitTurn: Boolean(preparation.isSplitTurn),
-      previousSummary: preparation.previousSummary,
-    }) >= summaryInputLimit
-  );
+  const window = contextBudgetLimitsFor(summaryModel);
+  const budget = createSummaryRequestBudget({ ...window, modelMaxTokens: summaryModel.maxTokens });
+  return estimateSummaryPromptTokens(preparation) >= summaryPromptLimit(window, summaryModel.maxTokens, budget);
 }
 
 /**
@@ -503,6 +466,7 @@ export async function generateCompactionSummary(input: {
       ? requireCompleteSummaryModels(models)
       : models,
     input.thinkingLevel === undefined ? omitThinkingModel(input.model) : input.model,
+    createSummaryRequestBudget({ ...contextBudgetLimitsFor(input.model), modelMaxTokens: input.model.maxTokens }),
     undefined,
     input.thinkingLevel,
     COMPACTION_SUMMARY_RETRY_POLICY,

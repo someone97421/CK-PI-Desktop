@@ -102,6 +102,7 @@ function modelConfigSelectionKey(value: unknown): string | null {
 }
 
 export type SessionIpcDependencies = {
+  requestActivity?: () => Record<string, string[]>;
   registrar: IpcRegistrar;
   getHost: () => HostProcess | null;
   getSidecar: () => AgentSidecar | null;
@@ -130,10 +131,12 @@ export type SessionIpcDependencies = {
   getExpertServices?: () => ExpertServices | null;
   /** Release what other surfaces keep for a deleted session (plugin view pages). */
   onSessionDeleted?: (sessionId: string) => void;
+  cancelSubagentDeliveries?: (sessionId: string) => void;
   onSessionMoved?: (sessionId: string) => void;
 };
 
 export function registerSessionIpc({
+  requestActivity,
   registrar,
   getHost,
   getSidecar,
@@ -157,6 +160,7 @@ export function registerSessionIpc({
   modeCatalog,
   getExpertServices,
   onSessionDeleted,
+  cancelSubagentDeliveries,
   onSessionMoved,
 }: SessionIpcDependencies): void {
   const enriched = (session: any, providers: any, defaults: any) => {
@@ -302,17 +306,15 @@ export function registerSessionIpc({
           .call<{ sessions: RuntimeSession[] }>("native.session.list", { projectPaths })
           .catch(() => ({ sessions: [] as RuntimeSession[] }))
       : { sessions: [] as RuntimeSession[] };
+    const requestTurnIds = requestActivity?.() ?? {};
     return {
-      ...result,
+      ...result, requestTurnIds,
       // Native Pi turns run in the sidecar and are absent from activeTurns; a
       // reloaded renderer must still see them as running to offer Stop.
-      runningSessionIds: [
-        ...activeTurns.keys(),
-        ...native.sessions.flatMap((session) =>
-          typeof session.id === "string" && !activeTurns.has(session.id) && nativeTurnRunning(session)
-            ? [session.id]
-            : []),
-      ],
+      runningSessionIds: [...new Set([
+        ...activeTurns.keys(), ...Object.keys(requestTurnIds),
+        ...native.sessions.flatMap(session => typeof session.id === "string" && nativeTurnRunning(session) ? [session.id] : []),
+      ])],
       sessions: [
         ...result.sessions.map((session) => ({
           ...enriched(session, providers, defaults),
@@ -599,13 +601,12 @@ export function registerSessionIpc({
       if (sidecar) {
         sidecar.clearProjectInstructionRoot(sessionId);
         sidecar.clearVendorAuthBindings(sessionId);
-        await sidecar
-          .call("agent.disposeSession", { sessionId })
-          .catch(() => undefined);
-        if (movedProjectPath) {
-          sidecar.setProjectInstructionRoot(sessionId, movedProjectPath);
-        }
+        await sidecar.call("agent.disposeSession", { sessionId }).catch(() => {
+          logger.app("session", "warn", "could not dispose previous project runtime", { sessionId });
+        });
+        if (movedProjectPath) sidecar.setProjectInstructionRoot(sessionId, movedProjectPath);
       }
+      cancelSubagentDeliveries?.(sessionId);
       const { providers, defaults } = await sessionCapabilityContext();
       logger.app("session", "info", "session project moved", {
         sessionId,

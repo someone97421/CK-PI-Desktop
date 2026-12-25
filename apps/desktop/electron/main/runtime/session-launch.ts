@@ -16,6 +16,7 @@ import {
   appDefaultThinkingLevel,
   isSessionThinkingLevel,
   modelWireIdsEqual,
+  isLocalEngineBaseUrl, type LiveContextWindowMetadata,
   normalizeBuiltinMode,
   parsePluginSubagentModels,
   readProviderRetryCount,
@@ -41,6 +42,7 @@ import {
   loadInstructionChain,
   loadSubagentDefinitions,
   modelConfigWithBinding,
+  modelConfigWithContextPercent,
   optionalProviderHeaders,
   resolveSubagentProviders,
   visionFromModelConfig,
@@ -58,6 +60,7 @@ import type { Logger } from "../logger";
 import type { PluginRuntime } from "../plugin-runtime";
 import type { UserMcpRuntime } from "../user-mcp";
 import type { RuntimeState } from "./context";
+import { probeModelList } from "../model-discovery";
 import type { RuntimeProvider } from "./provider-catalog";
 import { getSessionCompactionModel } from "./session-compaction-models";
 import { resolveSessionWorkspace } from "./session-workspace";
@@ -105,6 +108,12 @@ export type SessionLaunchRuntimeDependencies = {
     capabilities: ReturnType<typeof capabilitiesFromModelConfig>;
   };
   normalizeThinkingLevel: (value: unknown) => SessionThinkingLevel;
+  onLiveContextWindow?: (
+    providerId: string,
+    modelId: string,
+    contextWindow: number,
+    metadata?: LiveContextWindowMetadata,
+  ) => void;
 };
 
 export function createSessionLaunchRuntime({
@@ -123,6 +132,7 @@ export function createSessionLaunchRuntime({
   bindingForModel,
   effectiveSubagentModelConfig,
   normalizeThinkingLevel,
+  onLiveContextWindow,
 }: SessionLaunchRuntimeDependencies) {
   const isHostUnavailable = (error: unknown): boolean =>
     (error as { errorCode?: string } | null | undefined)?.errorCode ===
@@ -261,7 +271,9 @@ export function createSessionLaunchRuntime({
         modelId: binding.id,
       });
       const resolved = resolveBindingLimits(catalogConfig, binding);
-      const modelConfig = modelConfigWithBinding(resolved.catalogConfig, resolved.binding);
+      const modelConfig = modelConfigWithContextPercent(
+        modelConfigWithBinding(resolved.catalogConfig, resolved.binding), binding.contextWindowPercent,
+      );
       if (isImageOnlyChatModel(
         imageGenerationBindings(settings.imageGenerationModels, settings.imageGeneration),
         row.id,
@@ -411,14 +423,14 @@ export function createSessionLaunchRuntime({
       : limits.catalogConfig;
     const reportedWindow = !isVendorAccount && provider.vendorKey?.trim().toLowerCase() !== "custom" &&
       storedModel?.contextWindowSource === "catalog"
-      ? await reportedContextWindow(provider, modelId)
+      ? await reportedContextWindow(provider, modelId, secret.value)
       : undefined;
-    const modelConfig = reportedWindow === undefined ? resolved : {
+    const modelConfig = modelConfigWithContextPercent(reportedWindow === undefined ? resolved : {
       ...resolved,
       contextWindow: reportedWindow,
       catalogContextWindow: reportedWindow,
       limit: { ...resolved.limit, context: reportedWindow },
-    };
+    }, storedModel?.contextWindowPercent);
     if (isImageOnlyChatModel(
       imageGenerationBindings(settings.imageGenerationModels, settings.imageGeneration),
       provider.id,
@@ -446,6 +458,7 @@ export function createSessionLaunchRuntime({
       providers,
       account: provider,
       storedModel,
+      modelConfig, thinkingCapabilities,
       provider: {
         id: provider.id,
         name: provider.name,
@@ -466,7 +479,24 @@ export function createSessionLaunchRuntime({
     };
   }
 
-  async function reportedContextWindow(provider: RuntimeProvider, modelId: string): Promise<number | undefined> {
+  async function reportedContextWindow(provider: RuntimeProvider, modelId: string, credential?: string): Promise<number | undefined> {
+    const baseUrl = (provider.baseUrl ?? "").trim().replace(/\/+$/, "");
+    if (isLocalEngineBaseUrl(baseUrl)) {
+      const probeStartedAt = Date.now();
+      try {
+        const probe = await probeModelList({
+          baseUrl, apiKey: credential || provider.apiKey || "unused", headers: provider.headers,
+          discoveryStyle: "openai_models", signal: AbortSignal.timeout(1500),
+        });
+        const live = probe.models.find(m => modelWireIdsEqual(m.modelId, modelId))?.contextWindow;
+        if (typeof live === "number" && Number.isSafeInteger(live) && live > 0) {
+          onLiveContextWindow?.(provider.id, modelId, live, { baseUrl, probeStartedAt });
+          return live;
+        }
+      } catch {
+        // 本地引擎离线时仍可使用该端点上次发布的窗口。
+      }
+    }
     try {
       const result = await runtimeState.host?.call<{
         models: (Pick<ModelInfo, "modelId" | "discoveryState"> & { reportedContextWindow?: number })[];
@@ -535,7 +565,7 @@ export function createSessionLaunchRuntime({
       : (await resolveEffectiveCommandShell()).effective!;
     const {
       account: provider, providers, storedModel, thinkingLevel, modelId,
-      provider: runtimeProvider,
+      provider: runtimeProvider, modelConfig, thinkingCapabilities,
     } = await resolveAgentModel(session, settings, overrides);
     const sessionCompactionModel = getSessionCompactionModel(dataDir, sessionId);
     const resolveAux = (providerId?: string, modelId?: string) =>
@@ -668,9 +698,16 @@ export function createSessionLaunchRuntime({
       providers: providers.providers,
       getSecret: async (id: string) =>
         (await runtimeState.host!.call<{ value?: string }>("providers.getSecret", { id })).value,
-      resolveVendorBinding: (pinned, pinnedModelId) =>
-        vendorOAuth.bindingFor(pinned.id, pinnedModelId),
+      resolveVendorBinding: async (pinned, pinnedModelId) => {
+        const vendor = await vendorOAuth.bindingFor(pinned.id, pinnedModelId);
+        const row = providers.providers.find(candidate => candidate.id === pinned.id);
+        if (!vendor || !row || !bindingForModel(row, pinnedModelId)?.contextWindowPercent) return vendor;
+        return { ...vendor, modelConfig: effectiveSubagentModelConfig(row, pinnedModelId, vendor.modelConfig).modelConfig };
+      },
       resolveModel: async (pinned, pinnedModelId) => {
+        if (pinned.id === provider.id && modelWireIdsEqual(pinnedModelId, modelId)) {
+          return { modelConfig, capabilities: thinkingCapabilities };
+        }
         const catalogModelConfig = catalogModelConfigFor(modelsDevCatalog, {
           providerId: pinned.id,
           vendorKey: pinned.vendorKey,
@@ -678,15 +715,9 @@ export function createSessionLaunchRuntime({
           apiStyle: pinned.apiStyle,
           modelId: pinnedModelId,
         });
-        const configuredProvider = providers.providers.find(
-          (candidate) => candidate.id === pinned.id,
-        );
+        const configuredProvider = providers.providers.find(candidate => candidate.id === pinned.id);
         return configuredProvider
-          ? effectiveSubagentModelConfig(
-              configuredProvider,
-              pinnedModelId,
-              catalogModelConfig,
-            )
+          ? effectiveSubagentModelConfig(configuredProvider, pinnedModelId, catalogModelConfig)
           : {
               modelConfig: catalogModelConfig,
               capabilities: capabilitiesFromModelConfig(catalogModelConfig),
@@ -772,11 +803,9 @@ export function createSessionLaunchRuntime({
             modelId: binding.id,
           });
         }
-        const effective = effectiveSubagentModelConfig(
-          { ...row, baseUrl, apiStyle },
-          binding.id,
-          catalogModelConfig,
-        );
+        const effective = row.id === provider.id && modelWireIdsEqual(binding.id, modelId)
+          ? { modelConfig, capabilities: thinkingCapabilities }
+          : effectiveSubagentModelConfig({ ...row, baseUrl, apiStyle }, binding.id, catalogModelConfig);
         if (isImageOnlyChatModel(imageBindings, row.id, binding.id, effective.modelConfig)) continue;
         const mc = effective.modelConfig;
         const caps = effective.capabilities;
@@ -790,8 +819,7 @@ export function createSessionLaunchRuntime({
           ...(row.authKind ? { authKind: row.authKind } : {}),
           ...(apiStyle ? { apiStyle } : {}),
           ...optionalProviderHeaders(row.headers),
-          supportsReasoning: caps.supportsReasoning,
-          supportedThinkingLevels: [...caps.supportedThinkingLevels],
+          supportsReasoning: caps.supportsReasoning, supportedThinkingLevels: [...caps.supportedThinkingLevels],
           ...(mc ? { modelConfig: mc } : {}),
         };
         subagentModelKeys.push(key);

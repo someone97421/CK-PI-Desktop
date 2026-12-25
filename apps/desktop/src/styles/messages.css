@@ -1873,6 +1873,10 @@
   color: var(--ds-accent);
 }
 
+.context-inspector[data-level="caution"] {
+  color: var(--ds-caution);
+}
+
 .context-inspector[data-level="warning"] {
   color: var(--ds-warning);
 }
@@ -1937,10 +1941,12 @@
 
 .context-inspector-ring-value {
   color: currentColor;
+  min-width: 4ch;
   font-size: var(--text-xs);
   font-weight: var(--font-weight-semibold);
   line-height: var(--leading-compact);
   font-variant-numeric: tabular-nums;
+  text-align: right;
   white-space: nowrap;
 }
 
@@ -2001,10 +2007,12 @@
 .context-inspector-heading-percent {
   flex: 0 0 auto;
   color: currentColor;
+  min-width: 4ch;
   font-size: var(--text-lg);
   font-weight: var(--font-weight-semibold);
   line-height: var(--leading-none);
   font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
 /* Sections inside the popover are set apart by space alone (D297). */
@@ -2038,7 +2046,10 @@
 }
 
 .context-inspector-window-percent {
+  display: inline-block;
+  min-width: 4ch;
   color: var(--ds-text-muted);
+  text-align: right;
   white-space: nowrap;
 }
 
@@ -3106,6 +3117,7 @@
   background: var(--ds-warning);
 }
 
+.subagent-topology-node.outcome-unconfirmed .subagent-topology-status-icon,
 .subagent-topology-node.outcome-timed-out .subagent-topology-status-icon {
   background: var(--ds-warning);
 }
@@ -3190,6 +3202,14 @@
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
   white-space: nowrap;
+}
+
+.subagent-issue-notice {
+  color: var(--ds-text-secondary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .subagent-topology-node-summary,

@@ -48,18 +48,20 @@ pub(super) async fn handle(
             (
                 id.clone(),
                 entry.source_turn_id.clone(),
+                entry.request_id.clone(),
                 entry.on_abnormal_exit_only,
             )
         })
         .collect();
-    pending.sort_by_key(|(id, _, _)| {
+    pending.sort_by_key(|(id, ..)| {
         st.background_tasks
             .tasks
             .get(id)
             .map(|task| task.started_at)
     });
     let mut ready = Vec::new();
-    for (id, source_turn, on_abnormal_exit_only) in pending {
+    let mut finite = Vec::new();
+    for (id, source_turn, request_id, on_abnormal_exit_only) in pending {
         let Some(task) = st.background_tasks.tasks.get(&id).cloned() else {
             continue;
         };
@@ -76,41 +78,59 @@ pub(super) async fn handle(
                 .cancel_continuations(None, None, Some(&id));
             continue;
         }
-        if source_status.as_deref() != Some("running") && task.settled.borrow().is_some() {
-            let Ok(shared) = task.shared.try_lock() else {
-                continue;
-            };
-            let final_state = shared.state;
-            let exit_code = shared.exit_code;
-            // 只传用于本进程去重的指纹，不把命令和输出原文放进任务列表。
-            let failure_key = (final_state == background_tasks::BackgroundTaskState::Failed).then(|| {
-                use std::hash::{DefaultHasher, Hash, Hasher};
-                let mut hash = DefaultHasher::new();
-                (&task.workspace, &task.command_shell_id, &task.command, exit_code).hash(&mut hash);
-                let output = if shared.stderr.is_empty() { &shared.stdout } else { &shared.stderr };
-                for byte in output.iter().rev().flat_map(|line| line.bytes().rev()).take(4096) {
-                    hash.write_u8(byte);
-                }
-                format!("{:016x}", hash.finish())
-            });
-            drop(shared);
-            if on_abnormal_exit_only && final_state != background_tasks::BackgroundTaskState::Failed
-            {
-                st.background_tasks
-                    .cancel_continuations(None, None, Some(&id));
-                continue;
-            }
-            ready.push(json!({
+        let settled = task.settled.borrow().is_some();
+        if on_abnormal_exit_only && !settled {
+            continue;
+        }
+        let outcome = if settled {
+            task.shared
+                .try_lock()
+                .ok()
+                .map(|shared| {
+                    let failure_key = (shared.state == background_tasks::BackgroundTaskState::Failed).then(|| {
+                        use std::hash::{DefaultHasher, Hash, Hasher};
+                        let mut hash = DefaultHasher::new();
+                        (&task.workspace, &task.command_shell_id, &task.command, shared.exit_code).hash(&mut hash);
+                        let output = if shared.stderr.is_empty() { &shared.stdout } else { &shared.stderr };
+                        for byte in output.iter().rev().flat_map(|line| line.bytes().rev()).take(4096) {
+                            hash.write_u8(byte);
+                        }
+                        format!("{:016x}", hash.finish())
+                    });
+                    (shared.state, shared.exit_code, failure_key)
+                })
+        } else {
+            None
+        };
+        if on_abnormal_exit_only
+            && outcome
+                .as_ref().is_some_and(|(state, _, _)| *state != background_tasks::BackgroundTaskState::Failed)
+        {
+            st.background_tasks
+                .cancel_continuations(None, None, Some(&id));
+            continue;
+        }
+        finite.push(json!({"id": id, "sessionId": task.session_id, "sourceTurnId": source_turn}));
+        if source_status.as_deref() == Some("running") {
+            continue;
+        }
+        if let Some((final_state, exit_code, failure_key)) = outcome {
+            let mut item = json!({
                 "id": id,
                 "sessionId": task.session_id,
+                "sourceTurnId": source_turn,
                 "state": final_state,
                 "exitCode": exit_code,
                 "failureKey": failure_key,
-            }));
+            });
+            if let Some(request_id) = request_id {
+                item["requestId"] = request_id.into();
+            }
+            ready.push(item);
         }
     }
     if method == "backgroundContinuations.list" {
-        return Ok(json!({"tasks": ready}));
+        return Ok(json!({"tasks": ready, "pending": finite}));
     }
     let session_id = request
         .session_id
@@ -216,6 +236,7 @@ pub(super) async fn handle(
             st.background_tasks.continuations.get_mut(id).unwrap().state =
                 ContinuationState::Started;
             background_tasks::bump_change_counter();
+            drop(st);
             Ok(jobs::snapshot(&task, true).await)
         }
         "backgroundContinuations.fail" => {
@@ -267,7 +288,11 @@ mod tests {
             tools::shell::default_shell_id(),
             dir,
             None,
-            background_tasks::Launch { source_turn: Some(turn), ..Default::default() },
+            background_tasks::Launch {
+                source_turn: Some(turn),
+                capture: None,
+                extra_env: &[],
+            },
         )
         .await
     }
@@ -306,6 +331,11 @@ mod tests {
         let (dir, state, session, turn) = fixture(true).await;
         let id = spawn(&state, dir.path(), &session, &turn).await.unwrap();
         settle(&state, &session, &id).await;
+        let waiting = handle(state.clone(), "backgroundContinuations.list", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(waiting["pending"][0]["sourceTurnId"], turn);
+        assert_eq!(waiting["pending"][0]["sessionId"], session);
         assert_eq!(
             handle(state.clone(), "backgroundContinuations.list", json!({}))
                 .await

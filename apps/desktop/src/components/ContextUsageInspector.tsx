@@ -25,6 +25,8 @@ import {
   composerContextUsage,
   calculateTokenRate,
   contextOccupancyTokens,
+  autoCompactLine,
+  contextUsageLevel,
   contextUsageView,
   resolveContextUsageDisplay,
 } from "../lib/context-usage";
@@ -42,8 +44,12 @@ export function ContextUsageInspector({
   usage,
   turnUsage,
   compactedContextTokens,
+  legacyUsage,
   contextWindow,
   contextWindowEstimated = false,
+  ceilingContextWindow,
+  contextWindowPercent,
+  inputLimit,
   tools,
   responseDurationMs,
   responseOutputTokens,
@@ -51,9 +57,13 @@ export function ContextUsageInspector({
 }: {
   usage: MessageUsage;
   turnUsage: MessageUsage;
+  legacyUsage?: MessageUsage[];
   contextWindow: number;
   compactedContextTokens?: number;
   contextWindowEstimated?: boolean;
+  ceilingContextWindow?: number;
+  contextWindowPercent?: number;
+  inputLimit?: number;
   tools: UiMessage[];
   responseDurationMs?: number;
   responseOutputTokens?: number;
@@ -160,6 +170,8 @@ export function ContextUsageInspector({
     resolveContextUsageDisplay(state.settings?.contextUsageDisplay),
   );
   const display = contextUsageView(context, usageDisplay);
+  const threshold = useAppStore(state => ceilingContextWindow ? autoCompactLine(inputLimit ?? contextWindow,
+    state.settings?.contextStrategy) : undefined);
   const turnTotal = contextOccupancyTokens(turnUsage);
   const throughput = calculateTokenRate(
     responseOutputTokens ?? turnUsage.outputTokens,
@@ -201,12 +213,9 @@ export function ContextUsageInspector({
     (total, row) => total + row.totalTokens,
     0,
   );
-  const level =
-    context.remainingPercent <= 10
-      ? "critical"
-      : context.remainingPercent <= 25
-        ? "warning"
-        : "comfortable";
+  const level = contextUsageLevel(
+    (context.remainingTokens * 100) / (context.usedTokens + context.remainingTokens),
+  );
   // One accessible sentence serves both display modes: the localized `state`
   // phrase carries "remaining"/"used", so the key stays literal for the
   // tooltip contract while `percent`/`count` stay numeric.
@@ -390,7 +399,7 @@ export function ContextUsageInspector({
         <strong>
           {t("chat.usageContextTokens", {
             used: formatCompactTokenCount(context.usedTokens),
-            window: `${contextWindowEstimated ? "≈ " : ""}${formatCompactTokenCount(contextWindow)}`,
+            window: `${contextWindowEstimated ? "≈ " : ""}${formatCompactTokenCount(contextWindow)}${contextWindowPercent ? ` (${contextWindowPercent}%)` : ""}`,
           })}
         </strong>
         <span className="context-inspector-window-percent">
@@ -399,7 +408,15 @@ export function ContextUsageInspector({
       </div>
       <div className="context-capacity-track" aria-hidden="true">
         <span style={{ width: `${Math.min(context.usedPercent, 100)}%` }} />
+        {threshold && <i data-threshold={threshold} style={{ left: `${100 * threshold / contextWindow}%` }} />}
       </div>
+      {ceilingContextWindow && <div className="context-inspector-summary-row">
+        <span>{t("chat.contextCeiling")}</span><strong>{formatCompactTokenCount(ceilingContextWindow)}</strong>
+      </div>}
+      {threshold && <div className="context-inspector-summary-row" data-compaction-due={context.usedTokens >= threshold || undefined}>
+        <span>{t(context.usedTokens >= threshold ? "chat.contextCompactNext" : "chat.contextCompactAt")}</span>
+        <strong>{formatCompactTokenCount(threshold)}</strong>
+      </div>}
       <div className="context-inspector-kpis">
         <div>
           <span>{t("chat.usageTurnTotal")}</span>
@@ -425,6 +442,7 @@ export function ContextUsageInspector({
         open={open}
         sessionId={sessionId ?? undefined}
         turnUsage={turnUsage}
+        legacyUsage={legacyUsage}
         refreshKey={`${session?.updatedAt ?? ""}:${isSessionRunning}:${turnUsage.totalTokens}:${turnUsage.cost?.total ?? ""}`}
       />
       <ContextStatistics key={sessionId} request={usage} turn={turnUsage} session={sessionTiming.usage}

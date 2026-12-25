@@ -67,6 +67,7 @@ import { getModuleDirectory } from "../module-path";
 import { rememberComposerPickerSelection } from "../composer-picker";
 
 export type RegisterIpcDependencies = {
+  subagentContinuations?: import("../runtime/subagent-handoff").DeliveryView;
   isQuitting: () => boolean;
   ipcMain: IpcMain;
   getMainWindow: () => BrowserWindow | null;
@@ -373,6 +374,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     getTurnFinalization: dependencies.getTurnFinalization, resolveSessionModel: dependencies.resolveSessionModel });
   registerSessionIpc({
     subagentSnapshots: dependencies.subagentSnapshots,
+    requestActivity: () => getAgentHostBridge()?.requests?.activity() ?? {},
     registrar,
     getHost,
     getSidecar,
@@ -395,10 +397,13 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     modeCatalog: dependencies.modeServices.catalog,
     getExpertServices: () => dependencies.expertServices ?? null,
     onSessionMoved: (id) => skillScopes.revoke(id),
+    cancelSubagentDeliveries: dependencies.subagentContinuations?.cancel,
     onSessionDeleted: (sessionId) => {
       pluginViews.closeContext({ sessionId });
       getAgentHostBridge()?.agentHost.forgetSession(sessionId);
       plugins.taskContinuations?.stop(sessionId);
+      getAgentHostBridge()?.requests?.forget(sessionId);
+      dependencies.subagentContinuations?.cancel(sessionId);
       void dependencies.expertServices?.instances.deactivateSession(sessionId).catch(() => undefined);
       void dependencies.expertServices?.confirmations.cancelForSession(sessionId).catch(() => undefined);
       dependencies.continuationCircuitBreaker?.reset(sessionId);
@@ -608,6 +613,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     modeRuns: dependencies.modeServices.runs,
     expertServices: dependencies.expertServices,
     continuationCircuitBreaker: dependencies.continuationCircuitBreaker,
+    subagentContinuations: dependencies.subagentContinuations,
     onBackgroundWorkDrained: dependencies.onBackgroundWorkDrained,
   });
 

@@ -295,6 +295,7 @@ export function formatAskToolOutput(
 export type AgentEvent =
   | { type: "agent_start" }
   | { type: "agent_end"; messageIds: string[] }
+  | { type: "request_idle" }
   | { type: "turn_start" }
   | { type: "usage"; usage: MessageUsage }
   | { type: "subagent_usage"; delegationId: string; originTurnId?: string; usage: MessageUsage }
@@ -358,6 +359,8 @@ export type AgentEvent =
   | { type: "status"; status: AgentStatus };
 
 export type AgentEventEnvelope = {
+  requestPending?: boolean;
+  requestTurnIds?: string[];
   sessionId: string;
   turnId?: string;
   ts: number;
@@ -395,6 +398,12 @@ export type SubagentLiveSummary = {
   taskTurnId?: string;
   stopRequested?: boolean;
   error?: string;
+  errorCode?: string;
+  /** Main-only delivery evidence, not another execution status. */
+  issue?: "outcome_unconfirmed" | "delivery_unconfirmed" | "report_missing" | "delivery_rejected";
+  deliveryErrorCode?: string;
+  report?: string;
+  reportKind?: SubagentDeliveryItem["reportKind"];
 };
 
 /** Settled subagent report queued for automatic delivery to the main agent. */
@@ -405,13 +414,14 @@ export type SubagentDeliveryItem = {
   agentName: string;
   status: "completed" | "failed" | "stopped" | "aborted" | "timed_out";
   report: string;
+  reportKind?: "final" | "partial" | "diagnostic";
   turns: number;
   toolCalls: number;
   durationMs: number;
   modelId?: string;
   parentToolCallId?: string;
   originTurnId?: string;
-  error?: { code?: string; message: string; resumeId?: string };
+  error?: { code?: string; message: string; resumeId?: string; charactersProduced?: number };
 };
 
 /** Explicit user cancellation; omitted IDs select this session's running delegates. */

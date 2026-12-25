@@ -208,6 +208,25 @@ export function catalogModelIdsMatch(candidate: string, requested: string): bool
 
 /** Where a saved model limit came from; user-authored values are never replaced. */
 export type ModelLimitSource = "catalog" | "user";
+/** @deprecated Use ModelLimitSource; kept for existing context-window callers. */
+export type ContextWindowSource = ModelLimitSource;
+/** A live context value and the evidence that owns it. Numbers remain accepted
+ * only for compatibility with pre-endpoint renderer state. */
+export type LiveContextWindow = {
+  contextWindow: number;
+  baseUrl?: string;
+  /** Saved provider endpoint that owns the value when discovery resolved another base URL. */
+  providerBaseUrl?: string;
+  /** Start of the direct probe that produced this value. */
+  probeStartedAt?: number;
+  /** Start of the successful discovery refresh that reconciled this value. */
+  refreshStartedAt?: number;
+};
+export type LiveContextWindowMetadata = Pick<
+  LiveContextWindow,
+  "baseUrl" | "probeStartedAt"
+>;
+export type LiveContextWindowEntry = LiveContextWindow | number;
 
 /** Provider-local model settings persisted with the provider configuration. */
 export type ModelBinding = {
@@ -216,8 +235,11 @@ export type ModelBinding = {
    * shows a model label; the id remains the wire identity. */
   alias?: string;
   contextWindow: number;
-  /** 上下文窗口来源；旧记录没有标记时保留已保存值，按用户值处理。 */
-  contextWindowSource?: ModelLimitSource;
+  /** Provenance of `contextWindow`. Absent on records written before the
+   * marker existed; readers then apply the historical rule documented on
+   * `effectiveContextWindow`. */
+  contextWindowSource?: ContextWindowSource;
+  contextWindowPercent?: number | null;
   maxTokens: number;
   /** Provenance of `maxTokens`, independent of `contextWindowSource`. */
   maxTokensSource?: ModelLimitSource;

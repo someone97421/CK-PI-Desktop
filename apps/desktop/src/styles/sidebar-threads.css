@@ -62,6 +62,15 @@
   justify-items: end;
 }
 
+.thread-item-meta:has(.thread-item-project) {
+  grid-template-columns: minmax(24px, auto);
+  max-width: 40%;
+}
+
+.thread-item-meta .thread-item-project {
+  max-width: 100%;
+}
+
 .thread-item-meta > * {
   grid-area: 1 / 1;
 }

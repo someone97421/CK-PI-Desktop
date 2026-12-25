@@ -86,6 +86,7 @@ export function useComposerModelMenu({
   const [modelHighlight, setModelHighlight] = useState(-1);
   const modelSearchRef = useRef<HTMLInputElement>(null);
   const modelListRef = useRef<HTMLDivElement>(null);
+  const loadedEndpoints = useRef(new Map<string, string | undefined>());
   const thinkingConfigRef = useRef({
     mode,
     activeSessionId,
@@ -259,13 +260,19 @@ export function useComposerModelMenu({
     if (!open) return;
     for (const candidate of providers) {
       if (candidate.enabled && (candidate.hasSecret || candidate.authKind === "none")) {
+        const endpoints = loadedEndpoints.current;
+        if (endpoints.has(candidate.id) && endpoints.get(candidate.id) === candidate.baseUrl) continue;
+        endpoints.set(candidate.id, candidate.baseUrl);
         void loadProviderModels(candidate.id);
+      } else {
+        loadedEndpoints.current.delete(candidate.id);
       }
     }
   }, [loadProviderModels, open, providers]);
 
   useEffect(() => {
     if (open) return;
+    loadedEndpoints.current.clear();
     setSection(null);
     setSectionStep(0);
     setQuery("");

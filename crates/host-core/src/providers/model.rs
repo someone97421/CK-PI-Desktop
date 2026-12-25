@@ -172,6 +172,8 @@ pub struct ModelBinding {
     /// 未标记的旧记录保留已保存值。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_percent: Option<u8>,
     /// 输出上限来源，独立于上下文窗口；未标记的旧记录保留已保存值。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens_source: Option<String>,

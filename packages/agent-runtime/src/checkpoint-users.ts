@@ -63,9 +63,9 @@ export function selectRetainedUserMessages(
 /** 从最近的请求往前选；只允许进行中的请求单独占用预算，历史问答整轮取舍。 */
 export function selectRetainedTurns(
   messages: AgentMessage[], active: boolean, turns: number | "auto", maxTokens: number,
-): AgentMessage[] {
+): RetainedMessage[] {
   if (turns === 0 && !active) return [];
-  const selected: AgentMessage[] = [];
+  const selected: RetainedMessage[] = [];
   let remaining = maxTokens;
   let completed = 0;
   let last: AgentMessage | undefined;
@@ -101,4 +101,24 @@ export function selectRetainedTurns(
     last = undefined;
   }
   return selected.reverse();
+}
+
+type RetainedMessage = UserMessage | AssistantMessage;
+
+export function retainedTailTokens(tail: RetainedMessage[]): number {
+  return tail.reduce((sum, message) => sum + retainedTokens(message), 0);
+}
+
+export function shrinkRetainedTail(tail: RetainedMessage[], budget: number): RetainedMessage[] {
+  const newest = tail.at(-1);
+  if (!newest) return [];
+  if (tail.every(message => message.role === "user")) {
+    return [...selectRetainedUserMessages(tail.slice(0, -1), Math.max(0, budget - retainedTokens(newest))), newest];
+  }
+  // 历史问答成对保留，进行中的请求不裁切。
+  const active = newest.role === "user";
+  const history = active ? tail.slice(0, -1) : tail;
+  const kept = selectRetainedTurns(history, false, "auto", budget - (active ? retainedTokens(newest) : 0));
+  if (active) kept.push(newest);
+  return kept;
 }

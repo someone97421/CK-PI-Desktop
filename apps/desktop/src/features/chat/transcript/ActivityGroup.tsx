@@ -133,6 +133,8 @@ export function runActivityLabel(
       return t("chat.waitingForModel");
     case "preparing":
       return t("chat.preparingNextRequest");
+    case "steering-pending":
+      return activity.toolName ? t("chat.steeringWaitingTool", { tool: activity.toolName }) : t("chat.steeringWaitingReply");
     case "waiting-tool-stop":
       return t("chat.waitingForToolStop");
     case "compacting":
@@ -315,11 +317,13 @@ export const ActivityGroup = memo(function ActivityGroup({
   const label = t(
     live
       ? "chat.subagentsWorking"
-      : subagentSummary.issues > 0
-        ? "chat.subagentsFinishedWithIssues"
-        : subagentSummary.warnings > 0
-          ? "chat.subagentsFinishedWithWarnings"
-          : "chat.subagentsFinished",
+      : subagentSummary.finished < subagentSummary.total
+        ? "chat.subagentStatus.unconfirmed"
+        : subagentSummary.issues > 0
+          ? "chat.subagentsFinishedWithIssues"
+          : subagentSummary.warnings > 0
+            ? "chat.subagentsFinishedWithWarnings"
+            : "chat.subagentsFinished",
     { count: subagentSummary.total },
   );
   const runtimeStatus = runtimeActivity ? runActivityLabel(runtimeActivity, t as Translate) : "";

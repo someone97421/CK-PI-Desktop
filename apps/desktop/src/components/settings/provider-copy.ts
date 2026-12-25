@@ -34,6 +34,7 @@ export function copyProviderConfiguration(provider: ProviderPublic, name: string
       ...(model.contextWindowSource !== undefined
         ? { contextWindowSource: model.contextWindowSource }
         : {}),
+      ...(model.contextWindowPercent != null ? { contextWindowPercent: model.contextWindowPercent } : {}),
       maxTokens: model.maxTokens,
       ...(model.maxTokensSource !== undefined
         ? { maxTokensSource: model.maxTokensSource }

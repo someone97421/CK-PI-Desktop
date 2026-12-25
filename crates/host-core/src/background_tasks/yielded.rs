@@ -30,9 +30,6 @@ pub(crate) async fn register_yielded_task(
     {
         return Ok(None);
     }
-    let Some(turn_id) = source_turn.filter(|turn| continuations::can_auto_register(st, session_id, turn)) else {
-        return Ok(None);
-    };
     let (task, stop_rx) = new_task(
         session_id,
         command,
@@ -43,14 +40,7 @@ pub(crate) async fn register_yielded_task(
         initial_output,
     );
     register_task(&mut st.background_tasks, &task);
-    st.background_tasks.continuations.insert(
-        task.id.clone(),
-        continuations::Continuation {
-            source_turn_id: turn_id.to_owned(),
-            state: continuations::ContinuationState::Pending,
-            on_abnormal_exit_only: false,
-        },
-    );
+    continuations::register(st, &task, source_turn);
     let mut snapshot = jobs::snapshot(&task, true).await;
     if let Some(fields) = snapshot.as_object_mut() {
         fields.remove("exitCode");

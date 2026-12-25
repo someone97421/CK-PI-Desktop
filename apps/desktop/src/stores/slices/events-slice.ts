@@ -284,6 +284,20 @@ export function createEventsSlice({
       }
       const event = envelope.event;
       const currentTurnId = get().agentStatuses[envelope.sessionId]?.currentTurnId;
+      if (event.type === "request_idle") {
+        if (currentTurnId && currentTurnId !== envelope.turnId) return;
+        set(state => ({
+          runningSessions: { ...state.runningSessions, [envelope.sessionId]: false },
+          requestTurnIds: withoutRecordKey(state.requestTurnIds, envelope.sessionId),
+          pendingPermissions: clearSessionPermissions(state.pendingPermissions, envelope.sessionId),
+          pendingAsks: clearSessionAsks(state.pendingAsks, envelope.sessionId),
+          askDrafts: dropSessionAskDrafts(state.askDrafts, state.pendingAsks, envelope.sessionId),
+          ...(state.activeSessionId === envelope.sessionId ? { isRunning: false } : {}),
+        }));
+        void flushPendingSessionConfiguration(envelope.sessionId);
+        void get().refreshQueuedPrompts(envelope.sessionId);
+        return;
+      }
       if ((event.type === "agent_end" || event.type === "error") &&
           currentTurnId && envelope.turnId && envelope.turnId !== currentTurnId) return;
       if (event.type === "agent_end" || event.type === "error") {
@@ -401,10 +415,8 @@ export function createEventsSlice({
         set((state) => ({
           ...(event.type === "agent_start" && envelope.turnId && currentTurnId && envelope.turnId !== currentTurnId
             ? { agentStatuses: withoutRecordKey(state.agentStatuses, envelope.sessionId) } : {}),
-          runningSessions: {
-            ...state.runningSessions,
-            [envelope.sessionId]: true,
-          },
+          runningSessions: { ...state.runningSessions, [envelope.sessionId]: true },
+          requestTurnIds: event.type === "compaction_start" ? state.requestTurnIds : { ...state.requestTurnIds, [envelope.sessionId]: envelope.requestTurnIds },
           sessionOutcomes: withoutRecordKey(
             state.sessionOutcomes,
             envelope.sessionId,
@@ -416,7 +428,7 @@ export function createEventsSlice({
         }));
       } else if (event.type === "compaction_end" && event.reason === "manual") {
         // 续发可能已提交，迟到的压缩事件不能把新回合改为空闲。
-        if (!runtime.submittedComposerDrafts.has(envelope.sessionId)) {
+        if (!get().requestTurnIds[envelope.sessionId]?.length && !runtime.submittedComposerDrafts.has(envelope.sessionId)) {
           set((state) => ({
             runningSessions: { ...state.runningSessions, [envelope.sessionId]: false },
             isRunning: state.activeSessionId === envelope.sessionId ? false : state.isRunning,
@@ -426,10 +438,8 @@ export function createEventsSlice({
         void get().refreshQueuedPrompts(envelope.sessionId);
       } else if (event.type === "agent_end" || event.type === "error") {
         set((state) => ({
-          runningSessions: {
-            ...state.runningSessions,
-            [envelope.sessionId]: false,
-          },
+          runningSessions: { ...state.runningSessions, [envelope.sessionId]: !!envelope.requestPending },
+          requestTurnIds: { ...state.requestTurnIds, [envelope.sessionId]: envelope.requestTurnIds },
           agentStatuses: withoutRecordKey(
             state.agentStatuses,
             envelope.sessionId,
@@ -437,6 +447,7 @@ export function createEventsSlice({
           pendingPermissions: clearSessionPermissions(
             state.pendingPermissions,
             envelope.sessionId,
+            envelope.requestPending,
           ),
           pendingAsks: clearSessionAsks(
             state.pendingAsks,
@@ -448,7 +459,7 @@ export function createEventsSlice({
             envelope.sessionId,
           ),
           latestTurnResults:
-            event.type === "error" && event.error.code === "TURN_ABORTED"
+            envelope.requestPending || (event.type === "error" && event.error.code === "TURN_ABORTED")
               ? withoutRecordKey(state.latestTurnResults, envelope.sessionId)
               : event.type === "agent_end" &&
                   state.latestTurnResults[envelope.sessionId]?.status === "failed"
@@ -664,7 +675,7 @@ export function createEventsSlice({
           }
           break;
         case "agent_end": {
-          set({ isRunning: false });
+          set({ isRunning: !!envelope.requestPending });
           void get().refreshSessions();
           break;
         }
@@ -811,7 +822,7 @@ export function createEventsSlice({
               (last.status === "error" || last.isError === true);
             const messages = settleTranscriptAfterError(state.messages, aborted);
             return {
-              isRunning: false,
+              isRunning: !!envelope.requestPending,
               error: null,
               errorCode: null,
               errorRetriable: null,

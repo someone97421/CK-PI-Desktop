@@ -448,7 +448,9 @@ pub fn settle_turn(db: &Database, params: SettleParams) -> Result<ContinueResult
                 let stage = definition.stage(&run.stage_id);
                 if run.advanced_in_turn || stage.is_some_and(|stage| stage.looping) {
                     continue_run = true;
-                } else if stage.is_some_and(|stage| stage.exit.is_empty()) {
+                } else if stage.is_some_and(|stage| stage.exit.is_empty())
+                    && !run.has_blocked_report()
+                {
                     continue_run = matches!(
                         pass_transition(&mut run, definition),
                         Transition::Advanced(_)
@@ -512,10 +514,13 @@ fn unchanged(run: ModeRun) -> ContinueResult {
 /// `modes.control`: user pause / resume / stop.
 pub fn control(db: &Database, params: ControlParams) -> Result<ContinueResult> {
     let tx = db.conn().unchecked_transaction()?;
-    let pause = params.action == ControlAction::Pause;
-    let result = control_in(&tx, params)?;
-    if pause && result.changed && result.run.mode_id == GOAL_MODE_ID {
-        crate::session_goals::pause_goal_run(&tx, &result.run)?;
+    let action = params.action;
+    let mut result = control_in(&tx, params)?;
+    if action == ControlAction::Pause && result.run.mode_id == GOAL_MODE_ID {
+        // 检查点已经暂停执行，但用户暂停仍需取消预约并通知界面。
+        result.changed |= crate::session_goals::pause_goal_run(&tx, &result.run)?;
+    } else if action == ControlAction::Resume && result.changed && result.run.mode_id == GOAL_MODE_ID {
+        crate::session_goals::cancel_run_deadline(&tx, &result.run)?;
     }
     tx.commit()?;
     Ok(result)

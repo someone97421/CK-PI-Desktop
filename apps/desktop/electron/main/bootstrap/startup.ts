@@ -40,6 +40,7 @@ import {
 } from "../mcp-control";
 import { createMacConnectorCredentials, createRemoteMcpControl, REMOTE_CONNECTOR_PLUGIN_ID } from "../remote-mcp-control";
 import { connectorQueueKey } from "../runtime/user-message-provenance";
+import { deliverControlRendererEvent } from "../session-open-activation";
 import type { ModelsDevCatalog } from "../models-dev-catalog";
 import type { AppUpdaterController } from "../updater";
 import type { HostProcess } from "../host-process";
@@ -141,6 +142,8 @@ export type StartupDependencies = {
   applyPluginLauncherShortcut: (keybindings?: KeybindingOverrides) => void;
   applyToggleWindowShortcut: (keybindings?: KeybindingOverrides) => void;
   ensureWindow: (showOnReady?: boolean) => Promise<boolean>;
+  revealMainWindow: () => Promise<boolean>;
+  isQuitting: () => boolean;
   bootHostStatus: (bootError: unknown) => unknown;
   flushPendingApplicationMenuCommands: () => void;
   getSidecar?: () => unknown;
@@ -311,6 +314,10 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
       getHost,
       isSessionBusy,
       prepareSessionForTurn,
+      isQuitting: deps.isQuitting,
+      onRequestIdle: (sessionId, turnId) => sendToRenderer(IPC.event.agentMessage, {
+        sessionId, turnId, ts: Date.now(), event: { type: "request_idle" },
+      }),
       steeringJournal: deps.queuedSteeringJournal,
       hasPendingTranscriptMessage: deps.hasPendingTranscriptMessage,
       onQueueChange: (event) => {
@@ -360,12 +367,16 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
         dataDir, safeStorage, macCredentials, getHost, getBridge: () => state.agentHostBridge, invokeIpc,
         onQuit: cleanup => app.once("will-quit", cleanup),
       }),
-      onOperationComplete: async (operation, result, args, source) => {
+      onOperationComplete: async (operation, result, args, source, userGesture) => {
         const event = mcpControlRendererEvent(operation, result, args, source);
-        if (event) {
-          sendToRenderer(IPC.event.sessionsChanged, event);
-          plugins.publishDesktopEvent({ kind: "session.changed", payload: event });
-        }
+        await deliverControlRendererEvent({
+          event, operationId: operation.id, source, userGesture,
+          revealMainWindow: deps.revealMainWindow,
+          send: (rendererEvent) => {
+            sendToRenderer(IPC.event.sessionsChanged, rendererEvent);
+            plugins.publishDesktopEvent({ kind: "session.changed", payload: rendererEvent });
+          },
+        });
       },
     });
     state.desktopControl = control;

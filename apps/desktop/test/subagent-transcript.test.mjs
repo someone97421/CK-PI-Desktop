@@ -168,7 +168,7 @@ test("a Task node shows the effective thinking level", () => {
   );
   assert.match(
     runtimeSource,
-    /modelId: record\.modelId,\s*\n\s*thinkingLevel: record\.thinkingLevel,/,
+    /modelId: record\.modelId,\s*thinkingLevel: record\.thinkingLevel,/,
   );
   assert.match(transcriptSource, /function delegateThinkingLevel\(message: UiMessage\)/);
   assert.match(transcriptSource, /value === "off"/);

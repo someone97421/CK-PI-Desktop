@@ -12,10 +12,9 @@ import { goalPromptMode } from "./goal-start";
  * JSON/structured-clone copy (renderer, plugin, remote client) never does.
  */
 import type {
-  GoalClearResult,
   GoalResult,
-  GoalSetStatusRequest,
-  GoalStartRequest,
+  GoalSetStatusResult,
+  GoalClearResult, GoalSetStatusRequest, GoalStartRequest, GoalDueSnapshot,
   MessageUsage,
   ModeClaimResult,
   ModeControlRequest,
@@ -45,6 +44,9 @@ function isPlainMode(mode: string): boolean {
  * user message; the stage brief in the system prompt carries the details. */
 export const MODE_CONTINUATION_CONTENT =
   "Continue the current stage of the active mode run. Follow the stage brief in the system instructions.";
+
+/** Give a temporarily unavailable Agent Host one chance to accept manual Resume. */
+const MANUAL_RESUME_RETRY_MS = 250;
 
 const continuationOrigins = new WeakMap<object, Exclude<ModeTurnOrigin, "user">>();
 
@@ -91,7 +93,7 @@ export function createModeRunCoordinator(deps: {
   const turnRuns = new Map<string, { sessionId: string; runId: string }>();
   const pendingContinuations = new Set<string>();
   const unclaimedGoalContinuations = new Map<string, string>();
-  const goalContinuations = new Map<string, { runId: string; nextDueAt: number }>();
+  const goalContinuations = new Map<string, GoalDueSnapshot>();
   const timedGoalTurns = new Set<string>();
   const pendingReturns = new Map<string, Promise<boolean>>();
 
@@ -153,8 +155,8 @@ export function createModeRunCoordinator(deps: {
       return Boolean(run && run.state === "running" && !run.activeTurnId);
     },
 
-    async resumeGoalContinuation(sessionId: string, runId: string, nextDueAt: number): Promise<unknown> {
-      goalContinuations.set(sessionId, { runId, nextDueAt });
+    async resumeGoalContinuation(sessionId: string, checkpoint: GoalDueSnapshot): Promise<unknown> {
+      goalContinuations.set(sessionId, checkpoint);
       try {
         return await deps.startContinuation(sessionId, "host", GOAL_RESUME_CONTENT);
       } finally {
@@ -192,7 +194,7 @@ export function createModeRunCoordinator(deps: {
         return { definition: { ...ptcSnapshot, legacyPtc: true } };
       }
       const expected = timed ? goalContinuations.get(input.sessionId) : undefined;
-      if (timed && (!expected || run?.id !== expected.runId)) {
+      if (timed && (!expected || run?.id !== expected.lastRunId)) {
         throw Object.assign(new Error("expired Goal continuation"), { errorCode: "MODE_CONTINUATION_SKIPPED" });
       }
       await assertLocalSession(input.sessionId);
@@ -237,7 +239,7 @@ export function createModeRunCoordinator(deps: {
       } else {
         if (expected) {
           const { goal } = await hostCaller.call<GoalResult>("goals.get", { sessionId: input.sessionId });
-          if (goal?.status !== "active" || goal.lastRunId !== run.id || goal.nextDueAt !== expected.nextDueAt) {
+          if (goal?.status !== "active" || goal.lastRunId !== run.id || goal.nextDueAt !== expected.nextDueAt || goal.dueId !== expected.dueId) {
             throw Object.assign(new Error("expired Goal deadline"), { errorCode: "MODE_CONTINUATION_SKIPPED" });
           }
         }
@@ -398,7 +400,9 @@ export function createModeRunCoordinator(deps: {
 
     async setGoalStatus(request: GoalSetStatusRequest): Promise<GoalResult> {
       await assertLocalSession(request.sessionId);
-      const result = await host().call<GoalResult & ModeSettleResult>("goals.setStatus", request);
+      const owner = host();
+      const result = await owner.call<GoalSetStatusResult & ModeSettleResult>("goals.setStatus", request);
+      if (owner !== deps.getHost()) throw Object.assign(new Error("Host changed during goal update"), { errorCode: "HOST_UNAVAILABLE" });
       const { run } = result;
       if (run?.state === "stopped") await abortGoalTurn(request.sessionId, run.id);
       if (run?.state === "paused" && run.activeTurnId) {
@@ -408,7 +412,7 @@ export function createModeRunCoordinator(deps: {
             data: String(error),
           }));
       }
-      if (result.continue) scheduleContinuation(request.sessionId, "host", result.run);
+      if (result.continue) await this.continueResumedGoal(request.sessionId, result);
       return { goal: result.goal };
     },
 
@@ -464,6 +468,64 @@ export function createModeRunCoordinator(deps: {
       const result = await host().call<ModeSettleResult>("modes.resolve", request);
       if (result.continue) scheduleContinuation(request.sessionId, "approval", result.run);
       return result;
+    },
+
+    /**
+     * The Host resumed the session's goal run and no turn holds it:
+     * `goals.setStatus` answered `continue`. That change cleared the goal's
+     * deadline, so nothing else starts its next turn.
+     */
+    async continueResumedGoal(sessionId: string, result: GoalSetStatusResult): Promise<void> {
+      if (deps.isQuitting() || pendingContinuations.has(sessionId)) return;
+      const owner = host();
+      const { goal, resumedRun } = result;
+      const restorePause = async () => {
+        if (!goal || !resumedRun || deps.isQuitting() || deps.getHost() !== owner) return;
+        try {
+          await owner.call("goals.setStatus", {
+            sessionId, status: "paused", expectedRevision: goal.revision, expectedIdleRun: resumedRun,
+          });
+        } catch (error) {
+          // A concurrent claim, new deadline/revision, or transport failure
+          // must not replace the error that stopped admission or verification.
+          deps.logger.app("session", "warn", "manual Goal resume could not restore Pause", {
+            sessionId, data: String(error),
+          });
+        }
+      };
+      // Return admission failures to the Goal bar so it can refresh the
+      // authoritative status. Never enqueue or replay a busy user's turn.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await deps.startContinuation(sessionId, "host", MODE_CONTINUATION_CONTENT);
+          return;
+        } catch (error) {
+          const code = (error as { errorCode?: string })?.errorCode;
+          // An active or queued user turn will continue through settlement.
+          if (code === "AGENT_BUSY") return;
+          if (code !== "AGENT_UNAVAILABLE" || !goal || !resumedRun || attempt === 1) {
+            await restorePause();
+            throw error;
+          }
+          await new Promise((resolve) => setTimeout(resolve, MANUAL_RESUME_RETRY_MS));
+          if (deps.isQuitting() || deps.getHost() !== owner) throw error;
+          const [{ goal: current }, { run }] = await Promise.all([
+            owner.call<GoalResult>("goals.get", { sessionId }),
+            owner.call<ModeRunResult>("modes.get", { sessionId }),
+          ]).catch(async (readError: unknown) => {
+            // An inconclusive read cannot authorize retrying admission. The
+            // original Host can still conditionally pause the unchanged run.
+            await restorePause();
+            throw readError;
+          });
+          if (
+            deps.isQuitting() || deps.getHost() !== owner ||
+            current?.status !== "active" || current.revision !== goal.revision || current.nextDueAt !== null ||
+            run?.id !== resumedRun.id || run.revision !== resumedRun.revision ||
+            run.modeId !== "goal" || run.state !== "running" || run.activeTurnId
+          ) throw error;
+        }
+      }
     },
 
     /** Resume a mode run whose continuation was deferred while waiting on background work. */

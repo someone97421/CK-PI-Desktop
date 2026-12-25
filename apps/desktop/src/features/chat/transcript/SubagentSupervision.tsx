@@ -6,6 +6,7 @@ import type { PluginInlineSupervisionContext, SubagentCollaborationSnapshot, UiM
 import { toolResultPayload } from "../../../lib/tool-presentation";
 import { delegationExecutionKey } from "../../../lib/tool-display";
 import { useLiveSubagentsStore } from "../subagents/live-subagents-store";
+import { isSubagentRunning } from "../../../lib/subagent-live";
 import { useAppStore } from "../../../stores/app-store";
 import { PluginInlineSlot } from "../../../components/PluginInlineSlot";
 
@@ -60,7 +61,7 @@ export function useSubagentExecution(message?: UiMessage) {
   const collaboration = message ? subagentCollaboration(message) : undefined;
   const live = Boolean(sessionId && identity.delegationId && execution !== undefined && !historical &&
     identity.phase !== "finished" && (!identity.status || identity.status === "running") &&
-    (current ? summary?.status === "running" : identity.status === "running" || identity.phase !== undefined));
+    (current ? summary && isSubagentRunning(summary) : identity.status === "running" || identity.phase !== undefined));
   const phase = live && summary?.stopRequested ? "stopping" as const : identity.phase;
   return { ...identity, execution, phase, sessionId, live, summary, parentTurnId: status?.currentTurnId, collaboration };
 }

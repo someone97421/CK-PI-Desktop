@@ -1545,6 +1545,8 @@ export type PluginAppCapabilities = {
   chatTurnInlineViews?: boolean;
   composerInsertReferences?: boolean;
   composerInsertAttachments?: boolean;
+  /** Host brings the main window forward for a click-originated `session/open`. */
+  sessionOpenActivatesWindow?: boolean;
 };
 
 

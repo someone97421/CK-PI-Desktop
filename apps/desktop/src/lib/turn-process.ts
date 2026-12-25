@@ -161,9 +161,11 @@ export function turnProcessPhase({ parts, isActive, failed, stopped, activity }:
   activity?: AgentActivity;
 }): TurnProcessPhase {
   if (failed) return { kind: "failed" };
-  const stoppedRow = parts.some((part) => part.kind === "compaction" ? false
-    : part.kind === "message" ? part.message.status === "aborted"
-      : part.items.some((item) => item.message.status === "aborted"));
+  const last = parts.findLast(part => part.kind !== "compaction");
+  const finalTurn = last?.kind === "message" ? last.message.turnId : last?.items.at(-1)?.message.turnId;
+  const aborted = (message: UiMessage) => message.status === "aborted" && (!finalTurn || message.turnId === finalTurn);
+  const stoppedRow = parts.some(part => part.kind === "message" ? aborted(part.message)
+    : part.kind === "activity" && part.items.some(item => aborted(item.message)));
   if (stopped || stoppedRow) return { kind: "stopped" };
   if (isActive) return { kind: "running", phase: activity?.phase };
   if (turnHasStreamingRows(parts)) return { kind: "unsettled" };
@@ -227,11 +229,12 @@ export function visibleProcessSteps(parts: readonly AssistantTurnPart[], mode: T
 }
 
 /** Use recorded message/tool timing for history; elapsed live time is UI-only. */
-export function turnProcessTiming(parts: readonly AssistantTurnPart[]) {
+export function turnProcessTiming(parts: readonly AssistantTurnPart[], modelMessages?: readonly UiMessage[]) {
   const messages = parts.flatMap((part) => {
     if (part.kind === "compaction") return [];
     return part.kind === "message" ? [part.message] : part.items.map((item) => item.message);
   });
+  if (modelMessages) messages.push(...modelMessages);
   const starts = messages.map((message) => Date.parse(message.createdAt)).filter(Number.isFinite);
   if (starts.length === 0) return { startedAt: undefined, endedAt: undefined };
   const startedAt = Math.min(...starts);
@@ -245,4 +248,16 @@ export function turnProcessTiming(parts: readonly AssistantTurnPart[]) {
     );
   }));
   return { startedAt, endedAt };
+}
+
+export function activeRequestEntries(entries: readonly TranscriptEntry[], tail: TranscriptEntry | null | undefined, turnIds: readonly string[]) {
+  const active = new Set<string>();
+  const ids = new Set(turnIds);
+  const matches = (message: UiMessage) => !!message.turnId && ids.has(message.turnId);
+  for (const entry of tail ? [...entries, tail] : entries) {
+    if (entry.kind !== "assistant-turn") continue;
+    if (entry.modelMessages?.some(matches) || entry.parts.some(part => part.kind === "message"
+      ? matches(part.message) : part.kind === "activity" && part.items.some(item => matches(item.message)))) active.add(entry.id);
+  }
+  return active;
 }

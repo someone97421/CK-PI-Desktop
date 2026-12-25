@@ -397,6 +397,17 @@ export function createApplicationLifecycle({
     );
   }
 
+  async function revealMainWindowForUserAction(): Promise<boolean> {
+    await ensureWindow();
+    const window = state.mainWindow;
+    if (!window || window.isDestroyed() || !(await waitForMenuRenderer(window))) return false;
+    if (window !== state.mainWindow || window.isDestroyed()) return false;
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+    return true;
+  }
+
   function createWindowForLifecycle(showOnReady: boolean): Promise<void> {
     return createWindow({
       showOnReady,
@@ -823,6 +834,7 @@ export function createApplicationLifecycle({
     applyDevelopmentBranding,
     hasVisibleWindow,
     restoreMainWindow,
+    revealMainWindowForUserAction,
     toggleMainWindow,
     updateTrayMenu,
     createTray,

@@ -304,6 +304,10 @@ export function createQueueSlice({
         return;
       }
       runtime.recordUserActivity(sessionId);
+      const promotion = `promote:${sessionId}:${promptId}`;
+      if (pendingSubmissions.has(promotion)) return;
+      pendingSubmissions.add(promotion);
+      queueRefreshes.delete(sessionId);
       set((state) => ({
         ...(state.runningSessions[sessionId] ? { transcriptFollowRequest: { sessionId } } : {}),
         queuedPrompts: promoteQueuedPrompt(
@@ -326,6 +330,8 @@ export function createQueueSlice({
               ? error.message
               : String(error);
         get().showToast(detail, { variant: "error" });
+      } finally {
+        pendingSubmissions.delete(promotion);
       }
     },
 
@@ -375,12 +381,22 @@ export function createQueueSlice({
       set({ transcriptFollowRequest: { sessionId } });
       runtime.insertOptimisticUserMessage(sessionId, message);
       try {
-        await api.steer({
+        const receipt = await api.steer({
           sessionId, expectedTurnId, content, messageId: message.id,
           attachments: draft ? promptAttachmentsFromDraft(draft.fileReferences) : [],
         });
+        if (!receipt.accepted || receipt.turnId !== expectedTurnId) {
+          runtime.retractOptimisticUserMessage(sessionId, message);
+          get().showToast(i18n.t("chat.steeringUnavailable"), { variant: "info" });
+          return false;
+        }
+        if (receipt.messageId && receipt.messageId !== message.id) runtime.retractOptimisticUserMessage(sessionId, message);
         return true;
       } catch (error) {
+        const current = get();
+        if (current.activeSessionId === sessionId && current.messages?.some(row =>
+          row !== message && row.id === message.id && row.turnId === expectedTurnId && row.steering && row.role === "user",
+        )) return true;
         runtime.retractOptimisticUserMessage(sessionId, message);
         const failure = messageErrorFromUnknown(error);
         const code = errorCodeFromUnknown(error) ?? failure.code;
@@ -456,6 +472,8 @@ export function createQueueSlice({
           materializedKey = key;
         }
         if (!sessionId) throw new Error(i18n.t("errors.noActiveSession"));
+        const contextSave = get().pendingModelContextSave?.(sessionId);
+        if (contextSave && !await contextSave) return false;
         if (get().pendingPlans[sessionId]?.status === "pending") return false;
         // Capture this session's immutable annotation objects before awaiting the host.
         // Only accepted, unchanged objects are consumed; edits/new attachments survive.

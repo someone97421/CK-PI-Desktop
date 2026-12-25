@@ -6,10 +6,12 @@ import { IconChevronDown, IconZap } from "../../../components/icons";
 import { TooltipButton } from "../../../components/ui";
 import type { useComposerModelMenu } from "./hooks/useComposerModelMenu";
 import { ThinkingLevelSlider } from "./ThinkingLevelSlider";
+import type { ContextScrubOptions } from "./ModelContextScrub";
 
 type ModelMenuController = ReturnType<typeof useComposerModelMenu>;
 
 export type ComposerModelPickerProps = {
+  contextScrub?: ContextScrubOptions & { capped: boolean };
   t: TFunction;
   controller: ModelMenuController;
   modelLabel: string;
@@ -28,6 +30,7 @@ export type ComposerModelPickerProps = {
 
 /** Model/reasoning picker with its keyboard and focus contract intact. */
 export function ComposerModelPicker({
+  contextScrub,
   t,
   controller,
   modelLabel,
@@ -99,6 +102,7 @@ export function ComposerModelPicker({
           }}
         >
           <span className="composer-model-thinking-model">{modelLabel}</span>
+          {contextScrub?.capped && <span className="model-context-dot" aria-hidden="true" />}
           {thinkingLevel !== "off" ? (
             <span className="composer-model-thinking-level">{thinkingLabel}</span>
           ) : null}
@@ -114,6 +118,7 @@ export function ComposerModelPicker({
       <div className="composer-menu-root" onMouseMove={() => setModelHighlight(-1)} onMouseLeave={() => setModelHighlight(-1)}>
         {rootActions}
         <ComposerModelList
+          scrub={controlsBlocked ? undefined : contextScrub}
           t={t} query={query} setQuery={setQuery}
           modelSearchRef={modelSearchRef} modelListRef={modelListRef}
           modelGroups={modelGroups} modelHighlight={modelHighlight}

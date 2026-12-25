@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect } from "react";
 import { create } from "zustand";
 import type { SubagentLiveSummary } from "@pi-desktop/shared";
 import { api } from "../../../lib/api";
@@ -7,6 +7,7 @@ type LiveSubagentsState = {
   bySession: Record<string, SubagentLiveSummary[]>;
   runningBashBySession: Record<string, number>;
   setSessionSubagents: (sessionId: string, subagents: SubagentLiveSummary[]) => void;
+  clearSessionSubagents: () => void;
   setSessionRunningBash: (sessionId: string, count: number) => void;
   syncRunningBashTasks: (tasks: ReadonlyArray<{ sessionId: string; state: string }>) => void;
 };
@@ -18,6 +19,8 @@ export const useLiveSubagentsStore = create<LiveSubagentsState>((set) => ({
     set((state) => ({
       bySession: { ...state.bySession, [sessionId]: subagents },
     })),
+  clearSessionSubagents: () =>
+    set((state) => (Object.keys(state.bySession).length === 0 ? state : { bySession: {} })),
   setSessionRunningBash: (sessionId, count) =>
     set((state) =>
       state.runningBashBySession[sessionId] === count
@@ -130,6 +133,13 @@ export function ensureLiveSubagentsSubscribed(): void {
     useLiveSubagentsStore.getState().setSessionSubagents(sessionId, subagents);
   });
   api.onBackgroundTasksChanged(syncLiveBackgroundTasks);
+  // The sidecar owns live subagent snapshots and its registry dies with it;
+  // host-reported sidecar loss therefore clears them once. Background Bash
+  // counts belong to host-core and are deliberately left alone.
+  api.onHostStatus((status) => {
+    if (status.component !== "sidecar" || status.ok) return;
+    invalidateLiveSubagents();
+  });
 }
 
 /**
@@ -168,6 +178,33 @@ export function loadLiveSubagents(sessionId: string, options: { force?: boolean 
   loadsInFlight.set(sessionId, request);
 }
 
+/**
+ * Drop every cached live subagent snapshot after the owning sidecar died.
+ * Advances each session epoch so replies from the dead generation cannot
+ * revive a stale snapshot, and forgets the loaded marks so the next read
+ * repopulates from the replacement sidecar. Background Bash counts belong to
+ * host-core and stay untouched.
+ */
+export function invalidateLiveSubagents(): void {
+  const sessions = new Set([
+    ...loadedSessions,
+    ...loadsInFlight.keys(),
+    ...loadRetryTimers.keys(),
+    ...loadRetryAttempts.keys(),
+  ]);
+  for (const sessionId of sessions) {
+    if (sessionId === null) {
+      clearLoadRetry(null);
+      continue;
+    }
+    bumpSessionEpoch(sessionId);
+    clearLoadRetry(sessionId);
+    loadsInFlight.delete(sessionId);
+  }
+  loadedSessions.clear();
+  useLiveSubagentsStore.getState().clearSessionSubagents();
+}
+
 const EMPTY_SUBAGENTS: SubagentLiveSummary[] = [];
 
 /**
@@ -202,17 +239,6 @@ export function useLiveSubagentsPassive(sessionId: string | null | undefined): S
   );
 }
 
-export function useRunningSubagentKeys(sessionId: string | null | undefined) {
-  const subagents = useLiveSubagentsPassive(sessionId);
-  return useMemo(() => {
-    const keys = new Set<string>();
-    for (const item of subagents) {
-      if (item.status === "running") keys.add(item.executionId ?? item.delegationId);
-    }
-    return keys.size ? keys : undefined;
-  }, [subagents]);
-}
-
 // 只补查调度器中活跃的会话，不逐条扫描侧栏历史。具体状态仍走带版本保护的单会话读取。
 function syncActiveSubagentSessions(refresh?: ReadonlySet<string>): void {
   void api.activeSubagentSessions().then(({ sessionIds }) => {
@@ -241,6 +267,33 @@ export function reconnectBackgroundWork(): void {
   syncLiveBackgroundTasks();
 }
 
+// One index per immutable list, shared by all transcript turns and cards.
+const indexes = new WeakMap<SubagentLiveSummary[], ReadonlyMap<string, SubagentLiveSummary>>();
+
+function indexByRun(items: SubagentLiveSummary[]) {
+  let index = indexes.get(items);
+  if (!index) {
+    index = new Map(items.map((item) => [item.executionId ?? item.delegationId, item]));
+    indexes.set(items, index);
+  }
+  return index;
+}
+
+export function useLiveSubagentIndex(sessionId: string | null | undefined) {
+  return indexByRun(useLiveSubagentsPassive(sessionId));
+}
+
+export function useLiveSubagentRun(sessionId: string | null | undefined, delegationId: string) {
+  return useLiveSubagentsStore((state) => sessionId
+    ? indexByRun(state.bySession[sessionId] ?? EMPTY_SUBAGENTS).get(delegationId)
+    : undefined);
+}
+
+/**
+ * App-root bootstrap: subscribe once, seed the background Bash count used by
+ * "Stop all", and load the active session's live subagent snapshot on cache
+ * miss even when TaskDock is not mounted (Goal runs, local tools hidden).
+ */
 export function useLiveSubagentsBootstrap(sessionId: string | null | undefined): void {
   useEffect(() => {
     ensureLiveSubagentsSubscribed();

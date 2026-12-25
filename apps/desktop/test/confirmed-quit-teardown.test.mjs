@@ -36,6 +36,11 @@ const { onConfirmedQuit, resetConfirmedQuitForTests } = await import(
   "../electron/main/bootstrap/confirmed-quit.ts"
 );
 const { createScheduledRunner } = await import("../electron/main/runtime/scheduled-runner.ts");
+const { createBackgroundContinuationCoordinator } = await import("../electron/main/runtime/background-continuations.ts");
+
+const { createSubagentContinuationCoordinator } = await import("../electron/main/runtime/subagent-continuations.ts");
+const { SubagentScheduler } = await import("../../../packages/agent-runtime/src/subagent-scheduler.ts");
+const { getSidecarHealth } = await import("../../../packages/agent-runtime/src/sidecar-health.ts");
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -62,6 +67,7 @@ function installQuitHandler(answers, persistenceOutbox = { flushWithin: async ()
     logger: { app: (_area, level, event) => { if (level === "warn") warnings.push(event); } },
     confirmQuitDialog: async () => answers.shift(),
     disposePowerSaveBlockers: dispose,
+    hasActiveSessionWork: () => true,
   });
   return { state, warnings };
 }

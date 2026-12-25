@@ -13,13 +13,13 @@
 export function sidebarRunningSessions(
   turns: Readonly<Record<string, boolean>>,
   { bySession, runningBashBySession }: {
-    bySession: Readonly<Record<string, readonly { status: string }[]>>;
+    bySession: Readonly<Record<string, readonly { status: string; issue?: string }[]>>;
     runningBashBySession: Readonly<Record<string, number>>;
   },
 ): Record<string, boolean> {
   const running = { ...turns };
   for (const [id, agents] of Object.entries(bySession)) {
-    if (agents.some((agent) => agent.status === "running")) running[id] = true;
+    if (agents.some((agent) => agent.status === "running" && agent.issue !== "outcome_unconfirmed")) running[id] = true;
   }
   for (const [id, count] of Object.entries(runningBashBySession)) {
     if (count > 0) running[id] = true;

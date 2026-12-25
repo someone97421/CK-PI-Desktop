@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import { adoptStandbyLocation, pluginViewTransport } from "./plugin-view-standby";
+import { adoptInitialViewLocation, pluginViewTransport } from "./plugin-view-standby";
+import { createPluginUserGestureState, PLUGIN_USER_GESTURE_EVENTS } from "../shared/plugin-user-gesture";
 import { COMPOSER_FILE_DRAG_TYPE } from "@pi-desktop/shared/file-line-reference";
 import {
   PLUGIN_PANEL_TITLEBAR_HEIGHT,
@@ -82,6 +83,26 @@ if (composerFileLines) {
   }, true);
   window.addEventListener("dragend", () => { composerDragStart = undefined; }, true);
 }
+// A bridge call made directly from a trusted input handler is a user action
+// the host may use to bring the main window forward. The window closes once
+// the event's task ends, so timers and answer callbacks stay background work.
+let gestureResetTimer: ReturnType<typeof setTimeout> | null = null;
+const userGesture = createPluginUserGestureState((reset) => {
+  if (gestureResetTimer !== null) clearTimeout(gestureResetTimer);
+  gestureResetTimer = setTimeout(() => {
+    gestureResetTimer = null;
+    reset();
+  }, 0);
+});
+for (const type of PLUGIN_USER_GESTURE_EVENTS) {
+  window.addEventListener(
+    type,
+    (event) => userGesture.observe(event),
+    { capture: true, passive: true },
+  );
+}
+const isGestureActive = () => userGesture.active();
+
 const bridge = {
   ...(composerFileLines ? {
     capabilities: { composerFileLines: true },
@@ -102,10 +123,19 @@ const bridge = {
     },
   } : {}),
   ...pluginViewTransport,
+  invoke: (channel: string, payload?: Record<string, unknown>) =>
+    pluginViewTransport.invoke(channel, payload, isGestureActive()),
+  send: (channel: string, payload?: Record<string, unknown>) =>
+    pluginViewTransport.send(channel, payload, isGestureActive()),
   on: (event: string, handler: (...args: unknown[]) => void) => {
-    const unsubscribe = subscribeHostEvent(event, handler);
-    adoptStandbyLocation(event, handler);
-    return unsubscribe;
+    let subscribed = true;
+    const deliver = (...args: unknown[]) => { if (subscribed) handler(...args); };
+    const unsubscribe = subscribeHostEvent(event, deliver);
+    adoptInitialViewLocation(event, deliver);
+    return () => {
+      subscribed = false;
+      unsubscribe();
+    };
   },
   /**
    * The launcher input that summoned this panel, or null.

@@ -770,3 +770,8 @@ async fn completion_report_rpc_completed_keeps_command_gate_and_blocked_settles_
         .unwrap();
     assert_eq!(run.wire(), settled["run"]);
 }
+
+#[path = "modes_rpc_tests/manual_resume_tests.rs"]
+mod manual_resume_tests;
+#[path = "modes_rpc_tests/due_resume_tests.rs"]
+mod due_resume_tests;

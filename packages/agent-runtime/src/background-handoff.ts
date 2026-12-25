@@ -12,7 +12,7 @@ function pendingBashId(snapshot: unknown): string | undefined {
 function automaticLaunch({ toolName, details, isError }: ToolResultMessage): boolean {
   if (isError || !isRecord(details)) return false;
   if (toolName === "Bash") return Boolean(pendingBashId(details));
-  return toolName === "Task" && details.status === "running" && typeof details.delegationId === "string";
+  return (toolName === "Task" || toolName === "TaskResume") && details.status === "running" && typeof details.delegationId === "string";
 }
 
 function queryKey({ toolName, details }: ToolResultMessage): string | undefined {

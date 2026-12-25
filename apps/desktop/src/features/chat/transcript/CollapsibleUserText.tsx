@@ -5,21 +5,25 @@ import { Button } from "../../../components/ui";
 import { disclosureKey, useAutomaticDisclosure } from "./disclosure";
 import { useMessageRevealRequest } from "./shared";
 
-export function CollapsibleUserText({ messageId, dir, children }: {
+export function CollapsibleUserText({ messageId, dir, preview, children }: {
   messageId: string;
   dir?: "ltr" | "rtl" | "auto";
-  children: ReactNode;
+  preview?: ReactNode;
+  children: ReactNode | (() => ReactNode);
 }) {
   const { t } = useTranslation();
   const contentId = useId();
   const previewRef = useRef<HTMLDivElement>(null);
   const textRef = useRef<HTMLDivElement>(null);
   const limitRef = useRef<HTMLDivElement>(null);
-  const [overflowing, setOverflowing] = useState(false);
+  const [measuredOverflow, setOverflowing] = useState(false);
+  const bounded = preview !== undefined;
+  const overflowing = bounded || measuredOverflow;
   const request = useMessageRevealRequest(messageId);
   const { open, toggle, titleRef } = useAutomaticDisclosure<HTMLDivElement>(false, request, disclosureKey("user-text", messageId));
 
   useLayoutEffect(() => {
+    if (bounded) return;
     const text = textRef.current;
     const limit = limitRef.current;
     if (!text || !limit) return;
@@ -33,7 +37,7 @@ export function CollapsibleUserText({ messageId, dir, children }: {
     observer.observe(text);
     observer.observe(limit);
     return () => observer.disconnect();
-  }, []);
+  }, [bounded]);
 
   return (
     <div className="user-text-disclosure" ref={titleRef} data-collapsed={overflowing && !open ? "true" : undefined}>
@@ -50,7 +54,7 @@ export function CollapsibleUserText({ messageId, dir, children }: {
               event.target.getBoundingClientRect().bottom > preview.getBoundingClientRect().bottom) toggle();
           }}
         >
-          {children}
+          {bounded && !open ? preview : typeof children === "function" ? children() : children}
         </div>
       </div>
       {overflowing ? (

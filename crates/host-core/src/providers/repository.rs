@@ -105,6 +105,7 @@ pub(crate) fn discovered_plugin_bindings(db: &Database, provider_id: &str) -> Re
                 id: model.model_id,
                 alias,
                 context_window_source: None,
+                context_window_percent: None,
                 max_tokens_source: None,
                 context_window: model.context_window.unwrap_or(DEFAULT_CONTEXT_WINDOW),
                 max_tokens: DEFAULT_MAX_TOKENS,

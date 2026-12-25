@@ -1115,6 +1115,8 @@
   max-width: 82%;
 }
 .subagent-transcript-list > .subagent-failure { margin-block: 8px; }
+.subagent-result { margin-block: 10px; font-size: var(--text-sm-plus); overflow-wrap: anywhere; }
+.subagent-result-body { white-space: pre-wrap; line-height: var(--leading-body); }
 .subagent-transcript-empty { display: grid; min-height: 160px; place-items: center; color: var(--ds-text-muted); }
 .subagent-transcript-jump { bottom: 12px; z-index: 6; }
 .subagent-transcript-composer { flex: none; border-top: 1px solid var(--ds-border-subtle); padding: 10px 14px; }

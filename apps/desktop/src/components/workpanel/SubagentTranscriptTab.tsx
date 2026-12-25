@@ -1,4 +1,6 @@
 import { Fragment, useLayoutEffect, useMemo, useRef } from "react";
+import { liveSubagentOutcome } from "../../lib/subagent-live";
+import { SubagentIssueNotice } from "../../features/chat/transcript/SubagentIssueNotice";
 import { useTranslation } from "react-i18next";
 import { AssistantTurnBody } from "../../features/chat/transcript/AssistantTurnBody";
 import { CollapsibleUserText } from "../../features/chat/transcript/CollapsibleUserText";
@@ -13,7 +15,8 @@ import { useTranscriptSearchFocus } from "../../hooks/use-transcript-search-focu
 import type { AssistantActivityItem } from "../../lib/assistant-turns";
 import { DisclosureAnchorContext } from "../../lib/disclosure-anchor-context";
 import { delegationIdForMessage, type SubagentPanelSelection } from "../../lib/subagent-panel";
-import { collectDelegationFailures, collectDelegationStatuses, collectDelegationTimings, subagentOutcome } from "../../lib/subagent-topology";
+import { collectDelegationResults, collectDelegationStatuses, collectDelegationTimings, subagentOutcome } from "../../lib/subagent-topology";
+import { useLiveSubagentIndex } from "../../features/chat/subagents/live-subagents-store";
 import { buildSubagentTranscript } from "../../lib/subagent-transcript";
 import { TranscriptSearchContext } from "../../lib/transcript-search-context";
 import { SlotSessionProvider } from "../../plugins/renderer-slots/use-slots";
@@ -44,7 +47,8 @@ function SubagentTranscriptSurface({ sessionId, delegationId, selection }: Props
   const selected = result?.selectedTurn;
   const execution = useSubagentExecution(selected?.call);
   const agentName = selected ? result?.agentName || delegateAgentName(selected.call) : "";
-  const { statuses, failures, timings } = useMemo(() => {
+  const liveSubagents = useLiveSubagentIndex(sessionId);
+  const { statuses, results, timings } = useMemo(() => {
     const turns = new Map(result?.turns.map((turn) => [turn.call.id, turn]));
     const items: AssistantActivityItem[] = [];
     for (const message of messages) {
@@ -55,13 +59,13 @@ function SubagentTranscriptSurface({ sessionId, delegationId, selection }: Props
         : { kind: "tool", message });
     }
     return {
-      statuses: collectDelegationStatuses(items),
-      failures: collectDelegationFailures(items),
+      statuses: collectDelegationStatuses(items, { liveSubagents }),
+      results: collectDelegationResults(items),
       timings: collectDelegationTimings(items),
     };
-  }, [messages, result]);
+  }, [messages, result, liveSubagents]);
   const recorded = selected ? subagentOutcome(selected.call, statuses) : undefined;
-  const outcome = recorded === "running" ? execution.summary?.status ?? recorded : recorded;
+  const outcome = recorded === "running" && execution.summary ? liveSubagentOutcome(execution.summary) : recorded;
   const running = outcome === "running" && execution.live;
   const { scrollRef, contentRef, showJump, handleScroll, jumpToLatest, scheduleFollowScroll, releaseFollow, disclosureAnchorNotifier } = useFollowScroll();
   const initialPositionSet = useRef(false);
@@ -133,7 +137,15 @@ function SubagentTranscriptSurface({ sessionId, delegationId, selection }: Props
                   const lastReply = turn.timeline.findLast((item) => item.kind === "reply");
                   const turnActive = turnOutcome === "running" && (turn.call === selected?.call
                     ? running : turn.messages.some((message) => message.status === "streaming"));
-                  const failure = failures.get(delegationIdForMessage(turn.call));
+                  const id = delegationIdForMessage(turn.call);
+                  const details = results.get(id);
+                  const live = liveSubagents.get(id);
+                  const code = details?.code || live?.errorCode || "";
+                  const message = details?.message || live?.error || "";
+                  const failure = code || message ? { code, message } : undefined;
+                  const report = details?.report ?? live?.report;
+                  const reportKind = details?.reportKind ?? live?.reportKind;
+                  const inReply = report && turn.rows.some(row => row.kind === "answer" && row.message.content.trim() === report.trim());
                   const showFailure = failure && turnOutcome !== "completed" && turnOutcome !== "running"
                     && !turn.rows.some(({ kind, message }) => kind === "answer" && message.error?.code === failure.code
                       && (!failure.message || message.error.message.trim() === failure.message));
@@ -158,6 +170,13 @@ function SubagentTranscriptSurface({ sessionId, delegationId, selection }: Props
                           </div>
                         </div>
                       ))}
+                      <SubagentIssueNotice delegationId={id} outcome={turnOutcome} />
+                      {report && report !== message && (!inReply || reportKind === "partial") ? (
+                        <div className="subagent-result">
+                          {reportKind === "partial" ? <strong>{t("chat.subagentPartialOutput")}</strong> : null}
+                          {!inReply ? <div dir="auto" className="subagent-result-body selectable">{report}</div> : null}
+                        </div>
+                      ) : null}
                       {showFailure ? <SubagentFailureCard outcome={turnOutcome} failure={failure} /> : null}
                     </Fragment>
                   );

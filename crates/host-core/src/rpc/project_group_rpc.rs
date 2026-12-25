@@ -7,6 +7,20 @@ use super::{rpc_err, JsonRpcError};
 use crate::state::AppState;
 
 pub(super) fn group_error(error: anyhow::Error) -> JsonRpcError {
+    if let Some(conflict) = error.downcast_ref::<crate::db::ProjectFolderOwnerConflict>() {
+        return JsonRpcError {
+            code: 1008,
+            message: error.to_string(),
+            data: Some(json!({"errorCode":"CONFLICT", "reason":conflict.reason, "ownerName":conflict.owner_name})),
+        };
+    }
+    if let Some(conflict) = error.downcast_ref::<crate::db::ProjectPrimaryConflict>() {
+        return JsonRpcError {
+            code: 1008,
+            message: error.to_string(),
+            data: Some(json!({"errorCode":"CONFLICT", "ownerName":conflict.owner_name})),
+        };
+    }
     rpc_err(1002, error.to_string(), "INVALID_PARAMS")
 }
 

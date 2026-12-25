@@ -1,5 +1,5 @@
 import { useSlotSessionId } from "../../../plugins/renderer-slots/use-slots";
-import { useRunningSubagentKeys } from "../subagents/live-subagents-store";
+import { useLiveSubagentIndex } from "../subagents/live-subagents-store";
 import { memo, useMemo, useRef } from "react";
 import type { AgentActivity } from "@pi-desktop/shared";
 import { ReviewChangeCard } from "../../../components/ReviewChangeCard";
@@ -32,13 +32,15 @@ export const AssistantTurnBody = memo(function AssistantTurnBody({
   const turnProcessActive = !settledTask && isActive;
   // Child execution receipts can arrive before the parent Task update.
   const delegationItemsRef = useRef(summary.toolItems);
-  const delegationItems = reuseReferences(delegationItemsRef.current, summary.toolItems);
+  const delegationItems = reuseReferences(delegationItemsRef.current, entry.reports
+    ? [...summary.toolItems, ...entry.reports.map(message => ({ kind: "tool" as const, message }))]
+    : summary.toolItems);
   delegationItemsRef.current = delegationItems;
   const turnLive = turnProcessActive || (!settledTask && delegationsLive === true);
   const paneSessionId = useSlotSessionId();
   const sessionId = useAppStore((state) => paneSessionId || state.activeSessionId);
-  const liveDelegationIds = useRunningSubagentKeys(sessionId);
-  const rawStatuses = useMemo(() => collectDelegationStatuses(delegationItems, { turnLive, liveDelegationIds }), [delegationItems, turnLive, liveDelegationIds]);
+  const liveSubagents = useLiveSubagentIndex(sessionId);
+  const rawStatuses = useMemo(() => collectDelegationStatuses(delegationItems, { turnLive, liveSubagents }), [delegationItems, turnLive, liveSubagents]);
   const rawTimings = useMemo(() => collectDelegationTimings(delegationItems), [delegationItems]);
   const statusesRef = useRef(rawStatuses);
   const timingsRef = useRef(rawTimings);
@@ -87,10 +89,11 @@ export const AssistantTurnBody = memo(function AssistantTurnBody({
       <>
         <TurnProcess
           turnId={entry.id} processParts={process} turnParts={entry.parts}
+          modelMessages={entry.modelMessages}
           visibleSteps={visibleSteps} isActive={turnProcessActive}
           defaultOpen={defaultProcessOpen}
           failed={summary.hasError || outcome === "failed" || outcome === "timed_out" || outcome === "denied"}
-          stopped={outcome === "stopped" || outcome === "aborted"} activity={runtimeActivity}
+          stopped={summary.stopped || outcome === "stopped" || outcome === "aborted"} activity={runtimeActivity}
         >
           {segments.map((segment) => segment.kind === "run" ? (
             <div className="turn-run-row" key={`run-${segment.key}`}>

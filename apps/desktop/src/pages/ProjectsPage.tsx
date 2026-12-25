@@ -9,13 +9,11 @@ import {
   IconArchive,
   IconArchiveRestore,
   IconChat,
-  IconFileText,
   IconMore,
   IconPencil,
   IconPin,
   IconPlus,
   IconSearch,
-  IconSparkles,
   IconTrash,
   IconX,
 } from "../components/icons";
@@ -499,6 +497,13 @@ export function ProjectsPage() {
                   hiddenCount={hiddenSessionCount}
                   initialCount={INITIAL_VISIBLE_SESSION_COUNT}
                   locale={locale}
+                  onOpenFolder={project.remote ? undefined : () => {
+                    void api.openProjectFolder(project.directory).catch((error) => {
+                      showToast(error instanceof Error ? error.message : String(error), { variant: "error" });
+                    });
+                  }}
+                  onEditInstructions={() => setInstructionsFor(project)}
+                  onEditMemory={() => setMemoryFor(project)}
                   onOpenSession={(sessionId) =>
                     void openProjectSession(project.path, sessionId)
                   }
@@ -562,38 +567,6 @@ export function ProjectsPage() {
                         >
                           <IconChat size={14} />
                           {t("project.newTask")}
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setMenuFor(null);
-                            setInstructionsFor({
-                              name: project.name,
-                              path: project.path,
-                              groupId: project.groupId,
-                              legacy: project.legacy,
-                            });
-                          }}
-                        >
-                          <IconFileText size={14} />
-                          {t("project.editInstructions")}
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setMenuFor(null);
-                            setMemoryFor({
-                              name: project.name,
-                              path: project.path,
-                              groupId: project.groupId,
-                              legacy: project.legacy,
-                            });
-                          }}
-                        >
-                          <IconSparkles size={14} />
-                          {t("project.editMemory")}
                         </button>
                         <button
                           type="button"

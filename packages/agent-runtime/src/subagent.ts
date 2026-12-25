@@ -50,7 +50,7 @@ import {
   type SubagentCollaborationSnapshot,
   type SubagentGuideReceipt,
 } from "@pi-desktop/shared";
-import { reportBoundary, SubagentObserver, type SubagentObservation } from "./subagent-observer.js";
+import { SubagentObserver, type SubagentObservation } from "./subagent-observer.js";
 import {
   SUBAGENT_CHECKPOINT_FORMAT_VERSION,
   SUBAGENT_CONTEXT_CODEC_VERSION,
@@ -65,6 +65,7 @@ import {
   type SubagentCheckpoint,
 } from "./subagent-checkpoint.js";
 import { classifyAgentError } from "./agent-errors.js";
+import { delegationReport, MAX_SUBAGENT_REPORT_CHARS, safeDelegationFailure } from "./delegation-report.js";
 import { readLocalRequestErrorDetails } from "./local-request-errors.js";
 import {
   initialSystemTranscript,
@@ -85,7 +86,6 @@ import {
   buildProviderModel,
   createProviderModels,
   mediaCapabilitiesForProvider,
-  DEFAULT_CONTEXT_WINDOW,
   type RuntimeProviderConfig,
 } from "./provider-binding.js";
 import { resolveCompactionProvider } from "./compaction-model.js";
@@ -140,8 +140,7 @@ export const SUBAGENT_GUIDE_TOOL_NAME = "TaskGuide";
 export const SUBAGENT_INSPECT_TOOL_NAME = "TaskInspect";
 export const SUBAGENT_RESUME_TOOL_NAME = "TaskResume";
 
-/** Bound the final report; periodic reports have their own bounded snapshots. */
-export const MAX_SUBAGENT_REPORT_CHARS = 12_000;
+export { MAX_SUBAGENT_REPORT_CHARS };
 
 export type SubagentRunStatus = SharedSubagentRunStatus;
 
@@ -154,6 +153,7 @@ export type SubagentRunResult = {
   status: SubagentRunStatus;
   /** Text handed back to the parent model. */
   report: string;
+  reportKind?: "final" | "partial" | "diagnostic";
   /** Provider requests the delegate spent. */
   turns: number;
   toolCalls: number;
@@ -173,6 +173,7 @@ export type SubagentRunResult = {
     code: string;
     message: string;
     charactersProduced?: number;
+    resumeId?: string;
   };
 };
 
@@ -184,7 +185,7 @@ export type SubagentToolOutcome = {
 
 export type SubagentRunOptions = {
   definition: SubagentDefinition;
-  sessionId: string;
+  sessionId: string; contextStrategy?: string;
   /** Parent durable turn; child rows are attributed to the same turn. */
   turnId?: string;
   /** `Task` call that owns this delegate. */
@@ -299,16 +300,7 @@ export function composeSubagentSystemPrompt(options: {
     .join("\n\n");
 }
 
-export function boundedReport(value: string): string {
-  const text = value.trim();
-  if (text.length <= MAX_SUBAGENT_REPORT_CHARS) return text;
-  const marker = "\n\n[subagent report truncated]\n\n";
-  const available = MAX_SUBAGENT_REPORT_CHARS - marker.length;
-  const head = reportBoundary(text, Math.ceil(available / 2));
-  const tail = text.length - (available - head);
-  const start = reportBoundary(text, tail) === tail ? tail : tail + 1;
-  return `${text.slice(0, head)}${marker}${text.slice(start)}`;
-}
+export { boundedReport } from "./delegation-report.js";
 
 /** Keep opaque provider/tool-call ids inside the session scratch directory. */
 function scratchPathSegment(value: string): string {
@@ -343,6 +335,7 @@ export class SubagentRun {
   private currentAssistant?: UiMessage;
   private lastReportText = "";
   private lastReportTruncated = false;
+  private partialOutput = "";
   private turns = 0;
   private toolCalls = 0;
   private usage?: MessageUsage;
@@ -587,6 +580,7 @@ export class SubagentRun {
     this.opts.parentToolCallId = parentToolCallId;
     this.executionUsage = undefined;
     this.lastReportText = "";
+    this.partialOutput = "";
     this.lastReportTruncated = false;
     this.streamError = undefined;
     this.pendingProviderRetry = undefined;
@@ -754,7 +748,7 @@ export class SubagentRun {
   private async execute(instruction: string): Promise<SubagentRunResult> {
     const signal = this.runSignal();
     if (signal?.aborted) {
-      return this.result("aborted", "The delegated task was aborted before it started.");
+      return this.result("aborted", "");
     }
     // Recovery state is per execution: a `TaskResume` re-budgets the context and
     // gets its own single overflow attempt, exactly like a new session prompt.
@@ -814,27 +808,15 @@ export class SubagentRun {
       this.finalizeCurrentAssistant();
     }
 
-    if (signal?.aborted) {
-      return this.result("aborted", "The delegated task was aborted.");
-    }
-    if (this.turnAborted) {
-      return this.result("aborted", "The delegated task was aborted.");
+    const partial = this.partialOutput || this.lastReportText;
+    if (signal?.aborted || this.turnAborted || caughtError?.code === "TURN_ABORTED") {
+      return this.result("aborted", partial);
     }
     if (this.contextFailure) {
       return this.result("failed", "", this.contextFailure);
     }
     if (this.mutationTermination) {
-      return this.result("failed", this.lastReportText, this.mutationTermination);
-    }
-    if (caughtError) {
-      if (caughtError.code === "TURN_ABORTED") {
-        return this.result("aborted", "The delegated task was aborted.");
-      }
-      return this.result(
-        "failed",
-        "",
-        this.terminalError({ code: caughtError.code, message: caughtError.message }),
-      );
+      return this.result("failed", partial, this.mutationTermination);
     }
     if (this.streamError) {
       if (this.lastStatus === undefined && !this.opts.fallbackModels?.length && this.turns === 1 &&
@@ -845,24 +827,17 @@ export class SubagentRun {
           this.initialRequestRejected = this.isExplicitProviderRejection(classifyProviderError(failed, this.retryState.status));
         }
       }
-      return this.result("failed", "", this.terminalError(this.streamError));
     }
-    if (!this.lastReportText.trim()) {
-      return this.result("failed", "", {
-        code: "SUBAGENT_NO_REPORT",
-        message: "The subagent finished without writing a report.",
-      });
-    }
+    const failure = caughtError ?? this.streamError;
+    if (failure) return this.result("failed", partial, this.terminalError(failure));
     if (this.lastReportTruncated) {
       const produced = this.lastReportText.length;
-      const stats = ` (${produced} characters produced before truncation)`;
-      return this.result("failed", this.lastReportText, {
-        code: "SUBAGENT_OUTPUT_TRUNCATED",
-        message:
-          `The subagent response exceeded the model's output token limit and was truncated${stats}.`,
-        charactersProduced: produced,
+      return this.result("failed", partial, {
+        code: "SUBAGENT_OUTPUT_TRUNCATED", charactersProduced: produced,
+        ...(this.opts.delegationId ? { resumeId: this.opts.delegationId } : {}),
       });
     }
+    if (!this.lastReportText.trim()) return this.result("failed", "", { code: "SUBAGENT_NO_REPORT" });
     return this.result("completed", this.lastReportText);
   }
 
@@ -907,7 +882,7 @@ export class SubagentRun {
 
   /** Shared model-window budget, retained independently of snapshot format. */
   private contextBudget(messages: readonly AgentMessage[]): ContextBudget {
-    const budget = contextBudgetFor(this.agent.state.model, [...messages]);
+    const budget = contextBudgetFor(this.agent.state.model, [...messages], this.opts.contextStrategy);
     const requestTokens = estimateOutputCapInputTokens({
       messages: messages.filter(
         (message): message is Extract<AgentMessage, { content: unknown }> =>
@@ -1060,7 +1035,7 @@ export class SubagentRun {
     let summary: string | undefined;
     // Do not send a summary request that cannot fit its model's window.
     // Failure retains the original transcript rather than omitting work.
-    if (!compactionSummaryWouldExceedBudget(preparation, budget, binding.model)) {
+    if (!compactionSummaryWouldExceedBudget(preparation, binding.model)) {
       const result = await generateCompactionSummary({
         preparation,
         provider: binding.provider,
@@ -1166,7 +1141,7 @@ export class SubagentRun {
         ?? this.opts.definition.thinkingLevel ?? this.opts.inheritedThinkingLevel ?? this.opts.thinkingLevel;
       const thinking = requested === "omit" ? "omit" : clampThinkingLevel(next.provider, requested);
       const binding = this.bindingFor(next.provider, thinking);
-      const budget = contextBudgetFor(binding.model, carried);
+      const budget = contextBudgetFor(binding.model, carried, this.opts.contextStrategy);
       if (budget.tokens >= budget.hardLimit) {
         this.recordModelFailure(identity, {
           code: "SUBAGENT_CONTEXT_OVERFLOW",
@@ -1186,12 +1161,14 @@ export class SubagentRun {
       this.lastReportText = "";
       this.lastReportTruncated = false;
       this.opts.onModelChange?.(this.provider, this.thinkingLevel);
+      this.partialOutput = "";
       return !this.runSignal().aborted;
     }
     return false;
   }
 
   private recordModelFailure(model: string, error: { code: string; message: string }): void {
+    error = safeDelegationFailure(error);
     this.modelFailures.push({ model, ...error });
     this.emit({
       type: "message_end",
@@ -1296,11 +1273,7 @@ export class SubagentRun {
   private result(
     status: SubagentRunStatus,
     report: string,
-    error?: {
-      code: string;
-      message: string;
-      charactersProduced?: number;
-    },
+    error?: Partial<SubagentRunResult["error"]>,
   ): SubagentRunResult {
     this.executing = false;
     this.lastStatus = status;
@@ -1310,44 +1283,24 @@ export class SubagentRun {
     if (status === "aborted") this.observation.stop("session");
     this.observation.finish(status === "aborted" ? "stopped" : status === "completed" ? "completed" : "failed");
     const name = this.opts.definition.name;
-    const body = report.trim();
+    const text = report.trim();
+    // A degraded run must say so, or the parent would read a partial answer
+    // as a complete one (ADR 0299, decision 4).
     const degradationNote = this.contextDegraded
-      ? "Note: this subagent's context exceeded its model window and older working history was discarded without a summary, so this report may be incomplete."
-      : undefined;
-    const text =
-      status === "completed"
-        ? body
-        : status === "aborted"
-          ? `The ${name} subagent was aborted after ${this.turns} turn(s). Completed actions were not rolled back.\n${this.observation.safe(this.lastReportText, 2000)}`
-          : [
-              `The ${name} subagent failed after ${this.turns} turn(s): ${error?.message ?? "unknown error"}.`,
-              ...(body ? ["Its last output was:", body] : []),
-            ].join("\n\n");
-    const preamble = [
-      ...this.modelFailures.map(
-        (failure) =>
-          `Model ${failure.model} failed (${failure.code}): ${failure.message}`,
-      ),
-      ...(degradationNote ? [degradationNote] : []),
-      ...(this.contextCompactions > 0
-        ? [`Context: the delegate's own context was checkpointed ${this.contextCompactions} time(s) in memory; earlier history was summarized and every tool record is still in the transcript.`]
-        : []),
-    ];
-    const scratchReportPath = this.saveScratchReport(text);
-    let finalReport: string;
-    if (scratchReportPath) {
-      const notice = `Complete subagent report (${text.length} characters) was saved to: ${scratchReportPath}`;
-      finalReport =
-        preamble.length > 0 ? `${preamble.join("\n\n")}\n\n${notice}` : notice;
-    } else {
-      finalReport = boundedReport([...preamble, text].join("\n\n"));
-    }
+      ? "Note: this subagent's context exceeded its model's window and older working history was discarded without a summary, so this report may be incomplete."
+      : this.contextCompactions > 0
+        ? `Context: the delegate's own context was checkpointed ${this.contextCompactions} time(s) in memory; earlier history was summarized and every tool record is still in the transcript.`
+        : undefined;
+    const scratchReportPath = status === "completed" ? this.saveScratchReport(text) : undefined;
+    const body = scratchReportPath
+      ? `Complete subagent report (${text.length} characters) was saved to: ${scratchReportPath}`
+      : text;
     return {
       agentName: name,
       modelId: this.provider.modelId,
       thinkingLevel: this.thinkingLevel,
       status,
-      report: finalReport,
+      ...delegationReport(status, body, error, degradationNote),
       turns: this.turns,
       ...(this.contextDegraded ? { contextDegraded: true } : {}),
       toolCalls: this.toolCalls,
@@ -1359,7 +1312,6 @@ export class SubagentRun {
       ...(this.modelFailures.length ? { modelFailures: [...this.modelFailures] } : {}),
       ...(this.lastReportTruncated ? { outputTruncated: true } : {}),
       ...(scratchReportPath ? { scratchReportPath } : {}),
-      ...(error ? { error } : {}),
     };
   }
 
@@ -1625,13 +1577,20 @@ export class SubagentRun {
         // Identified requests deduplicate; legacy streams still contribute their usage.
         this.usage = addUsage(this.usage, messageUsage);
         this.executionUsage = addUsage(this.executionUsage, messageUsage);
-        // The report is the last assistant text; a call-only turn has none and
-        // must not clear the text an earlier turn already produced.
-        if (content.hasText && content.text.trim() && !failed) {
+        // Failed attempts can only supply partial output. Only a clean
+        // assistant message may replace the report, never a tool-only turn.
+        const text = content.hasText ? content.text : this.currentAssistant?.content ?? "";
+        if (failed || aborted) {
+          if (text.trim()) this.partialOutput = text;
+        } else if (stopReason === "length" || stopReason === "max_tokens") {
+          this.lastReportText = text;
+          this.lastReportTruncated = true;
+          this.partialOutput = "";
+        } else if (content.text.trim()) {
           this.lastReportText = content.text;
+          this.lastReportTruncated = false;
+          this.partialOutput = "";
           this.observation.noteStatement(content.text);
-          this.lastReportTruncated =
-            stopReason === "length" || stopReason === "max_tokens";
         }
         if (retryAttempt !== undefined) {
           this.currentAssistant = {
@@ -1706,9 +1665,8 @@ export class SubagentRun {
   /** Close a bubble left streaming when the run died without a message_end. */
   private finalizeCurrentAssistant(): void {
     if (!this.currentAssistant) return;
-    if (this.currentAssistant.content.trim()) {
-      this.lastReportText = this.currentAssistant.content;
-    }
+    if (this.currentAssistant.content.trim()) this.partialOutput = this.currentAssistant.content;
+    this.streamError ??= safeDelegationFailure({ code: "STREAM_FAILED" });
     const row: UiMessage = { ...this.currentAssistant, status: "aborted" };
     this.currentAssistant = undefined;
     this.emit({ type: "message_end", message: row });

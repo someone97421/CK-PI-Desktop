@@ -169,6 +169,7 @@ export function MessageMeta({
   responseModelId,
   usage,
   usageByModel,
+  legacyUsage,
   responseDurationMs,
   responseOutputTokens,
   responseOutputEstimated,
@@ -178,6 +179,7 @@ export function MessageMeta({
   responseModelId?: string;
   usage?: MessageUsage;
   usageByModel?: readonly TaskModelUsage[];
+  legacyUsage?: MessageUsage[];
   responseDurationMs?: number;
   responseOutputTokens?: number;
   responseOutputEstimated?: boolean;
@@ -217,6 +219,7 @@ export function MessageMeta({
         <TurnUsageCapsule
           usage={usage}
           usageByModel={usageByModel}
+          legacyUsage={legacyUsage}
           throughput={throughput}
           estimated={responseOutputEstimated}
         />

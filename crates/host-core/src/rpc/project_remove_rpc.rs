@@ -45,6 +45,13 @@ pub(super) async fn handle(
         let canonical = canonical_project_path(&primary_path).unwrap_or_else(|| primary_path.clone());
         let group = Database::primary_or_unique_member_group(&groups, &canonical)
             .map_err(|error| rpc_err(1000, error.to_string(), "INTERNAL"))?;
+        // 主项目删除后，借用方仍注册原目录。重试不得将借用方当作新的删除目标。
+        if group.is_none_or(|group| group.identity() != canonical)
+            && st.db.project_id_at_path(&primary_path)
+                .map_err(|error| rpc_err(1000, error.to_string(), "INTERNAL"))?.is_none()
+        {
+            return Ok(json!({"removed":false, "sessionsRemoved":0, "removedPaths":[]}));
+        }
         let could_delete = group.is_some_and(|group| !delete_group || group.identity() == canonical);
         if !could_delete
             && groups.iter().any(|group| group.roots.iter().any(|root| root.path == canonical))
@@ -70,11 +77,11 @@ pub(super) async fn handle(
                 let other_roots: HashSet<_> = groups
                     .iter()
                     .filter(|group| !group.legacy && group.id != stored_group.id)
-                    .flat_map(|group| group.roots.iter().map(|root| root.path.as_str()))
+                    .flat_map(|group| group.roots.iter().map(|root| crate::db::project_path_key(&root.path)))
                     .collect();
                 // 主项目行已按身份加入，真实主目录可能属于另一个项目。
                 for root in stored_group.roots.iter().skip(1) {
-                    if other_roots.contains(root.path.as_str()) {
+                    if other_roots.contains(&crate::db::project_path_key(&root.path)) {
                         continue;
                     }
                     let resolved = st
@@ -469,7 +476,7 @@ mod tests {
         .await
         .unwrap();
         let borrower_id = &borrowing["group"]["id"];
-        call(
+        let third_group = call(
             "project.group.create",
             json!({
                 "name": "Third", "folders": [third, shared]
@@ -608,11 +615,12 @@ mod tests {
             }),
         )
         .await
-        .unwrap();
+        .unwrap_err();
+        assert_eq!(new_owner.data.unwrap()["reason"], "SECONDARY_WITHOUT_OWNER");
         let context = call("project.group.context", json!({ "path": shared }))
             .await
             .unwrap();
-        assert_eq!(context["context"]["groupId"], new_owner["group"]["id"]);
+        assert_eq!(context["context"]["groupId"], third_group["group"]["id"]);
     }
 
     #[tokio::test]

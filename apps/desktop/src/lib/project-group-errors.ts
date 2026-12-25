@@ -7,9 +7,20 @@ export function localizeProjectGroupError(error: unknown, t: TFunction): unknown
     details && typeof details === "object" && "ownerName" in details &&
     typeof details.ownerName === "string"
   ) {
-    return new Error(t("project.primaryFolderInUse", { name: details.ownerName }));
+    const reason = "reason" in details ? details.reason : undefined;
+    const name = details.ownerName;
+    if (reason === "INDEPENDENT_OWNER") return new Error(t("project.secondaryFolderIndependentOwner", { name }));
+    if (reason === "SECONDARY_WITHOUT_OWNER") return new Error(t("project.secondaryFolderNeedsPrimaryOwner", { name }));
+    if (reason === "SHARED_ROOT_IN_USE") return new Error(t("project.sharedRootStillOwnsChats", { name }));
+    return new Error(t("project.primaryFolderInUse", { name }));
   }
   return error;
+}
+
+export function isBusyProjectDeleteError(error: unknown): boolean {
+  if (!error || typeof error !== "object" || !("code" in error) || error.code !== ErrorCodes.CONFLICT) return false;
+  const details = "details" in error ? error.details : null;
+  return !details || typeof details !== "object" || (!("ownerName" in details) && !("reason" in details));
 }
 
 export function localizeProjectDeleteError(error: unknown, t: TFunction): unknown {

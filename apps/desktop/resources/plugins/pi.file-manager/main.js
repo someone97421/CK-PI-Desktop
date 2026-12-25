@@ -266,12 +266,12 @@ async function currentRoot() {
 }
 
 /**
- * 组形状：path / name 是组的**主根**（与 pi.workspace.get 完全一致），projectId
- * 与 roots 原样透传给视图（宿主没给就一个都不带）。视图只从这里认「这是哪个组、
- * 一共有哪些 folder」，当前看的是哪个由 prefs.projectRoots 推导。
+ * The view identifies the group by its primary root, which can differ from
+ * workspace.path when the active session still belongs to a secondary root.
+ * The folder being browsed is tracked separately in prefs.projectRoots.
  */
 async function projectGroup(workspace) {
-  const project = workspace?.path ? rootPayload(workspace, primaryRootOf(rootsOf(workspace))) : null;
+  const project = workspace?.path ? rootPayload(workspace, projectPrimaryRoot(workspace)) : null;
   // 空草稿不能借用其他页面的活动会话目录。
   if (workspaceScope.getStore() === null || isRemoteWorkspace(workspace) || !pi.session?.getActiveDirectory) return project;
   let directory;
@@ -561,11 +561,16 @@ function primaryRootOf(roots) {
   return roots.find((entry) => entry.primary === true) ?? roots[0];
 }
 
+// Both view payloads and their receivers must use the same project identity.
+function projectPrimaryRoot(workspace) {
+  return primaryRootOf(rootsOf(workspace));
+}
+
 /** 记忆键：优先 projectId；宿主没给就退回主根路径（前缀让两种键不会互相撞上）。 */
 function projectKeyOf(workspace) {
   return typeof workspace.projectId === "string" && workspace.projectId
     ? `p:${workspace.projectId}`
-    : `r:${workspace.path}`;
+    : `r:${projectPrimaryRoot(workspace).path}`;
 }
 
 /**
@@ -1451,10 +1456,12 @@ const unsafeIndex = () => fail("GIT_INDEX_BLOCKED", "The index contains a protec
 async function gitContext(payload) {
   const ws = await scopedWorkspace();
   gitViewEpoch ||= gitEpoch();
-  if (!ws?.path || isRemoteWorkspace(ws) || payload.external || payload.workspacePath !== ws.path ||
-      (payload.projectId || null) !== (ws.projectId || null) || payload.rootPath !== selectedRootOf(ws).path) throw staleGit();
+  if (!ws?.path || isRemoteWorkspace(ws) || payload.external) throw staleGit();
+  const primaryPath = projectPrimaryRoot(ws).path;
+  if (payload.workspacePath !== primaryPath || (payload.projectId || null) !== (ws.projectId || null) ||
+      payload.rootPath !== selectedRootOf(ws).path) throw staleGit();
   return { root: payload.rootPath, nested: rootsOf(ws).map(r => r.path).filter(p => isInside(payload.rootPath, p)),
-    key: JSON.stringify([gitViewEpoch, ws.path, ws.projectId, ws.sessionId, payload.rootPath, rootsOf(ws).map(r => r.path)]) };
+    key: JSON.stringify([gitViewEpoch, primaryPath, ws.path, ws.projectId, ws.sessionId, payload.rootPath, rootsOf(ws).map(r => r.path)]) };
 }
 
 // Git uses '/' on every OS. Do not normalize an unsafe spelling into a different file.
@@ -3957,7 +3964,7 @@ async function persistPrefs(payload) {
   let previous;
   if (touchesRoots) {
     const workspace = await scopedWorkspace().catch(() => null);
-    workspacePath = workspace?.path ?? null;
+    workspacePath = workspace?.path ? projectPrimaryRoot(workspace).path : null;
     if (payload.workspacePath !== undefined &&
         (typeof workspacePath !== "string" || typeof payload.workspacePath !== "string" || !samePath(payload.workspacePath, workspacePath))) {
       throw fail('WORKSPACE_CHANGED', 'The workspace changed before the folder selection was saved.');
@@ -3981,9 +3988,7 @@ async function persistPrefs(payload) {
 }
 
 async function handleHello(workspace) {
-  // 组形状（主根）+ 偏好。这里**不是**当前基点：视图按 workspace.get 的同一形状
-  // 认这个字段，基点由 prefs.projectRoots 推导（两条投递路径形状一致，
-  // 「r:<主根路径>」这个记忆键才是稳的）。
+  // The project identity is separate from the browse root selected in preferences.
   const root = await projectGroup(workspace);
   return {
     ok: true,
@@ -4095,7 +4100,7 @@ async function invokeInWorkspace(channel, payload) {
     }
     if (payload?.workspacePath !== undefined &&
         (typeof workspace?.path !== "string" || typeof payload.workspacePath !== "string" ||
-          !samePath(payload.workspacePath, workspace.path))) {
+          !samePath(payload.workspacePath, projectPrimaryRoot(workspace).path))) {
       throw fail("WORKSPACE_CHANGED", "The workspace changed while the file was loading");
     }
     if (isRemoteWorkspace(workspace) && channel !== "fm.link.open") {
@@ -4189,7 +4194,7 @@ async function onContextCardItems(input, options) {
   let history;
   try {
     history = await CHANNELS["fm.git.history"]({
-      workspacePath: ws.path,
+      workspacePath: projectPrimaryRoot(ws).path,
       projectId: ws.projectId,
       rootPath: root.path,
       limit: HISTORY_CARD_ROWS,

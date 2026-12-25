@@ -136,7 +136,9 @@ test("bulk tab closing retains the target and releases Browser resources", () =>
 
   assert.deepEqual(get().workPanelTabs, []);
   assert.equal(get().activeWorkPanelTabId, null);
-  assert.equal(get().workPanelOpen, true);
+  assert.equal(get().workPanelOpen, false);
+  assert.equal(get().workPanelContexts.A.open, false);
+  assert.equal(get().workPanelWidth, 420);
   assert.equal(get().workPanelFileRequest, null);
   assert.deepEqual(get().workPanelContexts.A.tabs, []);
   assert.deepEqual(get().sideChats, {});

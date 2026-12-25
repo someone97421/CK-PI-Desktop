@@ -10,8 +10,8 @@ import {
 } from "node:fs";
 import type { Stats } from "node:fs";
 import { open as openFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
@@ -313,6 +313,7 @@ export type PluginPanelBridgeContext = {
   senderId?: number;
   /** Absolute path recorded by the panel preload for a real drop gesture. */
   droppedPath?: string;
+  userGesture?: boolean;
   workspaceScope?: { path: string; name: string } | null;
   remoteSession?: PluginActiveSession;
 };
@@ -1508,6 +1509,10 @@ export class PluginRuntime {
   private ipcSubscriptions = new Map<string, string>();
   private readonly toolInvocations = new PluginToolInvocations();
   private readonly rendererCalls = new RendererCallRelay();
+  /** Gesture tokens issued for one in-flight plugin UI call, keyed by plugin id. */
+  private readonly activeGestureTokens = new Map<string, Set<string>>();
+  /** Whether the current child host-API call runs inside a trusted UI gesture. */
+  private readonly userGestureContext = new AsyncLocalStorage<boolean>();
   private completeRate = new Map<string, { windowStart: number; count: number }>();
   /**
    * File accesses the user allowed for the rest of the run, keyed
@@ -1797,16 +1802,35 @@ export class PluginRuntime {
    * The `plugin.call` relay: a renderer slot component asks its own plugin
    * for one JSON answer (`docs/plugin-plan/render/plugin-call/`).
    */
-  async callRenderer(pluginId: string, method: string, args: unknown): Promise<unknown> {
+  async callRenderer(
+    pluginId: string,
+    method: string,
+    args: unknown,
+    userGesture = false,
+  ): Promise<unknown> {
     const loaded = this.loaded.get(pluginId);
-    return this.rendererCalls.call(
-      pluginId,
-      loaded?.child ? loaded : undefined,
-      method,
-      args,
-      (plugin, payload, timeoutMs) =>
-        this.sendToChild(plugin, { t: "call", method: "renderer.call", payload }, timeoutMs),
-    );
+    const gestureToken = this.beginUserGesture(pluginId, userGesture === true);
+    try {
+      return await this.rendererCalls.call(
+        pluginId,
+        loaded?.child ? loaded : undefined,
+        method,
+        args,
+        (plugin, payload, timeoutMs) =>
+          this.sendToChild(
+            plugin,
+            {
+              t: "call",
+              method: "renderer.call",
+              payload,
+              ...(gestureToken ? { userGestureToken: gestureToken } : {}),
+            },
+            timeoutMs,
+          ),
+      );
+    } finally {
+      this.endUserGesture(pluginId, gestureToken);
+    }
   }
 
   /** User-facing transform actions from loaded plugins with explicit consent. */
@@ -2774,16 +2798,54 @@ export class PluginRuntime {
     }
   }
 
+  hasVoiceRecording(): boolean {
+    const state = this.services.voiceRecorder?.control("state");
+    return state === "recording" || state === "preview";
+  }
+
   async invokePanelBridge(
     pluginId: string,
     channel: string,
     payload?: Record<string, unknown>,
     context?: PluginPanelBridgeContext,
   ): Promise<unknown> {
-    const invoke = () => this.toolInvocations.withoutContext(() => this.invokePanelWithoutToolContext(pluginId, channel, payload, context));
-    return context?.remoteSession && context.workspaceScope
-      ? remotePanelWorkspace.run(context.workspaceScope.path, invoke)
-      : invoke();
+    const gestureToken = this.beginUserGesture(pluginId, context?.userGesture === true);
+    try {
+      const invoke = () => this.toolInvocations.withoutContext(() =>
+        this.invokePanelWithoutToolContext(pluginId, channel, payload, context, gestureToken),
+      );
+      return await (context?.remoteSession && context.workspaceScope
+        ? remotePanelWorkspace.run(context.workspaceScope.path, invoke)
+        : invoke());
+    } finally {
+      this.endUserGesture(pluginId, gestureToken);
+    }
+  }
+
+  private beginUserGesture(pluginId: string, userGesture: boolean): string | undefined {
+    if (!userGesture) return undefined;
+    const token = randomUUID();
+    let tokens = this.activeGestureTokens.get(pluginId);
+    if (!tokens) {
+      tokens = new Set();
+      this.activeGestureTokens.set(pluginId, tokens);
+    }
+    tokens.add(token);
+    return token;
+  }
+
+  private endUserGesture(pluginId: string, token: string | undefined): void {
+    if (!token) return;
+    const tokens = this.activeGestureTokens.get(pluginId);
+    if (!tokens) return;
+    tokens.delete(token);
+    if (tokens.size === 0) this.activeGestureTokens.delete(pluginId);
+  }
+
+  private acceptUserGestureToken(pluginId: string, invocationId: unknown, token: unknown): boolean {
+    if (invocationId !== undefined) return false;
+    if (typeof token !== "string" || !token) return false;
+    return this.activeGestureTokens.get(pluginId)?.has(token) === true;
   }
 
   private async invokePanelWithoutToolContext(
@@ -2791,6 +2853,7 @@ export class PluginRuntime {
     channel: string,
     payload?: Record<string, unknown>,
     context?: PluginPanelBridgeContext,
+    gestureToken?: string,
   ): Promise<unknown> {
     const loaded = this.loaded.get(pluginId);
     if (!loaded) throw apiError("NOT_FOUND", `plugin not loaded: ${pluginId}`);
@@ -2802,6 +2865,7 @@ export class PluginRuntime {
       t: "call",
       method: "panel.invoke",
       payload: { channel, payload: payload ?? {}, workspaceScope: context?.workspaceScope, remoteSession: context?.remoteSession },
+      ...(gestureToken ? { userGestureToken: gestureToken } : {}),
     }, PLUGIN_PANEL_TIMEOUT_MS);
     if (PANEL_SKILL_CHANNELS.has(channel)) return forwardToPanel();
     if (artifactChannels.includes(channel)) return this.dispatchHostCall(loaded, channel, [payload]);
@@ -3090,7 +3154,10 @@ export class PluginRuntime {
           if (!this.services.handleExpertStateCall) throw apiError("UNSUPPORTED", "Expert state API unavailable");
           return this.services.handleExpertStateCall(loaded.manifest.id, message.api, message.args ?? []);
         }
-        const dispatch = () => this.dispatchHostCall(loaded, String(message.api ?? ""), message.args ?? []);
+        const userGesture = this.acceptUserGestureToken(loaded.manifest.id, message.invocationId, message.userGestureToken);
+        const dispatch = () => this.userGestureContext.run(userGesture, () =>
+          this.dispatchHostCall(loaded, String(message.api ?? ""), message.args ?? []),
+        );
         if (typeof message.panelCallId !== "string") return dispatch();
         const workspace = loaded.pending.get(message.panelCallId)?.panelWorkspace;
         if (workspace === undefined) throw apiError("NOT_FOUND", "remote panel invocation has ended");
@@ -6091,6 +6158,7 @@ export class PluginRuntime {
           chatTurnInlineViews: true,
           composerInsertAttachments: Boolean(this.services.insertComposerAttachments),
           composerSessionSuggestions: true,
+          sessionOpenActivatesWindow: true,
         }),
         getAppearance: async () =>
           this.services.getAppearance?.() ?? {
@@ -6573,11 +6641,16 @@ export class PluginRuntime {
           }
           try {
             const invocation = this.inFlightTool(pluginId);
+            const userGesture =
+              operation === "session/open" &&
+              invocation === undefined &&
+              this.userGestureContext.getStore() === true;
             const result = await this.services.desktopControl.invoke({
               operation,
               args,
               confirm: passwordAuthorizedRemote || input.confirm === true,
               source: "plugin",
+              ...(userGesture ? { userGesture: true } : {}),
               pluginContext: {
                 pluginId,
                 ...(invocation?.sessionId ? { sessionId: invocation.sessionId } : {}),

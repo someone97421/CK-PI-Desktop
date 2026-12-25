@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useBlockingOverlay } from "../lib/blocking-overlay";
 import { portalToBody } from "../lib/portal-visibility";
 import { useTranslation } from "react-i18next";
-import { localizeProjectDeleteError } from "../lib/project-group-errors";
+import { isBusyProjectDeleteError, localizeProjectDeleteError } from "../lib/project-group-errors";
 import { useAppStore } from "../stores/app-store";
 import { OverlayBackdrop, Button, TooltipButton } from "./ui";
 import { IconCircleAlert, IconClose, IconStop, IconTrash } from "./icons";
@@ -89,18 +89,15 @@ export function ProjectDeleteDialog({
     busyRef.current = true;
     setBusy(true);
     try {
-      // A live turn still owns its session's tools and transcript, so the host
-      // refuses the bulk delete until every attached session is idle. Stopping
-      // the listed sessions is the step the confirm button names; a turn that
-      // starts after this loop still makes the host refuse with CONFLICT below,
-      // which is why the refusal path stays reachable.
-      for (const sessionId of runningSessionIds) {
-        await abortSession(sessionId);
+      const remove = () => deleteProject(project.path, project.deleteGroup ? { deleteGroup: true } : undefined);
+      // 共享目录冲突不能靠停止会话解决，先请宿主确认拒绝原因。
+      try {
+        await remove();
+      } catch (error) {
+        if (!runningSessionIds.length || !isBusyProjectDeleteError(error)) throw error;
+        for (const sessionId of runningSessionIds) await abortSession(sessionId);
+        await remove();
       }
-      await deleteProject(
-        project.path,
-        project.deleteGroup ? { deleteGroup: true } : undefined,
-      );
       await onDeleted();
     } catch (error) {
       onError(localizeProjectDeleteError(error, t));

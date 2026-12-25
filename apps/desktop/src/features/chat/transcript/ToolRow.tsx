@@ -4,6 +4,7 @@ import { subagentGuidance } from "../../../lib/subagent-guidance";
 import { SubagentGuidanceMessage } from "./SubagentGuidanceMessage";
 import { useChatSessionCapability } from "../../../hooks/use-chat-session-capability";
 import { SubagentStopButton } from "./SubagentStopButton";
+import { SubagentIssueNotice } from "./SubagentIssueNotice";
 import { PlanHistoryCard } from "./PlanHistoryCard";
 import { planSubmission } from "../../../lib/plan-history";
 import { reviewChangeFromMessage } from "../../../lib/workspace-review";
@@ -113,6 +114,12 @@ type ToolRowProps = {
  * depend on that message and their nested run; topology rows additionally
  * depend on the status/timing for their own delegation, not on Map identity.
  */
+function isSteeringSkip(result: unknown): boolean {
+  if (!result || typeof result !== "object" || !("details" in result)) return false;
+  const details = result.details;
+  return !!details && typeof details === "object" && "steeringSkipped" in details && details.steeringSkipped === true;
+}
+
 function toolRowPropsEqual(
   previous: ToolRowProps,
   next: ToolRowProps,
@@ -191,12 +198,13 @@ function HostToolRow({
   const { fileMenu, openFileMenu, closeFileMenu } = useChatFileMenu();
   const openSubagentTab = useAppStore((s) => s.openSubagentTab);
   const activeWorkPanelTabId = useAppStore((s) => s.activeWorkPanelTabId);
-  const status = message.toolStatus;
+  const skipped = isSteeringSkip(message.toolResult);
+  const status = skipped ? undefined : message.toolStatus;
   const action = getToolAction(message.toolName);
   // A run row states what the command did, not what the call around it did: an
   // exit code the shell reported outranks a tool call that came back fine
   // (D227). Property reads only, so a streaming row can afford it every tick.
-  const run = action === "run" ? runOutcome(message) : null;
+  const run = action === "run" && !skipped ? runOutcome(message) : null;
   const failed = status === "error" || run === "failed";
   // 最后一个活动分组的末条工具默认展开，与思考内容的可见性无关。
   // 失败和拒绝只显示在行标题中，不自动展开详情。
@@ -301,7 +309,8 @@ function HostToolRow({
       ].filter(Boolean).join(" · ")
     : lifecycle ? rosterSummary : argSummary;
   const childExecution = useSubagentExecution(message);
-  const statusLabel = outcome === "running" && !childExecution.live ? t("chat.subagentHistorical")
+  const statusLabel = skipped ? t("chat.toolSkippedForSteering")
+    : outcome === "running" && !childExecution.live ? t("chat.subagentHistorical")
     : outcome === "running" && childExecution.phase === "stopping" ? t("chat.subagentStoppingNow")
     : outcome === "running" && childExecution.phase === "guiding" ? t("chat.subagentGuidingNow") : creating
     ? t("chat.subagentCreating")
@@ -373,7 +382,7 @@ function HostToolRow({
     <div
       className={`tool-row ${variant === "topology" ? "subagent-topology-node" : ""} ${
         renderedOpen ? "open" : ""
-      } status-${run === "failed" ? "error" : status || "success"}${outcome ? ` outcome-${outcome.replaceAll("_", "-")}` : ""}${creating ? " outcome-creating" : ""}`}
+      } status-${skipped ? "skipped" : run === "failed" ? "error" : status || "success"}${outcome ? ` outcome-${outcome.replaceAll("_", "-")}` : ""}${creating ? " outcome-creating" : ""}`}
       role={variant === "topology" ? "listitem" : "region"}
       data-message-id={message.id}
       aria-label={`${t("chat.toolCall")}: ${rawName}${agentName ? `, ${agentName}` : ""}${modelLabel ? `, ${modelLabel}` : ""}${statusLabel ? `, ${statusLabel}` : ""}`}
@@ -431,6 +440,7 @@ function HostToolRow({
                 {summary}
               </span>
             ) : null}
+            {panelSelectionId ? <SubagentIssueNotice delegationId={panelSelectionId} outcome={outcome} /> : null}
             {activitySummary ? (
               <span className="subagent-topology-node-steps" title={activitySummary}>
                 {activitySummary}
@@ -511,7 +521,7 @@ function HostToolRow({
               </span>
             ) : null}
             <ToolChips chips={chips} />
-            {runHead && statusLabel ? (
+            {skipped ? <span className="tool-row-status">{statusLabel}</span> : runHead && statusLabel ? (
               <span
                 className={`tool-row-state ${statusTone}`}
                 role="status"

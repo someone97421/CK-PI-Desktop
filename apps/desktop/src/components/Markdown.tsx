@@ -416,6 +416,7 @@ const MarkdownBlockContext = createContext({
 const MarkdownBaseDirContext = createContext("");
 /** 本地图片及其占位按钮共享菜单；链接和行内代码由 FileRefTarget 提供文件操作。 */
 const MarkdownFileMenuContext = createContext<OpenMarkdownFileMenu | null>(null);
+const MarkdownLinkLabelContext = createContext(false);
 
 type OpenMarkdownFileMenu = (
   event: React.MouseEvent<HTMLElement>,
@@ -512,8 +513,9 @@ function InlineCode({
   const baseDir = useContext(MarkdownBaseDirContext);
   const openFileRef = useOpenChatFileRef();
   const text = typeof children === "string" ? children : null;
+  const inLinkLabel = useContext(MarkdownLinkLabelContext);
   const target =
-    text && !className && !text.includes("\n")
+    !inLinkLabel && text && !className && !text.includes("\n")
       ? resolvePreviewTarget(text, root, baseDir)
       : null;
   const urlTitle = usePreviewTitle("url");
@@ -740,7 +742,7 @@ function Anchor({
         target="_blank"
         rel="noopener noreferrer"
       >
-        {children}
+        <MarkdownLinkLabelContext.Provider value={Boolean(href)}>{children}</MarkdownLinkLabelContext.Provider>
       </a>
       <ContextMenu state={contextMenu} onClose={closeContextMenu} />
     </>

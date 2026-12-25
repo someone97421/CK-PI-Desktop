@@ -14,18 +14,19 @@ test("session launch resolves Jev credentials only for opted-in Agent and PTC mo
   const priorHome = process.env.HOME;
   process.env.HOME = temp;
   try {
-    const bundle = join(temp, "session-launch.mjs");
+    const bundleDir = join(temp, "bundle");
     await build({
       stdin: { contents: `export * from "./session-launch";`,
         resolveDir: join(root, "apps/desktop/electron/main/runtime") },
-      outfile: bundle,
+      outdir: bundleDir,
       bundle: true,
       platform: "node",
       format: "esm",
       packages: "external",
+      splitting: true,
       nodePaths: [join(root, "apps/desktop/node_modules")],
     });
-    const { createSessionLaunchRuntime } = await import(pathToFileURL(bundle).href);
+    const { createSessionLaunchRuntime } = await import(pathToFileURL(join(bundleDir, "stdin.js")).href);
     const provider = {
       id: "fixture-provider",
       name: "Fixture provider",

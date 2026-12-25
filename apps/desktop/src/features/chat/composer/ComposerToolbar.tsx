@@ -22,6 +22,7 @@ import { modeErrorMessage } from "../../modes/mode-run-model";
 import { ComposerPermissionPicker } from "./ComposerPermissionPicker";
 import { ComposerRemoteOptions } from "./ComposerRemoteOptions";
 import { ContextUsageInspector } from "../../../components/ContextUsageInspector";
+import { composerContextUsage, resolveContextCapacity } from "../../../lib/context-usage";
 import { ComposerControlSlots } from "./ComposerControlSlots";
 import { TooltipButton } from "../../../components/ui";
 import {
@@ -31,6 +32,7 @@ import {
   IconStop,
   IconUndo2,
 } from "../../../components/icons";
+import { isSubagentRunning } from "../../../lib/subagent-live";
 import type { ComposerTaskKind } from "./task-chip";
 import { ComposerModelPicker } from "./ComposerModelPicker";
 import type { useComposerModelMenu } from "./hooks/useComposerModelMenu";
@@ -255,6 +257,10 @@ export function ComposerToolbar({
       showToast(error instanceof Error ? error.message : String(error), { variant: "error" });
     }
   };
+  const live = useAppStore(state => state.liveContextWindows);
+  const capped = useAppStore(state => resolveContextCapacity(providerId, modelId, state.providerModels, state.providers, live)?.capped ?? false);
+  const strategy = useAppStore(state => state.settings?.contextStrategy);
+  const commit = useAppStore(state => state.setModelContextPercent);
   const controls = (
     <ToolbarScroll>
       <div className="composer-left">
@@ -362,6 +368,7 @@ export function ComposerToolbar({
         {contextUsage ? <ContextUsageInspector {...contextUsage} /> : null}
         <ModelSwitchIndicator sessionId={workSessionId} />
         <ComposerModelPicker
+          contextScrub={{ capped, strategy, live, commit, used: contextUsage ? composerContextUsage(contextUsage).usedTokens : 0 }}
           t={t}
           controller={modelMenu}
           modelLabel={modelLabel}
@@ -487,7 +494,7 @@ function StopAllButton({
   showToast: AppState["showToast"];
 }) {
   const liveSubagents = useLiveSubagentsPassive(sessionId);
-  const runningSubagents = liveSubagents.filter((item) => item.status === "running").length;
+  const runningSubagents = liveSubagents.filter(isSubagentRunning).length;
   const runningBash = useLiveSubagentsStore((state) =>
     sessionId ? (state.runningBashBySession[sessionId] ?? 0) : 0,
   );

@@ -58,7 +58,6 @@ export class AgentSidecar extends RuntimeAgentSidecar {
         command: process.execPath,
         // macOS merges bundled, system and extra CAs in the sidecar.
         args: [
-          "--max-old-space-size=2048",
           ...(process.platform === "darwin" ? [] : ["--use-system-ca"]),
           resolveSidecarEntry(),
         ],

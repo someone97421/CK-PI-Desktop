@@ -66,8 +66,12 @@ export function currentWorkPanelContext(state: AppState): WorkPanelContext {
     tabs: state.workPanelTabs,
     activeTabId: state.activeWorkPanelTabId,
   });
+  const dismissed = state.activeSessionId
+    ? state.workPanelContexts[state.activeSessionId]?.dismissed
+    : undefined;
   return {
     open: state.workPanelOpen,
+    ...(dismissed ? { dismissed: true } : {}),
     tabs: tabs.tabs,
     activeTabId: tabs.activeTabId,
     fileRequest: state.workPanelFileRequest,
@@ -172,6 +176,8 @@ export function createWorkPanelSlice({
     if (!tab || tab.kind !== "file" || !tab.resource) return null;
     return createWorkPanelFileRequest(tab, ++workPanelFileRequestSeq);
   };
+  const nextOpenAfterClose = (open: boolean, tabs: readonly WorkPanelTab[], closed: boolean) =>
+    closed && !tabs.length ? false : open;
   const closePluginTab = (sessionId: string, tab: WorkPanelTab) => {
     if (tab.kind !== "plugin") return;
     // 项目级和全局视图可能仍由其他对话共享，关闭一个标签不代表释放实例。
@@ -226,12 +232,18 @@ export function createWorkPanelSlice({
     const sessionId = state.activeSessionId;
     if (!sessionId) return;
     const context = currentWorkPanelContext(state);
+    const reopened: WorkPanelContext = {
+      open: true,
+      tabs: context.tabs,
+      activeTabId: context.activeTabId,
+      fileRequest: context.fileRequest,
+    };
     set({
       workPanelOpen: true,
       workPanelRevealNonce: state.workPanelRevealNonce + 1,
       workPanelContexts: {
         ...state.workPanelContexts,
-        [sessionId]: { ...context, open: true },
+        [sessionId]: reopened,
       },
     });
   },
@@ -462,10 +474,20 @@ export function createWorkPanelSlice({
           ? Object.fromEntries(Object.entries(state.sideChatTranscripts).filter(([id]) => id !== releasedSessionId))
           : state.sideChatTranscripts;
       const fileRequest = nextFileRequest(activeTab) ?? state.workPanelFileRequest;
+      const closedAny = next.tabs !== state.workPanelTabs;
+      const nextOpen = nextOpenAfterClose(
+        state.workPanelOpen,
+        next.tabs,
+        closedAny,
+      );
+      const dismissed = closedAny && next.tabs.length === 0
+        ? true
+        : state.workPanelContexts[sessionId]?.dismissed;
       const nextContext: WorkPanelContext = {
-        // Closing the final tab leaves the panel open so the user can choose
-        // another tool from the new-tab launcher instead of losing the dock.
-        open: state.workPanelOpen,
+        // Closing the final tab collapses this session's panel; an explicit
+        // reopen reveals the New launcher again.
+        open: nextOpen,
+        ...(dismissed ? { dismissed: true } : {}),
         tabs: next.tabs,
         activeTabId: next.activeTabId,
         fileRequest,
@@ -475,7 +497,7 @@ export function createWorkPanelSlice({
         sideChatTranscripts,
         workPanelTabs: next.tabs,
         activeWorkPanelTabId: next.activeTabId,
-        workPanelOpen: state.workPanelOpen,
+        workPanelOpen: nextOpen,
         workPanelFileRequest: fileRequest,
         workPanelContexts: {
           ...state.workPanelContexts,
@@ -499,8 +521,11 @@ export function createWorkPanelSlice({
     }
     const activeTab = next.tabs.find((tab) => tab.id === next.activeTabId);
     const fileRequest = nextFileRequest(activeTab) ?? current.workPanelFileRequest;
+    const nextOpen = nextOpenAfterClose(current.workPanelOpen, next.tabs, true);
+    const dismissed = current.workPanelContexts[sessionId]?.dismissed;
     const nextContext: WorkPanelContext = {
-      open: current.workPanelOpen,
+      open: nextOpen,
+      ...(dismissed ? { dismissed: true } : {}),
       tabs: next.tabs,
       activeTabId: next.activeTabId,
       fileRequest,
@@ -509,6 +534,7 @@ export function createWorkPanelSlice({
       ...releaseSideChatTabs(current, state.tabs.filter((tab) => tab.id !== tabId)),
       workPanelTabs: next.tabs,
       activeWorkPanelTabId: next.activeTabId,
+      workPanelOpen: nextOpen,
       workPanelFileRequest: fileRequest,
       workPanelContexts: {
         ...current.workPanelContexts,
@@ -527,8 +553,10 @@ export function createWorkPanelSlice({
     const next = closeAllWorkPanelTabsState(state);
     if (next === state) return;
     for (const tab of state.tabs) closePluginTab(sessionId, tab);
+    const nextOpen = nextOpenAfterClose(current.workPanelOpen, next.tabs, true);
     const nextContext: WorkPanelContext = {
-      open: current.workPanelOpen,
+      open: nextOpen,
+      dismissed: true,
       tabs: next.tabs,
       activeTabId: next.activeTabId,
       fileRequest: null,
@@ -537,6 +565,7 @@ export function createWorkPanelSlice({
       ...releaseSideChatTabs(current, state.tabs),
       workPanelTabs: next.tabs,
       activeWorkPanelTabId: next.activeTabId,
+      workPanelOpen: nextOpen,
       workPanelFileRequest: null,
       workPanelContexts: {
         ...current.workPanelContexts,

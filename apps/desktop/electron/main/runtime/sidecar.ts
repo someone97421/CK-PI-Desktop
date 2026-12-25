@@ -47,7 +47,7 @@ export type SidecarRuntimeDependencies = {
   taskTranscript: TaskTranscript;
   subagentSnapshots: SubagentSnapshotStore;
   observeBackgroundResult?: (event: AgentEventEnvelope) => void;
-  onSubagentDeliveriesReady?: (sessionId: string) => void;
+  subagentContinuations?: ReturnType<typeof import("./subagent-continuations").createSubagentContinuationCoordinator>;
   steeringReplies: Set<string>;
   logger: Logger;
   sendToRenderer: (channel: string, payload: unknown) => void;
@@ -99,7 +99,7 @@ export function createSidecarRuntime({
   taskTranscript,
   subagentSnapshots,
   observeBackgroundResult,
-  onSubagentDeliveriesReady,
+  subagentContinuations,
   steeringReplies,
   logger,
   sendToRenderer,
@@ -144,8 +144,9 @@ export function createSidecarRuntime({
     // separate call, so dropping it here still archives it as history.
     if (isStaleTerminalEvent(envelope)) return;
     taskTranscript.observe(envelope);
-    runtimeState.agentHostBridge?.ingest(envelope);
-    sendToRenderer(IPC.event.agentMessage, envelope);
+    const bridge = runtimeState.agentHostBridge;
+    bridge?.ingest(envelope);
+    if (!bridge?.requests?.defer(envelope)) sendToRenderer(IPC.event.agentMessage, bridge?.requests?.project(envelope) ?? envelope);
     // The live half of the plugin stream. Delivery is filtered inside the
     // runtime: only a plugin holding `desktop.control` with a live subscription
     // for this session receives it, and a plugin that is not subscribed pays
@@ -159,19 +160,16 @@ export function createSidecarRuntime({
       },
     });
   };
-  const activeToolCalls = new Map<
-    string,
-    {
-      sessionId: string;
-      toolCallId: string;
-      toolName: string;
-      startedAt: number;
-      turnId?: string;
-      parentToolCallId?: string;
-      nestedParentToolCallId?: string;
-      agentName?: string;
-    }
-  >();
+  const activeToolCalls = new Map<string, {
+    sessionId: string;
+    toolCallId: string;
+    toolName: string;
+    startedAt: number;
+    turnId?: string;
+    parentToolCallId?: string;
+    nestedParentToolCallId?: string;
+    agentName?: string;
+  }>();
   const toolKey = (sessionId: string, toolCallId: string) => `${sessionId}:${toolCallId}`;
   const crashCleanups = new Map<string, { turnId: string; done: Promise<void> }>();
   /**
@@ -261,17 +259,14 @@ export function createSidecarRuntime({
       });
       return;
     }
-    if (method === "subagent.statusChanged") {
+    if (method === "subagent.lifecycle" || method === "subagent.statusChanged" || method === "subagent.deliveriesReady") {
       if (runtimeState.sidecar !== s) return;
-      recordActiveBackgroundSubagents(runtimeState, params);
-      sendToRenderer(IPC.event.subagentsChanged, params);
-      return;
-    }
-    if (method === "subagent.deliveriesReady") {
-      if (runtimeState.sidecar !== s) return;
-      const sid = (params as { sessionId?: unknown } | null)?.sessionId;
-      if (typeof sid === "string" && sid.trim()) {
-        onSubagentDeliveriesReady?.(sid);
+      if (method === "subagent.lifecycle") subagentContinuations?.lifecycle(s, params);
+      else if (method === "subagent.deliveriesReady") subagentContinuations?.wake();
+      else {
+        recordActiveBackgroundSubagents(runtimeState, params);
+        if (subagentContinuations) subagentContinuations.status(s, params);
+        else sendToRenderer(IPC.event.subagentsChanged, params);
       }
       return;
     }
@@ -295,6 +290,7 @@ export function createSidecarRuntime({
       if (runtimeState.sidecar !== s) return;
       const envelope = params as AgentEventEnvelope;
       observeBackgroundResult?.(envelope);
+      subagentContinuations?.observe(s, envelope);
       const event = envelope.event;
       if (event.type === "tool_start") {
         activeToolCalls.set(toolKey(envelope.sessionId, event.toolCallId), {
@@ -371,6 +367,7 @@ export function createSidecarRuntime({
     skillScopes.revokeAll();
     steeringReplies.clear();
     if (intentional || isQuitting()) return;
+    void subagentContinuations?.exited(s, code != null || signal != null);
     for (const tool of interruptedToolCalls) {
       logger.app("tool", "error", "tool execution interrupted", {
         sessionId: tool.sessionId,
@@ -875,6 +872,7 @@ export function createSidecarRuntime({
     throw error;
   }
   logger.app("runtime", "info", "agent sidecar configured");
+  subagentContinuations?.wake();
   };
   return { emitAgentEvent, wireSidecar, startSidecar, crashedTurnCleanup: (id) => crashCleanups.get(id)?.done };
 }

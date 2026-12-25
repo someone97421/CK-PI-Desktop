@@ -64,6 +64,7 @@ const HOST_PROXY_ALLOWED = new Set([
   "tools.fileBatchAbandon",
   "tools.fileBatchClose",
   "tools.abort",
+  "tools.skipPending",
   "tools.list",
   "worktree.location",
   "worktree.delegate.create",

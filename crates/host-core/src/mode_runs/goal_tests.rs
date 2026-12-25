@@ -437,7 +437,7 @@ fn a_paused_goal_requires_an_explicit_resume_before_reclaiming() {
     for origin in [Origin::User, Origin::Host, Origin::Approval] {
         assert!(!claim(&fx, &settled.run, "t2", origin).claimed);
     }
-    let change = session_goals::change_goal_status(&fx.db, &sid, GoalStatus::Active, paused.revision)
+    let change = session_goals::change_goal_status(&fx.db, &sid, GoalStatus::Active, paused.revision, None)
         .unwrap();
     assert!(change.continue_run);
     let resumed = change.changed_run.unwrap();

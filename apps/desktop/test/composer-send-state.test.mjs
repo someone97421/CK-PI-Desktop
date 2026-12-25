@@ -216,9 +216,6 @@ test("cross-session agent_end cannot clear the active session's running flag", (
     eventsSlice.indexOf("handleAgentEvent: (envelope) => {"),
   );
   assert.match(handleEvents, /envelope\.sessionId !== get\(\)\.activeSessionId/);
-  // The cross-session branch returns before the active-session switch that
-  // sets `isRunning: false` on agent_end, so only the session-scoped
-  // runningSessions entry is updated for other sessions.
   const crossSession = handleEvents.match(
     /if \(envelope\.sessionId !== get\(\)\.activeSessionId\) \{[\s\S]*?\n    \}/,
   )?.[0] ?? "";
