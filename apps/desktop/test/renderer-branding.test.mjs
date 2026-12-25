@@ -52,19 +52,19 @@ test("app chrome uses the shared brand asset without branding the composer input
   assert.match(icons, /export const IconNewSession/);
   assert.doesNotMatch(icons, /IconCodexHome|IconCompose|IconPiMark|IconPiHome/);
   await access(new URL("../src/assets/brand/logo-dark.png", import.meta.url));
-  assert.match(chatSurface, /<HomeMascotLogo \/>/);
+  assert.match(chatSurface, /<HomeMascotLogo visible=\{visible\} \/>/);
   assert.match(mascotLogo, /assets\/brand\/home-mascot\.webp/);
   assert.match(mascotLogo, /className="home-mascot-logo"/);
-  assert.match(mascotLogo, /aria-hidden="true"/);
-  assert.match(mascotLogo, /className=\{home \? "home-mascot-media" : "home-mascot-dinosaur"\}/);
+  assert.match(mascotLogo, /aria-label=\{t\("chat\.rippleRing"\)\}/);
+  assert.match(mascotLogo, /<LiquidRing size=\{size\} visible=\{visible\} \/>/);
   assert.match(mascotLogo, /useAppearanceMedia\(\)\.home/);
   assert.match(mascotLogo, /homeMediaSize \?\? 256/);
-  assert.match(mascotLogo, /src=\{home\?\.url \?\? mascotUrl\}/);
+  assert.match(mascotLogo, /src=\{mascotUrl\}/);
   assert.match(mascotLogo, /setFailedUrl\(home\.url\)/);
   assert.doesNotMatch(mascotLogo, /<svg/);
   assert.doesNotMatch(
     mascotLogo,
-    /home-mascot-groups\.png|home-mascot-orbit|Math\.random\(\)|setTimeout|backgroundPosition|onMouseEnter|onMouseLeave|matchMedia/,
+    /home-mascot-groups\.png|home-mascot-orbit|Math\.random\(\)|setTimeout|backgroundPosition|onMouseEnter|onMouseLeave/,
   );
   assert.doesNotMatch(chatSurface, /<BrandLogo/);
   assert.match(styles, /\.empty-hero-icon\s*\{[\s\S]*?height:\s*100px;[\s\S]*?width:\s*100px;/);
@@ -72,7 +72,7 @@ test("app chrome uses the shared brand asset without branding the composer input
     styles,
     /\.home-mascot-logo\s*\{[\s\S]*?display:\s*block;[\s\S]*?width:\s*256px;[\s\S]*?height:\s*256px;/,
   );
-  assert.match(styles, /\.home-mascot-dinosaur\s*\{\s*image-rendering:\s*pixelated;/);
+  assert.match(styles, /\.home-liquid-ring canvas\s*\{[\s\S]*?width:\s*100%;[\s\S]*?height:\s*100%;/);
   assert.doesNotMatch(styles, /@keyframes home-mascot-orbit|@keyframes home-mascot-breathe|@keyframes home-mascot-blink/);
   assert.doesNotMatch(composer, /<BrandLogo/);
   assert.doesNotMatch(composer, /composer-thread-mark/);

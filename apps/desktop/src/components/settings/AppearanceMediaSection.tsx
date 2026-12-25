@@ -6,6 +6,7 @@ import { refreshAppearanceMedia, useAppearanceMedia } from "../../lib/appearance
 import { Button, HelpIcon } from "../ui";
 import { SettingsCard, SettingsRange, SettingsRow } from "../../features/settings/primitives";
 import defaultIcon from "../../assets/brand/logo-dark.png";
+import defaultHome from "../../assets/brand/home-mascot.webp";
 
 type Action = `${AppearanceMediaKind}:choose` | `${AppearanceMediaKind}:reset` | "icon:apply";
 
@@ -69,6 +70,7 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
       {(["icon", "home"] as const).map((kind) => {
         const asset = media[kind];
         const previewFailed = !!asset && failedPreviews[kind] === asset.url;
+        const previewUrl = asset && !previewFailed ? asset.url : kind === "home" ? defaultHome : defaultIcon;
         const onPreviewError = () => {
           if (asset) setFailedPreviews((current) => ({ ...current, [kind]: asset.url }));
         };
@@ -82,7 +84,7 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
               {asset?.mimeType.startsWith("video/") && !previewFailed ? (
                 <video key={asset.url} src={asset.url} autoPlay muted loop playsInline disablePictureInPicture onError={onPreviewError} />
               ) : (
-                <img src={!previewFailed ? asset?.url ?? defaultIcon : defaultIcon} alt="" onError={onPreviewError} />
+                <img src={previewUrl} alt="" onError={onPreviewError} />
               )}
             </div>
             <div className="appearance-media-copy">

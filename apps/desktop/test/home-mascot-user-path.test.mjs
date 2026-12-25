@@ -11,7 +11,7 @@ import { repositoryRoot, resolveElectronBinary } from "../../../scripts/e2e/boot
 const root = repositoryRoot();
 const { build } = createRequire(join(root, "packages/agent-runtime/package.json"))("esbuild");
 
-test("首页自定义视频只在可见且聚焦时播放，媒体损坏后回退到小恐龙", {
+test("首页自定义视频只在可见且聚焦时播放，媒体损坏且无 WebGL 时回退到静态圆环", {
   skip: process.platform === "linux" && !process.env.DISPLAY,
 }, async (t) => {
   const temp = await mkdtemp(join(tmpdir(), "pi-home-mascot-"));
@@ -28,6 +28,7 @@ test("首页自定义视频只在可见且聚焦时播放，媒体损坏后回�
       Object.defineProperty(document, "hidden", { get: () => hidden });
       HTMLVideoElement.prototype.play = async () => { playing = true; };
       HTMLVideoElement.prototype.pause = () => { playing = false; };
+      HTMLCanvasElement.prototype.getContext = () => null;
       const root = createRoot(document.querySelector("main"));
       const render = (home) => {
         window.home = home;
@@ -51,7 +52,7 @@ test("首页自定义视频只在可见且聚焦时播放，媒体损坏后回�
         const sameVideo = video === document.querySelector("video");
         const fail = (node) => {
           flushSync(() => node.dispatchEvent(new Event("error")));
-          return document.images[0].src.split("/").pop();
+          return [document.images[0].src.split("/").pop(), document.querySelector(".home-liquid-ring").disabled];
         };
         const videoFallback = fail(video);
         render({ mimeType: "image/png", url: "demo.png" });
@@ -88,7 +89,7 @@ test("首页自定义视频只在可见且聚焦时播放，媒体损坏后回�
       assert.deepEqual(await win.webContents.executeJavaScript("window.probe()"), {
         states: [false, true, false, false, false, true, false, false, false, true],
         size: [192, 192], sameVideo: true, autoplay: false,
-        videoFallback: "home-mascot.webp", image: "demo.png", imageFallback: "home-mascot.webp",
+        videoFallback: ["home-mascot.webp", true], image: "demo.png", imageFallback: ["home-mascot.webp", true],
       });
       console.log("Mascot checks passed");
       app.exit(0);

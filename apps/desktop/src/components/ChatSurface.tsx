@@ -196,9 +196,8 @@ export const ChatSurface = memo(function ChatSurface({
                 <div
                   className="empty-hero-icon"
                   data-testid="home-icon"
-                  aria-hidden
                 >
-                  <HomeMascotLogo />
+                  <HomeMascotLogo visible={visible} />
                 </div>
                 <h1>
                   {heroProject ? (
