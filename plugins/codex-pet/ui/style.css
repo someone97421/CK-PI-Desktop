@@ -184,6 +184,7 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
 .pet-bar {
   display: flex;
   align-items: center;
+  max-width: 100%;
   gap: 4px;
   padding: 4px;
   border-radius: 999px;
@@ -195,6 +196,7 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
 }
 .pet-bar-btn {
   position: relative;
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -210,6 +212,7 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
 .pet-bar-btn:active { transform: scale(0.92); }
 .pet-bar-btn[aria-expanded="true"] { background: var(--pet-hover); }
 .pet-bar-btn svg { width: 17px; height: 17px; display: block; }
+.pet-bar-btn[data-voice="recording"] { color: var(--pet-danger); }
 
 .pet-badge {
   position: absolute;
@@ -231,6 +234,7 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
 
 .pet-status {
   display: inline-flex;
+  min-width: 0;
   align-items: center;
   gap: 6px;
   padding: 0 10px 0 6px;
@@ -238,6 +242,7 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
   color: var(--pet-muted);
   white-space: nowrap;
 }
+.pet-status > :last-child { overflow: hidden; text-overflow: ellipsis; }
 .pet-status-dot {
   width: 8px;
   height: 8px;

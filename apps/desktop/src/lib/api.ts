@@ -390,7 +390,8 @@ declare global {
       invoke: <T = unknown>(channel: string, ...args: unknown[]) => Promise<Result<T>>;
       on: (channel: string, listener: (...args: unknown[]) => void) => () => void;
       onLiveVoicePort?: () => () => void;
-      voicePointing?: import("../../electron/shared/voice-pointing").PointingBridge;
+      // undefined：不提供原生语音；null：本机侧栏正在重连，不能退回独立开麦。
+      voicePointing?: import("../../electron/shared/voice-pointing").PointingBridge | null;
       channels: typeof IPC;
       platform: NodeJS.Platform;
       /** Authoritative OS locale passed from the main process at window creation. */

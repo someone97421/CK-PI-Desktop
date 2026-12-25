@@ -121,6 +121,7 @@ async function ensureRemote() {
       version: pi.plugin.getManifest().version,
       name: "lan-remote-control",
       ipcInvoke: (channel, args) => pi.desktop.invokeIpc(channel, args),
+      sidepanelVoice: typeof pi.desktop.sidepanelVoice === "function" ? pi.desktop.sidepanelVoice.bind(pi.desktop) : null,
       rendererUpload: (input) => pi.desktop.importUploadedFiles(input),
       rendererResource: (url) => pi.desktop.readRendererResource(url),
       rendererFile: (input) => {
@@ -320,6 +321,7 @@ async function onPanelInvoke(channel, payload) {
 }
 
 function onIpcEvent(event) { remote?.broadcastIpc(event); }
+function onVoiceEvent(event) { remote?.broadcastVoice(event); }
 function onDesktopEvent(event) { connector?.onDesktopEvent(event); }
 function onTurnEnded(event) { if (active) return connector?.onTurnEnded(event); }
 function onSettingsChanged() {
@@ -379,6 +381,7 @@ async function onLoad() {
   try { await readSettings(); } catch (error) { settingsError = failure(error).message; }
   try { await ensureRemote(); } catch { /* 设置页显示初始化失败的原因。 */ }
   pi.events.on("desktop:ipc-event", onIpcEvent);
+  if (typeof pi.desktop.sidepanelVoice === "function") pi.events.on("sidepanel.voice", onVoiceEvent);
   pi.events.on("desktop:event", onDesktopEvent);
   pi.events.on("session:turnEnded", onTurnEnded);
   pi.events.on("plugin:settingsChanged", onSettingsChanged);
@@ -405,6 +408,7 @@ async function onLoad() {
 async function onUnload() {
   await suspend();
   pi.events.off("desktop:ipc-event", onIpcEvent);
+  if (typeof pi.desktop.sidepanelVoice === "function") pi.events.off("sidepanel.voice", onVoiceEvent);
   pi.events.off("desktop:event", onDesktopEvent);
   pi.events.off("session:turnEnded", onTurnEnded);
   pi.events.off("plugin:settingsChanged", onSettingsChanged);

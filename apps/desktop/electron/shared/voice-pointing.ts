@@ -1,5 +1,16 @@
-// 仅供桌面预加载桥使用，不进入远程调用表。
+// 原生 IPC 不进入远控调用表；同机侧栏通过已登录的专用连接转接。
 export const VOICE_POINTING = "voice:pointing";
+export const VOICE_RECORDER = "voice:recorder";
+export type RecorderState = "idle" | "recording" | "preview" | "unavailable";
+export type RecorderStatus = { state: Exclude<RecorderState, "recording"> };
+export type RecordingClaim = { id: number; held: boolean; shortcut: boolean };
+export type RecorderSettings = { pointing: boolean; shortcut: boolean; timeout: number };
+export type SidepanelVoiceRequest = { action: "settings" | "disconnect" } |
+  { action: "claim"; id: number; held: boolean } | { action: "end"; id: number } |
+  { action: "cursor" | "frame"; id: number; previous?: Region; locator?: Region };
+export type SidepanelVoiceEvent = { connectionId: string; command: RecorderCommand } | { settings: RecorderSettings };
+export type RecorderCommand = { action: "start" } | { action: "stop"; id: number } |
+  { action: "release"; id: number; first: boolean };
 export const regionSize = 640;
 export const tileSize = 320;
 export type Point = { x: number; y: number };
@@ -12,8 +23,13 @@ export type PointingFrame = {
   overview?: Uint8Array<ArrayBuffer>;
 };
 export type PointingBridge = {
+  settings?: RecorderSettings;
+  publishSettings?(settings: RecorderSettings): void;
+  claimRecorder(claim: RecordingClaim): Promise<boolean>;
+  releaseRecorder(id: number): void;
   cursor(): Promise<Cursor>;
-  canContinueRecording(holdRightAlt: boolean): Promise<boolean>;
+  setRecorderStatus(status: RecorderStatus): void;
+  onRecorderCommand(listener: (command: RecorderCommand) => void): () => void;
   frame(previous?: Region, locator?: Region): Promise<PointingFrame>;
 };
 

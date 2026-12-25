@@ -1,4 +1,4 @@
-//! Windows-only global keyboard fallback for shortcuts reserved by the shell.
+//! 桌面录音的右 Alt 松键通知，以及 Windows 系统保留快捷键。
 //!
 //! Electron's `globalShortcut` uses `RegisterHotKey` on Windows. The shell
 //! reserves Alt+Space for the active window system menu, so that API can
@@ -9,6 +9,53 @@
 //! The notify channel is stored as a weak sender. A strong clone would keep
 //! the stdout writer thread alive after stdin EOF, so `serve()` could never
 //! return on Windows (issue #211).
+
+#[cfg(any(windows, target_os = "macos"))]
+fn notify_release(tx: &tokio::sync::mpsc::UnboundedSender<String>, id: u64, first: bool) {
+    let event = serde_json::json!({
+        "jsonrpc": "2.0", "method": "keyboard.rightAltReleased",
+        "params": { "id": id, "first": first },
+    });
+    let _ = tx.send(format!("{event}\n"));
+}
+
+#[cfg(target_os = "macos")]
+pub fn watch_right_alt(id: u64, held: bool, tx: &tokio::sync::mpsc::UnboundedSender<String>) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+    }
+    static ACTIVE: AtomicU64 = AtomicU64::new(0);
+    ACTIVE.store(id, Ordering::Release);
+    if id == 0 {
+        return;
+    }
+    let tx = tx.downgrade();
+    tokio::spawn(async move {
+        let mut first = held;
+        let mut down = held;
+        while ACTIVE.load(Ordering::Acquire) == id {
+            // 当前会话的右 Option；仅在录音期间读取这个键，不依赖窗口焦点。
+            let pressed = unsafe { CGEventSourceKeyState(0, 0x3d) };
+            if down && !pressed {
+                let Some(tx) = tx.upgrade() else { break };
+                notify_release(&tx, id, first);
+                if !first {
+                    break;
+                }
+                first = false;
+            }
+            down = pressed;
+            tokio::time::sleep(Duration::from_millis(8)).await;
+        }
+    });
+}
+
+#[cfg(windows)]
+pub use windows::watch_right_alt;
 
 #[cfg(windows)]
 mod windows {
@@ -33,6 +80,25 @@ mod windows {
     static NOTIFY_TX: OnceLock<mpsc::WeakUnboundedSender<String>> = OnceLock::new();
     static STARTED: AtomicBool = AtomicBool::new(false);
     static SPACE_DOWN: AtomicBool = AtomicBool::new(false);
+    struct RightAlt {
+        down: bool,
+        watch: Option<(u64, bool)>,
+    }
+
+    static RIGHT_ALT: std::sync::Mutex<RightAlt> = std::sync::Mutex::new(RightAlt {
+        down: false,
+        watch: None,
+    });
+
+    pub fn watch_right_alt(id: u64, held: bool, tx: &mpsc::UnboundedSender<String>) {
+        let mut key = RIGHT_ALT.lock().unwrap();
+        // 以同一条钩子事件流判断是否已松开，避免系统键态更新与注册交错。
+        let first = held && key.down;
+        key.watch = (id != 0).then_some((id, first));
+        if held && !first {
+            super::notify_release(tx, id, true);
+        }
+    }
 
     unsafe extern "system" fn keyboard_hook(
         code: i32,
@@ -45,6 +111,20 @@ mod windows {
             let is_space = key.vkCode == VK_SPACE;
             let is_key_down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
             let is_key_up = message == WM_KEYUP || message == WM_SYSKEYUP;
+
+            // 旁听右 Alt，不吞键；原有 Alt+Space 注册与录音开关彼此独立。
+            if key.vkCode == 0xa5 && (is_key_down || is_key_up) {
+                let mut alt = RIGHT_ALT.lock().unwrap();
+                if alt.down && is_key_up {
+                    if let Some((id, first)) = alt.watch {
+                        alt.watch = first.then_some((id, false));
+                        if let Some(tx) = NOTIFY_TX.get().and_then(|weak| weak.upgrade()) {
+                            super::notify_release(&tx, id, first);
+                        }
+                    }
+                }
+                alt.down = is_key_down;
+            }
 
             if is_space && is_key_up {
                 SPACE_DOWN.store(false, Ordering::Release);

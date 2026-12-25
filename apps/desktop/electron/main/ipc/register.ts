@@ -1,6 +1,7 @@
 import { registerSessionModelIpc } from "./session-model-ipc";
 import { VOICE_POINTING } from "../../shared/voice-pointing";
 import { samplePointing } from "./voice-pointing";
+import { registerVoiceRecorder } from "./voice-recorder";
 import { join } from "node:path";
 import { dialog, net, shell, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from "electron";
 import { err, ErrorCodes, IPC, IPC_WHITELIST, ok, type LifecycleDialogChoice, type Result } from "@pi-desktop/shared";
@@ -330,16 +331,12 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     handleWithEvent,
     assertMainWindowSender,
   };
-  ipcMain.handle(VOICE_POINTING, (event, ...args: Parameters<typeof samplePointing> | ["continue", boolean]) => {
+  const voiceRecorder = registerVoiceRecorder(ipcMain, getMainWindow, getHost, error =>
+    logger.app("diagnostics", "warn", "右 Alt 录音监听失败", { data: String(error) }),
+    event => plugins.sendLanEvent("sidepanel.voice", event));
+  ipcMain.handle(VOICE_POINTING, (event, ...args: Parameters<typeof samplePointing>) => {
     assertMainWindowSender(event);
     if (event.senderFrame !== event.sender.mainFrame) throw new Error("仅主窗口可采集指引画面");
-    if (args[0] === "continue") {
-      const win = getMainWindow();
-      if (!win?.isVisible() || win.isMinimized()) return false;
-      if (!args[1]) return true;
-      if (process.platform !== "win32") return false;
-      return getHost()?.call<boolean>("keyboard.rightAltDown", {}, 1000) ?? false;
-    }
     return samplePointing(...args);
   });
   registerStorageIpc({ registrar, getMainWindow, restart: requestStorageRestart });
@@ -723,6 +720,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
   registerStartupAnimationIpc({ registrar, dataDir, stripWinLongPrefix });
 
   plugins?.setServices?.({
+    voiceRecorder,
     invokeIpc: invokeRegisteredIpc,
     getRendererRoot: () => join(getModuleDirectory(import.meta.url), "../renderer").replace(/\.asar([/\\])/, ".asar.unpacked$1"),
     readRendererFile: createRendererFileReader({

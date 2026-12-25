@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { IconArrowUp, IconClose, IconMic, IconPlay, IconStop } from "../../../components/icons";
 import { TooltipButton } from "../../../components/ui";
+import { playNotificationChime } from "../../../lib/notification-sound";
+import { useAppStore } from "../../../stores/app-store";
 import { ImageViewer } from "../transcript/ImageViewer";
 import { captureVoice, voicePointingEnabled, waveBars, type VoiceWave } from "./voice-capture";
 import { capturePointing } from "./voice-pointing";
@@ -20,13 +22,17 @@ type Props = {
   onConfirm: (file: File, action: "insert" | "send", images: File[]) => Promise<void>;
 };
 
+const altHoldMs = 320;
+let nextRecordingId = 0;
+
 type Trigger = "click" | "alt" | number;
 type Recording = {
   trigger: Trigger;
   modelKey: string;
   capture: ReturnType<typeof captureVoice>;
   pointing?: ReturnType<typeof capturePointing>;
-  checkingBackground?: boolean;
+  id: number;
+  pressedAt: number;
 };
 type PendingPreview = Pick<Recording, "capture" | "modelKey"> & { pages?: Promise<{ files: File[]; failed: boolean }> };
 type Preview = VoiceWave & { file: File; modelKey: string; images: File[] | null; incomplete?: boolean };
@@ -58,10 +64,12 @@ export function VoiceRecorder(props: Props) {
   return <ScopedRecorder key={props.scope} {...props} />;
 }
 
-function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, supportsImages, editor, onConfirm }: Props) {
+function ScopedRecorder({ remote: web, enabled, modelKey, uploadsRecording, supportsImages, editor, onConfirm }: Props) {
   const { t, i18n } = useTranslation();
   const zh = (i18n.resolvedLanguage ?? i18n.language).startsWith("zh");
   const recording = useRef<Recording | null>(null);
+  const [bridge, setBridge] = useState(window.piDesktop?.voicePointing);
+  const remote = web && bridge === undefined;
   const composing = useRef(false);
   const [live, setLive] = useState<VoiceWave | null>(null);
   const [clip, setClip] = useState<Preview | null>(null);
@@ -137,10 +145,23 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, supportsI
     if (!capture.hasAudio) pointing?.close();
     const pages = capture.hasAudio ? pointing?.finish().catch(() => ({ files: [], failed: true })) : undefined;
     preparePreview({ capture, modelKey, pages });
-  }, [preparePreview]);
+    if (capture.hasAudio && !remote) playNotificationChime(useAppStore.getState().settings?.notificationSounds, "recordingStopped");
+  }, [preparePreview, remote]);
+
+  useLayoutEffect(() => {
+    if (!web) return;
+    const sync = () => {
+      const next = window.piDesktop?.voicePointing;
+      if (next === bridge) return;
+      finish();
+      setBridge(next);
+    };
+    window.addEventListener("pi-desktop:voice-settings", sync);
+    return () => window.removeEventListener("pi-desktop:voice-settings", sync);
+  }, [web, bridge, finish]);
 
   const start = useCallback((trigger: Trigger) => {
-    if (!enabled || recording.current || file || unfinished) return;
+    if (bridge === null || !enabled || recording.current || file || unfinished) return;
     if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext || !window.AudioWorkletNode) {
       setError(zh ? "无法录音，请使用支持麦克风的浏览器和 HTTPS" : "Recording requires microphone support and a secure connection (HTTPS).");
       return;
@@ -154,6 +175,10 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, supportsI
       recording.current?.pointing?.close();
       recording.current = null;
       setLive(null);
+      if (reason instanceof Error && reason.message === "recorder-busy") {
+        setError(zh ? "另一个窗口正在录音，请先结束那段录音" : "Stop the recording in the other window first.");
+        return;
+      }
       setError(reason instanceof DOMException && reason.name === "NotAllowedError"
         ? (zh ? "请允许访问麦克风后重试" : "Allow microphone access and try again.")
         : reason instanceof DOMException && ["OverconstrainedError", "NotFoundError"].includes(reason.name)
@@ -162,26 +187,34 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, supportsI
     };
     setError("");
     try {
-      const holdMs = trigger === "click" ? 0 : trigger === "alt" ? 200 : 320;
-      const bridge = !remote && window.piDesktop?.voicePointing;
+      const holdMs = typeof trigger === "number" ? 320 : 0;
+      const pressedAt = performance.now();
       setPointingFailed(false);
-      const pointing = bridge && voicePointingEnabled() ? capturePointing(bridge, () => setPointingFailed(true)) : undefined;
+      const id = ++nextRecordingId;
+      const claim = { id, held: trigger === "alt", shortcut: bridge?.settings?.shortcut ?? rightAltRecordingEnabled() };
+      const pointing = bridge && (bridge.settings?.pointing ?? voicePointingEnabled())
+        ? capturePointing(bridge, () => setPointingFailed(true)) : undefined;
       setTimedOut(false);
       const capture = captureVoice(holdMs, setLive, fail, "record", pointing?.tick, () => {
         setTimedOut(true);
         finish();
-      });
-      recording.current = { trigger, capture, modelKey, pointing };
+      }, bridge ? { bridge, claim } : undefined);
+      recording.current = { trigger, capture, modelKey, pointing, id, pressedAt };
     } catch (reason) {
       fail(reason);
     }
-  }, [enabled, file, finish, modelKey, remote, unfinished, zh]);
+  }, [bridge, enabled, file, finish, modelKey, unfinished, zh]);
 
   useLayoutEffect(() => () => {
     recording.current?.capture.close();
     recording.current?.pointing?.close();
     recording.current = null;
-  }, []);
+    bridge?.setRecorderStatus({ state: "unavailable" });
+  }, [bridge]);
+  const state = live ? "recording" : clip || unfinished ? "preview" : enabled ? "idle" : "unavailable";
+  useLayoutEffect(() => {
+    if (state !== "recording") bridge?.setRecorderStatus({ state });
+  }, [bridge, state]);
   useLayoutEffect(() => {
     if (recording.current && (!enabled || modelKey !== recording.current.modelKey)) finish();
   }, [enabled, modelKey, finish]);
@@ -193,27 +226,19 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, supportsI
       if (recording.current?.capture.hasAudio) finish();
       else discard();
     };
-    const checkBackground = (current: Recording) => {
-      const check = !remote && window.piDesktop?.voicePointing?.canContinueRecording;
-      if (!check) return finish();
-      if (current.checkingBackground) return;
-      current.checkingBackground = true;
-      const hold = current.trigger === "alt";
-      // 失焦后系统可能把松键发给其他程序。只跟踪本次录音，不让迟到的结果结束下一次录音。
-      const poll = async () => {
-        if (recording.current !== current) return;
-        const active = await check(hold).catch(() => false);
-        if (recording.current !== current) return;
-        if (!active) return finish();
-        if (hold || document.hidden) window.setTimeout(poll, hold ? 60 : 250);
-        else current.checkingBackground = false;
-      };
-      void poll();
+    // 首次短按松开后转为持续录音。DOM 与原生通知可能同时到达，只消费一次。
+    const releaseAlt = () => {
+      const current = recording.current;
+      if (current?.trigger !== "alt") return;
+      if (performance.now() - current.pressedAt >= altHoldMs) finish();
+      else current.trigger = "click";
     };
-    const editorBlur = () => {
-      composing.current = false;
-      if (recording.current?.trigger === "alt") checkBackground(recording.current);
-    };
+    const unsubscribe = bridge?.onRecorderCommand(command => {
+      if (command.action === "start") return start("click");
+      if (recording.current?.id !== command.id) return;
+      if (command.action === "release" && command.first) releaseAlt();
+      else finish();
+    });
     const compositionStart = () => {
       composing.current = true;
       if (recording.current?.trigger === "alt") interruptAlt();
@@ -246,45 +271,49 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, supportsI
         return;
       }
       if (!enabled || file || event.code !== "AltRight" || event.repeat || event.defaultPrevented ||
-        event.ctrlKey || event.shiftKey || event.metaKey || event.key === "AltGraph" || recording.current ||
-        !input || document.activeElement !== input || !rightAltRecordingEnabled()) return;
-      start("alt");
+        event.ctrlKey || event.shiftKey || event.metaKey || event.key === "AltGraph" ||
+        !(bridge?.settings?.shortcut ?? rightAltRecordingEnabled())) return;
+      if (recording.current?.trigger === "click") {
+        event.preventDefault();
+        finish();
+      } else if (!recording.current && input && document.activeElement === input) {
+        event.preventDefault();
+        start("alt");
+      }
     };
     const up = (event: KeyboardEvent) => {
       if (event.code === "AltRight" && recording.current?.trigger === "alt") {
         event.preventDefault();
-        finish();
+        releaseAlt();
       }
     };
     const windowBlur = () => {
-      const current = recording.current;
-      if (!current || (!remote && current.trigger === "click")) return;
-      checkBackground(current);
+      composing.current = false;
+      if (remote) finish();
     };
-    const visibility = () => {
-      if (document.hidden && recording.current) checkBackground(recording.current);
-    };
+    const visibility = () => { if (document.hidden) finish(); };
     window.addEventListener("keydown", down, true);
     window.addEventListener("keyup", up, true);
-    input?.addEventListener("blur", editorBlur);
+    input?.addEventListener("blur", compositionEnd);
     input?.addEventListener("compositionstart", compositionStart);
     input?.addEventListener("compositionend", compositionEnd);
     input?.addEventListener("input", inputChanged);
     window.addEventListener("blur", windowBlur);
     window.addEventListener("pagehide", finish);
-    document.addEventListener("visibilitychange", visibility);
+    if (remote) document.addEventListener("visibilitychange", visibility);
     return () => {
       window.removeEventListener("keydown", down, true);
       window.removeEventListener("keyup", up, true);
-      input?.removeEventListener("blur", editorBlur);
+      unsubscribe?.();
+      input?.removeEventListener("blur", compositionEnd);
       input?.removeEventListener("compositionstart", compositionStart);
       input?.removeEventListener("compositionend", compositionEnd);
       input?.removeEventListener("input", inputChanged);
       window.removeEventListener("blur", windowBlur);
       window.removeEventListener("pagehide", finish);
-      document.removeEventListener("visibilitychange", visibility);
+      if (remote) document.removeEventListener("visibilitychange", visibility);
     };
-  }, [discard, editor, enabled, file, finish, remote, start, unfinished]);
+  }, [bridge, discard, editor, enabled, file, finish, remote, start, unfinished]);
 
   async function confirm(action: "insert" | "send") {
     if (!file || !clip?.images || !enabled || sending) return;
@@ -397,7 +426,7 @@ function ScopedRecorder({ remote, enabled, modelKey, uploadsRecording, supportsI
     <>
       {enabled && !file && !unfinished && (
         <TooltipButton type="button" ref={mic} className="icon-btn icon-btn-square voice-mic"
-          tooltip={label} aria-pressed={!!live}
+          tooltip={label} aria-pressed={!!live} disabled={bridge === null}
           onMouseDown={event => { if (document.activeElement === editor.current) event.preventDefault(); }}
           onContextMenu={(event) => event.preventDefault()}
           onPointerDown={(event) => {

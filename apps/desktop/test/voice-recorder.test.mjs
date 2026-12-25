@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
@@ -10,13 +11,13 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-function mount({ hasAudio = true, failOnce = false, check, click = false, pointing = false } = {}) {
+function mount({ hasAudio = true, failOnce = false, click = false, pet = false, pointing = false, shortcut = true, web = false, settings } = {}) {
   const input = { closest: () => null };
   const handlers = {};
   const listen = (name, fn) => { handlers[name] = fn; };
   input.addEventListener = (name, fn) => listen(name === "blur" ? "editorBlur" : name, fn);
   const document = { activeElement: input, addEventListener: listen, hidden: false };
-  const timers = [];
+  let time = 0;
   const calls = [];
   const hooks = [];
   let cursor = 0;
@@ -33,18 +34,24 @@ function mount({ hasAudio = true, failOnce = false, check, click = false, pointi
     },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "react-i18next": { useTranslation: () => ({ i18n: { language: "zh" } }) },
-    "./voice-shortcut": { rightAltRecordingEnabled: () => true },
+    "./voice-shortcut": { rightAltRecordingEnabled: () => shortcut },
+    "../../../stores/app-store": { useAppStore: { getState: () => ({}) } },
+    "../../../lib/notification-sound": { playNotificationChime: (_, kind) => {
+      assert.equal(kind, "recordingStopped");
+      handlers.chimes = (handlers.chimes ?? 0) + 1;
+    } },
     "../../../components/ui": { TooltipButton: "tooltip" },
     "./voice-pointing": { capturePointing: () => ({ close() {}, finish: async () => {
       handlers.pages = (handlers.pages ?? 0) + 1;
       return { files: [], failed: false };
     } }) },
-    "./voice-capture": { voicePointingEnabled: () => pointing, captureVoice(delay, progress, fail, mode, tick, timeout) {
+    "./voice-capture": { voicePointingEnabled: () => pointing, captureVoice(delay, progress, fail, mode, tick, timeout, lease) {
+      if (lease) handlers.status = { state: "recording", ...lease.claim };
       calls.push(delay);
       handlers.interrupt = fail;
       handlers.timeout = timeout;
       const wave = { seconds: 3, peaks: [0.5] };
-      if (hasAudio) progress(wave);
+      progress(hasAudio ? wave : { seconds: 0, peaks: [] });
       return {
         hasAudio, close: () => calls.push("close"),
         finish() {
@@ -59,10 +66,15 @@ function mount({ hasAudio = true, failOnce = false, check, click = false, pointi
   runInNewContext(compiled, {
     exports, require: id => modules[id] ?? {}, navigator: { mediaDevices: { getUserMedia: assert.fail } },
     window: { addEventListener: listen, AudioContext: class {}, AudioWorkletNode: class {},
-      piDesktop: { voicePointing: { canContinueRecording: check } }, setTimeout: fn => timers.push(fn) },
+      piDesktop: { voicePointing: web && !settings ? undefined : {
+        settings,
+        setRecorderStatus: status => { handlers.status = status; },
+        onRecorderCommand: fn => { handlers.command = fn; },
+      } } },
+    performance: { now: () => time },
     document,
   });
-  const recorder = exports.VoiceRecorder({ editor: { current: input }, enabled: true, onConfirm: assert.fail });
+  const recorder = exports.VoiceRecorder({ editor: { current: input }, remote: web, enabled: true, onConfirm: assert.fail });
   function render() {
     cursor = 0;
     const nodes = [];
@@ -81,18 +93,22 @@ function mount({ hasAudio = true, failOnce = false, check, click = false, pointi
     return event;
   };
   const initial = render();
-  if (click) initial("tooltip").onClick({});
+  if (pet) handlers.command({ action: "start" });
+  else if (click) initial("tooltip").onClick({});
   else key("AltRight");
-  return { calls, handlers, key, render, timers, document, release: () => handlers.keyup({ code: "AltRight", preventDefault() {} }) };
+  render();
+  return { calls, handlers, key, render, document, advance: ms => { time += ms; },
+    release(ms = 400) { time += ms; handlers.keyup({ code: "AltRight", preventDefault() {} }); } };
 }
 
-test("右 Alt 正常松手、按到其他键、输入法介入及失焦都只生成一次预览", () => {
+test("右 Alt 长按松手、按到其他键、输入法介入及失焦都只生成一次预览", () => {
   for (const interrupt of [() => {}, r => r.key("ShiftLeft"), r => r.handlers.compositionstart(), r => r.handlers.blur()]) {
     const r = mount();
     interrupt(r);
     r.release();
     assert.ok(r.render()("audio"));
-    assert.deepEqual(r.calls, [200, "finish"]);
+    assert.deepEqual(r.calls, [0, "finish"]);
+    assert.equal(r.handlers.chimes, 1);
   }
 });
 
@@ -103,7 +119,7 @@ test("Alt+Enter 在首帧前放行，已有音频只结束录音，不发送草�
     assert.equal(!!event.prevented && !!event.stopped, hasAudio);
     r.release();
     assert.equal(!!r.render()("audio"), hasAudio);
-    assert.deepEqual(r.calls, [200, hasAudio ? "finish" : "close"]);
+    assert.deepEqual(r.calls, [0, hasAudio ? "finish" : "close"]);
     if (hasAudio) assert.ok(r.key("Enter", { repeat: true }).stopped);
   }
 });
@@ -112,7 +128,8 @@ test("Esc 明确取消，后续松手不恢复录音", () => {
   const r = mount();
   assert.ok(r.key("Escape").stopped);
   r.release();
-  assert.deepEqual(r.calls, [200, "close"]);
+  assert.deepEqual(r.calls, [0, "close"]);
+  assert.equal(r.handlers.chimes, undefined);
   assert.equal(r.render()("audio"), undefined);
 });
 
@@ -127,53 +144,87 @@ test("设备中断保留已录音频，封装失败可重试且不重新采集",
   r.key("AltRight");
   retry.onClick();
   assert.ok(r.render()("audio"));
-  assert.deepEqual(r.calls, [200, "finish", "finish"]);
+  assert.deepEqual(r.calls, [0, "finish", "finish"]);
+  assert.equal(r.handlers.chimes, 1);
 });
 
-test("Windows 指哪说哪：输入框和窗口同时失焦不打断长按，外部松键只结束一次", async () => {
-  let held = true;
-  const r = mount({ pointing: true, check: async hold => held && hold });
-  r.handlers.editorBlur();
-  r.handlers.blur();
-  await new Promise(setImmediate);
-  assert.deepEqual(r.calls, [200]);
-  assert.equal(r.timers.length, 1);
-  held = false;
-  await r.timers.shift()();
+test("右 Alt 短按转持续录音，忽略重复键和两路重复松键，再按停止", () => {
+  const r = mount();
+  const { id } = r.handlers.status;
+  r.release(319);
+  r.handlers.command({ action: "release", id, first: true });
+  r.key("AltRight", { repeat: true });
+  r.key("KeyA");
+  assert.deepEqual(r.calls, [0]);
+  r.key("AltRight");
   r.release();
-  assert.deepEqual(r.calls, [200, "finish"]);
+  r.handlers.command({ action: "release", id, first: false });
+  assert.deepEqual(r.calls, [0, "finish"]);
+  assert.equal(r.handlers.chimes, 1);
   assert.ok(r.render()("audio"));
 });
 
-test("Windows 点击录音：其他窗口遮挡不停止，原生窗口隐藏后停止", async () => {
-  let visible = true;
-  const r = mount({ click: true, check: async hold => visible && !hold });
-  r.handlers.blur();
-  r.document.hidden = true;
-  r.handlers.visibilitychange();
-  await new Promise(setImmediate);
-  assert.deepEqual(r.calls, [0]);
-  visible = false;
-  await r.timers.shift()();
-  assert.deepEqual(r.calls, [0, "finish"]);
+test("最小化后仅靠全局右 Alt：短按第二次结束，长按在首次松手时结束", () => {
+  for (const duration of [80, 320]) {
+    const r = mount({ pointing: true });
+    const { id } = r.handlers.status;
+    r.handlers.editorBlur();
+    r.handlers.blur();
+    r.document.hidden = true;
+    r.handlers.visibilitychange?.();
+    r.advance(duration);
+    assert.deepEqual(r.calls, [0]);
+    r.handlers.command({ action: "release", id, first: true });
+    if (duration < 320) {
+      assert.deepEqual(r.calls, [0]);
+      r.handlers.command({ action: "release", id, first: false });
+    }
+    assert.deepEqual(r.calls, [0, "finish"]);
+    assert.equal(r.handlers.chimes, 1);
+    assert.equal(r.handlers.pages, 1);
+  }
 });
 
-test("Windows 失焦后的松键检查不会结束下一次录音", async () => {
-  let resolve;
-  const r = mount({ check: () => new Promise(done => { resolve = done; }) });
-  r.handlers.blur();
+test("宠物、主窗口和快捷键共用录音，预览中不能重开，关闭快捷键不影响宠物", () => {
+  for (const pet of [true, false]) {
+    const r = mount({ click: !pet, pet, shortcut: false });
+    const { id, state, shortcut } = r.handlers.status;
+    assert.equal(state, "recording");
+    assert.equal(shortcut, false);
+    r.handlers.command({ action: "start" });
+    r.key("AltRight");
+    r.handlers.blur();
+    r.document.hidden = true;
+    r.handlers.visibilitychange?.();
+    assert.deepEqual(r.calls, [0]);
+    if (pet) r.render()("tooltip").onClick({});
+    else r.handlers.command({ action: "stop", id });
+    assert.ok(r.render()("audio"));
+    assert.equal(r.handlers.status.state, "preview");
+    r.handlers.command({ action: "start" });
+    assert.deepEqual(r.calls, [0, "finish"]);
+    assert.equal(r.handlers.chimes, 1);
+  }
+});
+
+test("旧录音迟到的原生松键和宠物停止指令不能结束下一次录音", () => {
+  const r = mount();
+  const { id } = r.handlers.status;
   r.key("Escape");
+  r.render();
   r.key("AltRight");
-  resolve(false);
-  await new Promise(setImmediate);
-  assert.deepEqual(r.calls, [200, "close", 200]);
+  r.render();
+  assert.notEqual(r.handlers.status.id, id);
+  r.handlers.command({ action: "release", id, first: false });
+  r.handlers.command({ action: "stop", id });
+  assert.deepEqual(r.calls, [0, "close", 0]);
   r.release();
 });
 
 test("普通录音与指哪说哪均可切出窗口，超时只生成预览，不发送", async () => {
   for (const pointing of [false, true]) {
     for (const click of [false, true]) {
-      const r = mount({ click, pointing, check: async () => true });
+      const r = mount({ click, pointing });
       r.handlers.editorBlur();
       r.handlers.blur();
       await new Promise(setImmediate);
@@ -181,9 +232,121 @@ test("普通录音与指哪说哪均可切出窗口，超时只生成预览，�
       r.handlers.timeout();
       r.release();
       await new Promise(setImmediate);
-      assert.deepEqual(r.calls, [click ? 0 : 200, "finish"]);
+      assert.deepEqual(r.calls, [0, "finish"]);
+      assert.equal(r.handlers.chimes, 1);
       assert.equal(r.handlers.pages ?? 0, pointing ? 1 : 0);
       assert.ok(r.render()("audio"));
     }
   }
+});
+
+test("本机侧栏沿用桌面设置，切到网页后可从宠物结束；普通远控仍在失焦时停止", () => {
+  const r = mount({ web: true, shortcut: false, settings: { shortcut: true, pointing: true, timeout: 60 } });
+  r.release(80);
+  r.handlers.blur();
+  assert.equal(r.handlers.visibilitychange, undefined);
+  assert.deepEqual(r.calls, [0]);
+  r.handlers.command({ action: "stop", id: r.handlers.status.id });
+  assert.deepEqual(r.calls, [0, "finish"]);
+  assert.equal(r.handlers.pages, 1);
+  assert.equal(r.handlers.chimes, 1);
+  assert.ok(r.render()("audio"));
+  const remote = mount({ web: true, pointing: true });
+  remote.handlers.blur();
+  assert.deepEqual(remote.calls, [0, "finish"]);
+  assert.equal(remote.handlers.pages, undefined);
+  assert.equal(remote.handlers.chimes, undefined);
+});
+
+test("主窗口录音时解除后台节流，宠物只可控制当前录音，页面销毁后注销监听", async () => {
+  const source = await readFile(new URL("../electron/main/ipc/voice-recorder.ts", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const exports = {};
+  const channel = "voice:recorder";
+  const { acquireBackgroundLease } = await import("../electron/main/live-voice/background-lease.ts");
+  runInNewContext(outputText, { exports, Buffer, require: () => ({ VOICE_RECORDER: channel, acquireBackgroundLease,
+    samplePointing: async () => ({ crop: Uint8Array.of(1, 2), overview: Uint8Array.of(3) }),
+  }), process: { platform: "win32" } });
+  const ipc = new EventEmitter(), sender = new EventEmitter(), win = new EventEmitter();
+  ipc.handle = (name, fn) => { assert.equal(name, channel); ipc.claim = fn; };
+  const throttling = [], rpc = [], actions = [];
+  Object.assign(sender, { mainFrame: {}, isDestroyed: () => false, getBackgroundThrottling: () => true,
+    setBackgroundThrottling: value => throttling.push(value), send: (_, command) => actions.push(command.action) });
+  Object.assign(win, { webContents: sender, isMinimized: () => true, isDestroyed: () => false });
+  const host = { call: async (method, params) => rpc.push([method, params.id]) };
+  const events = [];
+  const { control, sidepanel, rightAltReleased, disconnectPlugin } = exports.registerVoiceRecorder(ipc, () => win, () => host, assert.fail, e => events.push(e));
+  const event = { sender, senderFrame: sender.mainFrame };
+  const update = status => ipc.emit(channel, event, status);
+  assert.equal(control("start"), "unavailable");
+  update({ state: "idle" });
+  control("start");
+  const claim = { id: 7, shortcut: true, held: false };
+  assert.equal(ipc.claim(event, claim), true);
+  assert.equal(await sidepanel("a", { action: "claim", ...claim }), false);
+  win.emit("hide");
+  control("start");
+  assert.deepEqual(actions, ["start"]);
+  control("stop");
+  assert.deepEqual(actions, ["start", "stop"]);
+  const releaseCall = acquireBackgroundLease(win);
+  sender.emit("render-process-gone");
+  assert.equal(control("state"), "unavailable");
+  await new Promise(setImmediate);
+  assert.deepEqual(throttling, [false]);
+  releaseCall();
+  assert.deepEqual(throttling, [false, true]);
+  assert.deepEqual(rpc, [["keyboard.watchRightAlt", 1], ["keyboard.watchRightAlt", 0]]);
+
+  update({ state: "idle" });
+  update({ settings: { pointing: true, shortcut: true, timeout: 35 } });
+  assert.equal((await sidepanel("a", { action: "settings" })).timeout, 35);
+  assert.equal(await sidepanel("a", { action: "claim", ...claim }), true);
+  assert.equal(ipc.claim(event, claim), false);
+  assert.equal(await sidepanel("b", { action: "claim", ...claim }), false);
+  await assert.rejects(sidepanel("b", { action: "frame", id: 7 }));
+  assert.equal((await sidepanel("a", { action: "frame", id: 7 })).crop, "AQI=");
+  await sidepanel("b", { action: "disconnect" });
+  update({ end: 7 });
+  sender.emit("did-navigate");
+  rightAltReleased(1, false);
+  assert.equal(events.length, 1);
+  rightAltReleased(2, false);
+  assert.equal(events.at(-1).command.id, 7);
+  assert.equal(events.at(-1).connectionId, "a");
+  assert.equal(control("stop"), "recording");
+  assert.equal(events.at(-1).command.action, "stop");
+  await sidepanel("a", { action: "disconnect" });
+  await assert.rejects(sidepanel("a", { action: "cursor", id: 7 }));
+  assert.equal(await sidepanel("b", { action: "claim", ...claim }), true);
+  disconnectPlugin();
+  assert.equal(control("state"), "unavailable");
+  await new Promise(setImmediate);
+  assert.deepEqual(rpc.map(([, id]) => id), [1, 0, 2, 0, 3, 0]);
+});
+
+test("侧栏按请求号接收乱序画面，断线终止录音并清掉在途采样", async () => {
+  const { sidepanelVoice } = await import("../src/lib/sidepanel-voice.ts");
+  const sent = [], commands = [];
+  const socket = { readyState: WebSocket.OPEN, send: data => sent.push(JSON.parse(data)) };
+  const client = sidepanelVoice(socket, { shortcut: true, pointing: true, timeout: 300 });
+  const { bridge, receive } = client;
+  bridge.onRecorderCommand(command => commands.push(command));
+  const pending = bridge.claimRecorder({ id: 42, held: true, shortcut: true });
+  assert.deepEqual(sent[0].request, { action: "claim", id: 42, held: true });
+  receive({ type: "voice-result", requestId: 1, result: true });
+  assert.equal(await pending, true);
+  const frame = bridge.frame(), cursor = bridge.cursor();
+  receive({ type: "voice-result", requestId: 3, result: { x: 10 } });
+  receive({ type: "voice-result", requestId: 2, result: { crop: "AQI=", overview: "Aw==" } });
+  assert.equal((await cursor).x, 10);
+  assert.deepEqual([...(await frame).crop], [1, 2]);
+  assert.deepEqual([...(await frame).overview], [3]);
+  const last = bridge.cursor();
+  client.close();
+  await assert.rejects(last, /断开/);
+  assert.deepEqual(commands, [{ action: "stop", id: 42 }]);
+  await assert.rejects(bridge.frame(), /断开/);
 });

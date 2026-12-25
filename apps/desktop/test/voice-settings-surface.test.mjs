@@ -105,6 +105,8 @@ test("多模态设置渲染、录音设备约束与释放", async (t) => {
 
   assert.match(html, /settings\.recording\.device/);
   assert.match(html, /settings\.recording\.shortcut/);
+  assert.match(html, /settings\.recording\.shortcutHint/);
+  assert.match(html, /settings\.recording\.timeout/);
   assert.match(html, /settings\.recording\.pointing/);
   assert.match(html, /settings\.recording\.enable" disabled/);
   assert.match(html, /settings\.recording\.turns"[^>]*value="2"/);
@@ -230,6 +232,29 @@ test("多模态设置渲染、录音设备约束与释放", async (t) => {
   assert.equal(timer, undefined);
   assert.equal(stopped, 5);
   assert.ok(Math.abs(short.finish().seconds - 1) < 0.021);
+
+  const releases = [];
+  const lease = { claim: { id: 12, held: false, shortcut: true }, bridge: {
+    claimRecorder: async () => false, releaseRecorder: id => releases.push(id), settings: { timeout: 8 },
+  } };
+  let failure;
+  request = undefined;
+  captureVoice(0, () => {}, error => { failure = error; }, "record", undefined, assert.fail, lease);
+  await new Promise(setImmediate);
+  assert.equal(failure.message, "recorder-busy");
+  assert.equal(request, undefined);
+  lease.bridge.claimRecorder = async () => true;
+  const canceled = captureVoice(0, () => {}, assert.fail, "record", undefined, assert.fail, lease);
+  canceled.close();
+  await new Promise(setImmediate);
+  assert.equal(request, undefined);
+  const sidebar = captureVoice(0, () => {}, assert.fail, "record", undefined, assert.fail, lease);
+  await new Promise(setImmediate);
+  resolveInput(stream);
+  await new Promise(setImmediate);
+  assert.equal(timer.ms, 8000);
+  sidebar.close();
+  assert.deepEqual(releases, [12, 12, 12]);
 });
 
 test("输入框挂载普通录音入口，不恢复实时语音", async () => {

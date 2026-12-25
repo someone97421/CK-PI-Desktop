@@ -7,7 +7,7 @@ import { PLUGIN_REFERENCE_OFFER, PLUGIN_REFERENCE_RESULT } from "@pi-desktop/sha
 import { attachRendererHealthPort, RENDERER_HEALTH_PORT } from "../shared/renderer-health";
 import { onBrowserElement } from "./browser-element";
 import { NATIVE_DROP_SELECTION } from "../shared/composer-file-transfer";
-import { VOICE_POINTING, type PointingBridge } from "../shared/voice-pointing";
+import { VOICE_POINTING, VOICE_RECORDER, type PointingBridge, type RecorderCommand } from "../shared/voice-pointing";
 
 const LOCALE_ARGUMENT_PREFIX = "--pi-desktop-locale=";
 
@@ -27,7 +27,15 @@ const api = {
   onBrowserElement,
   voicePointing: {
     cursor: () => ipcRenderer.invoke(VOICE_POINTING, "cursor"),
-    canContinueRecording: holdRightAlt => ipcRenderer.invoke(VOICE_POINTING, "continue", holdRightAlt),
+    claimRecorder: input => ipcRenderer.invoke(VOICE_RECORDER, input),
+    releaseRecorder: id => ipcRenderer.send(VOICE_RECORDER, { end: id }),
+    publishSettings: settings => ipcRenderer.send(VOICE_RECORDER, { settings }),
+    setRecorderStatus: status => ipcRenderer.send(VOICE_RECORDER, status),
+    onRecorderCommand: listener => {
+      const receive = (_: Electron.IpcRendererEvent, command: RecorderCommand) => listener(command);
+      ipcRenderer.on(VOICE_RECORDER, receive);
+      return () => { ipcRenderer.removeListener(VOICE_RECORDER, receive); };
+    },
     frame: (previous, locator) => ipcRenderer.invoke(VOICE_POINTING, "frame", previous, locator),
   } satisfies PointingBridge,
   invoke: async <T = unknown>(channel: string, ...args: unknown[]): Promise<T> => {

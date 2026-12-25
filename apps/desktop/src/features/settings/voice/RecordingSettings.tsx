@@ -4,7 +4,7 @@ import { SettingsMenuSelect, type MenuSelectOption } from "../../../components/s
 import { Button, Input, SettingsToggle } from "../../../components/ui";
 import {
   captureVoice, defaultRecordingTimeout, microphoneId, recordingTimeoutSeconds, selectMicrophone,
-  setRecordingTimeout, setVoicePointing, voicePointingEnabled,
+  publishRecorderSettings, setRecordingTimeout, setVoicePointing, voicePointingEnabled,
 } from "../../chat/composer/voice-capture";
 import { rightAltRecordingEnabled, setRightAltRecording } from "../../chat/composer/voice-shortcut";
 import { SettingsCard, SettingsRow } from "../primitives";
@@ -17,6 +17,12 @@ export function RecordingSettings() {
   const [shortcut, setShortcut] = useState(rightAltRecordingEnabled);
   const [pointing, setPointing] = useState(voicePointingEnabled);
   const [timeoutSeconds, setTimeoutSeconds] = useState(recordingTimeoutSeconds);
+  const [inherited, setInherited] = useState(window.piDesktop?.voicePointing?.settings);
+  useEffect(() => {
+    const sync = () => setInherited(window.piDesktop?.voicePointing?.settings);
+    window.addEventListener("pi-desktop:voice-settings", sync);
+    return () => window.removeEventListener("pi-desktop:voice-settings", sync);
+  }, []);
   const [error, setError] = useState("");
   const capture = useRef<ReturnType<typeof captureVoice> | null>(null);
   const [level, setLevel] = useState<number | "waiting" | null>(null);
@@ -107,9 +113,11 @@ export function RecordingSettings() {
           {t(level === null ? "settings.recording.test" : "settings.recording.stop")}
         </Button>
       </SettingsRow>
-      <SettingsRow title={t("settings.recording.timeout")} description={t("settings.recording.timeoutHint", { seconds: defaultRecordingTimeout })}>
+      <SettingsRow title={t("settings.recording.timeout")} description={inherited ? t("settings.recording.inherited")
+        : t("settings.recording.timeoutHint", { seconds: defaultRecordingTimeout })}>
         <div className="settings-number-control">
-          <Input type="number" min={1} step={1} inputMode="numeric" defaultValue={timeoutSeconds}
+          <Input type="number" min={1} step={1} inputMode="numeric" key={inherited?.timeout}
+            disabled={!!inherited} defaultValue={inherited?.timeout ?? timeoutSeconds}
             aria-label={t("settings.recording.timeout")} placeholder={String(defaultRecordingTimeout)}
             onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
             onBlur={({ currentTarget: field }) => {
@@ -121,6 +129,7 @@ export function RecordingSettings() {
               }
               try {
                 setRecordingTimeout(seconds);
+                publishRecorderSettings();
                 field.value = String(seconds);
                 setTimeoutSeconds(seconds);
                 setError("");
@@ -132,18 +141,20 @@ export function RecordingSettings() {
         </div>
       </SettingsRow>
       <SettingsRow title={t("settings.recording.shortcut")} description={t("settings.recording.shortcutHint")}>
-        <SettingsToggle label={t("settings.recording.shortcut")} checked={shortcut} onChange={() => {
+        <SettingsToggle label={t("settings.recording.shortcut")} disabled={!!inherited} checked={inherited?.shortcut ?? shortcut} onChange={() => {
           try {
             setRightAltRecording(!shortcut);
+            publishRecorderSettings();
             setShortcut(!shortcut);
             setError("");
           } catch { setError("settings.shortcutSaveFailed"); }
         }} />
       </SettingsRow>
       {window.piDesktop?.voicePointing && <SettingsRow title={t("settings.recording.pointing")} description={t("settings.recording.pointingHint")}>
-        <SettingsToggle label={t("settings.recording.pointing")} checked={pointing} onChange={() => {
+        <SettingsToggle label={t("settings.recording.pointing")} disabled={!!inherited} checked={inherited?.pointing ?? pointing} onChange={() => {
           try {
             setVoicePointing(!pointing);
+            publishRecorderSettings();
             setPointing(!pointing);
             setError("");
           } catch { setError("settings.recording.saveFailed"); }

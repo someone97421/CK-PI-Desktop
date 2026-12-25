@@ -449,6 +449,9 @@ export function createHostRuntime({
           sendToRenderer(IPC.event.toast, { message: toast });
         }
       })();
+    } else if (method === "keyboard.rightAltReleased") {
+      const { id, first } = params as { id: number; first: boolean };
+      plugins.rightAltReleased(id, first);
     } else if (
       method === "keyboard.shortcut" &&
       process.platform === "win32" &&

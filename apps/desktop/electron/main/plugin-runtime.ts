@@ -436,6 +436,7 @@ export type PluginHostServices = PluginWorkspaceServices & {
   openPanel: (request: PluginPanelRequest) => Promise<void>;
   closePanel: (pluginId: string) => Promise<void>;
   showMainWindow?: () => Promise<void>;
+  voiceRecorder?: ReturnType<typeof import("./ipc/voice-recorder").registerVoiceRecorder>;
   /** Single-hop transport; the runtime owns redirect and timeout policy. */
   fetch?: PluginFetchTransport;
   /** The reviewed desktop operation controller shared with MCP. */
@@ -2259,10 +2260,18 @@ export class PluginRuntime {
   publishIpcEvent(channel: string, ...args: unknown[]): void {
     if (!Object.values(IPC.event).includes(channel as typeof IPC.event[keyof typeof IPC.event])) return;
     if (![...this.ipcSubscriptions.values()].includes("local.lan-remote-control")) return;
+    this.sendLanEvent("desktop:ipc-event", { channel, args });
+  }
+
+  rightAltReleased(id: number, first: boolean) {
+    this.services.voiceRecorder?.rightAltReleased(id, first);
+  }
+
+  sendLanEvent(event: "desktop:ipc-event" | "sidepanel.voice", payload: unknown) {
     const target = this.loaded.get("local.lan-remote-control");
     if (!target?.child || target.disposing || !target.permissions.has("desktop.control")) return;
     try {
-      target.child.postMessage({ t: "event", event: "desktop:ipc-event", args: [{ channel, args }] });
+      target.child.postMessage({ t: "event", event, args: [payload] });
     } catch {
       // 插件退出时丢弃广播，重连后由 Renderer 重新读取状态。
     }
@@ -2824,6 +2833,14 @@ export class PluginRuntime {
         return { ok: true };
       case "view.capture":
         return api.views.capture(payload as PluginViewCaptureInput);
+      case "composer.voiceRecorder": {
+        // 仅接通本地宠物面板，不向插件提供录音、画面或发送接口。
+        if (context?.remoteSession || pluginId !== "local.codex-pet") throw apiError("UNSUPPORTED", "desktop pet only");
+        this.assertPermission(loaded, "desktop.control");
+        const action = payload?.action;
+        if (action !== "state" && action !== "start" && action !== "stop") throw apiError("INVALID_PARAMS", "invalid recorder action");
+        return this.services.voiceRecorder?.control(action) ?? "unavailable";
+      }
       case "composer.insertReferences":
         return api.composer.insertReferences(payload as PluginInsertReferencesInput);
       case "composer.insertAttachments":
@@ -3111,6 +3128,16 @@ export class PluginRuntime {
       this.assertPermission(loaded, permission);
     });
     switch (api) {
+      case "desktop.sidepanelVoice": {
+        if (pluginId !== "local.lan-remote-control" || remotePanelWorkspace.getStore() !== undefined ||
+            loaded.disposing || this.loaded.get(pluginId) !== loaded || !this.services.voiceRecorder) {
+          throw apiError("UNSUPPORTED", "本机侧栏录音不可用");
+        }
+        this.assertPermission(loaded, "desktop.control");
+        const [connectionId, request] = args;
+        if (typeof connectionId !== "string" || !connectionId) throw apiError("INVALID_PARAMS", "缺少侧栏连接");
+        return this.services.voiceRecorder.sidepanel(connectionId, request as import("../shared/voice-pointing").SidepanelVoiceRequest);
+      }
       case "commands.register": {
         const descriptor = (args[0] ?? {}) as {
           id?: string;
@@ -4051,6 +4078,7 @@ export class PluginRuntime {
     for (const [id, owner] of this.ipcSubscriptions) {
       if (owner === pluginId) this.ipcSubscriptions.delete(id);
     }
+    if (pluginId === "local.lan-remote-control") this.services.voiceRecorder?.disconnectPlugin();
     // A system-wide accelerator outlives every renderer, so it is released on
     // the same path that clears commands — disable, unload, and crash alike.
     this.services.pluginShortcuts?.releasePlugin(pluginId);

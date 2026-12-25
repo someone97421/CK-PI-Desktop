@@ -819,3 +819,111 @@ test("撤销设备阻止在途插件视图资产交付", async (context) => {
   assert.equal((await pending).status, 401);
   assert.equal((await fetch(entry)).status, 401);
 });
+
+async function exchange(socket, payload) {
+  const response = once(socket, "message");
+  socket.send(JSON.stringify(payload));
+  return JSON.parse((await response)[0]);
+}
+
+const voiceSettings = { pointing: true, shortcut: false, timeout: 800 };
+
+test("本机侧栏按连接转发语音请求和命令，仅向语音连接同步设置", async context => {
+  const calls = [];
+  const { server, endpoint, token, connect } = await fixture(context, {
+    sidepanelVoice(id, request) {
+      calls.push([id, request]);
+      if (request.action === "settings") return voiceSettings;
+      if (request.action === "cursor") throw new Error("cursor failed");
+      if (request.action === "frame") return "YWJj";
+      return true;
+    },
+  });
+  const local = () => connect(false, token, { origin: endpoint });
+  const a = await local(), b = await local(), web = await local();
+  const auth = { type: "auth", token, sidepanelOrigin: extension };
+  const ready = await exchange(a, auth);
+  assert.deepEqual(ready.voice, voiceSettings);
+  assert.deepEqual((await exchange(b, auth)).voice, voiceSettings);
+  assert.ok(!("voice" in await exchange(web, { type: "auth", token })));
+  const command = { action: "start" };
+  const targeted = once(a, "message");
+  server.broadcastVoice({ connectionId: ready.connectionId, command });
+  assert.deepEqual(JSON.parse((await targeted)[0]), { type: "voice-event", command });
+  const updates = [a, b].map(socket => once(socket, "message"));
+  const settings = { ...voiceSettings, shortcut: true };
+  server.broadcastVoice({ settings });
+  for (const [raw] of await Promise.all(updates)) assert.deepEqual(JSON.parse(raw), { type: "voice-event", settings });
+  assert.equal((await exchange(web, { type: "ping" })).type, "pong");
+  const ask = request => exchange(a, { type: "voice", requestId: 5, request });
+  const region = { x: 10, y: 20, displayId: 2, width: 1280, height: 720 };
+  assert.ok((await ask({ action: "frame", id: 7, previous: {} })).error);
+  for (const request of [{ action: "claim", id: 7, held: false }, { action: "frame", id: 7, previous: region, locator: region }, { action: "end", id: 7 }]) {
+    assert.deepEqual(await ask(request), { type: "voice-result", requestId: 5, result: request.action === "frame" ? "YWJj" : true });
+    assert.deepEqual(calls.at(-1), [ready.connectionId, request]);
+  }
+  assert.deepEqual(await ask({ action: "cursor", id: 7 }), { type: "voice-result", requestId: 5, error: "cursor failed" });
+  for (const action of ["disconnect", "settings", "claim"]) assert.ok((await ask({ action, id: 7 })).error);
+  assert.equal(calls.length, 6);
+  await server.stop();
+  assert.equal(calls.filter(([, r]) => r.action === "disconnect").length, 2);
+});
+
+test("非同源、非回环域名和非法扩展来源均不能取得语音能力", async context => {
+  const calls = [];
+  const { endpoint, token, connect } = await fixture(context, {
+    sidepanelVoice: (...args) => calls.push(args),
+  });
+  const fake = `127.example.test:${new URL(endpoint).port}`;
+  for (const [origin, sidepanelOrigin, host] of [[publicOrigin, extension], [`http://${fake}`, extension, fake], [endpoint, extension + "/"]]) {
+    const socket = await connect(false, token, { origin, headers: { "X-Forwarded-For": "127.0.0.1", ...(host && { Host: host }) } });
+    const ready = await exchange(socket, { type: "auth", token, sidepanelOrigin, ip: "127.0.0.1" });
+    assert.equal(ready.type, "ready");
+    assert.ok(!("voice" in ready));
+    assert.ok((await exchange(socket, { type: "voice", requestId: 1, request: { action: "frame", id: 1 } })).error);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("读取语音设置期间撤销设备，重复认证和提前请求不生效，断开只清理一次", async context => {
+  const calls = [];
+  let release, notify;
+  const pending = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { notify = resolve; });
+  const { server, endpoint, token, deviceId, connect } = await fixture(context, {
+    sidepanelVoice(id, { action }) {
+      calls.push(action);
+      if (action === "settings") { notify(); return pending; }
+    },
+  });
+  const socket = await connect(false, token, { origin: endpoint });
+  const messages = [];
+  socket.on("message", raw => messages.push(JSON.parse(raw).type));
+  const auth = JSON.stringify({ type: "auth", token, sidepanelOrigin: extension });
+  socket.send(auth);
+  socket.send(auth);
+  socket.send(JSON.stringify({ type: "voice", requestId: 1, request: { action: "frame", id: 1 } }));
+  await started;
+  const closed = once(socket, "close");
+  await server.revokeDevice(deviceId);
+  release(voiceSettings);
+  await closed;
+  assert.deepEqual(calls, ["settings", "disconnect"]);
+  assert.ok(!messages.includes("ready"));
+});
+
+test("登录中收到的桌面语音设置优先于先前请求的快照", async context => {
+  const settings = { ...voiceSettings, timeout: 90 };
+  const { server, endpoint, token, connect } = await fixture(context, {
+    sidepanelVoice(_, { action }) {
+      if (action === "settings") {
+        server.broadcastVoice({ settings });
+        return voiceSettings;
+      }
+    },
+  });
+  const socket = await connect(false, token, { origin: endpoint });
+  const ready = await exchange(socket, { type: "auth", token, sidepanelOrigin: extension });
+  assert.equal(ready.type, "ready");
+  assert.deepEqual(ready.voice, settings);
+});

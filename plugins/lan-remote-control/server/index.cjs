@@ -64,6 +64,39 @@ function clientAddress(req) {
 }
 
 const isLocalAddress = (address) => address === "::1" || address.startsWith("127.");
+
+function localVoiceOrigin(req) {
+  const { origin, host } = req.headers;
+  if (!isLocalAddress(clientAddress(req)) || origin !== `http://${host}`) return false;
+  try {
+    const url = new URL(origin);
+    return url.origin === origin && Number(url.port || 80) === req.socket.localPort &&
+      (url.hostname === "localhost" || url.hostname === "[::1]" || /^127(?:\.\d+){3}$/.test(url.hostname));
+  } catch { return false; }
+}
+
+function voiceSettings(value) {
+  if (typeof value?.pointing === "boolean" && typeof value.shortcut === "boolean" && Number.isFinite(value.timeout)) {
+    return { pointing: value.pointing, shortcut: value.shortcut, timeout: value.timeout };
+  }
+}
+
+function voiceRequest(value) {
+  if (!Number.isFinite(value?.id)) return;
+  const { action, id, held, previous, locator } = value;
+  switch (action) {
+    case "claim": return typeof held === "boolean" ? { action, id, held } : undefined;
+    case "end":
+    case "cursor": return { action, id };
+    case "frame": {
+      for (const region of [previous, locator]) {
+        if (region !== undefined && ![region?.x, region?.y, region?.displayId, region?.width, region?.height].every(Number.isFinite)) return;
+      }
+      return { action, id, previous, locator };
+    }
+  }
+}
+
 function mapListenError(error) {
   switch (error?.code) {
     case "EADDRINUSE":
@@ -114,6 +147,7 @@ function createRemoteServer(options = {}) {
     name = "lan-remote-control",
     log = () => {},
     ipcInvoke = null,
+    sidepanelVoice = null,
     localOperations = {},
     rendererUpload = null,
     rendererResource = null,
@@ -275,13 +309,28 @@ function createRemoteServer(options = {}) {
       conn.authTimer = null;
     }
     const removed = state.connections.delete(conn);
+    if (removed && conn.voiceAttached) {
+      const task = Promise.resolve().then(() => sidepanelVoice(conn.id, { action: "disconnect" }));
+      state.inFlight.add(task);
+      void task.catch(error => log(`voice disconnect failed: ${error?.message ?? error}`))
+        .finally(() => state.inFlight.delete(task));
+    }
     if (removed && conn.deviceId && typeof ipcInvoke === "function") {
       void Promise.resolve().then(() => ipcInvoke("pi-desktop/browserReferences/update", [{ sourceId: conn.id, active: false, closed: true }]))
         .catch((error) => log(`clear browser references failed: ${error?.message ?? error}`));
     }
   }
 
-  function handleWsAuth(conn, message) {
+  function activeConnection(conn) {
+    return state.phase === "running" && state.connections.has(conn) && wsOpen(conn) && connectionDevice(conn);
+  }
+
+  function sendReady(conn) {
+    sendWs(conn, { type: "ready", protocolVersion: 2, connectionId: conn.id,
+      device: { id: conn.deviceId, name: conn.device.name }, voice: conn.voice });
+  }
+
+  async function handleWsAuth(conn, message) {
     const token = typeof message.token === "string" ? message.token : "";
     const device = state.devices.authorize(token);
     if (!device) {
@@ -300,19 +349,26 @@ function createRemoteServer(options = {}) {
     }
     conn.device = device;
     conn.deviceId = device.id;
+    if (conn.localVoice && typeof message.sidepanelOrigin === "string" && /^chrome-extension:\/\/[a-p]{32}$/.test(message.sidepanelOrigin)) {
+      conn.voiceAttached = true;
+      try {
+        const settings = await sidepanelVoice(conn.id, { action: "settings" });
+        // 等待宿主回复时可能已收到更新的桌面设置。
+        conn.voice ??= voiceSettings(settings);
+      } catch (error) {
+        log(`voice settings failed: ${error?.message ?? error}`);
+      }
+      if (!activeConnection(conn)) return;
+    }
     if (conn.authTimer) {
       clearTimeout(conn.authTimer);
       conn.authTimer = null;
     }
-    sendWs(conn, {
-      type: "ready",
-      protocolVersion: 2,
-      connectionId: conn.id,
-      device: { id: device.id, name: device.name },
-    });
+    sendReady(conn);
   }
 
   async function handleWsMessage(conn, data, isBinary) {
+    if (!state.connections.has(conn) || !wsOpen(conn)) return;
     if (state.phase !== "running") {
       closeWs(conn, 4001, "server stopping");
       return;
@@ -338,14 +394,31 @@ function createRemoteServer(options = {}) {
         closeWs(conn, 4401, "unauthorized");
         return;
       }
-      handleWsAuth(conn, message);
-      return;
+      return handleWsAuth(conn, message);
     }
+    // 设备名额已保留，但 settings 返回前不允许重复认证或提前调用。
+    if (conn.authTimer) return;
     if (conn.deviceId && !connectionDevice(conn)) {
       closeWs(conn, 4401, "unauthorized");
       return;
     }
     switch (message.type) {
+      case "voice": {
+        const { requestId } = message;
+        if (!Number.isFinite(requestId)) return wsError(conn, "INVALID_PARAMS", "invalid voice requestId");
+        const reply = { type: "voice-result", requestId };
+        const request = voiceRequest(message.request);
+        if (!conn.voice || !request) {
+          return sendWs(conn, { ...reply, error: conn.voice ? "invalid voice request" : "voice unavailable" });
+        }
+        try {
+          const result = await sidepanelVoice(conn.id, request);
+          if (activeConnection(conn)) sendWs(conn, { ...reply, result: result ?? null });
+        } catch (error) {
+          if (activeConnection(conn)) sendWs(conn, { ...reply, error: String(error?.message ?? error) });
+        }
+        return;
+      }
       case "browser-context": {
         if (typeof ipcInvoke !== "function" || (message.active === true && !Array.isArray(message.tabs))) {
           wsError(conn, "INVALID_PARAMS", "browser context is unavailable");
@@ -365,7 +438,7 @@ function createRemoteServer(options = {}) {
         conn.alive = true;
         return;
       case "auth":
-        sendWs(conn, { type: "ready", protocolVersion: 2, connectionId: conn.id, device: { id: conn.deviceId, name: conn.device?.name ?? "" } });
+        sendReady(conn);
         return;
       default:
         wsError(conn, "INVALID_PARAMS", `unsupported message type: ${String(message.type)}`);
@@ -377,6 +450,7 @@ function createRemoteServer(options = {}) {
       id: crypto.randomUUID(),
       ws,
       address: clientAddress(req),
+      localVoice: typeof sidepanelVoice === "function" && localVoiceOrigin(req),
       device: null,
       deviceId: null,
       alive: true,
@@ -1217,12 +1291,26 @@ function createRemoteServer(options = {}) {
     return ids.length;
   }
 
+  function broadcastVoice({ connectionId, command, settings }) {
+    const update = connectionId === undefined ? voiceSettings(settings) : undefined;
+    if (!update && (typeof connectionId !== "string" || command == null)) return;
+    for (const conn of state.connections) {
+      if (!conn.voiceAttached || !activeConnection(conn)) continue;
+      if (update) {
+        conn.voice = update;
+        if (!conn.authTimer) sendWs(conn, { type: "voice-event", settings: update });
+      } else if (!conn.authTimer && conn.voice && conn.id === connectionId) {
+        sendWs(conn, { type: "voice-event", command });
+      }
+    }
+  }
+
   /** 状态事件共享，引用插入仅投递到目标连接。 */
   function broadcastIpc(event) {
     if (state.phase !== "running" || typeof event?.channel !== "string" || !Array.isArray(event.args)) return 0;
     let delivered = 0;
     for (const conn of state.connections) {
-      if (!conn.deviceId || !connectionDevice(conn) || !wsOpen(conn)) continue;
+      if (!conn.deviceId || conn.authTimer || !connectionDevice(conn) || !wsOpen(conn)) continue;
       if (event.channel === "pi-desktop/browserReferences/event/insertRequested" && event.args[0]?.connectionId !== conn.id) continue;
       if (event.channel === PLUGIN_VIEW_EVENT && !pluginViews.acceptsEvent(conn.deviceId, event.args[0])) continue;
       sendWs(conn, { type: "ipc-event", channel: event.channel, args: event.args });
@@ -1252,6 +1340,7 @@ function createRemoteServer(options = {}) {
     revokeDevice,
     revokeAllDevices,
     broadcastIpc,
+    broadcastVoice,
     sweepNow,
     markRestartRequired,
     constants: {

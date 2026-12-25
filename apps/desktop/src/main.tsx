@@ -31,6 +31,9 @@ async function bootRenderer() {
       await refreshRemoteSessionState(useAppStore, api);
     });
     window.addEventListener("pi-desktop:remote-reconnected", () => { void refresh().catch(console.error); });
+  } else if (!rendererSurface) {
+    const { publishRecorderSettings } = await import("./features/chat/composer/voice-capture");
+    publishRecorderSettings();
   }
   document.documentElement.dataset.theme = "dark";
   document.documentElement.dataset.platform = window.piDesktop?.platform ?? "darwin";

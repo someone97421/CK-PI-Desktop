@@ -1,5 +1,7 @@
 import { encodePcm16, StreamingPcmResampler } from "@pi-desktop/voice-runtime/live";
 import workletUrl from "../../voice/live/pcm-worklet.js?url&no-inline";
+import type { PointingBridge, RecordingClaim } from "../../../../electron/shared/voice-pointing";
+import { rightAltRecordingEnabled } from "./voice-shortcut";
 
 const rate = 16_000;
 export const waveBars = 36;
@@ -9,6 +11,12 @@ const deviceKey = "pi.desktop.voiceInputDevice";
 const pointingKey = "pi.desktop.voicePointing";
 const timeoutKey = "pi.desktop.voiceRecordingTimeoutSeconds";
 export const defaultRecordingTimeout = 300;
+
+export function publishRecorderSettings() {
+  window.piDesktop?.voicePointing?.publishSettings?.({
+    pointing: voicePointingEnabled(), shortcut: rightAltRecordingEnabled(), timeout: recordingTimeoutSeconds(),
+  });
+}
 
 export function recordingTimeoutSeconds() {
   try {
@@ -82,6 +90,7 @@ export function captureVoice(
   mode: "record" | "meter" = "record",
   onAudioFrame?: (elapsedMs: number) => void,
   onTimeout?: () => void,
+  lease?: { bridge: PointingBridge; claim: RecordingClaim },
 ) {
   const context = new AudioContext();
   const chunks: Uint8Array[] = [];
@@ -104,6 +113,7 @@ export function captureVoice(
     source?.disconnect();
     node?.disconnect();
     node?.port.close();
+    lease?.bridge.releaseRecorder(lease.claim.id);
     void context.close();
   }
 
@@ -122,6 +132,11 @@ export function captureVoice(
   async function start() {
     started = true;
     progress({ seconds: 0, peaks: [] });
+    if (lease) {
+      const acquired = await lease.bridge.claimRecorder(lease.claim);
+      if (closed) return;
+      if (!acquired) throw new Error("recorder-busy");
+    }
     const id = microphoneId();
     const audio = { channelCount: 1, ...(id && { deviceId: { exact: id } }) };
     await Promise.all([
@@ -146,7 +161,7 @@ export function captureVoice(
     node.onprocessorerror = interrupt;
     let frames = 0;
     let level = 0;
-    const limitMs = mode === "record" && onTimeout ? recordingTimeoutSeconds() * 1000 : undefined;
+    const limitMs = mode === "record" && onTimeout ? (lease?.bridge.settings?.timeout ?? recordingTimeoutSeconds()) * 1000 : undefined;
     node.port.onmessage = ({ data }) => {
       if (closed || data.kind !== "input-frame") return;
       if (mode === "meter") {

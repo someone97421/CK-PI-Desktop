@@ -9,6 +9,9 @@ import "../shared/geometry.js";
 
 const ICONS = {
   pen: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  mic: '<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/>',
+  stop: '<rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>',
+  play: '<path d="M6 4v16l13-8Z" fill="currentColor"/>',
   bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>',
   dots: '<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',
   clip: '<path d="m21.4 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
@@ -200,6 +203,46 @@ export function createUI(options) {
   composeBtn.setAttribute("aria-expanded", "false");
   composeBtn.append(svgIcon("pen"));
 
+  const voiceBtn = el("button", "pet-bar-btn");
+  voiceBtn.type = "button";
+  voiceBtn.hidden = true;
+  let checkingVoice = false;
+  let changingVoice = false;
+  async function refreshVoice() {
+    if (preview || bar.hidden || checkingVoice || changingVoice) return;
+    checkingVoice = true;
+    try {
+      const value = await bridge.invoke("composer.voiceRecorder", { action: "state" });
+      if (disposed || changingVoice) return;
+      voiceBtn.disabled = value === "unavailable";
+      if (value === voiceBtn.dataset.voice) return;
+      voiceBtn.dataset.voice = value;
+      voiceBtn.hidden = false;
+      const key = `bar.voice.${value}`;
+      voiceBtn.dataset.i18nTitle = voiceBtn.dataset.i18nAria = key;
+      voiceBtn.title = t(key);
+      voiceBtn.setAttribute("aria-label", voiceBtn.title);
+      voiceBtn.replaceChildren(svgIcon(value === "recording" ? "stop" : value === "preview" ? "play" : "mic"));
+      notifyLayout();
+    } catch {
+      // 旧宿主没有录音接口，本次展开不再查询。
+      voiceBtn.hidden = true;
+      delete voiceBtn.dataset.voice;
+    } finally { checkingVoice = false; }
+  }
+  voiceBtn.addEventListener("click", () => guard(async () => {
+    const value = voiceBtn.dataset.voice;
+    if (value === "preview") return bridge.invoke("ui.showMainWindow");
+    changingVoice = voiceBtn.disabled = true;
+    try {
+      // 启停请求可能返回旧状态，图标只跟随宿主状态查询。
+      await bridge.invoke("composer.voiceRecorder", { action: value === "recording" ? "stop" : "start" });
+    } finally {
+      // 等下一次活动刷新拿到主窗口的真实状态，再允许点击。
+      changingVoice = false;
+    }
+  }));
+
   const activityBtn = el("button", "pet-bar-btn");
   activityBtn.type = "button";
   activityBtn.dataset.i18nAria = "bar.activity";
@@ -222,7 +265,7 @@ export function createUI(options) {
   menuBtn.setAttribute("aria-expanded", "false");
   menuBtn.append(svgIcon("dots"));
 
-  bar.append(composeBtn, activityBtn, status, menuBtn);
+  bar.append(composeBtn, voiceBtn, activityBtn, status, menuBtn);
 
   /* 活动面板 */
   const activityPanel = el("div", "pet-panel pet-busy-lock");
@@ -743,7 +786,11 @@ export function createUI(options) {
     if (surface !== "pet") return;
     controls.dataset.revealed = "true";
     handle.setAttribute("aria-expanded", "true");
-    bar.hidden = false;
+    if (bar.hidden) {
+      bar.hidden = false;
+      voiceBtn.disabled = true;
+      void refreshVoice();
+    }
     notifyLayout();
   }
   function queueHideControls() {
@@ -1349,6 +1396,7 @@ export function createUI(options) {
     update,
     updateActivity(activity) {
       if (disposed || !state) return;
+      if (!voiceBtn.hidden) void refreshVoice();
       state = { ...state, activity };
       renderActivity();
       renderBubble();

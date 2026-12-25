@@ -396,6 +396,9 @@ function buildApi() {
       unsubscribe: (subscriptionId) => call("desktop.unsubscribe", [subscriptionId]),
       getSessionSnapshot: (input) => call("desktop.getSessionSnapshot", [input ?? {}]),
       invokeIpc: (channel, args) => call("desktop.invokeIpc", [channel, args ?? []]),
+      ...(pluginId === "local.lan-remote-control" && {
+        sidepanelVoice: (connectionId, request) => call("desktop.sidepanelVoice", [connectionId, request]),
+      }),
       subscribeIpc: () => call("desktop.subscribeIpc"),
       unsubscribeIpc: (subscriptionId) => call("desktop.unsubscribeIpc", [subscriptionId]),
       getRendererRoot: () => call("desktop.getRendererRoot"),

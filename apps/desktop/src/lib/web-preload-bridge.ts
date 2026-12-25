@@ -2,6 +2,7 @@ import { IPC, parseBrowserReference, parseFileLineReference, type BrowserReferen
 import { createLanPasswordGate } from "./lan-password-gate";
 import type { FileMenuContext } from "./file-menu-extension";
 import { executeWebNativeMenuAction } from "./web-native-menu";
+import { sidepanelVoice } from "./sidepanel-voice";
 
 declare global {
   interface Window {
@@ -57,6 +58,8 @@ export async function initializeWebPreloadBridge(): Promise<void> {
   }
   const origin = server.origin;
   const parentOrigin = parent === window ? null : parseExtensionOrigin(params.get("parentOrigin"));
+  const sidepanelOrigin = parentOrigin && origin === location.origin && location.ancestorOrigins?.[0] === parentOrigin
+    ? parentOrigin : undefined;
   const storageKey = parentOrigin ? `${TOKEN_KEY}:sidepanel:${parentOrigin}:${origin}`
     : origin === location.origin ? TOKEN_KEY : `${TOKEN_KEY}:${origin}`;
   const tokenStorages = [() => localStorage, () => sessionStorage];
@@ -154,6 +157,14 @@ export async function initializeWebPreloadBridge(): Promise<void> {
     }
   };
   let socket: WebSocket | undefined;
+  let voice: ReturnType<typeof sidepanelVoice> | undefined;
+  function closeVoice() {
+    if (!voice) return;
+    voice.close();
+    voice = undefined;
+    if (window.piDesktop) window.piDesktop.voicePointing = null;
+    window.dispatchEvent(new Event("pi-desktop:voice-settings"));
+  }
   let connectionId = "";
   let browserTabs: { active: boolean; tabs: BrowserReference[]; browserId?: string } = { active: false, tabs: [] };
   const publishBrowserTabs = () => {
@@ -168,6 +179,7 @@ export async function initializeWebPreloadBridge(): Promise<void> {
   const expire = () => {
     if (expired) return;
     expired = true;
+    closeVoice();
     storeToken("");
     status.authenticated = false; status.online = false;
     status.canCompose = false;
@@ -457,7 +469,7 @@ export async function initializeWebPreloadBridge(): Promise<void> {
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     ws.addEventListener("open", () => {
       if (socket !== ws || expired) { ws.close(); return; }
-      lastMessage = Date.now(); ws.send(JSON.stringify({ type: "auth", token }));
+      lastMessage = Date.now(); ws.send(JSON.stringify({ type: "auth", token, sidepanelOrigin }));
       heartbeat = setInterval(() => {
         if (Date.now() - lastMessage > 45_000) ws.close(4000, "heartbeat timeout");
         else if (ws.readyState === WebSocket.OPEN) {
@@ -475,11 +487,15 @@ export async function initializeWebPreloadBridge(): Promise<void> {
         clearTimeout(authTimeout); attempts = 0;
         connectionId = typeof frame.connectionId === "string" ? frame.connectionId : "";
         status.authenticated = true; status.online = true;
+        if (sidepanelOrigin && frame.voice && !voice) voice = sidepanelVoice(ws, frame.voice);
+        if (window.piDesktop) window.piDesktop.voicePointing = voice?.bridge;
+        if (mounted && sidepanelOrigin) window.dispatchEvent(new Event("pi-desktop:voice-settings"));
         publishBrowserTabs();
         gate.dispose(); publishStatus(); publishBrowseStatus();
         if (!mounted) { mounted = true; resolveReady(); }
         else window.dispatchEvent(new CustomEvent("pi-desktop:remote-reconnected"));
-      } else if (frame.type === "ipc-event" && typeof frame.channel === "string" && Array.isArray(frame.args)) emit(frame.channel, frame.args);
+      } else if (frame.type === "voice-result" || frame.type === "voice-event") voice?.receive(frame);
+      else if (frame.type === "ipc-event" && typeof frame.channel === "string" && Array.isArray(frame.args)) emit(frame.channel, frame.args);
       else if (frame.type === "ping") ws.send(JSON.stringify({ type: "pong", ts: frame.ts }));
       else if (frame.type === "error" && ["UNAUTHORIZED", "FORBIDDEN"].includes(frame.error?.code)) expire();
     });
@@ -488,6 +504,7 @@ export async function initializeWebPreloadBridge(): Promise<void> {
       if (heartbeat) clearInterval(heartbeat);
       if (socket !== ws || expired) return;
       socket = undefined;
+      closeVoice();
       status.online = false; publishStatus(); publishBrowseStatus();
       connectionId = "";
       buffered.delete(IPC.event.browserReferenceInsertRequested);

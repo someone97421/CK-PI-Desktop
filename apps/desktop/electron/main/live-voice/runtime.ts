@@ -1,4 +1,5 @@
-import { net, type BrowserWindow, type WebContents } from "electron";
+import { net, type BrowserWindow } from "electron";
+import { acquireBackgroundLease } from "./background-lease";
 import { IPC, type AppSettings } from "@pi-desktop/shared";
 import type { VendorOAuth } from "../oauth";
 import type { HostProcess } from "../host-process";
@@ -16,8 +17,6 @@ import type { LiveOwner } from "./call-service";
 import { createLiveWorkBridge } from "./work-bridge";
 import type { ThinkingLevel } from "@pi-desktop/shared";
 
-type BackgroundLease = { webContents: WebContents; previous: boolean; count: number };
-
 export function createLiveCallService(input: {
   getHost: () => HostProcess | null;
   getMainWindow: () => BrowserWindow | null;
@@ -34,7 +33,6 @@ export function createLiveCallService(input: {
     sidecarParams: { provider: import("@pi-desktop/agent-runtime").RuntimeProviderConfig };
   }>;
 }): LiveCallService {
-  const backgroundLeases = new Map<number, BackgroundLease>();
   const authResolver = new LiveAuthResolver({
     callHost: <T,>(method: string, params?: unknown): Promise<T> => {
       const host = input.getHost();
@@ -129,7 +127,7 @@ export function createLiveCallService(input: {
     sendTranscript: (owner, event) => sendToOwner(input.getMainWindow(), owner, IPC.event.liveVoiceTranscript, event),
     ownerAlive: (owner) => liveOwnerFrame(input.getMainWindow(), owner) !== null,
     acquireMicrophone: (callId) => input.microphoneLeases.acquire("live", callId),
-    acquireBackgroundThrottlingLease: (callId) => acquireBackgroundLease(input.getMainWindow(), callId, backgroundLeases),
+    acquireBackgroundThrottlingLease: () => acquireBackgroundLease(input.getMainWindow()),
   });
   return liveCallService;
 }
@@ -146,34 +144,4 @@ function sendToOwner(window: BrowserWindow | null, owner: LiveOwner, channel: st
   const frame = liveOwnerFrame(window, owner);
   if (!frame || !window || window.isDestroyed()) return;
   frame.send(channel, payload);
-}
-
-function acquireBackgroundLease(
-  window: BrowserWindow | null,
-  _callId: string,
-  leases: Map<number, BackgroundLease>,
-): () => void {
-  if (!window || window.isDestroyed() || window.webContents.isDestroyed()) {
-    throw Object.assign(new Error("Live Voice owner window is unavailable"), { errorCode: "LIVE_INVALID_OWNER" });
-  }
-  const contents = window.webContents;
-  let lease = leases.get(contents.id);
-  if (!lease) {
-    const previous = contents.getBackgroundThrottling();
-    lease = { webContents: contents, previous, count: 0 };
-    leases.set(contents.id, lease);
-    contents.setBackgroundThrottling(false);
-  }
-  lease.count += 1;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    const current = leases.get(contents.id);
-    if (current !== lease) return;
-    current.count -= 1;
-    if (current.count > 0) return;
-    leases.delete(contents.id);
-    if (!contents.isDestroyed()) contents.setBackgroundThrottling(current.previous);
-  };
 }

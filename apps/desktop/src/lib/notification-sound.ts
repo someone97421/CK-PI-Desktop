@@ -103,9 +103,9 @@ export function createNotificationChime(
 const chime = createNotificationChime();
 
 // 同批提示合并成一次播放；静音事件不占用原有的防连响间隔。
-export function playNotificationChime(preferences: Preferences | undefined, ...sounds: NotificationSound[]) {
+export function playNotificationChime(preferences: Preferences | undefined, ...sounds: (NotificationSound | "recordingStopped")[]) {
   const settings = { ...DEFAULT_NOTIFICATION_SOUNDS, ...preferences };
-  if (!settings.enabled || !sounds.some((sound) => settings[sound])) return;
+  if (!settings.enabled || !sounds.some((sound) => sound === "recordingStopped" || settings[sound])) return;
   if (settings.backgroundOnly && !document.hidden && document.hasFocus()) return;
   chime();
 }
