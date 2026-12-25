@@ -82,6 +82,21 @@ test("renderer recovery does not duplicate tabs or replace a user-selected resou
   assert.deepEqual(get().workPanelTabs.map((tab) => tab.id), ["review"]);
 });
 
+test("仅在明确关闭会话级插件标签时通知所属实例，切换和折叠不释放", () => {
+  closedBrowserTabs.length = 0;
+  const { get, set } = store();
+  const scoped = workPanelTabs.pluginWorkPanelTab("local.test", "window");
+  const shared = workPanelTabs.pluginWorkPanelTab("local.test", "shared");
+  set({ pluginViews: [{ ref: scoped.resource, scope: "session" }, { ref: shared.resource, scope: "project" }] });
+  get().openWorkPanelTab(scoped);
+  get().openWorkPanelTab(shared);
+  get().collapseWorkPanel();
+  assert.deepEqual(closedBrowserTabs, []);
+  get().closeWorkPanelTab(scoped.id);
+  get().closeAllWorkPanelTabs();
+  assert.deepEqual(closedBrowserTabs, [{ sessionId: "A", tabId: scoped.id }]);
+});
+
 test("bulk tab closing retains the target and releases Browser resources", () => {
   closedBrowserTabs.length = 0;
   const { get, set } = store();

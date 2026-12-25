@@ -86,7 +86,7 @@ static void createBar(void) {
 }
 
 static NSWindowLevel savedLevel;
-static id keyObserver;
+static id keyObserver, activationObserver;
 
 // 宿主已在前台时，点击输入框仍可能把整扇宿主窗口提到最前。
 // 只在这对窗口处于前台时保持高一层，不能按失焦后的固定时间降层。
@@ -102,6 +102,10 @@ static void observeFocus(void) {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     keyObserver = [center addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
         setRaised(!parked && note.object == mainWindow);
+    }];
+    // 停放时没有可供 Dock 激活的窗口。用户切回 Blender 时交还独立窗口。
+    activationObserver = [center addObserverForName:NSApplicationDidBecomeActiveNotification object:NSApp queue:nil usingBlock:^(NSNotification *note) {
+        if (parked) action = 3;
     }];
     setRaised(mainWindow.keyWindow);
 }
@@ -128,13 +132,16 @@ void ck_release(void) {
     if (!attached) { hostNumber = 0; return; }
     attached = NO;
     [NSNotificationCenter.defaultCenter removeObserver:keyObserver];
-    keyObserver = nil;
+    [NSNotificationCenter.defaultCenter removeObserver:activationObserver];
+    keyObserver = activationObserver = nil;
     setRaised(NO);
     if (bar.parentWindow) [bar.parentWindow removeChildWindow:bar];
     [bar orderOut:nil]; bar = nil; refButton = nil;
     if (w && [NSApp.windows containsObject:w]) {
         w.styleMask = savedStyle; w.hasShadow = savedShadow;
-        [w setFrame:savedFrame display:YES]; [w orderFront:nil];
+        [w setFrame:savedFrame display:YES];
+        if (NSApp.active) [w makeKeyAndOrderFront:nil];
+        else [w orderFront:nil];
     }
     unpark(); hostNumber = 0; action = 0;
 }
@@ -146,6 +153,7 @@ void ck_feedback(const char *message) {
 // page = [宿主 x,y,w,h, 指针屏幕 x,y, 指针页内 x,y, 页面宽高, DPR]。
 int ck_tick(int pid, int mode, const double *page) {
     @autoreleasepool {
+        if (action == 3) return 3;
         if (mode == 0) { park(); return 0; }
         if (attached && (!mainWindow || ![NSApp.windows containsObject:mainWindow])) { ck_release(); return -2; }
         if (feedbackUntil && now() > feedbackUntil) { feedbackUntil = 0; refButton.title = @"引用选中项"; }
@@ -164,7 +172,13 @@ int ck_tick(int pid, int mode, const double *page) {
             if (hostNumber ? number != hostNumber : (fabs(r.origin.x-page[0])>3 || fabs(r.origin.y-page[1])>3 || fabs(r.size.width-page[2])>3 || fabs(r.size.height-page[3])>3)) continue;
             host = r; hostIndex = index; hostNumber = number;
         }
-        if (hostIndex < 0) { if (attached) { park(); return 0; } return -1; }
+        if (hostIndex < 0) {
+            if (!attached) return -1;
+            // 最小化和切换桌面只需停放；原宿主窗口已销毁时不能一直等旧窗口号。
+            NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, (CGWindowID)hostNumber));
+            if ([windows.firstObject[(id)kCGWindowOwnerPID] intValue] != pid) return 3;
+            park(); return 0;
+        }
         NSScreen *screen = NSScreen.screens.firstObject;
         CGFloat area = 0;
         NSRect windowFrame = NSMakeRect(host.origin.x, top()-CGRectGetMaxY(host), host.size.width, host.size.height);

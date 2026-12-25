@@ -553,7 +553,9 @@ export function registerPluginUiIpc({
       const pluginId = String(payload?.pluginId ?? "");
       const viewId = String(payload?.viewId ?? "");
       const sessionId = String(payload?.sessionId ?? "").trim();
-      pluginViews.close(pluginId, viewId, existingInstance(pluginId, viewId, sessionId));
+      const instance = existingInstance(pluginId, viewId, sessionId);
+      if (typeof payload.tabId === "string") pluginViews.notifyTabClosed(pluginId, viewId, instance);
+      else pluginViews.close(pluginId, viewId, instance);
       return { ok: true };
     },
   );

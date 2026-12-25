@@ -1,9 +1,51 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Blender</title>
 <style>
-*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#222326;color:#efefef;font:13px system-ui;text-align:center;color-scheme:dark}main{padding:20px;width:min(100%,360px)}svg{width:64px;display:block;margin:auto}h1{font-size:21px;letter-spacing:-.5px;font-weight:600;margin:15px 0 6px}p{margin:0;color:#aaaeb6;line-height:1.6;text-wrap:balance}button{margin-top:23px;border:0;border-radius:8px;font:600 13px system-ui;background:#ff993f;color:#291604;padding:10px 21px;cursor:pointer}button:hover{background:#ffaf62}button:focus-visible{outline:2px solid white;outline-offset:3px}button:disabled{opacity:.65;cursor:default}#error{color:#ffbc8a;font-size:12px;margin-top:16px;overflow-wrap:anywhere}#error:empty{display:none}body[data-state=docked] svg,body[data-state=docked] h1{display:none}
+*{box-sizing:border-box}
+body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#222326;color:#efefef;font:13px system-ui;text-align:center;color-scheme:dark}
+main{padding:20px;width:min(100%,368px);min-width:0}
+svg{width:58px;display:block;margin:auto}
+h1{font-size:21px;letter-spacing:-.5px;font-weight:600;margin:12px 0 5px}
+p{margin:0;color:#aaaeb6;line-height:1.6;text-wrap:balance}
+button{border:0;border-radius:8px;font:600 13px system-ui;cursor:pointer}
+button:focus-visible{outline:2px solid white;outline-offset:3px}
+button:disabled{opacity:.55;cursor:default}
+#action{margin-top:18px;background:#ff993f;color:#291604;padding:10px 21px}
+#action:enabled:hover{background:#ffaf62}
+#setup{margin-top:22px}
+header,.item{display:flex;align-items:center;justify-content:space-between;gap:8px}
+header{font-size:12px;color:#b7bbc4;margin:0 2px 7px}
+#check{color:#ffc28e;background:none;padding:4px 0;font:inherit}
+#check:enabled:hover{text-decoration:underline}
+.list{background:#2b2c30;border:1px solid #3b3c41;border-radius:10px;padding:0 14px}
+.item{min-height:38px;text-align:left;padding:6px 0}
+.item+.item{border-top:1px solid #3b3c41}
+small{font-size:11px;color:#acb0b8;margin-left:5px;white-space:nowrap}
+.item span{font-size:12px;text-align:right;color:#b7bbc4;overflow-wrap:anywhere}
+.item span[data-ok=true]{color:#8dd7af}
+.item span[data-ok=false],#error{color:#ffbc8a}
+#copy{margin-top:10px;background:#393b41;color:#eee;padding:10px;width:100%}
+#copy:enabled:hover{background:#43464d}
+#feedback,#error{font-size:12px;margin-top:10px;overflow-wrap:anywhere}
+#feedback:empty,#error:empty{display:none}
+#manual{width:100%;margin-top:8px;resize:vertical;font:inherit}
+body[data-state=idle] #action{width:100%;margin-top:10px}
+body[data-state=docked] svg,body[data-state=docked] h1{display:none}
 </style></head>
 <body><main>
 <svg viewBox="0 0 64 64" fill="none" stroke="#ff993f" stroke-width="2.3" stroke-linejoin="round"><path fill="#ff993f" fill-opacity=".12" d="M32 4 57 18 57 46 32 60 7 46 7 18Z"/><path d="M7 18 32 32 57 18M32 32V60"/><path stroke-dasharray="3 4" opacity=".45" d="M32 4V32L7 46M32 32 57 46"/></svg>
-<h1>Blender</h1><p id="info">在此面板中打开原生工作区</p><button id="action" type="button">启动 Blender</button><p id="error" role="alert"></p>
+<h1>Blender</h1><p id="info">在此面板中打开原生工作区</p>
+<section id="setup" hidden aria-label="环境检测">
+  <header>本机环境<button id="check" type="button">重新检测</button></header>
+  <div class="list" aria-live="polite">
+    <div class="item"><div>Blender</div><span id="blender">—</span></div>
+    <div class="item"><div>原生窗口组件</div><span id="native">—</span></div>
+    <div class="item"><div>uv<small>安装工具</small></div><span id="uv">—</span></div>
+    <div class="item"><div>Blender MCP<small>AI 操控</small></div><span id="mcp">—</span></div>
+  </div>
+  <button id="copy" type="button" disabled>复制安装提示词</button>
+  <p id="feedback" role="status"></p>
+  <textarea id="manual" aria-label="安装提示词" rows="3" readonly hidden></textarea>
+</section>
+<button id="action" type="button">启动 Blender</button><p id="error" role="alert"></p>
 </main><script src="panel.js"></script></body></html>

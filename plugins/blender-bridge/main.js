@@ -1,5 +1,5 @@
-const { spawn } = require('node:child_process');
-const { existsSync } = require('node:fs');
+const { spawn, execFile } = require('node:child_process');
+const { accessSync, constants, existsSync } = require('node:fs');
 const { homedir } = require('node:os');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
@@ -51,10 +51,32 @@ async function receive(link, line) {
   }
 }
 
+function executable(file) {
+  try { accessSync(file, constants.X_OK); return true; }
+  catch { return false; }
+}
+
+function findBlender() {
+  return ['/Applications', join(homedir(), 'Applications')]
+    .map(dir => join(dir, 'Blender.app/Contents/MacOS/Blender')).find(executable);
+}
+
+function checkEnvironment() {
+  const uv = [...(process.env.PATH || '').split(':'), join(homedir(), '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']
+    .some(dir => dir && executable(join(dir, 'uv')));
+  const blender = Boolean(findBlender());
+  const native = existsSync(join(__dirname, 'dock.dylib'));
+  // 与实际服务共用解释器路径，但不启动服务或连接工程。
+  return new Promise(resolve => {
+    execFile('/bin/sh', ['launch.sh', '--check'], { cwd: join(__dirname, 'mcp'), timeout: 5000 }, (err, stdout) => {
+      resolve({ blender, native, uv, mcpVersion: stdout.trim(), mcpError: Boolean(err) });
+    });
+  });
+}
+
 function launch(sessionId) {
-  if (process.platform !== 'darwin' || process.arch !== 'arm64') throw Error('试用版需要 Apple 芯片 Mac');
-  const exe = ['/Applications', join(homedir(), 'Applications')]
-    .map(dir => join(dir, 'Blender.app/Contents/MacOS/Blender')).find(existsSync);
+  if (process.platform !== 'darwin' || process.arch !== 'arm64') throw Error('Blender 桥接需要 Apple 芯片 Mac');
+  const exe = findBlender();
   if (!exe) throw Error('请先将 Blender.app 放到「应用程序」');
   const child = spawn(exe, ['--python', join(__dirname, 'bridge.py')], {
     detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
@@ -109,6 +131,7 @@ exports.onUnload = async () => {
 exports.onPanelInvoke = async (channel, payload = {}) => {
   const { sessionId, size, visible, dock } = payload;
   if (!sessionId || sessionId.startsWith('remote:')) throw Error('需要本机对话');
+  if (channel === 'blender.check') return checkEnvironment();
   if (channel === 'blender.dock') {
     if (!Array.isArray(dock) || dock.length !== 11 || !dock.every(Number.isFinite)) throw Error('无法测量面板位置');
     if (current && current.sessionId !== sessionId) {

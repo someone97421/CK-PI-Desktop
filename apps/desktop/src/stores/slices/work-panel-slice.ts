@@ -172,8 +172,15 @@ export function createWorkPanelSlice({
     if (!tab || tab.kind !== "file" || !tab.resource) return null;
     return createWorkPanelFileRequest(tab, ++workPanelFileRequestSeq);
   };
-  const closeBrowserWorkPanelTab = (sessionId: string, tabId: string) => {
-    void api.pluginViewClose("pi.browser", "browser", { sessionId, tabId })
+  const closePluginTab = (sessionId: string, tab: WorkPanelTab) => {
+    if (tab.kind !== "plugin") return;
+    // 项目级和全局视图可能仍由其他对话共享，关闭一个标签不代表释放实例。
+    if (tab.resource !== "pi.browser/browser" && !get().pluginViews.some(
+      (view) => view.ref === tab.resource && view.scope === "session",
+    )) return;
+    const ref = parsePluginViewRef(tab.resource);
+    if (!ref) return;
+    void api.pluginViewClose(ref.pluginId, ref.viewId, { sessionId, tabId: tab.id })
       .catch((error) => get().showToast(String(error), { variant: "error" }));
   };
   const releaseSideChatTabs = (state: AppState, tabs: WorkPanelTab[]) => {
@@ -429,12 +436,8 @@ export function createWorkPanelSlice({
   },
   closeWorkPanelTab: (tabId) => {
     const current = get();
-    const browserTab = current.workPanelTabs.find(
-      (tab) => tab.id === tabId && tab.resource === "pi.browser/browser",
-    );
-    if (current.activeSessionId && browserTab) {
-      closeBrowserWorkPanelTab(current.activeSessionId, browserTab.id);
-    }
+    const tab = current.workPanelTabs.find((item) => item.id === tabId);
+    if (current.activeSessionId && tab) closePluginTab(current.activeSessionId, tab);
     set((state) => {
       const sessionId = state.activeSessionId;
       if (!sessionId) return {};
@@ -492,9 +495,7 @@ export function createWorkPanelSlice({
     const next = closeOtherWorkPanelTabsState(state, tabId);
     if (next === state) return;
     for (const tab of state.tabs) {
-      if (tab.id !== tabId && tab.resource === "pi.browser/browser") {
-        closeBrowserWorkPanelTab(sessionId, tab.id);
-      }
+      if (tab.id !== tabId) closePluginTab(sessionId, tab);
     }
     const activeTab = next.tabs.find((tab) => tab.id === next.activeTabId);
     const fileRequest = nextFileRequest(activeTab) ?? current.workPanelFileRequest;
@@ -525,11 +526,7 @@ export function createWorkPanelSlice({
     };
     const next = closeAllWorkPanelTabsState(state);
     if (next === state) return;
-    for (const tab of state.tabs) {
-      if (tab.resource === "pi.browser/browser") {
-        closeBrowserWorkPanelTab(sessionId, tab.id);
-      }
-    }
+    for (const tab of state.tabs) closePluginTab(sessionId, tab);
     const nextContext: WorkPanelContext = {
       open: current.workPanelOpen,
       tabs: next.tabs,

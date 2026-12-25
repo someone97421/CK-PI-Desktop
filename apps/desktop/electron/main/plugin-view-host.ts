@@ -593,6 +593,15 @@ export class PluginViewHost {
     return { mimeType: "image/png", data: png.toString("base64"), width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
   }
 
+  // 关闭标签不销毁缓存页；仅通知对应实例释放依附于标签的外部资源。
+  notifyTabClosed(pluginId: string, viewId: string, instance?: string): void {
+    const scopedKey = liveViewKey(pluginId, viewId, instance);
+    const entry = this.views.get(this.selectedKeys.get(scopedKey) ?? scopedKey);
+    if (!entry?.loaded || entry.standby) return;
+    const page = entry.view.webContents;
+    if (!page.isDestroyed()) page.send("pi-plugin-panel-event:view:tab-closed");
+  }
+
   close(pluginId: string, viewId: string, instance?: string): void {
     const scopedKey = liveViewKey(pluginId, viewId, instance);
     this.destroy(this.selectedKeys.get(scopedKey) ?? scopedKey);

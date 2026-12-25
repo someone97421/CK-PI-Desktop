@@ -114,15 +114,14 @@ def tick():
             handle(msg)
         if page is None:
             return 0.2
-        if not visible:
-            native.ck_tick(host, 0, page)
-            return 0.1
-        result = native.ck_tick(host, 1, page)
+        result = native.ck_tick(host, int(visible), page)
         if result < 0 or result == 3:
             release()
             emit(state='free', error={-1: '没有定位到面板，请保持窗口不动并重新吸附',
                                       -2: '请先恢复 Blender 主窗口再吸附'}.get(result))
             return 0.2
+        if not visible:
+            return 0.1
         if not attached:
             attached = True
             try:
