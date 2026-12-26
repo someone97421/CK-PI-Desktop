@@ -3,7 +3,6 @@ import test from "node:test";
 import {
   aggregateToolTokenUsage,
   calculateCacheRate,
-  calculateTokenRate,
   calculateContextUsage,
   contextOccupancyTokens,
   contextUsageLevel,
@@ -309,13 +308,16 @@ test("turn usage breakdown normalizes negative and fractional values", () => {
   });
 });
 
-test("generation throughput uses provider output and stream duration", () => {
-  assert.equal(calculateTokenRate(1_200, 4_000), 300);
-  assert.equal(calculateTokenRate(0, 4_000), undefined);
-  assert.equal(calculateTokenRate(1_200, undefined), undefined);
-  assert.equal(calculateTokenRate(80, 800, {
-    inputTokens: 20, outputTokens: 80, totalTokens: 100, modelCall: { durationMs: 1500 },
-  }), 53.3);
+test("TPS 不使用响应总时间；部分记录有流式计时时只计有效样本并标记估算", async () => {
+  const { summarizeStreamRate } = await import("@pi-desktop/shared");
+  const old = { id: "old", role: "assistant", status: "complete", responseDurationMs: 23000,
+    usage: { inputTokens: 20, outputTokens: 104, totalTokens: 124, modelCall: { durationMs: 5000 } } };
+  assert.equal(summarizeStreamRate([old]), undefined);
+  const timed = { ...old, id: "timed", modelStreamDurationMs: 2000 };
+  assert.deepEqual(summarizeStreamRate([timed]), { tps: 52, estimated: false });
+  assert.deepEqual(summarizeStreamRate([old, timed]), { tps: 52, estimated: true });
+  const partial = { id: "partial", role: "assistant", status: "aborted", responseOutputTokens: 16, modelStreamDurationMs: 1000 };
+  assert.deepEqual(summarizeStreamRate([timed, partial]), { tps: 40, estimated: true });
 });
 
 test("stopped responses get immediate estimated output and duration metadata", () => {
@@ -333,6 +335,7 @@ test("stopped responses get immediate estimated output and duration metadata", (
     {
       ...message,
       responseDurationMs: 2_500,
+      modelStreamDurationMs: 2_500,
       responseOutputTokens: 6,
     },
   );

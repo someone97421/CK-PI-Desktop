@@ -66,7 +66,8 @@ export function accountModelStream(
       if (property === "result") return async () => account(await target.result());
       if (property === Symbol.asyncIterator) return async function* () {
         for await (const event of target) {
-          if (firstTokenMs === undefined && (event.type === "text_delta" || event.type === "thinking_delta") && event.delta.length) {
+          if (firstTokenMs === undefined && (event.type === "text_delta" || event.type === "thinking_delta" ||
+              event.type === "toolcall_delta") && event.delta.length) {
             firstTokenMs = elapsed();
           }
           if (event.type === "done") account(event.message);

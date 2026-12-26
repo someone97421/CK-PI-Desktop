@@ -11,6 +11,7 @@ import { useTranslation } from "react-i18next";
 import {
   formatCompactTokenCount,
   type MessageUsage,
+  type StreamRate,
   type UiMessage,
 } from "@pi-desktop/shared";
 import { useAppStore } from "../stores/app-store";
@@ -23,7 +24,6 @@ import { UsageDetails } from "../features/chat/context-usage/UsageDetails";
 import {
   aggregateToolTokenUsage,
   composerContextUsage,
-  calculateTokenRate,
   contextOccupancyTokens,
   autoCompactLine,
   contextUsageLevel,
@@ -51,9 +51,7 @@ export function ContextUsageInspector({
   contextWindowPercent,
   inputLimit,
   tools,
-  responseDurationMs,
-  responseOutputTokens,
-  responseOutputEstimated = false,
+  streamRate,
 }: {
   usage: MessageUsage;
   turnUsage: MessageUsage;
@@ -65,9 +63,7 @@ export function ContextUsageInspector({
   contextWindowPercent?: number;
   inputLimit?: number;
   tools: UiMessage[];
-  responseDurationMs?: number;
-  responseOutputTokens?: number;
-  responseOutputEstimated?: boolean;
+  streamRate?: StreamRate;
 }) {
   const { t } = useTranslation();
   const panelId = useId();
@@ -173,11 +169,7 @@ export function ContextUsageInspector({
   const threshold = useAppStore(state => ceilingContextWindow ? autoCompactLine(inputLimit ?? contextWindow,
     state.settings?.contextStrategy) : undefined);
   const turnTotal = contextOccupancyTokens(turnUsage);
-  const throughput = calculateTokenRate(
-    responseOutputTokens ?? turnUsage.outputTokens,
-    responseDurationMs,
-    responseOutputEstimated ? undefined : turnUsage,
-  );
+  const throughput = streamRate?.tps;
   const formatTimingValue = (durationMs?: number, percent?: number) => {
     if (sessionTiming.historyStatus === "loading") return t("common.loading");
     if (sessionTiming.historyStatus === "error" || durationMs === undefined) {
@@ -428,7 +420,7 @@ export function ContextUsageInspector({
             {throughput === undefined
               ? t("chat.usageThroughputUnavailable")
               : t(
-                  responseOutputEstimated
+                  streamRate?.estimated
                     ? "chat.usageThroughputEstimated"
                     : "chat.usageThroughput",
                   {

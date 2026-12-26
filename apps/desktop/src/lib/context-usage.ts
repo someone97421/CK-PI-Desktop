@@ -5,7 +5,6 @@ import {
   contextOccupancyTokens,
   effectiveContextWindow,
   modelWireIdsEqual,
-  summarizeModelCalls,
   type ContextUsageDisplay,
   type MessageUsage,
   type LiveContextWindowEntry,
@@ -15,6 +14,7 @@ import {
   type UiMessage,
 } from "@pi-desktop/shared";
 import { liveContextWindowForProvider } from "./live-context.ts";
+import { liveStreamMs } from "./live-stream-timing.ts";
 
 export { contextOccupancyTokens };
 
@@ -350,25 +350,6 @@ export function aggregateToolTokenUsage(
   return [...groups.values()];
 }
 
-export function calculateTokenRate(
-  outputTokens: number,
-  responseDurationMs: number | undefined,
-  usage?: MessageUsage,
-): number | undefined {
-  const calls = usage && summarizeModelCalls(usage);
-  if (calls?.complete && calls.average !== undefined) return Math.round(calls.average * 10) / 10;
-  if (
-    !Number.isFinite(outputTokens) ||
-    outputTokens <= 0 ||
-    !Number.isFinite(responseDurationMs) ||
-    responseDurationMs === undefined ||
-    responseDurationMs <= 0
-  ) {
-    return undefined;
-  }
-  return Math.round(outputTokens / (responseDurationMs / 1000));
-}
-
 /**
  * Estimate visible assistant output when an interrupted provider response does
  * not include final usage. This mirrors the runtime's durable fallback.
@@ -386,8 +367,7 @@ export function settleStoppedAssistantMetrics(
   stoppedAtMs = Date.now(),
 ): UiMessage {
   const createdAtMs = Date.parse(message.createdAt);
-  const responseDurationMs =
-    message.responseDurationMs ??
+  const responseDurationMs = message.responseDurationMs ??
     (Number.isFinite(createdAtMs) ? Math.max(1, stoppedAtMs - createdAtMs) : undefined);
   const responseOutputTokens =
     positiveTokenCount(message.usage?.outputTokens) > 0
@@ -397,6 +377,7 @@ export function settleStoppedAssistantMetrics(
   return {
     ...message,
     responseDurationMs,
+    modelStreamDurationMs: liveStreamMs(message, stoppedAtMs) ?? message.modelStreamDurationMs,
     responseOutputTokens,
   };
 }

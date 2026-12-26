@@ -103,7 +103,7 @@ function ComposerProbe() {
   const placeholder = !running
     ? "Type / for commands"
     : "TTFT " + ((metrics?.ttftMs ?? 0) / 1000).toFixed(1) + "s · TPS " +
-      (metrics?.estimated ? "≈" : "") + String(metrics?.tps ?? 0) + " tokens/s";
+      (metrics?.estimated ? "≈" : "") + String(metrics?.tps || "—") + " tokens/s";
   const placeholderKey = running ? "docked-runtime" : "docked-idle-" + String(view.compactIndex);
   return React.createElement(
     "div",
@@ -196,7 +196,7 @@ window.composerMetricsProbe = async () => {
   const value = () => document.querySelector("textarea")?.getAttribute("data-metrics") ?? "missing";
   const placeholderNode = () => document.querySelector("[data-placeholder]");
   await settle();
-  if (value() !== "0:0" || placeholder() !== "TTFT 0.0s · TPS 0 tokens/s") {
+  if (value() !== "0:0" || placeholder() !== "TTFT 0.0s · TPS — tokens/s") {
     throw new Error("initial round default missing: " + placeholder() + " / " + value());
   }
   const initialRunningNode = placeholderNode();
@@ -204,8 +204,8 @@ window.composerMetricsProbe = async () => {
   beginSession("session-a", "turn_01JHOST", "assistant-a");
   await settle();
   if (!store.getState().isRunning) throw new Error("agent_start did not set running state");
-  if (value() !== "1200:0" || placeholder() !== "TTFT 1.2s · TPS 0 tokens/s") {
-    throw new Error("TTFT should show immediately with default 0 TPS before first sample: " + placeholder() + " / " + value());
+  if (value() !== "1200:0" || placeholder() !== "TTFT 1.2s · TPS — tokens/s") {
+    throw new Error("首个样本到达前应展示 TTFT 和空速率：" + placeholder() + " / " + value());
   }
   if (placeholderNode() !== initialRunningNode) {
     throw new Error("running placeholder span remounted and flickered on TTFT update");

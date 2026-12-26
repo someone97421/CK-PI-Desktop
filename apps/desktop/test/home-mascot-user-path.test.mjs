@@ -55,6 +55,7 @@ test("首页自定义视频只在可见且聚焦时播放，媒体损坏且无 W
           return [document.images[0].src.split("/").pop(), document.querySelector(".home-liquid-ring").disabled];
         };
         const videoFallback = fail(video);
+        document.documentElement.dataset.theme = "light";
         render({ mimeType: "image/png", url: "demo.png" });
         const image = document.images[0].getAttribute("src");
         const imageFallback = fail(document.images[0]);
@@ -89,7 +90,7 @@ test("首页自定义视频只在可见且聚焦时播放，媒体损坏且无 W
       assert.deepEqual(await win.webContents.executeJavaScript("window.probe()"), {
         states: [false, true, false, false, false, true, false, false, false, true],
         size: [192, 192], sameVideo: true, autoplay: false,
-        videoFallback: ["home-mascot.webp", true], image: "demo.png", imageFallback: ["home-mascot.webp", true],
+        videoFallback: ["home-mascot.webp", true], image: "demo.png", imageFallback: ["home-mascot-light.webp", true],
       });
       console.log("Mascot checks passed");
       app.exit(0);

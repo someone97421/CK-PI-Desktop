@@ -2,8 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../stores/app-store";
 import { useAppearanceMedia } from "../lib/appearance-media";
-import mascotUrl from "../assets/brand/home-mascot.webp";
+import { useThemeMode } from "../hooks/use-theme-mode";
+import darkPoster from "../assets/brand/home-mascot.webp";
+import lightPoster from "../assets/brand/home-mascot-light.webp";
 import { createLiquidRing } from "./liquid-ring";
+
+export const homeRingPosters = { dark: darkPoster, light: lightPoster };
 
 function watchPlayback(update: () => void) {
   update();
@@ -19,6 +23,8 @@ function watchPlayback(update: () => void) {
 
 function LiquidRing({ size, visible }: { size: number; visible: boolean }) {
   const { t } = useTranslation();
+  const theme = useThemeMode();
+  const mascotUrl = homeRingPosters[theme];
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const tap = useRef({ angle: 0, at: -2000 });
   const [ready, setReady] = useState(false);
@@ -53,7 +59,7 @@ function LiquidRing({ size, visible }: { size: number; visible: boolean }) {
         if (!ring) setReady(false);
         return;
       }
-      ring ??= createLiquidRing(canvas);
+      ring ??= createLiquidRing(canvas, theme === "light");
       if (!ring) return setReady(false);
       last = 0;
       draw(performance.now());
@@ -69,7 +75,7 @@ function LiquidRing({ size, visible }: { size: number; visible: boolean }) {
       canvas.removeEventListener("webglcontextlost", onLoss);
       ring?.dispose();
     };
-  }, [pixels, visible]);
+  }, [pixels, visible, theme]);
 
   return (
     <>

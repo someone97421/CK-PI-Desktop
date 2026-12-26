@@ -6,7 +6,8 @@ import { refreshAppearanceMedia, useAppearanceMedia } from "../../lib/appearance
 import { Button, HelpIcon } from "../ui";
 import { SettingsCard, SettingsRange, SettingsRow } from "../../features/settings/primitives";
 import defaultIcon from "../../assets/brand/logo-dark.png";
-import defaultHome from "../../assets/brand/home-mascot.webp";
+import { useThemeMode } from "../../hooks/use-theme-mode";
+import { homeRingPosters } from "../HomeMascotLogo";
 
 type Action = `${AppearanceMediaKind}:choose` | `${AppearanceMediaKind}:reset` | "icon:apply";
 
@@ -16,6 +17,7 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
 }) {
   const { t } = useTranslation();
   const media = useAppearanceMedia();
+  const defaultHome = homeRingPosters[useThemeMode()];
   const [busy, setBusy] = useState<Action | null>(null);
   const [error, setError] = useState<AppearanceMediaKind | null>(null);
   const [systemIcon, setSystemIcon] = useState<{ supported: boolean; pending: boolean; message?: string } | null>(null);

@@ -404,7 +404,7 @@ export function Composer({
             : "chat.placeholderRuntimeMetrics",
           {
             seconds: ((runtimeMetrics?.ttftMs ?? 0) / 1000).toFixed(1),
-            tps: runtimeMetrics?.tps ?? 0,
+            tps: runtimeMetrics?.tps || t("chat.usageThroughputUnavailable"),
           },
         )
       : compactHintText;

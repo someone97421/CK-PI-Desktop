@@ -4,6 +4,7 @@ import type {
   LiveContextWindowEntry,
   ModelInfo,
   ProviderPublic,
+  StreamRate,
   UiMessage,
 } from "@pi-desktop/shared";
 import { DEFAULT_CONTEXT_WINDOW, resolveContextCapacity } from "./context-usage";
@@ -22,6 +23,7 @@ export type LatestTurnContextInspector = {
   contextWindowEstimated?: boolean;
   tools: UiMessage[];
   responseDurationMs?: number;
+  streamRate?: StreamRate;
   responseOutputTokens?: number;
   responseOutputEstimated: boolean;
   /**
@@ -113,6 +115,7 @@ export function latestTurnContextInspector(
     ...(effectiveContextWindow === undefined ? { contextWindowEstimated: true } : {}),
     tools: latestTurn?.tools ?? [],
     responseDurationMs: latestTurn?.responseDurationMs,
+    streamRate: latestTurn?.streamRate,
     responseOutputTokens: latestTurn?.responseOutputTokens,
     responseOutputEstimated: latestTurn?.responseOutputEstimated ?? false,
     ...(compactedContextTokens !== undefined ? { compactedContextTokens } : {}),
@@ -128,6 +131,8 @@ export function latestTurnContextInspector(
     previous.contextWindowEstimated === result.contextWindowEstimated &&
     previous.compactedContextTokens === result.compactedContextTokens &&
     previous.responseDurationMs === result.responseDurationMs &&
+    previous.streamRate?.tps === result.streamRate?.tps &&
+    previous.streamRate?.estimated === result.streamRate?.estimated &&
     previous.responseOutputTokens === result.responseOutputTokens &&
     previous.responseOutputEstimated === result.responseOutputEstimated &&
     previous.tools.length === result.tools.length &&

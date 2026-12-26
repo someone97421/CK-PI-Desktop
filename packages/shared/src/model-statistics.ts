@@ -21,12 +21,69 @@ export function summarizeUsageRows(rows: readonly MessageUsage[]) {
 
 type Reason = NonNullable<ModelCall["stopReason"]>;
 
+// 请求耗时包含首 Token 等待；未记录首 Token 时仅接受独立的流式计时。
+function streamDuration(call?: ModelCall, streamMs?: number): number | undefined {
+  const wait = call?.firstTokenMs;
+  if (call && wait !== undefined) {
+    return Number.isFinite(call.durationMs) && wait >= 0 && wait < call.durationMs
+      ? call.durationMs - wait : undefined;
+  }
+  return streamMs !== undefined && Number.isFinite(streamMs) && streamMs > 0 ? streamMs : undefined;
+}
+
+export type StreamRate = { tps: number; estimated: boolean };
+
+/** 同一次请求可能同时出现在消息和汇总账本中，按物理请求去重后再加权。 */
+export function summarizeStreamRate(messages: readonly UiMessage[], recent?: number): StreamRate | undefined {
+  const samples = new Map<string, { tokens: number; ms: number; estimated: boolean; measured: boolean }>();
+  const untimed = new Set<string>();
+  for (const message of messages) {
+    if (message.role !== "assistant" || message.status === "streaming" ||
+        message.parentToolCallId || message.nestedParentToolCallId) continue;
+    const usage = message.usage;
+    const records = usage?.operations?.length ? usage.operations : [usage];
+    const single = records.length === 1;
+    for (const record of records) {
+      const reported = record?.outputTokens ?? 0;
+      const estimated = reported <= 0;
+      const tokens = estimated && single ? message.responseOutputTokens : reported;
+      if (!tokens || tokens <= 0 || !Number.isFinite(tokens)) continue;
+      const key = record?.operationId ? `operation:${record.operationId}` : `row:${message.id}`;
+      const ms = streamDuration(record?.modelCall, single ? message.modelStreamDurationMs : undefined);
+      const previous = samples.get(key);
+      if (ms === undefined) {
+        if (!previous) untimed.add(key);
+        continue;
+      }
+      const measured = record?.modelCall?.firstTokenMs !== undefined;
+      if (!previous || (previous.estimated && !estimated) ||
+          (previous.estimated === estimated && measured && !previous.measured)) {
+        samples.set(key, { tokens, ms, estimated, measured });
+        untimed.delete(key);
+      }
+    }
+  }
+  if (!samples.size) return undefined;
+  let output = 0;
+  let duration = 0;
+  let estimated = untimed.size > 0;
+  const values = samples.values();
+  for (const sample of recent ? [...values].slice(-recent) : values) {
+    duration += sample.ms;
+    output += sample.tokens;
+    estimated ||= sample.estimated;
+  }
+  return { tps: Math.round(output * 10000 / duration) / 10, estimated };
+}
+
 export function summarizeModelCalls(usage: MessageUsage) {
   const records = usage.operations?.length ? usage.operations : [usage];
   const reasons = new Map<Reason, number>();
   let count = 0;
   let durationMs = 0;
   let output = 0;
+  let streamMs = 0;
+  let streamOutput = 0;
   let fastest = 0;
   let rateCount = 0;
   let slowest = Infinity;
@@ -40,9 +97,12 @@ export function summarizeModelCalls(usage: MessageUsage) {
     count++;
     durationMs += call.durationMs;
     output += record.outputTokens;
-    if (call.durationMs > 0 && record.outputTokens > 0) {
+    const ms = streamDuration(call);
+    if (ms !== undefined && record.outputTokens > 0) {
+      streamMs += ms;
+      streamOutput += record.outputTokens;
       rateCount++;
-      const rate = record.outputTokens * 1000 / call.durationMs;
+      const rate = record.outputTokens * 1000 / ms;
       slowest = Math.min(slowest, rate);
       fastest = Math.max(fastest, rate);
     }
@@ -61,7 +121,7 @@ export function summarizeModelCalls(usage: MessageUsage) {
   if (!count) return undefined;
   return {
     count, durationMs, reasons, complete: count === records.length && output === usage.outputTokens,
-    average: durationMs > 0 && output > 0 ? output * 1000 / durationMs : undefined,
+    average: streamMs > 0 ? streamOutput * 1000 / streamMs : undefined,
     rates: rateCount > 1 ? { fastest, slowest } : undefined,
     latency: latencyCount ? { count: latencyCount, average: latencySum / latencyCount, earliest, latest } : undefined,
   };

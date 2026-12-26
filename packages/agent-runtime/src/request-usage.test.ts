@@ -11,7 +11,7 @@ function response(): AssistantMessage {
 }
 
 describe("physical request accounting", () => {
-  it.each(["thinking_delta", "text_delta"] as const)("measures the first nonempty %s, not stream start", async (type) => {
+  it.each(["thinking_delta", "text_delta", "toolcall_delta"] as const)("measures the first nonempty %s, not stream start", async (type) => {
     const clock = vi.spyOn(performance, "now").mockReturnValue(100);
     try {
       const message = response();

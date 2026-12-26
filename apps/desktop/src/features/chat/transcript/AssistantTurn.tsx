@@ -271,7 +271,7 @@ export const AssistantTurn = memo(function AssistantTurn({
   const hasError = summary.hasError;
   const { actionMessage } = summary;
   const request = getRequestSummary(entry);
-  const { metaMessage, latestUsageMessage, usage, responseDurationMs, responseOutputTokens } = request;
+  const { metaMessage, latestUsageMessage, usage, streamRate } = request;
   const modelSource = metaMessage?.modelId ? metaMessage : latestUsageMessage;
   const modelId = modelSource?.modelId;
   const responseModelId = modelSource?.responseModelId;
@@ -353,9 +353,7 @@ export const AssistantTurn = memo(function AssistantTurn({
             usage={usage}
             usageByModel={request.usageByModel}
             legacyUsage={request.legacyUsage}
-            responseDurationMs={responseDurationMs}
-            responseOutputTokens={responseOutputTokens}
-            responseOutputEstimated={request.responseOutputEstimated}
+            streamRate={streamRate}
           />
         ) : null}
         {(content || hasError) && actionMessage && !transcriptReadOnly ? (

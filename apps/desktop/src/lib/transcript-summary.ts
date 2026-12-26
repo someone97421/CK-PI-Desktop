@@ -1,6 +1,6 @@
 import {
-  summarizeMessageUsage, summarizeUsageByModel, summarizeUsageRows, withUsageIdentity,
-  type MessageUsage, type TaskModelUsage, type UiMessage,
+  summarizeMessageUsage, summarizeStreamRate, summarizeUsageByModel, summarizeUsageRows, withUsageIdentity,
+  type MessageUsage, type StreamRate, type TaskModelUsage, type UiMessage,
 } from "@pi-desktop/shared";
 import {
   assistantTurnModelMessages,
@@ -38,6 +38,7 @@ export type AssistantTurnSummary = {
   usageByModel?: TaskModelUsage[];
   legacyUsage?: MessageUsage[];
   responseDurationMs?: number;
+  streamRate?: StreamRate;
   responseOutputTokens?: number;
   responseOutputEstimated: boolean;
   hasError: boolean;
@@ -221,6 +222,7 @@ export function getAssistantTurnSummary(entry: AssistantTurnEntry): AssistantTur
   }
   const modelMessages = assistantTurnModelMessages(entry);
   for (const message of modelMessages) noteAssistantMetrics(message);
+  result.streamRate = summarizeStreamRate(modelMessages);
   result.usage = entry.task ? entry.task.usage : summarizeMessageUsage(modelMessages);
   let output = (entry.task ? summarizeMessageUsage(modelMessages) : result.usage)?.outputTokens ?? 0;
   for (const record of result.usage?.operations ?? []) if (record.outputTokens > 0) estimates.delete(`operation:${record.operationId}`);

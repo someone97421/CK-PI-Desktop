@@ -114,7 +114,6 @@ const shared = load(new URL("../src/features/chat/transcript/shared.tsx", import
   "../../../lib/chat-links": { isHtmlFilePath: () => false },
   "../../../lib/chat-node-kind": await import("../src/lib/chat-node-kind.ts"),
   "../../../lib/context-usage": {
-    calculateTokenRate: () => 0,
     turnUsageBreakdown: () => ({
       inputTokens: 0,
       outputTokens: 0,

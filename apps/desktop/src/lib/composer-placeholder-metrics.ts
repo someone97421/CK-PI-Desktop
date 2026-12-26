@@ -1,4 +1,5 @@
-import type { UiMessage } from "@pi-desktop/shared";
+import { summarizeStreamRate, type UiMessage } from "@pi-desktop/shared";
+import { liveStreamMs, liveWaitMs } from "./live-stream-timing.ts";
 
 export const COMPOSER_TPS_REFRESH_MS = 1_000;
 export const CODE_POINTS_PER_ESTIMATED_TOKEN = 4;
@@ -61,25 +62,18 @@ function currentRoundAssistants(
   for (let index = roundStart; index < messages.length; index += 1) {
     const message = messages[index];
     if (!isTopLevelValidAssistant(message)) continue;
-    const messageTurnId = message.turnId?.trim() || undefined;
-    if (
-      normalizedTurnId &&
-      messageTurnId !== normalizedTurnId &&
-      message.status !== "streaming"
-    ) {
-      continue;
-    }
-    if (normalizedTurnId && messageTurnId && messageTurnId !== normalizedTurnId) {
-      continue;
-    }
+    const messageTurnId = message.taskId ?? message.turnId?.trim();
+    if (normalizedTurnId && messageTurnId !== normalizedTurnId &&
+        (messageTurnId || message.status !== "streaming")) continue;
     candidates.push(message);
   }
 
   if (!normalizedTurnId && candidates.length > 0) {
-    const latestTurnId = candidates[candidates.length - 1].turnId?.trim() || undefined;
+    const latest = candidates[candidates.length - 1];
+    const latestTurnId = latest.taskId ?? latest.turnId?.trim();
     if (latestTurnId) {
       return candidates.filter((message) => {
-        const messageTurnId = message.turnId?.trim() || undefined;
+        const messageTurnId = message.taskId ?? message.turnId?.trim();
         return !messageTurnId || messageTurnId === latestTurnId;
       });
     }
@@ -98,77 +92,12 @@ function liveStreamingTps(
   const outputTokens = hasReported ? reported : estimateOutputTokens(message);
   if (outputTokens <= 0) return undefined;
 
-  const liveMs = now - Date.parse(message.createdAt);
-  const streamMs =
-    typeof message.modelStreamDurationMs === "number" &&
-    Number.isFinite(message.modelStreamDurationMs) &&
-    message.modelStreamDurationMs > 0
-      ? message.modelStreamDurationMs
-      : Number.isFinite(liveMs) && liveMs > 0
-        ? liveMs
-        : undefined;
+  const streamMs = liveStreamMs(message, now);
   if (streamMs === undefined) return undefined;
 
   return {
-    tps: Math.round(outputTokens / (streamMs / 1000)),
-    estimated: !hasReported,
-  };
-}
-
-function completedRequestThroughput(
-  message: UiMessage,
-): { tokens: number; durationMs: number; estimated: boolean } | undefined {
-  if (message.status === "streaming") return undefined;
-  const durationMs =
-    typeof message.modelStreamDurationMs === "number" &&
-    Number.isFinite(message.modelStreamDurationMs) &&
-    message.modelStreamDurationMs > 0
-      ? message.modelStreamDurationMs
-      : typeof message.responseDurationMs === "number" &&
-          Number.isFinite(message.responseDurationMs) &&
-          message.responseDurationMs > 0
-        ? message.responseDurationMs
-        : undefined;
-  if (durationMs === undefined) return undefined;
-
-  const reported = message.usage?.outputTokens;
-  if (typeof reported === "number" && Number.isFinite(reported) && reported > 0) {
-    return { tokens: reported, durationMs, estimated: false };
-  }
-  const fallback = message.responseOutputTokens;
-  if (typeof fallback === "number" && Number.isFinite(fallback) && fallback > 0) {
-    return { tokens: fallback, durationMs, estimated: true };
-  }
-  const estimated = estimateOutputTokens(message);
-  if (estimated > 0) {
-    return { tokens: estimated, durationMs, estimated: true };
-  }
-  return undefined;
-}
-
-function fallbackAverageTps(
-  assistants: readonly UiMessage[],
-): { tps: number; estimated: boolean } | undefined {
-  const samples: Array<{ tokens: number; durationMs: number; estimated: boolean }> = [];
-  for (const message of assistants) {
-    const sample = completedRequestThroughput(message);
-    if (sample) samples.push(sample);
-  }
-  if (samples.length === 0) return undefined;
-
-  const recent = samples.slice(-COMPOSER_TPS_AVERAGE_WINDOW);
-  let totalTokens = 0;
-  let totalDurationMs = 0;
-  let estimated = false;
-  for (const sample of recent) {
-    totalTokens += sample.tokens;
-    totalDurationMs += sample.durationMs;
-    if (sample.estimated) estimated = true;
-  }
-  if (totalDurationMs <= 0 || totalTokens <= 0) return undefined;
-  return {
-    tps: Math.round(totalTokens / (totalDurationMs / 1000)),
-    estimated,
+    tps: Math.round(outputTokens * 10000 / streamMs) / 10,
+    estimated: !hasReported || !message.modelStreamDurationMs,
   };
 }
 
@@ -182,7 +111,7 @@ export function composerRuntimeMetrics(
   let ttftSum = 0;
   let ttftCount = 0;
   for (const message of roundAssistants) {
-    const providerWaitMs = message.providerWaitMs;
+    const providerWaitMs = message.usage?.modelCall?.firstTokenMs ?? liveWaitMs(message);
     if (
       typeof providerWaitMs === "number" &&
       Number.isFinite(providerWaitMs) &&
@@ -200,7 +129,7 @@ export function composerRuntimeMetrics(
     return { ttftMs, tps: live.tps, estimated: live.estimated };
   }
 
-  const average = fallbackAverageTps(roundAssistants);
+  const average = summarizeStreamRate(roundAssistants, COMPOSER_TPS_AVERAGE_WINDOW);
   if (average) {
     return { ttftMs, tps: average.tps, estimated: average.estimated };
   }

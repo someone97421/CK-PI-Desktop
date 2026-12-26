@@ -1,4 +1,5 @@
 import { preservePlanHistory } from "./plan-history";
+import { trackLiveOutput } from "./live-stream-timing.ts";
 import { isTaskMessage } from "./tool-display";
 import type { AgentEvent, MessageAttachment, UiMessage } from "@pi-desktop/shared";
 import { applyMessageUpdate, formatPromptPathText, locateInlinePromptPaths, voiceDurationMs } from "@pi-desktop/shared";
@@ -77,7 +78,9 @@ export function projectMessageUpdate(
   const index = getSessionMessageSnapshot(normalized).positions.get(event.message.id);
   if (event.message.role === "user" && index === undefined) return normalized;
   const previous = index === undefined ? undefined : normalized[index];
-  return upsertLiveSessionMessage(normalized, applyMessageUpdate(previous, event));
+  const next = upsertLiveSessionMessage(normalized, applyMessageUpdate(previous, event));
+  if (previous && index !== undefined) trackLiveOutput(previous, next[index]);
+  return next;
 }
 
 /**

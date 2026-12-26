@@ -122,7 +122,7 @@ test("mixed provider replay keeps hidden usage, error costs and elapsed time wit
   const usage = (operationId, providerId, outputTokens, durationMs, total) => ({
     operationId, providerId, modelId: `${providerId}-model`, aggregation: "operation",
     inputTokens: 5, outputTokens, totalTokens: 5 + outputTokens, costStatus: "reported",
-    cost: { input: 0, output: total, cacheRead: 0, cacheWrite: 0, total }, modelCall: { durationMs },
+    cost: { input: 0, output: total, cacheRead: 0, cacheWrite: 0, total }, modelCall: { durationMs, firstTokenMs: 500 },
   });
   const hidden = message("hidden", "assistant", "", { turnId: "root", createdAt: at(0), status: "complete",
     thinking: "[reasoning not retained for this turn]", usage: usage("first", "one", 10, 1000, 1), responseDurationMs: 1000 });
@@ -145,7 +145,8 @@ test("mixed provider replay keeps hidden usage, error costs and elapsed time wit
   assert.equal(summary.usage.inputTokens, 10);
   assert.equal(summary.responseDurationMs, 4000);
   assert.equal(summary.responseOutputTokens, 25);
-  assert.equal(summarizeModelCalls(summary.usage).average, 6.25);
+  assert.equal(summarizeModelCalls(summary.usage).average, 25 / 3);
+  assert.deepEqual(summary.streamRate, { tps: 8.3, estimated: false });
   assert.deepEqual(summary.usage.operations.map(operation => operation.providerId), ["one", "two"]);
   assert.deepEqual(turnProcessTiming(entries[0].parts), { startedAt: 1000, endedAt: 15000 });
   assert.deepEqual(turnProcessTiming([]), { startedAt: undefined, endedAt: undefined });
@@ -213,8 +214,7 @@ test("a compacted initial stage and resumed answer retain one clock, status and 
   assert.deepEqual(turnProcessPhase({ parts: entries.at(-1).parts, isActive: false, stopped: summary.stopped, failed: summary.hasError }), { kind: "completed" });
 });
 
-test("aggregate replay covers missing atomic timing once or omits an incomplete speed", async () => {
-  const { calculateTokenRate } = await import("../src/lib/context-usage.ts");
+test("聚合重放只补齐响应总耗时，不将其当作流式生成时长", () => {
   const operation = operationId => ({ operationId, inputTokens: 8, outputTokens: 10, totalTokens: 18 });
   const first = message("first", "assistant", "start", { usage: operation("first"), responseDurationMs: 1000 });
   const aggregate = message("rollup", "assistant", "done", { usage: { inputTokens: 16, outputTokens: 20,
@@ -222,17 +222,32 @@ test("aggregate replay covers missing atomic timing once or omits an incomplete 
   for (const rows of [[first, aggregate], [aggregate, first, { ...aggregate, id: "replay" }]]) {
     const summary = getAssistantTurnSummary(buildTranscriptEntries(rows).entries[0]);
     assert.equal(summary.responseDurationMs, 2000);
-    assert.equal(calculateTokenRate(summary.responseOutputTokens, summary.responseDurationMs, summary.usage), 10);
+    assert.equal(summary.streamRate, undefined);
   }
   const partial = getAssistantTurnSummary(buildTranscriptEntries([first, { ...aggregate, responseDurationMs: undefined }]).entries[0]);
   assert.equal(partial.usage.totalTokens, 36);
-  assert.equal(calculateTokenRate(partial.responseOutputTokens, partial.responseDurationMs, partial.usage), undefined);
+  assert.equal(partial.streamRate, undefined);
   const overlap = { ...aggregate, id: "overlap", usage: { ...aggregate.usage, operations: [operation("next"), operation("last")] } };
   for (const rows of [[first, aggregate, overlap], [overlap, aggregate, first]]) {
     const summary = getAssistantTurnSummary(buildTranscriptEntries(rows).entries[0]);
     assert.equal(summary.responseDurationMs, 3000);
-    assert.equal(calculateTokenRate(summary.responseOutputTokens, summary.responseDurationMs, summary.usage), 10);
+    assert.equal(summary.streamRate, undefined);
   }
+});
+
+test("停止任务的生成速度不受整轮计时、工具耗时及重复用量记录影响", () => {
+  const first = { operationId: "first", inputTokens: 1, outputTokens: 104, totalTokens: 105,
+    modelCall: { durationMs: 5000, firstTokenMs: 3000 } };
+  const second = { operationId: "second", inputTokens: 1, outputTokens: 16, totalTokens: 17,
+    modelCall: { durationMs: 2000, firstTokenMs: 1000 } };
+  const task = { id: "t", status: "aborted", startedAt: new Date(0).toISOString(), endedAt: new Date(23000).toISOString() };
+  const rows = [message("a", "assistant", "start", { usage: first }),
+    message("tool", "tool", "ok", { toolDurationMs: 16000 }),
+    message("b", "assistant", "end", { status: "aborted", usage: {
+      inputTokens: 2, outputTokens: 120, totalTokens: 122, operations: [first, second] } })];
+  const summary = getAssistantTurnSummary({ kind: "assistant-turn", id: "t", task, parts: [], modelMessages: rows });
+  assert.equal(summary.responseDurationMs, 23000);
+  assert.deepEqual(summary.streamRate, { tps: 40, estimated: false });
 });
 
 test("steering, system notices and compaction preserve every stage of one resumed request", () => {

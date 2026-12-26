@@ -103,7 +103,21 @@ test("runtime metrics estimate live TPS from the streaming message creation time
     ],
     createdAtMs + 5_000,
   );
-  assert.deepEqual(metrics, { ttftMs: 700, tps: 1, estimated: true });
+  assert.deepEqual(metrics, { ttftMs: 700, tps: 1.4, estimated: true });
+});
+
+test("空帧到首段思考之间只计入等待，后续正文沿用同一个流式起点", async () => {
+  const { trackLiveOutput } = await import("../src/lib/live-stream-timing.ts");
+  const { settleStoppedAssistantMetrics } = await import("../src/lib/context-usage.ts");
+  const initial = { role: "assistant", status: "streaming", content: "", createdAt: new Date(1000).toISOString(), providerWaitMs: 1000 };
+  const thinking = { ...initial, thinking: "abcd" };
+  const reply = { ...thinking, content: "efgh" };
+  trackLiveOutput(initial, thinking, 3000);
+  trackLiveOutput(thinking, reply, 3500);
+  assert.deepEqual(composerRuntimeMetrics([reply], 4000), { ttftMs: 3000, tps: 2, estimated: true });
+  const stopped = settleStoppedAssistantMetrics(reply, 4000);
+  assert.equal(stopped.responseDurationMs, 3000);
+  assert.equal(stopped.modelStreamDurationMs, 1000);
 });
 
 test("multi-request round keeps round-average TTFT and falls back to recent average TPS when not streaming", () => {
@@ -334,7 +348,15 @@ test("runtime metrics only sample the active task, including its fork taskId", (
     { ...message, taskId: "old", turnId: "current", providerWaitMs: 5_000 },
   ];
   assert.deepEqual(composerRuntimeMetrics(messages, Date.now(), "current"), { ttftMs: 900, tps: 2, estimated: true });
-  assert.equal(composerRuntimeMetrics(messages, Date.now(), "missing"), undefined);
+  assert.deepEqual(composerRuntimeMetrics(messages, Date.now(), "missing"), { ttftMs: 0, tps: 0, estimated: false });
+});
+
+test("等待工具期间按首 Token 之后的时间计算速度，没有流式计时则不使用请求总时长", () => {
+  const row = { id: "a", role: "assistant", status: "complete", responseDurationMs: 23000,
+    usage: { inputTokens: 10, outputTokens: 104, totalTokens: 114, modelCall: { durationMs: 5000, firstTokenMs: 3000 } } };
+  assert.deepEqual(composerRuntimeMetrics([row, { role: "tool", toolDurationMs: 18000 }]),
+    { ttftMs: 3000, tps: 52, estimated: false });
+  assert.equal(composerRuntimeMetrics([{ ...row, usage: { ...row.usage, modelCall: undefined } }]).tps, 0);
 });
 
 

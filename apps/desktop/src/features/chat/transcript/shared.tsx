@@ -11,6 +11,7 @@ import { useTranslation } from "react-i18next";
 import type {
   MessageAttachment,
   MessageUsage,
+  StreamRate,
   TaskModelUsage,
   UiMessage,
 } from "@pi-desktop/shared";
@@ -39,7 +40,6 @@ import { chatNodeKind, chatNodeMonogram, localFileLabel, type ChatNodeKind } fro
 import type { SourcePositionProps } from "../../../lib/markdown-source";
 import type { ToolAction } from "../../../lib/tool-display";
 import {
-  calculateTokenRate,
   turnUsageBreakdown,
 } from "../../../lib/context-usage";
 import { useAppStore } from "../../../stores/app-store";
@@ -170,9 +170,7 @@ export function MessageMeta({
   usage,
   usageByModel,
   legacyUsage,
-  responseDurationMs,
-  responseOutputTokens,
-  responseOutputEstimated,
+  streamRate,
 }: {
   modelId?: string;
   /** Concrete model the provider reported serving the turn, when it differs. */
@@ -180,16 +178,10 @@ export function MessageMeta({
   usage?: MessageUsage;
   usageByModel?: readonly TaskModelUsage[];
   legacyUsage?: MessageUsage[];
-  responseDurationMs?: number;
-  responseOutputTokens?: number;
-  responseOutputEstimated?: boolean;
+  streamRate?: StreamRate;
 }) {
   const { t } = useTranslation();
-  const throughput = calculateTokenRate(
-    responseOutputTokens ?? usage?.outputTokens ?? 0,
-    responseDurationMs,
-    responseOutputEstimated ? undefined : usage,
-  );
+  const throughput = streamRate?.tps;
   // Completed turns with usage replace the legacy estimated-throughput chip
   // with the full turn capsule; only usage-less turns keep the estimate.
   const showTurnUsage =
@@ -221,7 +213,7 @@ export function MessageMeta({
           usageByModel={usageByModel}
           legacyUsage={legacyUsage}
           throughput={throughput}
-          estimated={responseOutputEstimated}
+          estimated={streamRate?.estimated}
         />
       ) : null}
       {showThroughput ? (

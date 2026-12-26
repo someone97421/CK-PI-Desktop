@@ -75,7 +75,7 @@ export type SessionUsageCost = {
 };
 
 export { addUsage, contextOccupancyTokens, summarizeUsageByModel, withUsageIdentity } from "../message-usage.js";
-export { summarizeModelCalls, summarizeMessageUsage, summarizeUsageRows } from "../model-statistics.js";
+export { summarizeModelCalls, summarizeMessageUsage, summarizeStreamRate, summarizeUsageRows, type StreamRate } from "../model-statistics.js";
 
 export type AudioUnderstanding = {
   audioId: string;
@@ -204,7 +204,7 @@ export type UiMessage = {
   responseModelId?: string;
   /** Token usage for the assistant turn, when the provider reported it. */
   usage?: MessageUsage;
-  /** Elapsed assistant response duration used to calculate output throughput. */
+  /** 响应总耗时可能包含首 Token 等待，不用于计算生成速度。 */
   responseDurationMs?: number;
   /** Client-observed wait from issuing the model request to its first response event. */
   providerWaitMs?: number;
