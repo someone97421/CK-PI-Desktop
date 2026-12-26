@@ -8,7 +8,6 @@ import { isAbsolute, join, resolve } from "node:path";
 const execFileAsync = promisify(execFile);
 
 export const TEMPORARY_WORKSPACE_ARGUMENT = "--temporary-workspace";
-export const TEMPORARY_WORKSPACE_CONTEXT_MENU_SETTING = "temporaryWorkspaceContextMenu";
 export const TEMPORARY_WORKSPACE_CONTEXT_MENU_KEY =
   "this-is-a-agent-temporary-workspace";
 const TEMPORARY_WORKSPACE_LABEL = "在此处开启临时会话";

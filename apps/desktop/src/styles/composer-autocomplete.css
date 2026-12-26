@@ -78,16 +78,6 @@
   color: var(--ds-accent);
 }
 
-.composer-ac-folder {
-  display: flex;
-  gap: 2px;
-}
-
-.composer-ac-folder .composer-ac-item {
-  flex: 1;
-  min-width: 0;
-}
-
 .composer-ac-browse {
   flex: none;
 }

@@ -107,25 +107,6 @@
 .appearance-settings .settings-row-control { min-width: 0; max-width: none; }
 .appearance-settings .settings-row-title { font-size: var(--text-md); overflow-wrap: anywhere; }
 
-.appearance-basics {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-}
-.appearance-basics .settings-theme-anchor { min-width: 0; max-width: 100%; }
-.appearance-basics .settings-row-control:has(.settings-theme-anchor) { max-width: 65%; }
-.appearance-basics .settings-font-size {
-  width: 100%;
-  min-width: 0;
-  flex-flow: row wrap;
-  align-items: center;
-  gap: 6px 14px;
-}
-.appearance-basics .settings-font-size .settings-segment { width: auto; flex-wrap: wrap; }
-.appearance-basics .settings-font-size-slider { flex: 1 1 120px; min-width: 0; }
-.appearance-basics .settings-row:has(.settings-font-size) .settings-row-control { flex: 1 1 75%; }
-.appearance-basics .settings-row:has(.settings-font-size) .settings-row-copy { flex: 0 0 auto; }
-
 .appearance-panels {
   padding: 12px 14px 8px;
   border-radius: var(--radius-lg);
@@ -312,23 +293,18 @@
 .appearance-media-system, .appearance-media-control .appearance-error { flex-basis: 100%; }
 .appearance-settings .settings-row:has(.appearance-media-size) { grid-column: 1 / -1; padding: 6px 14px; }
 
-@container appearance (min-width: 48em) {
-  .appearance-basics { grid-template-columns: minmax(0, 1fr) minmax(0, 2.2fr); }
-}
 @container appearance (max-width: 40em) {
   .appearance-settings .settings-panel:has(> .appearance-media-control) { grid-template-columns: minmax(0, 1fr); }
   .appearance-color-field { flex-direction: column; align-items: stretch; }
   .appearance-color-inputs { flex: none; }
 }
 @container appearance (max-width: 31em) {
-  .appearance-basics .settings-row, .appearance-panel .settings-row, .appearance-range,
+  .appearance-panel .settings-row, .appearance-range,
   .appearance-settings .settings-row:has(.appearance-media-size) {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 5px;
   }
-  .appearance-basics .settings-row-control { justify-content: flex-start; }
-  .appearance-basics .settings-row-control:has(.settings-theme-anchor) { max-width: 100%; }
   .appearance-colors { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .appearance-color-field { flex-direction: row; align-items: center; }
   .appearance-color-field label { flex: 1; }

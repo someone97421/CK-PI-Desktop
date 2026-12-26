@@ -7,7 +7,7 @@
  * a delegate holds its checkpoint in memory for the rest of the run.
  */
 
-import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { compact } from "./pi-runtime-compaction-summary.js";
 import { ESTIMATED_TEXT_CHARS_PER_TOKEN, estimateTokens } from "./pi-runtime-estimates.js";
 import { contextBudgetLimitsFor, type ContextBudget } from "./context-budget.js";
@@ -29,7 +29,6 @@ import {
   estimateSummaryPromptTokens,
 } from "./compaction-summary-input.js";
 
-export const COMPACTION_FALLBACK_KEEP_RECENT_RATIO = 0.25;
 export const COMPACTION_FALLBACK_MAX_SUMMARY_CHARS = 12_000;
 export const COMPACTION_FALLBACK_MARKER =
   "[automatic context recovery: older context was omitted after summary generation failed]";
@@ -86,22 +85,6 @@ export function boundedText(value: string, maxChars: number): string {
   const headChars = Math.ceil(available / 2);
   const tailChars = Math.floor(available / 2);
   return `${text.slice(0, headChars)}${marker}${text.slice(-tailChars)}`;
-}
-
-export function truncateTextForCheckpoint(
-  text: string,
-  maxChars: number,
-): string {
-  if (text.length <= maxChars) return text;
-  if (maxChars <= CHECKPOINT_TRUNCATION_MARKER.length) {
-    return CHECKPOINT_TRUNCATION_MARKER.trim().slice(0, maxChars);
-  }
-  const retainedChars = maxChars - CHECKPOINT_TRUNCATION_MARKER.length;
-  const headChars = Math.ceil(retainedChars * 0.75);
-  const tailChars = retainedChars - headChars;
-  return `${text.slice(0, headChars)}${CHECKPOINT_TRUNCATION_MARKER}${
-    tailChars > 0 ? text.slice(-tailChars) : ""
-  }`;
 }
 
 /**
@@ -162,30 +145,6 @@ export function selectRetainedUserMessages(
     break;
   }
   return selected.reverse();
-}
-
-/**
- * System-prompt and tool-definition tokens the provider charges on top of
- * `messages` for every request.
- *
- * A caller that owns an agent context passes this: nothing in the transcript
- * accounts for the prompt and the tool catalog, and on a small window a wide
- * tool list is a material share of it.
- */
-export function estimatePromptOverheadTokens(
-  systemPrompt: string,
-  tools: readonly AgentTool[],
-): number {
-  let chars = systemPrompt.length;
-  for (const tool of tools) {
-    chars += tool.name.length + tool.label.length + (tool.description?.length ?? 0);
-    try {
-      chars += JSON.stringify(tool.parameters ?? {}).length;
-    } catch {
-      // A non-serializable schema is a caller bug; the tool's own length still counts.
-    }
-  }
-  return Math.ceil(chars / ESTIMATED_TEXT_CHARS_PER_TOKEN);
 }
 
 /**

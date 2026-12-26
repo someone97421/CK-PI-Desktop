@@ -3,7 +3,6 @@ import {
   app,
   BrowserWindow,
   ipcMain,
-  dialog,
   powerMonitor,
 } from "electron";
 import { join } from "node:path";

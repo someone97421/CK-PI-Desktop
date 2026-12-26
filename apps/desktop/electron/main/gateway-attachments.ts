@@ -118,7 +118,7 @@ function safeName(value: unknown): string {
   return (collapsed || "attachment").slice(0, 100);
 }
 
-function safeMimeType(value: unknown, name: string): string {
+function safeMimeType(value: unknown): string {
   const declared = typeof value === "string" ? value.trim().toLowerCase() : "";
   if (declared) {
     if (!ALLOWED_MIME_TYPES.has(declared)) {
@@ -222,7 +222,7 @@ export function createGatewayAttachmentImporter(options: {
       const request = args as GatewayAttachmentInput;
       const sessionId = safeSessionId(request.sessionId);
       const name = safeName(request.name);
-      const mimeType = safeMimeType(request.mimeType, name);
+      const mimeType = safeMimeType(request.mimeType);
       const kind = safeKind(request.kind, mimeType);
       const bytes = decodeBase64(request.dataBase64);
       if (request.size !== undefined) {

@@ -1,4 +1,3 @@
-import { rehypeWindowsFileLinks } from "./chat-links";
 import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
