@@ -92,6 +92,7 @@ export function installGlobalVoice() {
     const session = recentVoiceSession();
     const take: Take = { id: --sequence, destination: session?.id, pressedAt: performance.now(),
       view: { phase: "recording", seconds: 0, peaks: [], title: session?.title || (zh() ? "新对话" : "New chat"),
+        theme: document.documentElement.dataset.theme === "light" ? "light" : "dark",
         zh: zh(), pointing: voicePointingEnabled() } };
     active = take;
     const fail = (reason: unknown) => {

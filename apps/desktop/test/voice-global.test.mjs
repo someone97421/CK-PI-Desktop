@@ -18,7 +18,10 @@ function mount() {
   const row = { dataset: { sidebarSessionRow: "b" }, removeAttribute() {}, setAttribute() {} };
   const window = {
     piDesktop: { voicePointing: {
-      updateFloat: view => states.push(view?.phase ?? null), onGlobalCommand: fn => { command = fn; }, onRecorderCommand() {},
+      updateFloat: view => {
+        if (view) assert.equal(view.theme, "light");
+        states.push(view?.phase ?? null);
+      }, onGlobalCommand: fn => { command = fn; }, onRecorderCommand() {},
     } },
     dispatchEvent: event => { events.push(event.type); return true; }, addEventListener() {},
   };
@@ -50,7 +53,7 @@ function mount() {
   function load(source) {
     const exports = {};
     runInNewContext(source, { exports, window, performance, Event, CustomEvent, require: id => modules[id] ?? {},
-      document: { elementFromPoint: x => x === 42 ? { closest: () => row } : null } });
+      document: { documentElement: { dataset: { theme: "light" } }, elementFromPoint: x => x === 42 ? { closest: () => row } : null } });
     return exports;
   }
   modules["./voice-delivery"] = load(delivery);

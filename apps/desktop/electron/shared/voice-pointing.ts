@@ -4,6 +4,7 @@ export const VOICE_FLOAT = "voice:float";
 export type VoiceFloatState = {
   phase: "recording" | "preparing" | "preview" | "sending" | "error";
   seconds: number; peaks: number[]; title: string; zh: boolean;
+  theme: "light" | "dark";
   images?: number; error?: string; pointing?: boolean;
 };
 export type VoiceFloatAction = "stop" | "send" | "cancel" | "drag-start" | "drag-move" | "drop" | "drag-cancel";

@@ -1,12 +1,13 @@
 import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { IconArrowUp, IconClose, IconMic, IconPlay, IconStop } from "../../../components/icons";
+import { IconClose, IconMic, IconPlay, IconStop } from "../../../components/icons";
 import { TooltipButton } from "../../../components/ui";
 import { playNotificationChime } from "../../../lib/notification-sound";
 import { useAppStore } from "../../../stores/app-store";
 import { ImageViewer } from "../transcript/ImageViewer";
-import { captureVoice, voicePointingEnabled, waveBars, type VoiceWave } from "./voice-capture";
+import { captureVoice, voicePointingEnabled, type VoiceWave } from "./voice-capture";
+import { VoiceRecordBar } from "./VoiceRecordBar";
 import { capturePointing } from "./voice-pointing";
 import { globalVoiceShortcutEnabled, voiceBinding, voiceShortcutCapturing, voiceShortcutEnabled } from "./voice-shortcut";
 import { isVoiceModifier, matchesVoiceShortcut, voiceBindingFromEvent, voiceControl } from "../../../../electron/shared/voice-shortcut";
@@ -371,7 +372,6 @@ function ScopedRecorder({ remote: web, enabled, modelKey, uploadsRecording, supp
   const label = live ? stop : remote ? (zh ? "点按开始，再点结束；长按录音，松开结束" : "Tap to start and stop, or hold to record and release to stop")
     : (zh ? "录制语音" : "Record a voice message");
   const wave = live ?? clip;
-  const seconds = clip ? Math.ceil(clip.seconds) : Math.floor(live?.seconds ?? 0);
   const changed = clip && clip.modelKey !== modelKey;
   const uploadHint = clip && uploadsRecording ? t("chat.recordingUpload") : "";
   const hint = pending === "send" ? (zh ? "正在发送…" : "Sending…")
@@ -384,13 +384,15 @@ function ScopedRecorder({ remote: web, enabled, modelKey, uploadsRecording, supp
   const panel = (wave || error) && (
     <div className="voice-panel" ref={panelRef} tabIndex={-1}
       onMouseDown={event => { if (file || document.activeElement === editor.current) event.preventDefault(); }}>
-      {wave && <div className="voice-record-bar" data-live={!!live}>
-        {live ? (
-          <TooltipButton type="button" className="icon-btn" tooltip={stop} onClick={finish} disabled={!live.seconds}>
-            <IconStop size={16} />
-          </TooltipButton>
-        ) : (
-          <>
+      {wave && <VoiceRecordBar wave={wave} zh={zh} position={position} onStop={live ? finish : undefined}
+        onCancel={discard} busy={sending}
+        send={file && { disabled: !enabled || preparing, pending: pending === "send", onClick: () => void confirm("send"),
+          tooltip: zh ? "插入语音并发送（Enter）" : "Insert recording and send (Enter)" }}
+        insert={file && <TooltipButton type="button" className="voice-insert" disabled={!enabled || sending || preparing}
+          tooltip={zh ? "插入语音（Shift+Enter）" : "Insert recording (Shift+Enter)"} onClick={() => void confirm("insert")}>
+          {pending === "insert" ? "…" : zh ? "插入" : "Insert"}
+        </TooltipButton>}>
+        {!live && <>
             <audio ref={audio} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
               onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)}
               onEnded={() => setPosition(0)}
@@ -407,29 +409,8 @@ function ScopedRecorder({ remote: web, enabled, modelKey, uploadsRecording, supp
               }}>
               {playing ? <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3 2h4v12H3zm6 0h4v12H9z" /></svg> : <IconPlay size={16} />}
             </TooltipButton>
-          </>
-        )}
-        <svg className="voice-wave" viewBox={`0 0 ${waveBars * 4} 32`} preserveAspectRatio="none" aria-hidden="true">
-          {wave.peaks.map((value, index) => {
-            const h = Math.min(32, 2 + 30 * Math.sqrt(value));
-            const played = clip && index * clip.seconds < position * waveBars;
-            return <rect key={index} x={(waveBars - wave.peaks.length + index) * 4} y={(32 - h) / 2}
-              width="2.5" height={h} rx="1.25" opacity={live || played ? 1 : 0.5} />;
-          })}
-        </svg>
-        <span className="voice-time">{String(Math.floor(seconds / 60)).padStart(2, "0")}:{String(seconds % 60).padStart(2, "0")}</span>
-        {file && <TooltipButton type="button" className="voice-insert" disabled={!enabled || sending || preparing}
-          tooltip={zh ? "插入语音（Shift+Enter）" : "Insert recording (Shift+Enter)"} onClick={() => void confirm("insert")}>
-          {pending === "insert" ? "…" : zh ? "插入" : "Insert"}
-        </TooltipButton>}
-        {file && <TooltipButton type="button" className="send-btn" disabled={!enabled || sending || preparing} onClick={() => void confirm("send")}
-          tooltip={pending === "send" ? (zh ? "正在发送" : "Sending") : (zh ? "插入语音并发送（Enter）" : "Insert recording and send (Enter)")}>
-          {pending === "send" ? "…" : <IconArrowUp size={16} />}
-        </TooltipButton>}
-        <TooltipButton type="button" className="icon-btn" disabled={sending} onClick={discard} tooltip={zh ? "取消录音" : "Discard recording"}>
-          <IconClose size={16} />
-        </TooltipButton>
-      </div>}
+        </>}
+      </VoiceRecordBar>}
       {live && live.seconds > 0 && recording.current?.pointing && !pointingFailed && <span role="status">
         {recording.current.pointing.started
           ? (zh ? "指哪说哪 · 正在采集屏幕和鼠标轨迹" : "Point & Speak · Capturing screen and pointer")
