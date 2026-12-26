@@ -7,6 +7,7 @@ import {
   loadEarlierModelResponseDuration,
   loadEarlierSessionTiming,
   sumModelResponseDuration,
+  summarizeSessionUsage,
 } from "../src/lib/session-timing.ts";
 
 test("session response duration sums top-level model responses only", () => {
@@ -326,7 +327,7 @@ test("earlier timing pages include request, response, and tool metadata", async 
   });
 
   assert.equal(totals.providerWaitMs, 700);
-  assert.equal(totals.usage.totalTokens, 125);
+  assert.equal(summarizeSessionUsage([], totals.usageByTask).totalTokens, 125);
   assert.equal(totals.modelResponseMs, 1_200);
   assert.equal(totals.toolMessageCount, 1);
   assert.equal(totals.toolTimingCount, 1);
@@ -335,4 +336,43 @@ test("earlier timing pages include request, response, and tool metadata", async 
     end: Date.parse("2026-10-01T00:00:03.000Z"),
   }]);
   assert.deepEqual(reads.map((read) => read.messageBefore), [2_000, 1_000]);
+});
+
+test("跨页的回合只计一次，迟到的 MCP 回执归回原回合，不污染历史缓存", async () => {
+  const main = { operationId: "main", inputTokens: 80, outputTokens: 20, totalTokens: 100, modelCall: { durationMs: 500 } };
+  const task = { id: "first", status: "completed", usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 } };
+  const settled = { ...task, usage: { inputTokens: 90, outputTokens: 25, cacheReadTokens: 35, totalTokens: 150 } };
+  const history = await loadEarlierSessionTiming(2, async ({ messageBefore }) => ({
+    messages: messageBefore === 2 ? [{ role: "assistant", task, usage: main }] : [{ role: "user", task }],
+    messageStart: messageBefore - 1, hasMoreBefore: messageBefore > 1,
+  }));
+  const visible = [
+    { role: "assistant", taskId: "second", usage: { inputTokens: 8, outputTokens: 2, totalTokens: 10 } },
+    { role: "tool", task: settled, parentToolCallId: "delegate" },
+    { role: "assistant", task: settled, usage: main },
+    { role: "tool", task },
+  ];
+  const total = summarizeSessionUsage(visible, history.usageByTask);
+  assert.equal(total.totalTokens, 160);
+  assert.equal(total.inputTokens, 98);
+  assert.equal(total.outputTokens, 27);
+  assert.equal(total.cacheReadTokens, 35);
+  assert.equal(total.operations[0].modelCall.durationMs, 500);
+  assert.deepEqual(summarizeSessionUsage(visible, history.usageByTask), total);
+  assert.equal(summarizeSessionUsage([], history.usageByTask).totalTokens, 100);
+});
+
+test("没有完整快照时按物理请求去重，子代理只贡献消耗，不参与主模型测速", () => {
+  const main = { operationId: "main", inputTokens: 20, outputTokens: 5, totalTokens: 25, modelCall: { durationMs: 500 } };
+  const child = { ...main, operationId: "child", modelCall: { durationMs: 100 } };
+  const total = summarizeSessionUsage([
+    { role: "assistant", turnId: "a", usage: main },
+    { role: "assistant", turnId: "a", parentToolCallId: "task", usage: child },
+    { role: "assistant", turnId: "b", nestedParentToolCallId: "task", usage: child },
+    { role: "assistant", status: "streaming", usage: { ...child, operationId: "partial" } },
+    { role: "tool", usage: { ...child, operationId: "estimate" } },
+  ]);
+  assert.equal(total.totalTokens, 50);
+  assert.deepEqual(total.operations.map(op => op.modelCall?.durationMs), [500, undefined]);
+  assert.equal(child.modelCall.durationMs, 100);
 });

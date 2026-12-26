@@ -1,8 +1,11 @@
-import { summarizeMessageUsage, summarizeUsageRows, type MessageUsage, type UiMessage } from "@pi-desktop/shared";
+import { summarizeUsageRows, type MessageUsage, type UiMessage } from "@pi-desktop/shared";
 
 export type SessionTimingMessage = Pick<
   UiMessage,
   | "role"
+  | "task"
+  | "taskId"
+  | "turnId"
   | "usage"
   | "responseDurationMs"
   | "providerWaitMs"
@@ -28,7 +31,9 @@ export type SessionTiming = {
   modelResponsePercent?: number;
 };
 
-export type SessionHistoryTotals = SessionTimingTotals & { usage?: MessageUsage };
+type TaskUsage = { snapshot?: MessageUsage; requests: MessageUsage[] };
+type SessionUsageByTask = Map<string | undefined, TaskUsage>;
+export type SessionHistoryTotals = SessionTimingTotals & { usageByTask?: SessionUsageByTask };
 
 export type SessionTimingTotals = {
   providerWaitMs: number;
@@ -55,6 +60,55 @@ export type SessionTimingBreakdown = {
 
 const SESSION_TIMING_PAGE_SIZE = 1_000;
 const SESSION_TIMING_CONTENT_LIMIT = 256;
+
+// 子代理计入消耗，但并行执行的耗时不参与主模型的速度统计。
+function tokensOnly(usage: MessageUsage): MessageUsage {
+  return {
+    ...usage, modelCall: undefined,
+    operations: usage.operations?.map(record => ({ ...record, modelCall: undefined })),
+  };
+}
+
+// 一个回合的累计快照会重复投影到多条消息，甚至跨页。只缓存用量，不保留消息正文。
+function collectSessionUsage(byTask: SessionUsageByTask, messages: readonly SessionTimingMessage[], earlier?: SessionUsageByTask) {
+  for (const message of messages) {
+    const snapshot = message.task?.usage;
+    const request = message.role === "assistant" && message.status !== "streaming" ? message.usage : undefined;
+    if (!snapshot && !request) continue;
+    const id = message.taskId ?? message.task?.id ?? message.turnId;
+    let task = byTask.get(id);
+    if (!task || task === earlier?.get(id)) {
+      // 历史缓存由多次刷新共用，只复制与当前窗口重叠的回合。
+      task = { snapshot: task?.snapshot, requests: task?.requests.slice() ?? [] };
+      byTask.set(id, task);
+    }
+    if (snapshot && (!task.snapshot || snapshot.totalTokens >= task.snapshot.totalTokens)) task.snapshot = snapshot;
+    if (request) {
+      const nested = message.parentToolCallId || message.nestedParentToolCallId;
+      task.requests.push(nested ? tokensOnly(request) : request);
+    }
+  }
+}
+
+export function summarizeSessionUsage(messages: readonly SessionTimingMessage[], earlier?: SessionUsageByTask) {
+  const byTask = new Map(earlier);
+  collectSessionUsage(byTask, messages, earlier);
+  const rows: MessageUsage[] = [];
+  for (const { snapshot, requests } of byTask.values()) {
+    // 旧会话或尚未刷新的快照用已结算请求补足；不能把请求再加到包含它们的回合总量上。
+    const measured = summarizeUsageRows(requests);
+    if (!snapshot || (measured && measured.totalTokens >= snapshot.totalTokens)) {
+      if (measured) rows.push(measured);
+      continue;
+    }
+    // 宿主省略了快照中的逐请求明细。保留已有计时，未逐条展示的子代理消耗作为汇总余量。
+    const operations = measured?.operations ?? (measured?.operationId
+      ? [{ ...measured, operationId: measured.operationId }] : undefined);
+    rows.push(operations && !snapshot.operations?.length && !snapshot.operationId
+      ? { ...snapshot, aggregation: "aggregate", operations } : snapshot);
+  }
+  return summarizeUsageRows(rows);
+}
 
 /** Sum completed top-level model responses. Delegate calls can overlap. */
 export function sumModelResponseDuration(
@@ -374,7 +428,7 @@ export async function loadEarlierSessionTiming(
 ): Promise<SessionHistoryTotals> {
   let before = messageBefore;
   let totals: SessionHistoryTotals = emptySessionTimingTotals();
-  const usageRows: MessageUsage[] = [];
+  const usageByTask: SessionUsageByTask = new Map();
 
   while (before > 0) {
     if (signal?.aborted) return totals;
@@ -386,8 +440,7 @@ export async function loadEarlierSessionTiming(
     if (signal?.aborted) return totals;
     if (!page) throw new Error("Session timing history is unavailable");
 
-    const usage = summarizeMessageUsage(page.messages ?? []);
-    if (usage) usageRows.push(usage);
+    collectSessionUsage(usageByTask, page.messages ?? []);
     totals = combineSessionTimingTotals(
       totals,
       sumSessionTiming(page.messages ?? []),
@@ -406,7 +459,7 @@ export async function loadEarlierSessionTiming(
     before = nextBefore;
   }
 
-  if (usageRows.length) totals.usage = summarizeUsageRows(usageRows);
+  if (usageByTask.size) totals.usageByTask = usageByTask;
   return totals;
 }
 

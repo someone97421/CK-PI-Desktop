@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  summarizeMessageUsage,
   type AgentActivity,
   type MessageUsage,
   type SessionSummary,
@@ -11,6 +10,7 @@ import {
   calculateSessionTimingBreakdown,
   calculateSessionTiming,
   loadEarlierSessionTiming,
+  summarizeSessionUsage,
   type SessionTimingBreakdown,
   type SessionTiming,
   type SessionHistoryTotals,
@@ -130,8 +130,8 @@ export function useSessionTiming({
       ? historyLoad.totals
       : undefined;
   const usage = useMemo(
-    () => enabled && historyStatus === "ready" ? summarizeMessageUsage(messages, earlierTotals?.usage) : undefined,
-    [enabled, historyStatus, messages, earlierTotals?.usage],
+    () => enabled && historyStatus === "ready" ? summarizeSessionUsage(messages, earlierTotals?.usageByTask) : undefined,
+    [enabled, historyStatus, messages, earlierTotals?.usageByTask],
   );
   const timing = enabled && session
     ? calculateSessionTiming({
