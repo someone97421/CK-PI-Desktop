@@ -54,7 +54,7 @@ test("runtime metrics use exact output when provider usage is present", () => {
       usage: { inputTokens: 10, outputTokens: 80, totalTokens: 90 },
     },
   ]);
-  assert.deepEqual(metrics, { ttftMs: 1_200, tps: 40, estimated: false });
+  assert.deepEqual(metrics, { ttftMs: 1_200, tps: 25, estimated: false });
 });
 
 test("runtime metrics expose TTFT immediately and default TPS to 0 before first sample", () => {
@@ -85,7 +85,7 @@ test("runtime metrics fall back to estimated output and mark it estimated", () =
       modelStreamDurationMs: 1_000,
     },
   ]);
-  assert.deepEqual(metrics, { ttftMs: 900, tps: 2, estimated: true });
+  assert.deepEqual(metrics, { ttftMs: 900, tps: 1.1, estimated: true });
 });
 
 test("runtime metrics estimate live TPS from the streaming message creation time", () => {
@@ -103,10 +103,10 @@ test("runtime metrics estimate live TPS from the streaming message creation time
     ],
     createdAtMs + 5_000,
   );
-  assert.deepEqual(metrics, { ttftMs: 700, tps: 1.4, estimated: true });
+  assert.deepEqual(metrics, { ttftMs: 700, tps: 1.2, estimated: true });
 });
 
-test("空帧到首段思考之间只计入等待，后续正文沿用同一个流式起点", async () => {
+test("空帧到首段思考的等待只算一次，中止前后使用相同的请求耗时", async () => {
   const { trackLiveOutput } = await import("../src/lib/live-stream-timing.ts");
   const { settleStoppedAssistantMetrics } = await import("../src/lib/context-usage.ts");
   const initial = { role: "assistant", status: "streaming", content: "", createdAt: new Date(1000).toISOString(), providerWaitMs: 1000 };
@@ -114,9 +114,9 @@ test("空帧到首段思考之间只计入等待，后续正文沿用同一个�
   const reply = { ...thinking, content: "efgh" };
   trackLiveOutput(initial, thinking, 3000);
   trackLiveOutput(thinking, reply, 3500);
-  assert.deepEqual(composerRuntimeMetrics([reply], 4000), { ttftMs: 3000, tps: 2, estimated: true });
+  assert.deepEqual(composerRuntimeMetrics([reply], 4000), { ttftMs: 3000, tps: 0.5, estimated: true });
   const stopped = settleStoppedAssistantMetrics(reply, 4000);
-  assert.equal(stopped.responseDurationMs, 3000);
+  assert.equal(stopped.responseDurationMs, 4000);
   assert.equal(stopped.modelStreamDurationMs, 1000);
 });
 
@@ -152,12 +152,12 @@ test("multi-request round keeps round-average TTFT and falls back to recent aver
   // During tool execution / waiting for request #2: keep request #1's TTFT and TPS.
   assert.deepEqual(composerRuntimeMetrics(baseRound, now), {
     ttftMs: 1_200,
-    tps: 40,
+    tps: 25,
     estimated: false,
   });
 
   // When request #2 starts streaming at t=0 (no live TPS yet):
-  // TTFT updates to the round average (1200+800)/2 = 1000, TPS falls back to request #1's average (40).
+  // 第二次请求尚未输出，沿用第一次请求的吞吐。
   const req2Start = [
     ...baseRound,
     {
@@ -171,7 +171,7 @@ test("multi-request round keeps round-average TTFT and falls back to recent aver
   ];
   assert.deepEqual(composerRuntimeMetrics(req2Start, now), {
     ttftMs: 1_000,
-    tps: 40,
+    tps: 25,
     estimated: false,
   });
 
@@ -189,7 +189,7 @@ test("multi-request round keeps round-average TTFT and falls back to recent aver
   ];
   assert.deepEqual(composerRuntimeMetrics(req2Streaming, now + 1_000), {
     ttftMs: 1_000,
-    tps: 25,
+    tps: 13.9,
     estimated: true,
   });
 
@@ -207,10 +207,10 @@ test("multi-request round keeps round-average TTFT and falls back to recent aver
       usage: { inputTokens: 10, outputTokens: 90, totalTokens: 100 },
     },
   ];
-  // (80 + 90) / (2s + 3s) = 34 tokens/s
+  // (80 + 90) / (3.2s + 3.8s) ≈ 24.3 tokens/s
   assert.deepEqual(composerRuntimeMetrics(req2Complete, now + 4_000), {
     ttftMs: 1_000,
-    tps: 34,
+    tps: 24.3,
     estimated: false,
   });
 });
@@ -224,7 +224,7 @@ test("long rounds average TTFT across the full round and cap fallback TPS at the
       createdAt: "2026-01-01T00:00:00.000Z",
       status: "complete",
     },
-    // First 2 requests: slow TTFT (2000ms), fast TPS (100 tok/s) -> included in TTFT avg, outside last-5 TPS window
+    // 前两次请求只参与整轮首字等待统计。
     ...[0, 1].map((idx) => ({
       id: `early-${idx}`,
       role: "assistant",
@@ -235,7 +235,7 @@ test("long rounds average TTFT across the full round and cap fallback TPS at the
       modelStreamDurationMs: 1_000,
       usage: { inputTokens: 10, outputTokens: 100, totalTokens: 110 },
     })),
-    // Last 5 requests: TTFT 600ms, TPS 20 tok/s -> defines the last-5 TPS average
+    // 最近五次每次等待 600ms，输出 2000ms。
     ...[0, 1, 2, 3, 4].map((idx) => ({
       id: `recent-${idx}`,
       role: "assistant",
@@ -248,10 +248,10 @@ test("long rounds average TTFT across the full round and cap fallback TPS at the
     })),
   ];
   // TTFT average across all 7 requests: (2*2000 + 5*600) / 7 = 7000 / 7 = 1000
-  // Fallback TPS across last 5 requests: (5*40) / (5*2s) = 200 / 10 = 20
+  // 200 / 13 ≈ 15.4 tokens/s
   assert.deepEqual(composerRuntimeMetrics(messages), {
     ttftMs: 1_000,
-    tps: 20,
+    tps: 15.4,
     estimated: false,
   });
 });
@@ -335,7 +335,7 @@ test("runtime metrics isolate rounds, preserve steering input, and ignore error/
         error: { code: "TURN_ABORTED", message: "aborted", retriable: false },
       },
     ]),
-    { ttftMs: 2_000, tps: 100, estimated: false },
+    { ttftMs: 2_000, tps: 33.3, estimated: false },
   );
 });
 test("runtime metrics only sample the active task, including its fork taskId", () => {
@@ -347,16 +347,16 @@ test("runtime metrics only sample the active task, including its fork taskId", (
     { ...message, taskId: "current", providerWaitMs: 900 },
     { ...message, taskId: "old", turnId: "current", providerWaitMs: 5_000 },
   ];
-  assert.deepEqual(composerRuntimeMetrics(messages, Date.now(), "current"), { ttftMs: 900, tps: 2, estimated: true });
+  assert.deepEqual(composerRuntimeMetrics(messages, Date.now(), "current"), { ttftMs: 900, tps: 1.1, estimated: true });
   assert.deepEqual(composerRuntimeMetrics(messages, Date.now(), "missing"), { ttftMs: 0, tps: 0, estimated: false });
 });
 
-test("等待工具期间按首 Token 之后的时间计算速度，没有流式计时则不使用请求总时长", () => {
+test("等待工具期间优先使用模型完整请求时长，缺失时取单条响应计时", () => {
   const row = { id: "a", role: "assistant", status: "complete", responseDurationMs: 23000,
     usage: { inputTokens: 10, outputTokens: 104, totalTokens: 114, modelCall: { durationMs: 5000, firstTokenMs: 3000 } } };
   assert.deepEqual(composerRuntimeMetrics([row, { role: "tool", toolDurationMs: 18000 }]),
-    { ttftMs: 3000, tps: 52, estimated: false });
-  assert.equal(composerRuntimeMetrics([{ ...row, usage: { ...row.usage, modelCall: undefined } }]).tps, 0);
+    { ttftMs: 3000, tps: 20.8, estimated: false });
+  assert.equal(composerRuntimeMetrics([{ ...row, usage: { ...row.usage, modelCall: undefined } }]).tps, 4.5);
 });
 
 

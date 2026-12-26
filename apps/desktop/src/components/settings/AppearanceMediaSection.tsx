@@ -3,7 +3,9 @@ import { useTranslation } from "react-i18next";
 import type { AppSettings, AppearanceMediaKind } from "@pi-desktop/shared";
 import { api } from "../../lib/api";
 import { refreshAppearanceMedia, useAppearanceMedia } from "../../lib/appearance-media";
-import { Button, HelpIcon } from "../ui";
+import { useSlotEntries } from "../../plugins/renderer-slots/use-slots";
+import { IconSparkles } from "../icons";
+import { Button, HelpIcon, Select } from "../ui";
 import { SettingsCard, SettingsRange, SettingsRow } from "../../features/settings/primitives";
 import defaultIcon from "../../assets/brand/logo-dark.png";
 import { useThemeMode } from "../../hooks/use-theme-mode";
@@ -18,6 +20,10 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
   const { t } = useTranslation();
   const media = useAppearanceMedia();
   const defaultHome = homeRingPosters[useThemeMode()];
+  const mascots = useSlotEntries("homeMascot");
+  const preferred = settings.homeMascotSource ?? "media";
+  const source = preferred === "media" && !media.home ? "builtin" : preferred;
+  const plugin = mascots.find((entry) => entry.id === source);
   const [busy, setBusy] = useState<Action | null>(null);
   const [error, setError] = useState<AppearanceMediaKind | null>(null);
   const [systemIcon, setSystemIcon] = useState<{ supported: boolean; pending: boolean; message?: string } | null>(null);
@@ -43,7 +49,9 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
     try {
       if (action === "choose") {
         const result = await api.selectAppearanceMedia(kind);
-        if (!result.canceled) await refreshAppearanceMedia();
+        if (result.canceled) return;
+        await refreshAppearanceMedia();
+        if (kind === "home" && preferred !== "media") await saveSettings({ homeMascotSource: "media" });
       } else {
         await api.resetAppearanceMedia(kind);
         await refreshAppearanceMedia();
@@ -52,6 +60,14 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
       setError(kind);
     } finally {
       setBusy(null);
+    }
+  }
+
+  function selectSource(value: string) {
+    if (value === "media" && !media.home) {
+      void update("home", "choose");
+    } else {
+      void saveSettings({ homeMascotSource: value }).catch(() => undefined);
     }
   }
 
@@ -70,7 +86,7 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
   return (
     <SettingsCard title={t("settings.customMediaTitle")}>
       {(["icon", "home"] as const).map((kind) => {
-        const asset = media[kind];
+        const asset = kind === "home" && source !== "media" ? null : media[kind];
         const previewFailed = !!asset && failedPreviews[kind] === asset.url;
         const previewUrl = asset && !previewFailed ? asset.url : kind === "home" ? defaultHome : defaultIcon;
         const onPreviewError = () => {
@@ -83,7 +99,9 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
         return (
           <div key={kind} className="appearance-media-control" role="group" aria-label={title}>
             <div className="appearance-media-preview" aria-hidden="true">
-              {asset?.mimeType.startsWith("video/") && !previewFailed ? (
+              {kind === "home" && plugin ? (
+                <IconSparkles size={22} />
+              ) : asset?.mimeType.startsWith("video/") && !previewFailed ? (
                 <video key={asset.url} src={asset.url} autoPlay muted loop playsInline disablePictureInPicture onError={onPreviewError} />
               ) : (
                 <img src={previewUrl} alt="" onError={onPreviewError} />
@@ -91,18 +109,32 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
             </div>
             <div className="appearance-media-copy">
               <div className="settings-row-title">{title}<HelpIcon label={t(description)} /></div>
-              <span className="appearance-media-name" title={asset?.originalName}>
-                {asset?.originalName ?? t("settings.customMediaDefault")}
-              </span>
+              {kind === "home" ? (
+                <Select className="appearance-mascot-source" aria-label={title} disabled={!!busy}
+                  value={source} onChange={(event) => selectSource(event.target.value)}>
+                  <option value="builtin">{t("settings.homeRing")}</option>
+                  <option value="media">{media.home?.originalName ?? t("settings.homePickMedia")}</option>
+                  {source !== "builtin" && source !== "media" && !plugin && (
+                    <option disabled value={source}>{t("settings.homePluginUnavailable", { id: source })}</option>
+                  )}
+                  {mascots.map((entry) => (
+                    <option key={entry.id} value={entry.id}>{entry.label} · {entry.pluginId}</option>
+                  ))}
+                </Select>
+              ) : (
+                <span className="appearance-media-name" title={asset?.originalName}>
+                  {asset?.originalName ?? t("settings.customMediaDefault")}
+                </span>
+              )}
             </div>
-            <div className="appearance-media-buttons">
+            {(kind === "icon" || asset) && <div className="appearance-media-buttons">
               <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => void update(kind, "choose")}>
                 {t("settings.customMediaChoose")}
               </Button>
               {asset && <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => void update(kind, "reset")}>
                 {t("settings.customMediaReset")}
               </Button>}
-            </div>
+            </div>}
             {kind === "icon" && systemIcon?.supported && (
               <div className="appearance-media-system">
                 <Button size="sm" variant="secondary" disabled={!!busy || (!systemIcon.pending && !systemIcon.message && !systemError)} onClick={() => void applySystemIcon()}>

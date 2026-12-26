@@ -1,5 +1,5 @@
 import { summarizeStreamRate, type UiMessage } from "@pi-desktop/shared";
-import { liveStreamMs, liveWaitMs } from "./live-stream-timing.ts";
+import { liveRequestMs, liveWaitMs } from "./live-stream-timing.ts";
 
 export const COMPOSER_TPS_REFRESH_MS = 1_000;
 export const CODE_POINTS_PER_ESTIMATED_TOKEN = 4;
@@ -92,12 +92,12 @@ function liveStreamingTps(
   const outputTokens = hasReported ? reported : estimateOutputTokens(message);
   if (outputTokens <= 0) return undefined;
 
-  const streamMs = liveStreamMs(message, now);
-  if (streamMs === undefined) return undefined;
+  const durationMs = message.usage?.modelCall?.durationMs ?? liveRequestMs(message, now);
+  if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs <= 0) return undefined;
 
   return {
-    tps: Math.round(outputTokens * 10000 / streamMs) / 10,
-    estimated: !hasReported || !message.modelStreamDurationMs,
+    tps: Math.round(outputTokens * 10000 / durationMs) / 10,
+    estimated: !hasReported || (!message.usage?.modelCall && (!message.modelStreamDurationMs || message.providerWaitMs === undefined)),
   };
 }
 

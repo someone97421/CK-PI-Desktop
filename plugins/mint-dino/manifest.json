@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "local.mint-dino",
+  "name": "薄荷龙 · 嗷呜",
+  "version": "1.0.0",
+  "description": "在外观 → 首页动画里领养一只毛绒小恐龙。它会看着鼠标，点一点还有惊喜。",
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "permissions": ["renderer.extension"],
+  "activationEvents": ["onStartup"],
+  "i18n": {
+    "en": {
+      "name": "Mint Dino · Awo",
+      "description": "Choose Awo under Appearance → Home animation. Move the pointer to catch this plush dino’s eye, or click to play."
+    }
+  }
+}

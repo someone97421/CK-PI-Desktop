@@ -227,7 +227,7 @@ window.composerMetricsProbe = async () => {
   window.advanceClock(1000);
   window.fireIntervals(1000);
   await settle();
-  if (value() !== "1200:4:est") throw new Error("TPS did not refresh from live output estimate: " + value());
+  if (value() !== "1200:1.8:est") throw new Error("实时估算应计入首字等待：" + value());
   if (placeholderNode() !== initialRunningNode) {
     throw new Error("running placeholder span remounted on live TPS update");
   }
@@ -244,17 +244,17 @@ window.composerMetricsProbe = async () => {
   window.advanceClock(1000);
   window.fireIntervals(1000);
   await settle();
-  if (value() !== "1200:40" || placeholder() !== "TTFT 1.2s · TPS 40 tokens/s") {
+  if (value() !== "1200:25" || placeholder() !== "TTFT 1.2s · TPS 25 tokens/s") {
     throw new Error("completed request should supply round TTFT and fallback average TPS: " + placeholder() + " / " + value());
   }
 
-  // Request #2 starts with a lower TTFT: TTFT becomes round average (1000ms) and TPS holds fallback average (40).
+  // 第二次请求尚未输出时，首字等待更新，吞吐沿用上一次请求。
   send("session-a", "turn_01JHOST", {
     type: "message_start",
     message: assistant("assistant-a-2", "", { providerWaitMs: 800 }),
   });
   await settle();
-  if (value() !== "1000:40" || placeholder() !== "TTFT 1.0s · TPS 40 tokens/s") {
+  if (value() !== "1000:25" || placeholder() !== "TTFT 1.0s · TPS 25 tokens/s") {
     throw new Error("request #2 start should show round-average TTFT and fallback average TPS: " + placeholder() + " / " + value());
   }
   if (placeholderNode() !== initialRunningNode) {

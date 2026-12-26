@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "local.plush-dino",
+  "name": "3D 像素毛绒龙 · 嗷呜",
+  "version": "1.0.0",
+  "description": "在外观 → 首页动画中选择一只戴红围巾的立体像素毛绒小恐龙，移动鼠标和它对视，点击玩耍。",
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "permissions": ["renderer.extension"],
+  "activationEvents": ["onStartup"],
+  "i18n": { "en": {
+    "name": "Voxel Plush · Awo",
+    "description": "Choose a tiny plush voxel dinosaur in Appearance → Home animation. Move the pointer or click to play."
+  } }
+}

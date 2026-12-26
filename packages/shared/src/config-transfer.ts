@@ -6,7 +6,7 @@ import type { PortableSettings } from "./config-transfer-settings.js";
 export const CONFIG_SCOPES = ["general", "appearance", "shortcuts", "instructions", "models", "ai", "media", "network", "subagents"] as const;
 export type ConfigScope = typeof CONFIG_SCOPES[number];
 export const APPEARANCE_KEYS = [
-  "theme", "language", "fontFamily", "fontScale", "appearance", "homeMediaSize", "appDisplayName",
+  "theme", "language", "fontFamily", "fontScale", "appearance", "homeMediaSize", "homeMascotSource", "appDisplayName",
   "macosWindowTranslucency", "transcriptDisplayMode", "linkOpenTarget", "contextUsageDisplay",
   "chatContentMaxWidth",
 ] as const;

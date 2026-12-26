@@ -213,6 +213,7 @@ export function MessageMeta({
           usageByModel={usageByModel}
           legacyUsage={legacyUsage}
           throughput={throughput}
+          replyStreamTps={streamRate?.replyStreamTps}
           estimated={streamRate?.estimated}
         />
       ) : null}

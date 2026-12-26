@@ -20,6 +20,7 @@
  *   symbols; not a component, the host draws the list
  *   (`./renderer-composer.ts`).
  * - `sidebarSessionStatus` — one replacement for a sidebar status indicator.
+ * - `homeMascot` — 用户在外观设置中选择的首页动画。
  *
  * Self-dialogs are not a slot: a component draws them itself
  * (`docs/plugin-plan/ui/self-dialog/`), into a layer `pi.ui.openLayer` hands
@@ -56,6 +57,7 @@ export const PLUGIN_RENDERER_SLOTS = [
   "composerControl",
   "composerTrigger",
   "sidebarSessionStatus",
+  "homeMascot",
 ] as const;
 
 export type PluginRendererSlot = (typeof PLUGIN_RENDERER_SLOTS)[number];
@@ -69,6 +71,7 @@ export const PLUGIN_SLOT_DEFINITIONS = {
   composerControl: { placement: "sides", message: false },
   composerTrigger: { placement: "symbol", message: false },
   sidebarSessionStatus: { placement: "sides", message: false },
+  homeMascot: { placement: "stack", message: false },
 } as const satisfies Record<PluginRendererSlot, { placement: "sides" | "stack" | "tool" | "language" | "symbol"; message: boolean }>;
 
 /** Sides of the action bars and of the composer toolbar. */
@@ -162,6 +165,24 @@ export type PluginComposerControlSlotProps = {
   readonly position: PluginSlotPosition;
 };
 
+/** 首页正方形区域。仅在 active 时运行动画，卸载时释放帧循环和 GPU 资源。 */
+export type PluginHomeMascotSlotProps = {
+  readonly size: number;
+  readonly theme: "light" | "dark";
+  readonly visible: boolean;
+  /** 页面可见、窗口聚焦且系统未要求减少动态效果。 */
+  readonly active: boolean;
+  readonly reducedMotion: boolean;
+  /** 动画帧内按需读取。坐标为 CSS 像素，x/y 相对动画左上角，不截断；离开窗口或尚未移动时为 null。 */
+  readonly getPointer: () => {
+    readonly clientX: number;
+    readonly clientY: number;
+    readonly x: number;
+    readonly y: number;
+    readonly inside: boolean;
+  } | null;
+};
+
 /** Return `fallback` while assets are unavailable. The host owns the status label. */
 export type PluginSidebarSessionStatusSlotProps = {
   readonly sessionId: string;
@@ -208,6 +229,14 @@ export type PluginComposerControlSlotRegistration = {
   readonly positions?: readonly PluginSlotPosition[];
 };
 
+/** id 用于跨重启保留选择。建议通过 load 动态导入动画及其依赖。 */
+export type PluginHomeMascotSlotRegistration = {
+  readonly slot: "homeMascot";
+  readonly id: string;
+  readonly label?: string;
+  readonly component: PluginSlotComponent<PluginHomeMascotSlotProps>;
+};
+
 /** Only one plugin may own the sidebar status indicator at a time. */
 export type PluginSidebarSessionStatusSlotRegistration = {
   readonly slot: "sidebarSessionStatus";
@@ -221,6 +250,7 @@ type EagerRegistration =
   | PluginToolCardSlotRegistration
   | PluginBlockRendererSlotRegistration
   | PluginComposerControlSlotRegistration
+  | PluginHomeMascotSlotRegistration
   | PluginSidebarSessionStatusSlotRegistration;
 
 type WithLoader<Registration extends EagerRegistration> = Registration extends EagerRegistration
@@ -488,6 +518,10 @@ export function slotRegistrationRefusal(
   const definition = PLUGIN_SLOT_DEFINITIONS[slot as PluginRendererSlot];
   if (candidate.id !== undefined && (typeof candidate.id !== "string" || !/^[a-zA-Z0-9_.-]{1,80}$/.test(candidate.id))) {
     return refusal("PLUGIN_SLOT_INVALID_KEY", "invalid contribution id");
+  }
+  if (slot === "homeMascot" && (candidate.id === undefined ||
+      (candidate.label !== undefined && typeof candidate.label !== "string"))) {
+    return refusal("PLUGIN_SLOT_INVALID_KEY", "homeMascot requires a stable id and accepts an optional text label");
   }
   if (slot === "composerTrigger") {
     if (candidate.when !== undefined || candidate.visibility !== undefined || candidate.order !== undefined) {

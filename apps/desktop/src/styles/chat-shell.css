@@ -870,7 +870,7 @@
   overflow: hidden;
 }
 
-.home-mascot-logo :is(img, video) {
+.home-mascot-logo > :is(img, video) {
   display: block;
   width: 100%;
   height: 100%;
@@ -880,6 +880,11 @@
   user-select: none;
 }
 
+.home-mascot-logo > div,
+.home-mascot-logo .pi-plugin-slot[data-pi-slot="homeMascot"],
+.home-mascot-logo .home-mascot-poster,
+.home-mascot-stage,
+.home-mascot-stage > canvas,
 .home-liquid-ring,
 .home-liquid-ring canvas {
   display: block;

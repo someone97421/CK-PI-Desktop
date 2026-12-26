@@ -1,0 +1,221 @@
+// 每个字符是一格。身体、鼻尖、眼睛和四肢独立摆放，所有位移以整格为单位。
+export const colors = {
+  '#':'#18253b', k:'#10192e', d:'#115063', t:'#127775', a:'#159b8c',
+  b:'#26bea1', c:'#49dcb0', h:'#89f4c4', w:'#e2ffdb',
+  G:'#2e8b65', g:'#7ac956', l:'#b7e957', L:'#e4fb8d',
+  o:'#bd7641', y:'#efb95c', e:'#ffe193', f:'#fff1b7', W:'#fffbe4',
+  r:'#942f4b', R:'#e84648', s:'#ff7553', p:'#ff9b86', P:'#ffced2',
+  v:'#625386', m:'#a291c2', u:'#ddd5f1', F:'#ffffff',
+};
+
+export const crest = [
+  '  ###',
+  ' #LLl#',
+  '#Llllg#',
+  '#llggg#',
+  '#ggggG#',
+  ' #GGG#',
+  '  ###',
+];
+export const spike = [
+  '  ####',
+  ' #LLlg#',
+  '#lllgG#',
+  '#lgggG#',
+  '#ggGG#',
+  ' ####',
+];
+export const skull = [
+  '            ###########',
+  '         ###ahhhhhhhhcc###',
+  '       ##chhhhhccccccccccb##',
+  '     ##chhcccccccccccccccccb##',
+  '    #chhccccccccccccccccccccbb#',
+  '   #chcccccccccccccccccccccccbb#',
+  '   #hccccccccccccccccccccccccbba#',
+  '  #hccccccccccccccccccccccccccbb#',
+  '  #cccccccccccccccccccccccccccbbb#',
+  ' #hcccccccccccccccccccccccccccbba#',
+  ' #ccccccccccccccccccccccccccccbba#',
+  ' #ccccccccccccccccccccccccccccbbba#',
+  ' #cccccccccccccccccccccccccccbbbba#',
+  '#bcccccccccccccccccccccccccccbbbaa#',
+  '#bccccccccccccccccccccccccccbbbbaa#',
+  '#bcccccccccccccccccccccccccbbbbbat#',
+  '#bbcccccccccccccccccccccccbbbbbaa#',
+  '#bbbcccccccccccccccccccccbbbbbaat#',
+  ' #bbbccccccccccccccccccbbbbbbaat#',
+  ' #bbbbbbbbbbbbbbbbbbbbbbbbbaaat#',
+  '  #abbbbbbbbbbbbbbbbbbbbbaaaat#',
+  '   #aabbbbbbbbbbbbbbbbaaaaatt#',
+  '    #taaaaaabbbbaaaaaaaattt##',
+  '     ##ttaaaaaaaaaaattttdd#',
+  '       ##dttttttttttddd##',
+  '         ####dddddd####',
+  '             ######',
+];
+export const glints = ['    wwwh  hh','  hwhh     h',' hh',' h'];
+export const eye = [
+  '  dd ',
+  ' #kk#',
+  '#FFkk#',
+  '#FFkk#',
+  '#kkkk#',
+  '#kkvm#',
+  ' #kk#',
+  '  aa',
+];
+export const farEye = ['  ##',' #kk#','#FFk#','#Fkk#','#kkk#',' #vk#','  ##'];
+export const squint = [' #  #','  ##'];
+export const joy = ['  ##',' #  #','#    #'];
+export const cheek = [' pppp','pPppp','  ss'];
+export const nose = [
+  '     dhhhhhh',
+  '   ##hwwhhcccccc',
+  '  #hhwwhcccccccccc',
+  ' #hhccccccccccccccc',
+  '#hcccccccccccccccccc',
+  '#ccccccccccccccccccc',
+  '#ccccccccccccccccccc',
+  '#bcccccccccccccccccc',
+  '#bbccccccccccccccccc',
+  ' #bbccccccccccccccbb',
+  ' #abbbbbbbbbbbbbbbaa',
+  '  #aabbbbbbbbbbbaaaa',
+  '   ##aaaaaaaaaaattttd',
+  '     ##tttttttttddd##',
+  '       ############',
+];
+export const smile = ['               d#','   d          ##','    d#########W','       cccc  W'];
+export const laugh = ['               ##','   #############','    #WWkkkkkkW#','     #Wkrrrrr#','      #rppps#','       #####'];
+export const torso = [
+  '      ############',
+  '     #aaaaaabbbbba##',
+  '    #abbcccccccccbaa#',
+  '   #abccccccccccccbba#',
+  '  #abcccccccccccccbbba#',
+  '  #bcccyyyyyyybbcccbbba#',
+  ' #bcccyyeeeeeeyybbbbbbba#',
+  ' #bcyyeffffffffeyabbbbbba#',
+  '#bcyeffWWfffffffeabbbbbba#',
+  '#bceffWWffffffffeyabbbbbba#',
+  '#bcefffffffffffffeabbbbbba#',
+  '#beffffffffffffffeyabbbbbaa#',
+  '#beffffffffffffffeyabbbbbaa#',
+  '#beffffffffffffffeyabbbaaat#',
+  '#befffffffffffffeeyabbaaaat#',
+  '#aeyeffffffffffeeeyaaabaaat#',
+  ' #aeeeefffffffeeeeyaaaaaat#',
+  ' #ayeeeeeeeeeeeeeyoaaaaatt#',
+  '  #ayeeeeeeeeeeeyyaaaaatt#',
+  '   #tyyeeeeeeeyyoaaaattt#',
+  '    #ttyyyyyyyoaaaatttd#',
+  '     ##ttooootttttddd##',
+  '       ###ddddddddd##',
+  '          #########',
+];
+export const tail = [
+  '                    ##',
+  '                   #hc#',
+  '                  #hcb#',
+  '                 #ccba#',
+  '##             ##ccba#',
+  'bc###       ###cccbaa#',
+  'bbccc#######ccccbbba#',
+  'bbbbccccccccccbbbaa#',
+  'bbbbbbbbbbbbbbbaat#',
+  'baaaaaaaaaaaaattt#',
+  'batttttttttttyy##',
+  'taayyeeeeeeey##',
+  '#ttyyyyyyyo##',
+  ' ##ttttt###',
+  '   #####',
+];
+export const foot = [
+  '     ######',
+  '   ##chhccb#',
+  '  #bcccccbbb#',
+  '  #bcccccbba#',
+  ' #hcccccbbaa#',
+  '#hcccccbbbaat#',
+  '#cccccbbbaaat#',
+  '#ffbffbbaaat#',
+  ' #ytttttttd#',
+  '  #########',
+];
+export const paw = [
+  '     ####',
+  '    #hhcc#',
+  '   #hcccb#',
+  '  #cccbbb#',
+  ' #cccbbba#',
+  '#cccbbbaa#',
+  '#ccbbbba#',
+  '#bbbbaat#',
+  '#abaatt#',
+  ' #tttd#',
+  '  ####',
+];
+export const wave = [
+  '  ## ##',
+  ' #hc#cc#',
+  ' #hcccbb#',
+  '#hccccbb#',
+  '#cbcbbbba#',
+  '#ccbbbbaaa#',
+  ' #bbbbbbaa#',
+  '  #abbbbaa#',
+  '   #aaaaat#',
+  '    #tttt#',
+  '     ####',
+];
+export const scarf = [
+  '  ###           ####',
+  ' #sss###########sssR#',
+  '#spRRssssssssssRRRRr#',
+  '#sRRRRRRRRRRRRRRrrr#',
+  ' #rrRRRRRrrrrrrr###',
+  '  ##rrrrr#######',
+  '    #####',
+];
+export const knot = [
+  '  ###',
+  ' #Wfe#',
+  '#Wfeyy#',
+  '#feeyo#',
+  '#yoooy#',
+  ' #yyyo#',
+  '  ####',
+];
+export const ribbon = [
+  '         #####',
+  '      ###pssRR##',
+  '    ##pssRRRRRRR#',
+  '  ##ssRRRRrr###',
+  ' #sRRRRRrr##',
+  '#sRRRrrr##',
+  '#RRrr###',
+  ' ####',
+];
+export const heart = [
+  ' rr  rr',
+  'rPprrppr',
+  'rPFppppr',
+  'rpPppsRr',
+  ' rppsRr',
+  '  rsRr',
+  '   rr',
+];
+export const star = ['   o','  ofo','  ofo','ofWWwfo','  ofo','  oyo','   o'];
+export const note = ['   ####','  #ppp#','  #r###','  #r#','  #r#','##pr#','#psR#',' ###'];
+export const keyboard = [
+  '   ##########################',
+  '  #uuuuuuuuuuuuuuuuuuuuuuuuuu#',
+  '  #FFmFFmFFmFFmFFmFFmFFmFFmFF#',
+  ' #mmmmmmmmmmmmmmmmmmmmmmmmmmmm#',
+  ' #FFmFFmFFmFFmFFmFFmFFmFFmFFmF#',
+  '#mmmmmmmmmmmmmmmmmmmmmmmmmmmmmm#',
+  '#FFmFFmFFFFFFFFFFFFFFmFFmFFmFFm#',
+  '#vvvvvvvvvvvvvvvvvvvvvvvvvvvvvv#',
+  ' ##############################',
+];

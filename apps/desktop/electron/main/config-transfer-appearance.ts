@@ -8,6 +8,7 @@ type Appearance = NonNullable<ConfigExportFile["appearance"]>;
 export const appearanceLabels: Record<typeof APPEARANCE_KEYS[number], string> = {
   theme: "主题", language: "语言", fontFamily: "字体", fontScale: "字号", appearance: "分区字体与配色",
   homeMediaSize: "主页图大小", appDisplayName: "侧栏应用名称", macosWindowTranslucency: "macOS 窗口透明",
+  homeMascotSource: "首页动画来源",
   transcriptDisplayMode: "过程展示", linkOpenTarget: "链接打开位置", contextUsageDisplay: "上下文显示",
   chatContentMaxWidth: "聊天内容宽度",
 };
@@ -17,6 +18,7 @@ export function appearanceOf(settings: AppSettings): Appearance {
     language: !settings.language || settings.language === "auto" ? "auto" : resolveLocale(settings.language),
     fontFamily: settings.fontFamily ?? "", fontScale: settings.fontScale ?? 1, appearance: settings.appearance ?? {},
     homeMediaSize: settings.homeMediaSize ?? 256, appDisplayName: settings.appDisplayName ?? "",
+    homeMascotSource: settings.homeMascotSource ?? "media",
     macosWindowTranslucency: settings.macosWindowTranslucency !== false,
     transcriptDisplayMode: settings.transcriptDisplayMode ?? "fully-folded",
     linkOpenTarget: settings.linkOpenTarget ?? "external", contextUsageDisplay: settings.contextUsageDisplay ?? "remaining",
@@ -41,6 +43,7 @@ export function parseAppearance(value: unknown): Appearance {
     else if (key === "fontFamily" || key === "appDisplayName") valid = typeof entry === "string" && (key !== "appDisplayName" || entry.length <= 64);
     else if (key === "fontScale") valid = typeof entry === "number" && Number.isFinite(entry) && entry >= 0.8 && entry <= 1.5;
     else if (key === "homeMediaSize") valid = typeof entry === "number" && Number.isInteger(entry) && entry >= 64 && entry <= 500;
+    else if (key === "homeMascotSource") valid = typeof entry === "string" && (entry === "media" || entry === "builtin" || entry.includes(":"));
     else if (key === "chatContentMaxWidth") valid = typeof entry === "number" && Number.isFinite(entry) && entry >= 360;
     else if (key === "appearance") valid = isAppearanceSettings(entry);
     if (!valid) throw new Error(`外观配置无效：${appearanceLabels[key]}`);

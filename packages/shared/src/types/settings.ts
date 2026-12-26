@@ -216,6 +216,8 @@ export type AppSettings = {
   fontScale?: number;
   /** Home media display size in pixels (64–500); absent means 256. */
   homeMediaSize?: number;
+  /** builtin、media 或插件的「插件 ID:动画 ID」。未设置时沿用原有的自定义媒体优先逻辑。 */
+  homeMascotSource?: string;
   /** @deprecated 已退役，仅保留旧接口类型兼容。 */
   showThinking?: boolean;
   /** 普通轮次的过程展示方式；缺省全部折叠，任务级抽屉保持独立。 */

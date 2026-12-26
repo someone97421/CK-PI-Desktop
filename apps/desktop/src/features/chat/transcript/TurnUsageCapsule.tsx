@@ -80,13 +80,14 @@ export function TurnUsageCapsule({
   usageByModel,
   legacyUsage,
   throughput,
+  replyStreamTps,
   estimated = false,
 }: {
   usage: MessageUsage;
   usageByModel?: readonly TaskModelUsage[];
   legacyUsage?: MessageUsage[];
   throughput?: number;
-  /** Output tokens came from the interrupted-response estimate, not provider usage. */
+  replyStreamTps?: number;
   estimated?: boolean;
 }) {
   const { t, i18n } = useTranslation();
@@ -219,7 +220,7 @@ export function TurnUsageCapsule({
       onFocus={(event) => { keyboardFocus.current = event.target.matches(":focus-visible"); show(); }}
       onBlur={blur}
     >
-      <UsageDetails usage={usage} cost={cost} usageByModel={usageByModel} />
+      <UsageDetails usage={usage} cost={cost} usageByModel={usageByModel} replyStreamTps={replyStreamTps} />
     </div>
   ) : null;
 

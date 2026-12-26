@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "local.pixel-dino",
+  "name": "像素小恐龙 · 嗷呜",
+  "version": "1.0.0",
+  "description": "在外观 → 首页动画里选择像素嗷呜。挪动鼠标和它对视，点一下看看它在忙什么。",
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "permissions": ["renderer.extension"],
+  "activationEvents": ["onStartup"],
+  "i18n": {
+    "en": {
+      "name": "Pixel Dino · Awo",
+      "description": "Choose Pixel Dino in Appearance → Home animation. Move the pointer to catch Awo’s eye, or click to play."
+    }
+  }
+}

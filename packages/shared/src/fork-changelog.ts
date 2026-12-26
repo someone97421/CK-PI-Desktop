@@ -5,6 +5,10 @@ const stampDate = APP_DISPLAY_VERSION.slice(0, 8);
 const date = `${stampDate.slice(0, 4)}-${stampDate.slice(4, 6)}-${stampDate.slice(6, 8)}`;
 const entry = (highlights: string[]): ChangelogEntry[] => [{ version: APP_VERSION, date, highlights }];
 const zh = entry([
+  "首页新增可交互的液态圆环与动画插件插槽，支持在外观设置中切换插件和原有图片、视频。",
+  "改进后台等待提示、停止和自动续接；主模型吞吐计入首字等待，纯正文流式估速单独展示。",
+  "支持按模型调整上下文预算、分别设置默认和压缩模型的思考等级，以及最小化录音和右 Alt 点按录音。",
+  "数据库升级至 schema 46，完善共享目录归属与 Goal 定时恢复。回退旧版前请恢复迁移前的备份。",
   "主程序内置 Browse CLI 与 MCP，本机 Chrome 侧栏打开即用，无需密码、手动配对或额外依赖配置。",
   "浏览器扩展使用独立本机会话；远控网页仍须密码登录，关闭私网远控后本机侧栏继续可用。",
   "局域网远控升级至 V2，使用桌面原始聊天界面，修复窄屏菜单、重连状态、历史与队列刷新。",
@@ -142,6 +146,10 @@ const zh = entry([
   "统一使用小恐龙图标，内置 Windows 黑屏修正版终端。",
 ]);
 const en = entry([
+  "An interactive liquid ring and a new home animation slot let you switch between plugins and your saved images or videos in Appearance.",
+  "Improved background wait indicators, stopping and automatic continuations. Main model throughput includes first-token wait; text-only streaming estimates are shown separately.",
+  "Adjust context budgets per model, set separate thinking levels for default and compaction models, and record while minimized or by tapping Right Alt.",
+  "Database schema 46 improves shared project folder ownership and scheduled Goal recovery. Restore a pre-migration backup before downgrading.",
   "Bundle Browse CLI and MCP with the app so the local Chrome sidebar connects without passwords, manual pairing or extra dependency setup.",
   "Use a separate local extension session while keeping password login for remote web pages; the local sidebar remains available when LAN access is disabled.",
   "Upgrade LAN remote control to V2 using the desktop chat interface, fixing narrow-screen menus, reconnection state, history and queue refreshes.",

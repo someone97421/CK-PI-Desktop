@@ -25,6 +25,7 @@ describe("renderer vocabulary", () => {
       "composerControl",
       "composerTrigger",
       "sidebarSessionStatus",
+      "homeMascot",
     ]);
     expect(PLUGIN_RENDERER_ACTIONS).toEqual([
       "plugin.call",
@@ -49,6 +50,14 @@ describe("slotRegistrationRefusal", () => {
     expect(codeOf({ slot: "blockRenderer", language: "demo.lab:chart", component })).toBeNull();
     expect(codeOf({ slot: "composerTrigger", trigger: "#", items: () => [] })).toBeNull();
     expect(codeOf({ slot: "sidebarSessionStatus", component })).toBeNull();
+    expect(codeOf({ slot: "homeMascot", id: "orbit", component })).toBeNull();
+  });
+
+  it("首页动画需要稳定 ID，支持按需加载，不接受非文本名称", () => {
+    const mascot = { slot: "homeMascot", id: "orbit", label: "星轨", load: async () => component };
+    expect(codeOf(mascot)).toBeNull();
+    expect(codeOf({ ...mascot, id: undefined })).toBe("PLUGIN_SLOT_INVALID_KEY");
+    expect(codeOf({ ...mascot, label: {} })).toBe("PLUGIN_SLOT_INVALID_KEY");
   });
 
   it("refuses a slot outside the vocabulary", () => {

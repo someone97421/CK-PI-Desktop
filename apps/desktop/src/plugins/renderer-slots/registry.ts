@@ -37,6 +37,7 @@ export type SlotEntry = PluginSlotOptions & {
   readonly id: string;
   readonly pluginId: string;
   readonly slot: PluginComponentSlot;
+  readonly label?: string;
   /**
    * The plugin's function component. Its type admits no call: outlets render
    * it through `slotElement`, as an element that owns its hooks.
@@ -264,6 +265,7 @@ export class SlotRegistry {
       id, sequence,
       pluginId,
       slot: accepted.slot,
+      label: accepted.slot === "homeMascot" ? accepted.label?.trim() || accepted.id : undefined,
       component: accepted.component as SlotEntry["component"],
       load: lazy?.resolve,
       order: accepted.order,

@@ -18,7 +18,7 @@ describe("model statistics", () => {
   const first = { ...parent, operationId: "first", modelCall: { durationMs: 1000, firstTokenMs: 0, stopReason: "toolUse" } } as const;
   const second = { ...parent, operationId: "second", modelCall: { durationMs: 3000, firstTokenMs: 500, stopReason: "stop" } } as const;
 
-  it("按独立流式时长加权生成速度，总耗时仍保留首 Token 等待", () => {
+  it("平均、最快和最慢吞吐都按完整请求耗时计算，排除子代理与重放", () => {
     const usage = summarizeMessageUsage([
       { role: "assistant", usage: first },
       { role: "assistant", usage: second },
@@ -28,17 +28,17 @@ describe("model statistics", () => {
     ], first);
     expect(usage?.totalTokens).toBe(560);
     expect(summarizeModelCalls(usage!)).toEqual({
-      count: 2, complete: true, durationMs: 4000, average: 160 / 3.5,
-      rates: { fastest: 80, slowest: 32 },
+      count: 2, complete: true, durationMs: 4000, average: 40,
+      rates: { fastest: 80, slowest: 80 / 3 },
       latency: { count: 2, average: 250, earliest: 0, latest: 500 },
       reasons: new Map([["toolUse", 1], ["stop", 1]]),
     });
   });
 
-  it("无首 Token、首 Token 晚于或等于结束时间时不从请求总耗时推算 TPS", () => {
+  it("首 Token 时间缺失或无效不影响完整请求吞吐", () => {
     for (const firstTokenMs of [undefined, -1, 1000, 1200]) {
       const calls = summarizeModelCalls({ ...parent, modelCall: { durationMs: 1000, firstTokenMs } });
-      expect(calls?.average).toBeUndefined();
+      expect(calls?.average).toBe(80);
       expect(calls?.durationMs).toBe(1000);
     }
   });

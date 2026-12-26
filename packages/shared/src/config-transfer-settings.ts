@@ -118,6 +118,7 @@ const LABELS: Partial<Record<keyof AppSettings, string>> = {
   appearance: "外观配色与分区字体",
   fontScale: "界面字号比例",
   homeMediaSize: "首页媒体尺寸",
+  homeMascotSource: "首页动画来源",
   transcriptDisplayMode: "过程展示方式",
   keybindings: "快捷键",
   linkOpenTarget: "链接打开方式",

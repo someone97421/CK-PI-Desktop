@@ -308,16 +308,29 @@ test("turn usage breakdown normalizes negative and fractional values", () => {
   });
 });
 
-test("TPS 不使用响应总时间；部分记录有流式计时时只计有效样本并标记估算", async () => {
+test("优先使用单次请求耗时，只有流式片段的记录不冒充完整吞吐", async () => {
   const { summarizeStreamRate } = await import("@pi-desktop/shared");
   const old = { id: "old", role: "assistant", status: "complete", responseDurationMs: 23000,
     usage: { inputTokens: 20, outputTokens: 104, totalTokens: 124, modelCall: { durationMs: 5000 } } };
-  assert.equal(summarizeStreamRate([old]), undefined);
+  assert.deepEqual(summarizeStreamRate([old]), { tps: 20.8, estimated: false });
   const timed = { ...old, id: "timed", modelStreamDurationMs: 2000 };
-  assert.deepEqual(summarizeStreamRate([timed]), { tps: 52, estimated: false });
-  assert.deepEqual(summarizeStreamRate([old, timed]), { tps: 52, estimated: true });
+  assert.deepEqual(summarizeStreamRate([timed]), { tps: 20.8, estimated: false });
   const partial = { id: "partial", role: "assistant", status: "aborted", responseOutputTokens: 16, modelStreamDurationMs: 1000 };
-  assert.deepEqual(summarizeStreamRate([timed, partial]), { tps: 40, estimated: true });
+  assert.equal(summarizeStreamRate([partial]), undefined);
+  assert.deepEqual(summarizeStreamRate([timed, partial]), { tps: 20.8, estimated: true });
+  assert.deepEqual(summarizeStreamRate([timed, { ...partial, providerWaitMs: 1000 }]), { tps: 17.1, estimated: true });
+});
+
+test("首个增量前的推理不能挤进末尾 213 毫秒，纯正文另算流式估速", async () => {
+  const { summarizeStreamRate } = await import("@pi-desktop/shared");
+  const tool = { id: "tool", role: "assistant", usage: { operationId: "a", outputTokens: 147, reasoningTokens: 107,
+    modelCall: { durationMs: 9047, firstTokenMs: 8834, stopReason: "toolUse" } } };
+  assert.deepEqual(summarizeStreamRate([tool]), { tps: 16.2, estimated: false });
+  const text = { id: "reply", role: "assistant", content: "ok", usage: { operationId: "b", outputTokens: 80, reasoningTokens: 0,
+    modelCall: { durationMs: 4000, firstTokenMs: 3000, stopReason: "stop" } } };
+  assert.deepEqual(summarizeStreamRate([tool, text, { ...text, id: "replay" },
+    { ...tool, id: "child", parentToolCallId: "delegate", usage: { ...tool.usage, operationId: "c", outputTokens: 9999 } }]),
+    { tps: 17.4, estimated: false, replyStreamTps: 80 });
 });
 
 test("stopped responses get immediate estimated output and duration metadata", () => {

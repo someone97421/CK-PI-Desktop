@@ -146,10 +146,11 @@ function ModelUsageDetails({ models, total }: { models: readonly TaskModelUsage[
   );
 }
 
-export const UsageDetails = memo(function UsageDetails({ usage, cost, usageByModel }: {
+export const UsageDetails = memo(function UsageDetails({ usage, cost, usageByModel, replyStreamTps }: {
   usage: MessageUsage;
   cost?: UsageCostText;
   usageByModel?: readonly TaskModelUsage[];
+  replyStreamTps?: number;
 }) {
   const { t, i18n } = useTranslation();
   const number = new Intl.NumberFormat(i18n.language).format;
@@ -169,6 +170,9 @@ export const UsageDetails = memo(function UsageDetails({ usage, cost, usageByMod
         <span><small>{t("chat.usageTotal")}</small><strong>{number(totalTokens)}</strong></span>
       </div>
       <TokenMetrics usage={usage} />
+      {replyStreamTps !== undefined && <Metric label={t("chat.usageReplyStreamSpeed")}>
+        {t("chat.usageThroughputEstimated", { count: replyStreamTps.toLocaleString(i18n.language) })}
+      </Metric>}
       {cacheRate !== undefined && <div className="usage-group">
         <div className="usage-metric usage-cache-rate">
           <span><IconZap size={14} />{t("chat.usageCacheRate")}</span>

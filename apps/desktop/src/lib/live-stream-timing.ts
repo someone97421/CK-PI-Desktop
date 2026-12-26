@@ -16,6 +16,13 @@ export function liveStreamMs(message: UiMessage, now: number): number | undefine
   return Number.isFinite(ms) && ms > 0 ? ms : undefined;
 }
 
+// 创建时间从流开始算，包含空帧；这里只补原始等待，不重复加上首段输出延迟。
+export function liveRequestMs(message: UiMessage, now: number): number | undefined {
+  const elapsed = firstOutput.has(message) ? now - Date.parse(message.createdAt) : liveStreamMs(message, now);
+  if (elapsed === undefined || elapsed <= 0) return undefined;
+  return elapsed + (message.providerWaitMs ?? 0);
+}
+
 export function liveWaitMs(message: UiMessage): number | undefined {
   const start = firstOutput.get(message);
   if (start === undefined || message.providerWaitMs === undefined) return message.providerWaitMs;

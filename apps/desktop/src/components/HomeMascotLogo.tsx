@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import type { PluginHomeMascotSlotProps } from "@pi-desktop/plugin-sdk";
+import type { SlotEntry } from "../plugins/renderer-slots/registry";
+import { SlotBoundary, slotElement, useSlotEntries } from "../plugins/renderer-slots/use-slots";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../stores/app-store";
 import { useAppearanceMedia } from "../lib/appearance-media";
@@ -99,13 +102,79 @@ function LiquidRing({ size, visible }: { size: number; visible: boolean }) {
   );
 }
 
+function playbackState(motion: MediaQueryList) {
+  return { hidden: document.hidden, focused: document.hasFocus(), reducedMotion: motion.matches };
+}
+
+function PluginMascot({ entry, size, visible }: { entry: SlotEntry; size: number; visible: boolean }) {
+  const theme = useThemeMode();
+  const [motion] = useState(() => window.matchMedia("(prefers-reduced-motion: reduce)"));
+  const [{ hidden, focused, reducedMotion }, setPlayback] = useState(() => playbackState(motion));
+  const stage = useRef<HTMLDivElement>(null);
+  const pointer = useRef<{ clientX: number; clientY: number } | null>(null);
+  const interactive = visible && !hidden && focused;
+
+  useEffect(() => {
+    const update = () => setPlayback(playbackState(motion));
+    const unsubscribe = watchPlayback(update);
+    motion.addEventListener("change", update);
+    return () => {
+      unsubscribe();
+      motion.removeEventListener("change", update);
+    };
+  }, [motion]);
+
+  useEffect(() => {
+    if (!interactive) return;
+    const track = ({ clientX, clientY }: PointerEvent) => { pointer.current = { clientX, clientY }; };
+    const clear = () => { pointer.current = null; };
+    window.addEventListener("pointermove", track, true);
+    window.addEventListener("pointerdown", track, true);
+    document.documentElement.addEventListener("pointerleave", clear);
+    window.addEventListener("pointercancel", clear, true);
+    return () => {
+      clear();
+      window.removeEventListener("pointermove", track, true);
+      window.removeEventListener("pointerdown", track, true);
+      document.documentElement.removeEventListener("pointerleave", clear);
+      window.removeEventListener("pointercancel", clear, true);
+    };
+  }, [interactive]);
+
+  // 不在高频移动事件中测量布局；读取时再换算，滚动、缩放后仍与当前画面一致。
+  const getPointer = useCallback(() => {
+    const point = pointer.current;
+    if (!point || !stage.current) return null;
+    const rect = stage.current.getBoundingClientRect();
+    const x = point.clientX - rect.left;
+    const y = point.clientY - rect.top;
+    return { ...point, x, y, inside: x >= 0 && x < rect.width && y >= 0 && y < rect.height };
+  }, []);
+
+  const props: PluginHomeMascotSlotProps = {
+    size, theme, reducedMotion, getPointer,
+    visible: visible && !hidden,
+    active: interactive && !reducedMotion,
+  };
+  return (
+    <div className="home-mascot-stage" ref={stage}>
+      <Suspense fallback={<img className="home-mascot-poster" src={homeRingPosters[theme]} alt="" draggable={false} />}>
+        {slotElement(entry, props)}
+      </Suspense>
+    </div>
+  );
+}
+
 export function HomeMascotLogo({ visible = true }: { visible?: boolean }) {
   const asset = useAppearanceMedia().home;
   const [failedUrl, setFailedUrl] = useState<string>();
-  const home = asset?.url === failedUrl ? null : asset;
+  const source = useAppStore((state) => state.settings?.homeMascotSource ?? "media");
+  const plugin = useSlotEntries("homeMascot").find((entry) => entry.id === source);
+  const home = source === "media" && asset?.url !== failedUrl ? asset : null;
   const size = useAppStore((state) => state.settings?.homeMediaSize ?? 256);
   const videoRef = useRef<HTMLVideoElement>(null);
   const videoUrl = home?.mimeType.startsWith("video/") ? home.url : undefined;
+  const ring = <LiquidRing size={size} visible={visible} />;
 
   useEffect(() => {
     const video = videoRef.current;
@@ -123,7 +192,7 @@ export function HomeMascotLogo({ visible = true }: { visible?: boolean }) {
   }, [videoUrl, visible]);
 
   return (
-    <span
+    <div
       className="home-mascot-logo"
       data-testid="home-mascot-logo"
       style={{ width: size, height: size }}
@@ -135,9 +204,11 @@ export function HomeMascotLogo({ visible = true }: { visible?: boolean }) {
       ) : home ? (
         <img className="home-mascot-media" src={home.url} alt="" width={size} height={size} draggable={false}
           onError={() => setFailedUrl(home.url)} />
-      ) : (
-        <LiquidRing size={size} visible={visible} />
-      )}
-    </span>
+      ) : plugin ? (
+        <SlotBoundary key={plugin.sequence} entry={plugin} fallback={ring}>
+          <PluginMascot entry={plugin} size={size} visible={visible} />
+        </SlotBoundary>
+      ) : ring}
+    </div>
   );
 }

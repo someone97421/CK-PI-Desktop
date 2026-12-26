@@ -145,8 +145,8 @@ test("mixed provider replay keeps hidden usage, error costs and elapsed time wit
   assert.equal(summary.usage.inputTokens, 10);
   assert.equal(summary.responseDurationMs, 4000);
   assert.equal(summary.responseOutputTokens, 25);
-  assert.equal(summarizeModelCalls(summary.usage).average, 25 / 3);
-  assert.deepEqual(summary.streamRate, { tps: 8.3, estimated: false });
+  assert.equal(summarizeModelCalls(summary.usage).average, 25 / 4);
+  assert.deepEqual(summary.streamRate, { tps: 6.3, estimated: false });
   assert.deepEqual(summary.usage.operations.map(operation => operation.providerId), ["one", "two"]);
   assert.deepEqual(turnProcessTiming(entries[0].parts), { startedAt: 1000, endedAt: 15000 });
   assert.deepEqual(turnProcessTiming([]), { startedAt: undefined, endedAt: undefined });
@@ -214,7 +214,7 @@ test("a compacted initial stage and resumed answer retain one clock, status and 
   assert.deepEqual(turnProcessPhase({ parts: entries.at(-1).parts, isActive: false, stopped: summary.stopped, failed: summary.hasError }), { kind: "completed" });
 });
 
-test("聚合重放只补齐响应总耗时，不将其当作流式生成时长", () => {
+test("聚合重放不把多次请求的总时长分配给缺失计时的单次请求", () => {
   const operation = operationId => ({ operationId, inputTokens: 8, outputTokens: 10, totalTokens: 18 });
   const first = message("first", "assistant", "start", { usage: operation("first"), responseDurationMs: 1000 });
   const aggregate = message("rollup", "assistant", "done", { usage: { inputTokens: 16, outputTokens: 20,
@@ -222,16 +222,16 @@ test("聚合重放只补齐响应总耗时，不将其当作流式生成时长",
   for (const rows of [[first, aggregate], [aggregate, first, { ...aggregate, id: "replay" }]]) {
     const summary = getAssistantTurnSummary(buildTranscriptEntries(rows).entries[0]);
     assert.equal(summary.responseDurationMs, 2000);
-    assert.equal(summary.streamRate, undefined);
+    assert.deepEqual(summary.streamRate, { tps: 10, estimated: true });
   }
   const partial = getAssistantTurnSummary(buildTranscriptEntries([first, { ...aggregate, responseDurationMs: undefined }]).entries[0]);
   assert.equal(partial.usage.totalTokens, 36);
-  assert.equal(partial.streamRate, undefined);
+  assert.deepEqual(partial.streamRate, { tps: 10, estimated: true });
   const overlap = { ...aggregate, id: "overlap", usage: { ...aggregate.usage, operations: [operation("next"), operation("last")] } };
   for (const rows of [[first, aggregate, overlap], [overlap, aggregate, first]]) {
     const summary = getAssistantTurnSummary(buildTranscriptEntries(rows).entries[0]);
     assert.equal(summary.responseDurationMs, 3000);
-    assert.equal(summary.streamRate, undefined);
+    assert.deepEqual(summary.streamRate, { tps: 10, estimated: true });
   }
 });
 
@@ -247,7 +247,7 @@ test("停止任务的生成速度不受整轮计时、工具耗时及重复用�
       inputTokens: 2, outputTokens: 120, totalTokens: 122, operations: [first, second] } })];
   const summary = getAssistantTurnSummary({ kind: "assistant-turn", id: "t", task, parts: [], modelMessages: rows });
   assert.equal(summary.responseDurationMs, 23000);
-  assert.deepEqual(summary.streamRate, { tps: 40, estimated: false });
+  assert.deepEqual(summary.streamRate, { tps: 17.1, estimated: false });
 });
 
 test("steering, system notices and compaction preserve every stage of one resumed request", () => {

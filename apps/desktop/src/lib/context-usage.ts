@@ -368,7 +368,7 @@ export function settleStoppedAssistantMetrics(
 ): UiMessage {
   const createdAtMs = Date.parse(message.createdAt);
   const responseDurationMs = message.responseDurationMs ??
-    (Number.isFinite(createdAtMs) ? Math.max(1, stoppedAtMs - createdAtMs) : undefined);
+    (Number.isFinite(createdAtMs) ? Math.max(1, stoppedAtMs - createdAtMs + (message.providerWaitMs ?? 0)) : undefined);
   const responseOutputTokens =
     positiveTokenCount(message.usage?.outputTokens) > 0
       ? message.responseOutputTokens
