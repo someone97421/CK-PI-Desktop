@@ -2536,7 +2536,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
             void stream.result().then((result) => {
               if (extensionReplacedPayload || timedOptions.signal.aborted || this.disposed || this.runCancelled ||
                   usageTurnId !== this.turnId || (result.stopReason !== "stop" && result.stopReason !== "toolUse")) return;
-              this.subagentScheduler.ackDeliveries(this.sessionId, inspected);
+              this.subagentScheduler.ackInspectedDeliveries(this.sessionId, inspected);
               this.coordinationVersion++;
             }, () => { /* 请求失败时保留调度器的自动投递。 */ });
           }

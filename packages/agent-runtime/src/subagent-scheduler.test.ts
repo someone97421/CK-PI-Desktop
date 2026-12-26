@@ -824,6 +824,28 @@ describe("SubagentScheduler", () => {
     expect(await list()).toEqual({ handled: true, result: { sessionIds: [] } });
   });
 
+  it("完整读取只确认对应执行，区分待领取和租约中的报告，不重复通知", async () => {
+    const onLifecycle = vi.fn();
+    const scheduler = new SubagentScheduler({ onLifecycle });
+    for (const id of ["a", "b"]) {
+      const { record } = makeDelegation({ delegationId: id, execution: 2, status: "completed",
+        result: { status: "completed", report: "done" } });
+      scheduler.sessionDelegations("s").set(id, record);
+      scheduler.recordSettled("s", record);
+    }
+    const list = () => dispatchSubagentSchedulerRpc("agent.listPendingSubagentDeliveries", {}, scheduler);
+    const claimed = scheduler.claimDeliveries("s", ["a:2"]);
+    expect(await list()).toMatchObject({ result: {
+      sessions: [{ sessionId: "s", ids: ["b:2"] }], inFlight: [{ sessionId: "s", ids: ["a:2"] }],
+    } });
+    scheduler.ackInspectedDeliveries("s", ["a", "a:2", "a:2", "b:2"]);
+    scheduler.ackInspectedDeliveries("s", ["a:2"]);
+    scheduler.requeueDeliveries("s", claimed);
+    expect(onLifecycle.mock.calls).toEqual([[{ phase: "inspected", sessionId: "s", ids: ["a:2", "b:2"] }]]);
+    expect(await list()).toMatchObject({ result: { sessions: [], inFlight: [] } });
+    expect(scheduler.hasActiveOrPending("s")).toBe(false);
+  });
+
   it("sidecar dispatch acknowledges claims idempotently, counts unacknowledged work, and rejects malformed ack ids", async () => {
     const scheduler = new SubagentScheduler();
     const { record } = makeDelegation({

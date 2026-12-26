@@ -96,7 +96,9 @@ export async function handleSubagentSchedulerRpc<T extends ScheduledDelegation>(
     }
     case "agent.listPendingSubagentDeliveries": {
       const sessionId = typeof params.sessionId === "string" ? params.sessionId : undefined;
-      return { handled: true, result: { sessions: scheduler.listPendingDeliveries(sessionId) } };
+      const inFlight: { sessionId: string; ids: string[] }[] = [];
+      const sessions = scheduler.listPendingDeliveries(sessionId, inFlight);
+      return { handled: true, result: { sessions, inFlight } };
     }
     case "agent.suppressSubagentDeliveries":
     case "agent.claimSubagentDeliveries": {

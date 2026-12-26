@@ -51,7 +51,8 @@ export interface ScheduledDelegation {
 }
 
 export type SubagentSchedulerHooks = {
-  onLifecycle?: (event: { sessionId: string; phase: "started" | "settled"; summary: SubagentLiveSummary; delivery?: SubagentDeliveryItem }) => void;
+  onLifecycle?: (event: { sessionId: string; phase: "started" | "settled"; summary: SubagentLiveSummary; delivery?: SubagentDeliveryItem }
+    | { sessionId: string; phase: "inspected"; ids: string[] }) => void;
   /** 桌面运行时负责停止执行器、撤销持久化召回；调度器统一等待收尾。 */
   requestStop?: (sessionId: string, ids: string[]) => Promise<unknown> | undefined;
   onStatusChanged?: (sessionId: string, subagents: SubagentLiveSummary[]) => void;
@@ -306,11 +307,13 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
     return entry.pendingDeliveries.size + entry.inFlight.size;
   }
 
-  listPendingDeliveries(sessionId?: string): Array<{ sessionId: string; ids: string[] }> {
+  listPendingDeliveries(sessionId?: string, inFlight?: { sessionId: string; ids: string[] }[]): Array<{ sessionId: string; ids: string[] }> {
     const out: Array<{ sessionId: string; ids: string[] }> = [];
     for (const [sid, entry] of [...this.sessions]) {
       if (sessionId && sid !== sessionId) continue;
       this.sweepExpiredLeases(sid, entry);
+      // 同一份快照中区分待领取和已领取，缺少其中任一项都不能推断已送达。
+      if (entry.inFlight.size) inFlight?.push({ sessionId: sid, ids: [...entry.inFlight.keys()] });
       if (entry.pendingDeliveries.size > 0) {
         out.push({ sessionId: sid, ids: [...entry.pendingDeliveries.keys()] });
       }
@@ -366,6 +369,16 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
     if (entry.pendingDeliveries.size > 0 && !entry.disposing) {
       this.hooks.onDeliveriesReady?.(sessionId);
     }
+  }
+
+  /** 模型已从 TaskInspect 收到完整报告，主进程也必须撤销对应执行的自动投递。 */
+  ackInspectedDeliveries(sessionId: string, ids: readonly string[]): void {
+    const entry = this.sessions.get(sessionId);
+    if (!entry) return;
+    const consumed = [...new Set(ids)].filter(id => entry.pendingDeliveries.has(id) || entry.inFlight.has(id));
+    if (!consumed.length) return;
+    this.ackDeliveries(sessionId, consumed);
+    this.hooks.onLifecycle?.({ sessionId, phase: "inspected", ids: consumed });
   }
 
   /**

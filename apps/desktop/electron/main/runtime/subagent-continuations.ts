@@ -6,6 +6,7 @@ import { createBackgroundContinuationCoordinator, createContinuationCircuitBreak
 import { bindReportBatch, newBatch, observePromptReceipt, type DeliveryClient, type ReportBatch } from "./subagent-handoff";
 import { createSubagentRecovery } from "./subagent-recovery";
 
+type DeliveryIds = { sessionId: string; ids: string[] };
 type CoordinatorDeps = {
   getSidecar: () => DeliveryClient | null;
   getHost: () => DeliveryClient | null;
@@ -43,6 +44,7 @@ export function createSubagentContinuationCoordinator(deps: CoordinatorDeps & {
   let running = false, disposed = false;
   // Invalidates a pending list/claim even when the session had no batch yet.
   const fences = new Map<string, number>();
+  const inspectedDuringDrain = new Set<string>();
   let revision = 0;
   function schedule(delay: number) {
     if (disposed || deps.isQuitting()) return;
@@ -66,6 +68,38 @@ export function createSubagentContinuationCoordinator(deps: CoordinatorDeps & {
       batches.delete(batch.key);
     }
     recovery.cancel(sessionId, ids);
+  }
+  // 只撤销尚未发给模型的重试。已发出的请求仍由原回执决定结果，不能重发。
+  function retire(batch: ReportBatch, ids: ReadonlySet<string>) {
+    if (batch.recovered || batch.dispatch || batch.acceptedTurnId || batch.rejected || pendingAcks.has(batch)) return false;
+    const remaining = batch.deliveries.filter(item => !ids.has(item.deliveryId ?? item.delegationId));
+    if (remaining.length === batch.ids.length) return false;
+    batches.delete(batch.key);
+    if (remaining.length) {
+      // 已尝试落盘时沿用原消息与重绑凭据，只对剩余执行重新领取和确认。
+      const nextBatch = newBatch(batch.sessionId, batch.source, remaining);
+      // 写入回执还在路上时，重试必须同时携带本次和上次可能绑定的回合。
+      const written = batch.written?.turnId === batch.attempted?.turnId ? batch.written : undefined;
+      batches.set(nextBatch.key, { ...batch, key: nextBatch.key, ids: nextBatch.ids, deliveries: remaining, written });
+    }
+    batch.cancelled = true;
+    return true;
+  }
+  function lifecycle(owner: DeliveryClient, payload: unknown) {
+    const event = payload as { phase?: string; sessionId?: string; ids?: string[] };
+    if (event?.phase !== "inspected") return recovery.lifecycle(owner, payload);
+    if (disposed || owner !== deps.getSidecar() || !event.sessionId || !Array.isArray(event.ids) || !event.ids.length) return;
+    const ids = new Set(event.ids);
+    for (const batch of batches.values()) {
+      if (batch.source !== owner || batch.sessionId !== event.sessionId || retire(batch, ids)) continue;
+      // 已发出但接收尚不明确的批次，保留原回执与恢复提示。
+      for (const id of batch.ids) ids.delete(id);
+    }
+    if (!ids.size) return;
+    if (running) for (const id of ids) inspectedDuringDrain.add(recovery.key(event.sessionId, id));
+    recovery.forgetDeliveries(owner, event.sessionId, ids);
+    deps.onAcknowledged?.(event.sessionId);
+    wake();
   }
   async function acknowledge(batch: ReportBatch) {
     const remaining = pendingAcks.get(batch) ?? new Set(batch.ids);
@@ -100,6 +134,9 @@ export function createSubagentContinuationCoordinator(deps: CoordinatorDeps & {
     recovery.show(batch, batch.rejected ? "delivery_rejected" : undefined);
     await acknowledge(batch);
   }
+  function unreadItems(sessionId: string, items: SubagentDeliveryItem[]) {
+    return items.filter(item => !inspectedDuringDrain.has(recovery.key(sessionId, item.deliveryId ?? item.delegationId)));
+  }
   async function dispatch(batch: ReportBatch, host: DeliveryClient, sidecar: DeliveryClient) {
     if (!current(batch) || host !== deps.getHost() || sidecar !== deps.getSidecar()) return;
     const { sessionId, deliveries } = batch;
@@ -117,7 +154,14 @@ export function createSubagentContinuationCoordinator(deps: CoordinatorDeps & {
       await deps.start(sessionId, origin);
       for (const check of checks) check?.record();
     } catch (error) {
-      if (!current(batch)) return;
+      if (!current(batch)) {
+        // 准入期间部分报告已读，旧请求被撤销。立即归还其余租约，不必等到过期。
+        const unread = unreadItems(sessionId, deliveries);
+        if (unread.length && unread.length < deliveries.length && !disposed && sidecar === deps.getSidecar()) {
+          await sidecar.call("agent.requeueSubagentDeliveries", { sessionId, deliveries: unread });
+        }
+        return;
+      }
       if (batch.acceptedTurnId) return finish(batch);
       const code = errorCode(error);
       if (typeof code === "string" && permanent.has(code)) {
@@ -187,11 +231,25 @@ export function createSubagentContinuationCoordinator(deps: CoordinatorDeps & {
           schedule(backoff(batch.receiptRetries++));
         });
       }
-      const { sessions } = await sidecar.call<{ sessions: { sessionId: string; ids: string[] }[] }>("agent.listPendingSubagentDeliveries", {});
+      const { sessions, inFlight } = await sidecar.call<{ sessions: DeliveryIds[]; inFlight?: DeliveryIds[] }>("agent.listPendingSubagentDeliveries", {});
       readFailures = 0;
+      const pending = new Map(sessions.map(s => [s.sessionId, new Set(s.ids)]));
+      // 只有同一调度器的完整快照能证明报告已经离队；仅凭待领取列表不能排除租约。
+      if (inFlight) {
+        const leased = new Map(inFlight.map(s => [s.sessionId, new Set(s.ids)]));
+        const drained = new Set<string>();
+        for (const batch of batches.values()) {
+          const { sessionId } = batch;
+          if (!valid(sessionId) || batch.source !== sidecar) continue;
+          const gone = new Set(batch.ids.filter(id => !pending.get(sessionId)?.has(id) && !leased.get(sessionId)?.has(id)));
+          if (!gone.size || !retire(batch, gone)) continue;
+          recovery.forgetDeliveries(sidecar, sessionId, gone);
+          drained.add(sessionId);
+        }
+        for (const sessionId of drained) deps.onAcknowledged?.(sessionId);
+      }
       const existing = [...batches.values()];
       const reserved = new Set(existing.flatMap(b => b.ids.map(id => recovery.key(b.sessionId, id))));
-      const pending = new Map(sessions.map(s => [s.sessionId, new Set(s.ids)]));
       // New work is independent of retry backoff, including in the same session.
       for (const { sessionId, ids } of sessions) {
         if (!valid(sessionId)) continue;
@@ -207,9 +265,11 @@ export function createSubagentContinuationCoordinator(deps: CoordinatorDeps & {
         }
         for (const group of groups.values()) {
           if (!valid(sessionId)) break;
-          const batch = newBatch(sessionId, sidecar, group);
+          const unread = unreadItems(sessionId, group);
+          if (!unread.length) continue;
+          const batch = newBatch(sessionId, sidecar, unread);
           batches.set(batch.key, batch);
-          deps.onSettledNotify?.(sessionId, group);
+          deps.onSettledNotify?.(sessionId, unread);
           await dispatch(batch, host, sidecar);
         }
       }
@@ -221,8 +281,15 @@ export function createSubagentContinuationCoordinator(deps: CoordinatorDeps & {
         if (!batch.recovered) {
           if (batch.source !== sidecar || !ids.every(id => pending.get(sessionId)?.has(id))) continue;
           const { deliveries } = await sidecar.call<{ deliveries: SubagentDeliveryItem[] }>("agent.claimSubagentDeliveries", { sessionId, ids });
+          if (!valid(sessionId)) continue;
+          // 快照与领取之间也可能发生确认，立即归还领到的剩余项，避免卡到租约过期。
           const claimed = new Set(deliveries.map(item => item.deliveryId ?? item.delegationId));
-          if (!ids.every(id => claimed.has(id))) continue; // wait for lease expiry
+          if (!current(batch) || !ids.every(id => claimed.has(id))) {
+            const unread = unreadItems(sessionId, deliveries);
+            if (unread.length) await sidecar.call("agent.requeueSubagentDeliveries", { sessionId, deliveries: unread });
+            wake();
+            continue;
+          }
         }
         await dispatch(batch, host, sidecar);
       }
@@ -235,6 +302,7 @@ export function createSubagentContinuationCoordinator(deps: CoordinatorDeps & {
     } finally {
       running = false;
       fences.clear();
+      inspectedDuringDrain.clear();
       const at = next;
       next = Infinity;
       if (Number.isFinite(at)) schedule(at - Date.now());
@@ -269,7 +337,7 @@ export function createSubagentContinuationCoordinator(deps: CoordinatorDeps & {
     wake();
   }
   return {
-    wake, cancel, exited, lifecycle: recovery.lifecycle, status: recovery.status, list: recovery.list,
+    wake, cancel, exited, lifecycle, status: recovery.status, list: recovery.list,
     observe(sidecar: DeliveryClient, event: AgentEventEnvelope) {
       for (const batch of batches.values()) if (observePromptReceipt(batch, sidecar, event)) wake();
     },

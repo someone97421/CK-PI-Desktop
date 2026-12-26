@@ -84,16 +84,22 @@ export function createSubagentRecovery(deps: {
       run.delivery = delivery;
     }
   }
-  function show(batch: ReportBatch, issue?: Issue) {
+  function forgetDeliveries(owner: DeliveryClient, sessionId: string, ids: Iterable<string>) {
     let dirty = false;
+    for (const deliveryId of ids) {
+      const id = key(sessionId, deliveryId);
+      const run = runs.get(id);
+      if (run && run.owner !== owner) continue;
+      runs.delete(id);
+      dirty = views.delete(id) || dirty;
+    }
+    if (dirty) changed(sessionId);
+  }
+  function show(batch: ReportBatch, issue?: Issue) {
+    if (!issue) return forgetDeliveries(batch.source, batch.sessionId, batch.ids);
     for (const item of batch.deliveries) {
       const id = key(batch.sessionId, item.deliveryId ?? item.delegationId);
       const run = runs.get(id);
-      if (!issue) {
-        runs.delete(id);
-        dirty = views.delete(id) || dirty;
-        continue;
-      }
       const row = run?.summary ?? views.get(id);
       const resumed = item.deliveryId?.startsWith(`${item.delegationId}:`)
         ? Number(item.deliveryId.slice(item.delegationId.length + 1)) : 0;
@@ -106,9 +112,8 @@ export function createSubagentRecovery(deps: {
         deliveryErrorCode: batch.rejected,
       });
       if (batch.rejected || batch.cancelled) runs.delete(id);
-      dirty = true;
     }
-    if (dirty) changed(batch.sessionId);
+    changed(batch.sessionId);
   }
   async function list(sessionId: string, sidecar: DeliveryClient | null): Promise<LiveList> {
     let result: LiveList | null = null;
@@ -206,5 +211,5 @@ export function createSubagentRecovery(deps: {
   function recovering(sessionId: string) {
     return [...runs.values()].some(run => run.summary.sessionId === sessionId && run.owner !== deps.getSidecar());
   }
-  return { status, lifecycle, show, list, cancel, exited, recovering, key, hasOutstandingWork: () => runs.size > 0, dispose() { runs.clear(); views.clear(); snapshots.clear(); } };
+  return { status, lifecycle, show, list, cancel, exited, recovering, forgetDeliveries, key, hasOutstandingWork: () => runs.size > 0, dispose() { runs.clear(); views.clear(); snapshots.clear(); } };
 }

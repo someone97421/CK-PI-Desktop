@@ -67,6 +67,10 @@ function fixture(t, { admit, start, taskStatus = "running", onRead, competingRes
   t.after(() => coordinator.dispose());
   coordinator.lifecycle(sidecar, started);
   return { coordinator, messages, starts, notices, acks,
+    inspect(id, notify = true) {
+      pending = pending.filter(item => (item.deliveryId ?? item.delegationId) !== id);
+      if (notify) coordinator.lifecycle(sidecar, { sessionId: "s", phase: "inspected", ids: [id] });
+    },
     sidecar: () => sidecar, list: async () => (await coordinator.list("s", sidecar)).subagents,
     enqueue: (item = delivery) => { pending.push(item); coordinator.wake(); },
     exit: async (confirmed = true) => {
@@ -78,6 +82,124 @@ function fixture(t, { admit, start, taskStatus = "running", onRead, competingRes
     },
   };
 }
+
+test("忙碌重排后主模型读完报告，立即释放等待，运行时重启不补发", async t => {
+  const drained = [];
+  const f = fixture(t, { admit() { throw { errorCode: "AGENT_BUSY" }; }, onAcknowledged: id => drained.push(id) });
+  f.coordinator.lifecycle(f.sidecar(), settled);
+  f.enqueue();
+  await t.waitFor(() => assert.equal(f.starts.length, 1));
+  assert.equal((await f.coordinator.list("s", f.sidecar())).pendingDeliveryCount, 1);
+  assert.equal(f.coordinator.pending("s"), true);
+  f.coordinator.lifecycle({}, { sessionId: "s", phase: "inspected", ids: ["d"] });
+  assert.equal(f.coordinator.pending("s"), true);
+  f.inspect("d");
+  assert.equal(f.coordinator.pending("s"), false);
+  assert.equal(f.coordinator.hasOutstandingWork(), false);
+  assert.deepEqual(drained, ["s"]);
+  await f.exit();
+  assert.equal(f.coordinator.hasOutstandingWork(), false);
+  assert.equal(f.messages.length, 0);
+  assert.deepEqual(f.acks, []);
+});
+
+test("同批已读一份只续跑未读项，不吞掉同一委派的新执行", async t => {
+  let busy = true;
+  const f = fixture(t, { admit() { if (busy) throw { errorCode: "AGENT_BUSY" }; } });
+  f.enqueue();
+  f.enqueue({ ...delivery, deliveryId: "d:2" });
+  await t.waitFor(() => assert.equal(f.starts.length, 1));
+  f.inspect("d");
+  busy = false;
+  assert.equal(f.coordinator.pending("s"), true);
+  await t.waitFor(() => assert.deepEqual(f.acks, ["d:2"]), { timeout: 2500 });
+  assert.deepEqual(f.starts.map(origin => origin.ids), [["d", "d:2"], ["d:2"]]);
+  assert.deepEqual(f.messages.map(message => message.id), ["subagent-completion-d:2"]);
+  assert.equal(f.coordinator.hasOutstandingWork(), false);
+});
+
+test("领取响应返回前收到已读确认，不再从旧响应发起续跑", async t => {
+  const f = fixture(t);
+  const call = f.sidecar().call;
+  f.sidecar().call = async (method, params) => {
+    const result = await call(method, params);
+    if (method === "agent.claimSubagentDeliveries") f.inspect("d");
+    return result;
+  };
+  f.enqueue();
+  f.enqueue({ ...delivery, delegationId: "other" });
+  await t.waitFor(() => assert.deepEqual(f.acks, ["other"]));
+  assert.deepEqual(f.starts.map(origin => origin.ids), [["other"]]);
+  assert.equal(f.coordinator.hasOutstandingWork(), false);
+});
+
+test("准备投递时收到部分已读确认，撤销旧准入后立即归还其余租约", async t => {
+  const f = fixture(t, { admit() {
+    if (f.starts.length === 1) f.inspect("d");
+  } });
+  f.enqueue();
+  f.enqueue({ ...delivery, delegationId: "other" });
+  await t.waitFor(() => assert.deepEqual(f.acks, ["other"]));
+  assert.deepEqual(f.starts.map(origin => origin.ids), [["d", "other"], ["other"]]);
+  assert.deepEqual(f.messages.map(message => message.id), ["subagent-completion-other"]);
+  assert.equal(f.coordinator.hasOutstandingWork(), false);
+});
+
+test("重试快照与领取之间发生部分已读，未读报告立即重新入队", async t => {
+  const f = fixture(t, { admit() {
+    if (f.starts.length === 1) throw { errorCode: "AGENT_BUSY" };
+  } });
+  const call = f.sidecar().call;
+  let claims = 0;
+  f.sidecar().call = async (method, params) => {
+    if (method === "agent.claimSubagentDeliveries" && ++claims === 2) f.inspect("d");
+    return call(method, params);
+  };
+  f.enqueue();
+  f.enqueue({ ...delivery, delegationId: "other" });
+  await t.waitFor(() => assert.deepEqual(f.acks, ["other"]), { timeout: 2500 });
+  assert.equal(claims, 3);
+  assert.equal(f.coordinator.hasOutstandingWork(), false);
+});
+
+test("漏掉已读通知时按完整快照收尾，租约尚在时不清理也不重发", async t => {
+  const f = fixture(t, { admit() { throw { errorCode: "AGENT_BUSY" }; } });
+  f.coordinator.lifecycle(f.sidecar(), settled);
+  f.enqueue();
+  await t.waitFor(() => assert.equal(f.starts.length, 1));
+  f.inspect("d", false);
+  let leased = true, reads = 0;
+  const call = f.sidecar().call;
+  f.sidecar().call = async (method, params) => {
+    const result = await call(method, params);
+    if (method === "agent.listPendingSubagentDeliveries") {
+      reads++;
+      result.inFlight = leased ? [{ sessionId: "s", ids: ["d"] }] : [];
+    }
+    return result;
+  };
+  f.coordinator.wake();
+  await t.waitFor(() => assert.ok(reads));
+  assert.equal(f.coordinator.pending("s"), true);
+  leased = false;
+  f.coordinator.wake();
+  await t.waitFor(() => assert.equal(f.coordinator.hasOutstandingWork(), false));
+  assert.equal(f.starts.length, 1);
+  assert.deepEqual(f.acks, []);
+});
+
+test("部分已读后重试已经落盘的报告仍重绑原消息，不创建新副本", async t => {
+  const f = fixture(t, { start(_, turn) { if (turn === "turn-1") throw { code: -32000, data: { promptAccepted: false } }; } });
+  f.enqueue();
+  f.enqueue({ ...delivery, delegationId: "other" });
+  await t.waitFor(() => assert.equal(f.messages.length, 1));
+  const original = f.messages[0].id;
+  f.inspect("d");
+  await t.waitFor(() => assert.deepEqual(f.acks, ["other"]), { timeout: 2500 });
+  assert.equal(f.messages.length, 1);
+  assert.equal(f.messages[0].id, original);
+  assert.equal(f.messages[0].turnId, "turn-2");
+});
 
 test("同一委派再次执行时，报告和确认使用独立回执 ID", async t => {
   const f = fixture(t);
@@ -332,6 +454,9 @@ test("unknown acceptance waits for evidence from the original turn, not a fresh 
   const f = fixture(t, { start: () => { throw new Error("lost response"); } });
   f.enqueue();
   await t.waitFor(() => assert.equal(f.notices.at(-1)?.[0]?.issue, "delivery_unconfirmed"));
+  f.inspect("d");
+  assert.equal(f.coordinator.pending("s"), true);
+  assert.equal((await f.list())[0].issue, "delivery_unconfirmed");
   const event = { sessionId: "s", turnId: "turn-1", event: { type: "turn_start" } };
   f.coordinator.observe({}, event);
   f.coordinator.observe(f.sidecar(), { ...event, turnId: "unknown" });
