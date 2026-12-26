@@ -76,7 +76,7 @@ export function rendererModuleUrl(
     .split("/")
     .map(encodeURIComponent)
     .join("/");
-  return `${PLUGIN_RENDERER_SCHEME}://${encodeURIComponent(pluginId)}/g${descriptor.generation}/${entry}`;
+  return rendererResourceUrl(`${PLUGIN_RENDERER_SCHEME}://${encodeURIComponent(pluginId)}/g${descriptor.generation}/${entry}`);
 }
 
 /** Named `onLoad`/`onUnload` exports, or a default export object with them. */

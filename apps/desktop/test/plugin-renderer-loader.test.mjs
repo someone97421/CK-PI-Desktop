@@ -133,6 +133,22 @@ test("the module URL carries the plugin, its load generation and the encoded ent
   );
 });
 
+test("远控主页插件通过资源桥加载入口和相对模块", () => {
+  const previous = globalThis.window;
+  globalThis.window = {
+    __piDesktopResourceUrl: value => value.replace("plugin-renderer://", "https://remote.test/api/resource/demo/plugin-renderer/"),
+  };
+  try {
+    const entry = url("demo.lab", 7, "ui/renderer.js");
+    const base = "https://remote.test/api/resource/demo/plugin-renderer/demo.lab/g7/ui/";
+    assert.equal(entry, `${base}renderer.js`);
+    assert.equal(new URL("./mascot.js", entry).href, `${base}mascot.js`);
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
+});
+
 test("onLoad gets a frozen pi bound to its plugin, and what it registers shows up", async () => {
   let pi;
   const h = harness({

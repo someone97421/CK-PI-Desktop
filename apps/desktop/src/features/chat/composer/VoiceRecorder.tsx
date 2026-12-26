@@ -22,7 +22,7 @@ type Props = {
   onConfirm: (file: File, action: "insert" | "send", images: File[]) => Promise<void>;
 };
 
-const altHoldMs = 320;
+const holdMs = 320;
 let nextRecordingId = 0;
 
 type Trigger = "click" | "alt" | number;
@@ -148,6 +148,13 @@ function ScopedRecorder({ remote: web, enabled, modelKey, uploadsRecording, supp
     if (capture.hasAudio && !remote) playNotificationChime(useAppStore.getState().settings?.notificationSounds, "recordingStopped");
   }, [preparePreview, remote]);
 
+  const release = useCallback((trigger: "alt" | number) => {
+    const current = recording.current;
+    if (current?.trigger !== trigger) return;
+    if (performance.now() - current.pressedAt >= holdMs) finish();
+    else current.trigger = "click";
+  }, [finish]);
+
   useLayoutEffect(() => {
     if (!web) return;
     const sync = () => {
@@ -187,7 +194,6 @@ function ScopedRecorder({ remote: web, enabled, modelKey, uploadsRecording, supp
     };
     setError("");
     try {
-      const holdMs = typeof trigger === "number" ? 320 : 0;
       const pressedAt = performance.now();
       setPointingFailed(false);
       const id = ++nextRecordingId;
@@ -195,7 +201,7 @@ function ScopedRecorder({ remote: web, enabled, modelKey, uploadsRecording, supp
       const pointing = bridge && (bridge.settings?.pointing ?? voicePointingEnabled())
         ? capturePointing(bridge, () => setPointingFailed(true)) : undefined;
       setTimedOut(false);
-      const capture = captureVoice(holdMs, setLive, fail, "record", pointing?.tick, () => {
+      const capture = captureVoice(0, setLive, fail, "record", pointing?.tick, () => {
         setTimedOut(true);
         finish();
       }, bridge ? { bridge, claim } : undefined);
@@ -226,17 +232,10 @@ function ScopedRecorder({ remote: web, enabled, modelKey, uploadsRecording, supp
       if (recording.current?.capture.hasAudio) finish();
       else discard();
     };
-    // 首次短按松开后转为持续录音。DOM 与原生通知可能同时到达，只消费一次。
-    const releaseAlt = () => {
-      const current = recording.current;
-      if (current?.trigger !== "alt") return;
-      if (performance.now() - current.pressedAt >= altHoldMs) finish();
-      else current.trigger = "click";
-    };
     const unsubscribe = bridge?.onRecorderCommand(command => {
       if (command.action === "start") return start("click");
       if (recording.current?.id !== command.id) return;
-      if (command.action === "release" && command.first) releaseAlt();
+      if (command.action === "release" && command.first) release("alt");
       else finish();
     });
     const compositionStart = () => {
@@ -284,7 +283,7 @@ function ScopedRecorder({ remote: web, enabled, modelKey, uploadsRecording, supp
     const up = (event: KeyboardEvent) => {
       if (event.code === "AltRight" && recording.current?.trigger === "alt") {
         event.preventDefault();
-        releaseAlt();
+        release("alt");
       }
     };
     const windowBlur = () => {
@@ -313,7 +312,7 @@ function ScopedRecorder({ remote: web, enabled, modelKey, uploadsRecording, supp
       window.removeEventListener("pagehide", finish);
       if (remote) document.removeEventListener("visibilitychange", visibility);
     };
-  }, [bridge, discard, editor, enabled, file, finish, remote, start, unfinished]);
+  }, [bridge, discard, editor, enabled, file, finish, release, remote, start, unfinished]);
 
   async function confirm(action: "insert" | "send") {
     if (!file || !clip?.images || !enabled || sending) return;
@@ -331,7 +330,7 @@ function ScopedRecorder({ remote: web, enabled, modelKey, uploadsRecording, supp
   }
 
   const stop = zh ? "停止录音并预览" : "Stop and preview";
-  const label = live ? stop : remote ? (zh ? "按住录音，松开预览" : "Hold to record, release to preview")
+  const label = live ? stop : remote ? (zh ? "点按开始，再点结束；长按录音，松开结束" : "Tap to start and stop, or hold to record and release to stop")
     : (zh ? "录制语音" : "Record a voice message");
   const wave = live ?? clip;
   const seconds = clip ? Math.ceil(clip.seconds) : Math.floor(live?.seconds ?? 0);
@@ -430,14 +429,14 @@ function ScopedRecorder({ remote: web, enabled, modelKey, uploadsRecording, supp
           onMouseDown={event => { if (document.activeElement === editor.current) event.preventDefault(); }}
           onContextMenu={(event) => event.preventDefault()}
           onPointerDown={(event) => {
-            if (!remote || !event.isPrimary || event.button !== 0 || recording.current) return;
+            if (!remote || !event.isPrimary || event.button !== 0) return;
+            if (recording.current?.trigger === "click") return finish();
+            if (recording.current) return;
             event.currentTarget.setPointerCapture(event.pointerId);
             event.preventDefault();
             start(event.pointerId);
           }}
-          onPointerUp={(event) => {
-            if (event.pointerId === recording.current?.trigger) finish();
-          }}
+          onPointerUp={(event) => release(event.pointerId)}
           onLostPointerCapture={(event) => {
             if (event.pointerId === recording.current?.trigger) discard();
           }}

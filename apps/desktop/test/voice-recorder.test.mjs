@@ -101,6 +101,26 @@ function mount({ hasAudio = true, failOnce = false, click = false, pet = false, 
     release(ms = 400) { time += ms; handlers.keyup({ code: "AltRight", preventDefault() {} }); } };
 }
 
+test("远控语音键按下即录，短按再点结束，长按松手结束", () => {
+  for (const duration of [80, 320]) {
+    const r = mount({ web: true, shortcut: false });
+    const mic = r.render()("tooltip");
+    const event = { isPrimary: true, button: 0, pointerId: 7, currentTarget: { setPointerCapture() {} }, preventDefault() {} };
+    mic.onPointerDown(event);
+    assert.deepEqual(r.calls, [0]);
+    r.advance(duration);
+    mic.onPointerUp(event);
+    mic.onLostPointerCapture(event);
+    mic.onClick({ detail: 1, nativeEvent: { pointerType: "touch" } });
+    if (duration < 320) {
+      assert.deepEqual(r.calls, [0]);
+      mic.onPointerDown(event);
+      mic.onPointerUp(event);
+    }
+    assert.deepEqual(r.calls, [0, "finish"]);
+  }
+});
+
 test("右 Alt 长按松手、按到其他键、输入法介入及失焦都只生成一次预览", () => {
   for (const interrupt of [() => {}, r => r.key("ShiftLeft"), r => r.handlers.compositionstart(), r => r.handlers.blur()]) {
     const r = mount();
