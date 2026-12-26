@@ -286,12 +286,18 @@ export function createEventsSlice({
       const currentTurnId = get().agentStatuses[envelope.sessionId]?.currentTurnId;
       if (event.type === "request_idle") {
         if (currentTurnId && currentTurnId !== envelope.turnId) return;
+        if (!currentTurnId && runtime.submittedComposerDrafts.has(envelope.sessionId) && !get().requestTurnIds[envelope.sessionId]?.length) return;
+        runtime.submittedComposerDrafts.delete(envelope.sessionId);
         set(state => ({
           runningSessions: { ...state.runningSessions, [envelope.sessionId]: false },
           requestTurnIds: withoutRecordKey(state.requestTurnIds, envelope.sessionId),
-          pendingPermissions: clearSessionPermissions(state.pendingPermissions, envelope.sessionId),
-          pendingAsks: clearSessionAsks(state.pendingAsks, envelope.sessionId),
-          askDrafts: dropSessionAskDrafts(state.askDrafts, state.pendingAsks, envelope.sessionId),
+          agentStatuses: withoutRecordKey(state.agentStatuses, envelope.sessionId),
+          // 普通停止仅退出前台等待，子代理仍可能需要用户答复。
+          pendingPermissions: clearSessionPermissions(state.pendingPermissions, envelope.sessionId, envelope.requestPending),
+          ...(!envelope.requestPending && {
+            pendingAsks: clearSessionAsks(state.pendingAsks, envelope.sessionId),
+            askDrafts: dropSessionAskDrafts(state.askDrafts, state.pendingAsks, envelope.sessionId),
+          }),
           ...(state.activeSessionId === envelope.sessionId ? { isRunning: false } : {}),
         }));
         void flushPendingSessionConfiguration(envelope.sessionId);

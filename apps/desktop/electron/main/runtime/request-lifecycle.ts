@@ -1,10 +1,15 @@
 import type { AgentEventEnvelope } from "@pi-desktop/shared";
 import type { TrustedBackgroundContinuation } from "@pi-desktop/agent-host";
+import type { RequestWait } from "../../../shared/request-wait";
+
+export type BackgroundProbe = (sessionId: string, sources?: Set<string>, detail?: RequestWait) => Promise<boolean>;
 
 type Wait = {
   turnId: string;
   active: string[];
-  probe: (sessionId: string) => Promise<boolean>;
+  probe: BackgroundProbe;
+  detail: RequestWait;
+  stopped?: "turn" | "all";
   timer?: ReturnType<typeof setTimeout>;
   retry?: () => Promise<unknown>;
   settling?: Promise<unknown>;
@@ -18,7 +23,7 @@ function continuationSource(origin?: TrustedBackgroundContinuation) {
 
 export function createRequestLifecycle(deps: {
   busy: (sessionId: string) => boolean;
-  released: (sessionId: string, turnId: string) => void;
+  released: (sessionId: string, turnId: string, keepDelegates?: boolean) => void;
   log: (error: unknown) => void;
 }) {
   const waiting = new Map<string, Wait>();
@@ -49,6 +54,11 @@ export function createRequestLifecycle(deps: {
     wait.timer.unref();
   }
 
+  function release(sessionId: string, wait: Wait) {
+    forget(sessionId);
+    deps.released(sessionId, wait.turnId, wait.stopped === "turn");
+  }
+
   async function reconcile(sessionId: string) {
     const wait = waiting.get(sessionId);
     if (!wait) return;
@@ -65,14 +75,18 @@ export function createRequestLifecycle(deps: {
       }
       if (waiting.get(sessionId) !== wait) return;
     }
-    const pending = deps.busy(sessionId) || await wait.probe(sessionId).catch(error => {
+    if (deps.busy(sessionId)) return schedule(sessionId, wait);
+    if (wait.stopped) return release(sessionId, wait);
+    const detail: RequestWait = { reason: "checking", since: wait.detail.since };
+    const pending = await wait.probe(sessionId, undefined, detail).catch(error => {
+      detail.reason = "checkFailed";
       deps.log(error);
       return true;
     });
     if (waiting.get(sessionId) !== wait) return;
+    if (pending) wait.detail = detail;
     if (pending || deps.busy(sessionId)) return schedule(sessionId, wait);
-    forget(sessionId);
-    deps.released(sessionId, wait.turnId);
+    release(sessionId, wait);
   }
 
   return {
@@ -114,7 +128,7 @@ export function createRequestLifecycle(deps: {
       roots.set(sessionId, owners);
       if (previous) {
         clearTimeout(previous.timer);
-        waiting.set(sessionId, { turnId, probe: previous.probe, active: [...new Set([...previous.active, root, turnId])] });
+        waiting.set(sessionId, { turnId, probe: previous.probe, detail: previous.detail, active: [...new Set([...previous.active, root, turnId])] });
       }
       return root;
     },
@@ -122,9 +136,23 @@ export function createRequestLifecycle(deps: {
       const root = roots.get(sessionId)?.get(turnId) ?? turnId;
       return !late.get(sessionId)?.has(root) && !cancelled.get(sessionId)?.has(root);
     },
-    waiting: (sessionId: string) => waiting.has(sessionId),
-    activity: () => Object.fromEntries([...waiting].map(([id, wait]) => [id, wait.active])),
+    waiting: (sessionId: string) => !!waiting.get(sessionId)?.active.length,
+    activity: () => Object.fromEntries([...waiting].filter(([, wait]) => !wait.stopped).map(([id, wait]) => [id, wait.active])),
     active: (sessionId: string) => waiting.get(sessionId)?.active,
+    detail(sessionId: string): RequestWait | undefined {
+      const wait = waiting.get(sessionId);
+      if (!wait || wait.stopped) return undefined;
+      return wait.retry ? { ...wait.detail, reason: "settlementFailed" } : wait.detail;
+    },
+    stopWaiting(sessionId: string, scope: "turn" | "all" = "turn") {
+      const wait = waiting.get(sessionId);
+      if (!wait || wait.stopped) return false;
+      // 停止等待不丢弃尚未落盘的终态，也不杀掉独立后台命令。
+      wait.stopped = scope;
+      if (wait.retry) wait.active = [];
+      else release(sessionId, wait);
+      return true;
+    },
     project(envelope: AgentEventEnvelope) {
       const starts = envelope.event.type === "agent_start" || envelope.event.type === "turn_start";
       const active = starts && waiting.get(envelope.sessionId)?.active;
@@ -138,7 +166,7 @@ export function createRequestLifecycle(deps: {
       terminals.set(envelope.sessionId, turns);
       return true;
     },
-    settle(sessionId: string, turnId: string, pending: boolean, probe?: Wait["probe"], sources?: Set<string>) {
+    settle(sessionId: string, turnId: string, pending: boolean, probe?: BackgroundProbe, sources?: Set<string>, detail: RequestWait = { reason: "checking", since: Date.now() }) {
       const turns = terminals.get(sessionId);
       const terminal = turns?.get(turnId);
       turns?.delete(turnId);
@@ -154,7 +182,7 @@ export function createRequestLifecycle(deps: {
       if (pending && probe) {
         const ids = sources?.size ? [...sources] : [turnId];
         const active = [...new Set(ids.flatMap(id => [roots.get(sessionId)?.get(id) ?? id, id]))];
-        const wait = { turnId, probe, active };
+        const wait = { turnId, probe, active, detail };
         waiting.set(sessionId, wait);
         schedule(sessionId, wait);
       }

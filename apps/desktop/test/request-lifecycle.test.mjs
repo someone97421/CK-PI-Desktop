@@ -167,5 +167,66 @@ test("a failed read holds only its session and concurrent drain signals release 
   assert.equal(requests.waiting("other"), false);
   unavailable = false;
   await Promise.all([requests.reconcile("session"), requests.reconcile("session")]);
-  assert.deepEqual(released, [["session", "first"]]);
+  assert.deepEqual(released, [["session", "first", false]]);
+});
+
+test("停止等待后，迟到的检查不会再次释放或覆盖新回合", async context => {
+  const { requests, released } = fixture(context);
+  const read = Promise.withResolvers();
+  requests.bind("session", "source");
+  requests.settle("session", "source", true, () => read.promise);
+  const checking = requests.reconcile("session");
+  assert.equal(requests.stopWaiting("session"), true);
+  assert.equal(requests.stopWaiting("session"), false);
+  assert.equal(requests.detail("session"), undefined);
+  requests.bind("session", "next");
+  requests.settle("session", "next", true, async () => true);
+  read.resolve(false);
+  await checking;
+  assert.deepEqual(released, [["session", "source", true]]);
+  assert.deepEqual(requests.active("session"), ["next"]);
+});
+
+test("等待原因区分子代理、报告、命令和读取失败，恢复后自动释放", async context => {
+  const { requests, released } = fixture(context);
+  const { sessionHasPendingBackgroundWork } = await import("../electron/main/runtime/subagent-continuations.ts");
+  let info = { subagents: [{ status: "running" }] };
+  const pending = [];
+  const sidecar = { call: async () => { if (!info) throw new Error("offline"); return info; } };
+  const host = { call: async method => { assert.equal(method, "backgroundContinuations.list"); return { pending }; } };
+  requests.settle("session", "source", true, (id, sources, detail) =>
+    sessionHasPendingBackgroundWork(id, () => sidecar, () => host, [], sources, detail));
+  const since = requests.detail("session").since;
+  const expectWait = async reason => {
+    await requests.reconcile("session");
+    assert.deepEqual(requests.detail("session"), { reason, since });
+  };
+  await expectWait("subagents");
+  info = { pendingDeliveryCount: 1 };
+  await expectWait("reports");
+  pending.push({ sessionId: "session" });
+  await expectWait("both");
+  info = {};
+  await expectWait("commands");
+  pending.pop();
+  info = null;
+  await expectWait("subagentCheckFailed");
+  info = {};
+  await requests.reconcile("session");
+  assert.deepEqual(released, [["session", "source", false]]);
+});
+
+test("退出等待不会丢弃尚未保存的回合结果", async context => {
+  const { requests, released } = fixture(context);
+  requests.settle("session", "source", true, async () => true);
+  let persisted = false;
+  requests.retrySettlement("session", "source", async () => { persisted = true; });
+  assert.equal(requests.detail("session").reason, "settlementFailed");
+  requests.stopWaiting("session");
+  assert.equal(requests.waiting("session"), false);
+  assert.deepEqual(requests.activity(), {});
+  assert.equal(requests.settling("session"), true);
+  await requests.reconcile("session");
+  assert.equal(persisted, true);
+  assert.deepEqual(released, [["session", "source", true]]);
 });

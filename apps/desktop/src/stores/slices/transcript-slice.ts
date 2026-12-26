@@ -584,6 +584,16 @@ export function createTranscriptSlice({
         throw abortResult.reason;
       }
       if (discardSupersededStop()) return;
+      if (abortResult.value && typeof abortResult.value === "object" &&
+          "stoppedWaiting" in abortResult.value && abortResult.value.stoppedWaiting === true) {
+        // 只退出后台等待，不能撤回已完成的提问或把最后一条回复标为中止。
+        submittedDraft?.resolveAbort?.(false);
+        const current = get();
+        if (current.runningSessions[sessionId] && current.requestTurnIds[sessionId] === stateBeforeAbort.requestTurnIds[sessionId]) {
+          current.handleAgentEvent({ sessionId, turnId: current.agentStatuses[sessionId]?.currentTurnId, requestPending: true, ts: Date.now(), event: { type: "request_idle" } });
+        }
+        return;
+      }
       set((current) => ({
         pendingPermissions:
           abortScope === "all"
@@ -601,6 +611,7 @@ export function createTranscriptSlice({
         if (runtime.submittedComposerDrafts.get(sessionId) === submittedDraft) runtime.submittedComposerDrafts.delete(sessionId);
         return;
       }
+      if (state.requestTurnIds[sessionId]) set({ requestTurnIds: withoutRecordKey(state.requestTurnIds, sessionId) });
       if (state.activeSessionId !== sessionId) {
         submittedDraft?.resolveAbort?.(false);
         runtime.submittedComposerDrafts.delete(sessionId);

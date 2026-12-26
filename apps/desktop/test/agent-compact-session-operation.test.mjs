@@ -46,7 +46,7 @@ function createSessionOperations() {
   };
 }
 
-function buildHarness({ hostCall, sidecarCall, subagentContinuations }) {
+function buildHarness({ hostCall, sidecarCall, subagentContinuations, requests }) {
   const handlers = new Map();
   const acquireSessionOperation = createSessionOperations();
   const activeTurns = new Map();
@@ -101,7 +101,7 @@ function buildHarness({ hostCall, sidecarCall, subagentContinuations }) {
     registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
     getHost: () => host,
     getSidecar: () => sidecar,
-    getAgentHostBridge: () => ({ markAborting() {}, reserveTranscriptMessageId: () => () => {} }),
+    getAgentHostBridge: () => ({ requests, markAborting() {}, reserveTranscriptMessageId: () => () => {} }),
     logger: { app() {} },
     agentExtensions: { cancelPrompts() {} },
     cancelSessionTools() {},
@@ -141,6 +141,24 @@ function buildHarness({ hostCall, sidecarCall, subagentContinuations }) {
 const compact = (h, req) => h.handlers.get(IPC.invoke.agentCompact)(req);
 const prompt = (h, req) => h.handlers.get(IPC.invoke.agentPrompt)(req);
 const abort = (h, req) => h.handlers.get(IPC.invoke.agentAbort)(req);
+
+test("只剩后台等待时，查询和普通停止无需再调用模型或终止后台命令", async () => {
+  const detail = { reason: "reports", since: 123 };
+  let stopped = false;
+  const h = buildHarness({
+    requests: {
+      detail: () => detail,
+      stopWaiting: id => { stopped = id === "s"; return stopped; },
+    },
+    hostCall: () => assert.fail("不应终止后台命令"),
+    sidecarCall: () => assert.fail("主回合已结束"),
+  });
+  const snapshot = await h.handlers.get(IPC.invoke.agentGetStatus)("s");
+  assert.equal(snapshot.requestWait, detail);
+  assert.equal(snapshot.status.isRunning, true);
+  assert.equal((await abort(h, { sessionId: "s", scope: "turn" })).stoppedWaiting, true);
+  assert.equal(stopped, true);
+});
 const getStatus = (h, sessionId) => h.handlers.get(IPC.invoke.agentGetStatus)(sessionId);
 
 test("agentGetStatus reports running until Main clears activeTurns after turn finalization", async () => {

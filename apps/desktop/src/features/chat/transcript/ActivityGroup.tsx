@@ -429,7 +429,7 @@ export const ActivityGroup = memo(function ActivityGroup({
 }, activityGroupPropsEqual);
 
 /** Keep the running turn visible when no more specific runtime phase is known. */
-export function WorkingIndicator({ startedAt }: { startedAt?: number } = {}) {
+export function WorkingIndicator({ startedAt, label }: { startedAt?: number; label?: string } = {}) {
   const { t } = useTranslation();
   const [elapsed, setElapsed] = useState(0);
   const startedAtRef = useRef(startedAt ?? Date.now());
@@ -456,7 +456,7 @@ export function WorkingIndicator({ startedAt }: { startedAt?: number } = {}) {
         <span />
         <span />
       </span>
-      <span className="working-indicator-label">{t("chat.running")}</span>
+      <span className="working-indicator-label">{label ?? t("chat.running")}</span>
       {elapsed > 0 ? (
         <span className="working-elapsed" aria-hidden="true">
           {formatToolDuration(elapsed)}

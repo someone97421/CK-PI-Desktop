@@ -1,5 +1,6 @@
 import { useChatSessionCapability } from "../../../hooks/use-chat-session-capability";
-import { memo, useCallback, useContext, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import type { RequestWait } from "../../../../shared/request-wait";
 import { useTranslation } from "react-i18next";
 import type { PlanningState, UiMessage } from "@pi-desktop/shared";
 import { proposalKindForMode } from "@pi-desktop/shared";
@@ -40,6 +41,36 @@ import {
 } from "./TranscriptMenu";
 import { conversationMenuItems, hasConversationToCopy } from "./menu-items";
 import { SlotSessionProvider } from "../../../plugins/renderer-slots/use-slots";
+
+function BackgroundWaitIndicator({ sessionId, sources }: { sessionId: string; sources: string[] }) {
+  const { t } = useTranslation();
+  const [wait, setWait] = useState<RequestWait>();
+  useEffect(() => {
+    let disposed = false;
+    let timer: number;
+    const check = async () => {
+      const before = useAppStore.getState().agentStatuses[sessionId];
+      try {
+        const { status, requestWait } = await api.getStatus(sessionId);
+        const state = useAppStore.getState();
+        if (disposed || state.requestTurnIds[sessionId] !== sources || !state.runningSessions[sessionId]) return;
+        // 仅补偿同一请求漏掉的空闲通知，不能结束刚接手的续发回合。
+        if (status?.isRunning === false && state.agentStatuses[sessionId] === before) {
+          state.handleAgentEvent({ sessionId, turnId: before?.currentTurnId, ts: Date.now(), event: { type: "request_idle" } });
+          return;
+        }
+        setWait(requestWait);
+      } catch {
+        if (disposed) return;
+        setWait(previous => ({ reason: "checkFailed", since: previous?.since ?? Date.now() }));
+      }
+      timer = window.setTimeout(check, 2000);
+    };
+    void check();
+    return () => { disposed = true; window.clearTimeout(timer); };
+  }, [sessionId, sources]);
+  return <WorkingIndicator startedAt={wait?.since} label={wait ? t(`chat.requestWait.${wait.reason}`) : undefined} />;
+}
 
 type ChatTranscriptProps = {
   sessionId: string | undefined;
@@ -377,7 +408,9 @@ function TranscriptBody({
                 <RunActivityIndicator activity={specializedActivity} />
               ) : null}
               {showPlanning ? <PlanningIndicator kind={planningKind} /> : null}
-              {showWorking ? <WorkingIndicator /> : null}
+              {showWorking && paneVisible && (sessionId && sources?.length && !transcriptReadOnly
+                ? <BackgroundWaitIndicator key={sessionId} sessionId={sessionId} sources={sources} />
+                : <WorkingIndicator />)}
             </div>
           ) : null}
         </div>

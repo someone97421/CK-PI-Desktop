@@ -2,6 +2,7 @@ import { PLUGIN_REFERENCE_OFFER, PLUGIN_REFERENCE_RESULT } from "@pi-desktop/sha
 import type { FileHostingTestInput, FileHostingTestResult } from "@pi-desktop/shared";
 import { fileHostingWriteError, isAppearanceSettings, isProviderRetryCount, normalizeAppearance, normalizeFileHostingSettings, normalizeSidebarModulePreferences, readProviderRetryCount, sidebarModulesWriteError, withoutRetiredSettings } from "@pi-desktop/shared";
 import { resolveLocale } from "@pi-desktop/i18n";
+import type { RequestWait } from "../../shared/request-wait";
 import type { ReviewContextLines, ReviewContextResult, ReviewTurnsPage, ReviewChangesPage } from "@pi-desktop/shared";
 type ClipboardDirectoryPaste = {
   items: Array<{ kind: "directory"; path: string; name: string } | { kind: "file"; name: string }>;
@@ -1418,7 +1419,7 @@ export const api = {
   steerQueuedPrompt: (req: AgentQueueSteerRequest) =>
     invoke<AgentPromptResponse>(IPC.invoke.agentQueueSteer, req),
   getStatus: (sessionId: string) =>
-    invoke<{ status: AgentStatus }>(IPC.invoke.agentGetStatus, sessionId),
+    invoke<{ status: AgentStatus; requestWait?: RequestWait }>(IPC.invoke.agentGetStatus, sessionId),
   getAgentInstructions: (projectPath?: string) =>
     invoke<{ global: AgentInstructionFile; project?: AgentInstructionFile }>(
       IPC.invoke.agentInstructionsGet,

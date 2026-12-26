@@ -1225,7 +1225,6 @@ export function registerAgentIpc({
       getAgentHostBridge()?.requests?.cancel(req.sessionId);
       subagentContinuations?.cancel(req.sessionId);
     }
-    if (!sidecar && scope !== "all") throw new Error("sidecar unavailable");
     if (sidecar) cancelMedia(sidecar, req.sessionId, scope === "all" ? undefined : req.turnId);
     // Prompt admission holds this same session operation until the sidecar has
     // accepted the turn. Waiting here closes the startup window where the
@@ -1236,6 +1235,11 @@ export function registerAgentIpc({
     try {
     const abortedTurnId = activeTurns.get(req.sessionId);
     if (scope !== "all" && req.turnId && abortedTurnId !== req.turnId) return { ok: false, aborted: false };
+    if (scope === "turn" && !abortedTurnId && getAgentHostBridge()?.requests?.stopWaiting(req.sessionId)) {
+      logger.app("session", "info", "request wait stopped", { sessionId: req.sessionId });
+      return { ok: true, stoppedWaiting: true };
+    }
+    if (!sidecar && scope !== "all") throw new Error("sidecar unavailable");
     if (scope === "all") pluginTasks?.stop(req.sessionId);
     logger.app("session", "info", scope === "all" ? "prompt and background work aborted" : "prompt aborted", { sessionId: req.sessionId });
     if (abortedTurnId) {
@@ -1294,6 +1298,7 @@ export function registerAgentIpc({
         );
       }
     }
+    if (scope === "all") getAgentHostBridge()?.requests?.stopWaiting(req.sessionId, scope);
     return scope === "turn" && getAgentHostBridge()?.requests?.waiting(req.sessionId)
       ? { ...(typeof result === "object" ? result : {}), requestPending: true } : result;
     } finally {
@@ -1398,13 +1403,21 @@ export function registerAgentIpc({
   });
 
   handle(IPC.invoke.agentGetStatus, async (sessionId: string) => {
-    if (!sidecar) throw new Error("sidecar unavailable");
     for (const job of pendingMedia.values()) {
       if (job.sessionId === sessionId && job.status) return { scratchBusy: true, status: job.status };
     }
+    // 主回合结束后由主进程跟踪后台工作，不能把 sidecar 的空闲当成整条请求结束。
+    const waitingStatus = () => {
+      const requestWait = !activeTurns.has(sessionId) && getAgentHostBridge()?.requests?.detail(sessionId);
+      return requestWait ? { status: { sessionId, isRunning: true, pendingToolConfirmations: 0 }, requestWait } : undefined;
+    };
+    const waiting = waitingStatus();
+    if (waiting) return waiting;
+    if (!sidecar) throw new Error("sidecar unavailable");
     const result = await sidecar.call<{ status?: { isRunning?: boolean; currentTurnId?: string } }>("agent.getStatus", { sessionId });
     const turnId = activeTurns.get(sessionId);
-    if (result?.status && !result.status.isRunning && turnId) {
+    if (!turnId) return waitingStatus() ?? result;
+    if (result?.status && !result.status.isRunning) {
       return { ...result, status: { ...result.status, isRunning: true, currentTurnId: result.status.currentTurnId ?? turnId } };
     }
     return result;

@@ -1,6 +1,7 @@
 import type { AgentEventEnvelope, SubagentDeliveryItem, SubagentLiveSummary } from "@pi-desktop/shared";
 import type { TrustedBackgroundContinuation } from "@pi-desktop/agent-host";
 import { catalogs, resolveLocale } from "@pi-desktop/i18n";
+import type { RequestWait } from "../../../shared/request-wait";
 import { createBackgroundContinuationCoordinator, createContinuationCircuitBreaker } from "./background-continuations";
 import { bindReportBatch, newBatch, observePromptReceipt, type DeliveryClient, type ReportBatch } from "./subagent-handoff";
 import { createSubagentRecovery } from "./subagent-recovery";
@@ -294,29 +295,41 @@ export function createSubagentContinuationCoordinator(deps: CoordinatorDeps & {
 }
 
 /** A failed query is not proof that background work has drained. */
-export async function sessionHasPendingBackgroundWork(sessionId: string, getSidecar: CoordinatorDeps["getSidecar"], getHost: CoordinatorDeps["getHost"], acceptedDeliveryIds: string[] = [], sources?: Set<string>) {
+export async function sessionHasPendingBackgroundWork(sessionId: string, getSidecar: CoordinatorDeps["getSidecar"], getHost: CoordinatorDeps["getHost"], acceptedDeliveryIds: string[] = [], sources?: Set<string>, detail?: RequestWait) {
   const sidecar = getSidecar(), host = getHost();
   let pending = false;
   if (sidecar) {
     const info = await sidecar.call<{ subagents?: { status?: string }[]; pendingDeliveryCount?: number; pendingTurnIds?: string[]; hasActiveOrPending?: boolean }>(
       "agent.listSubagents", { sessionId, ...(acceptedDeliveryIds.length ? { acceptedDeliveryIds } : {}) },
-    ).catch(() => { pending = true; return null; });
+    ).catch(() => {
+      pending = true;
+      if (detail) detail.reason = "subagentCheckFailed";
+      return null;
+    });
     for (const turnId of info?.pendingTurnIds ?? []) sources?.add(turnId);
-    if (info?.hasActiveOrPending || (!acceptedDeliveryIds.length && (info?.pendingDeliveryCount ?? 0) > 0) ||
-        info?.subagents?.some(item => item.status === "running")) pending = true;
+    const running = info?.subagents?.some(item => item.status === "running");
+    if (running || info?.hasActiveOrPending || (!acceptedDeliveryIds.length && (info?.pendingDeliveryCount ?? 0) > 0)) {
+      pending = true;
+      if (detail) detail.reason = running ? "subagents" : "reports";
+    }
   }
   if (host) {
-    const [list, intents] = await Promise.allSettled([
-      host.call<{ tasks?: { sessionId?: string; state?: string; kind?: string }[] }>("backgroundTasks.list"),
-      host.call<{ tasks?: { sessionId?: string }[]; pending?: { sessionId: string; sourceTurnId?: string }[] }>("backgroundContinuations.list", {}),
-    ]);
-    if (list.status === "rejected" || intents.status === "rejected") return true;
-    for (const task of intents.value?.pending ?? []) {
-      if (task.sessionId === sessionId && task.sourceTurnId) sources?.add(task.sourceTurnId);
+    try {
+      const intents = await host.call<{ tasks?: { sessionId?: string }[]; pending?: { sessionId: string; sourceTurnId?: string }[] }>("backgroundContinuations.list", {});
+      const commands = intents.pending?.filter(task => task.sessionId === sessionId);
+      for (const task of commands ?? []) if (task.sourceTurnId) sources?.add(task.sourceTurnId);
+      // pending 已包含运行中和待投递的有限命令，不再让无关的全量任务查询阻塞收尾。
+      const hasCommands = commands ? commands.length > 0 :
+        (await host.call<{ tasks?: { sessionId?: string; state?: string; kind?: string }[] }>("backgroundTasks.list")).tasks?.some(
+          task => task.sessionId === sessionId && task.state === "running" && task.kind === "yielded");
+      if (hasCommands || intents.tasks?.some(task => task.sessionId === sessionId)) {
+        if (detail && detail.reason !== "subagentCheckFailed") detail.reason = pending ? "both" : "commands";
+        return true;
+      }
+    } catch {
+      if (detail) detail.reason = detail.reason === "subagentCheckFailed" ? "checkFailed" : "commandCheckFailed";
+      return true;
     }
-    if (intents.value?.pending?.some(task => task.sessionId === sessionId) ||
-        (!intents.value?.pending && list.value?.tasks?.some(task => task.sessionId === sessionId && task.state === "running" && task.kind === "yielded")) ||
-        intents.value?.tasks?.some(task => task.sessionId === sessionId)) return true;
   }
   return pending;
 }
@@ -360,10 +373,16 @@ export function createAsyncContinuationServices(deps: CoordinatorDeps & {
   });
   return {
     circuitBreaker, backgroundContinuations, subagentContinuations,
-    async hasPendingBackgroundWork(sessionId: string, sources?: Set<string>) {
+    async hasPendingBackgroundWork(sessionId: string, sources?: Set<string>, detail?: RequestWait) {
       const sidecar = deps.getSidecar(), host = deps.getHost();
-      const pending = await sessionHasPendingBackgroundWork(sessionId, deps.getSidecar, deps.getHost, subagentContinuations.received(sessionId), sources);
-      return subagentContinuations.pending(sessionId, sources) || pending || sidecar !== deps.getSidecar() || host !== deps.getHost();
+      const pending = await sessionHasPendingBackgroundWork(sessionId, deps.getSidecar, deps.getHost, subagentContinuations.received(sessionId), sources, detail);
+      const reports = subagentContinuations.pending(sessionId, sources);
+      if (sidecar !== deps.getSidecar() || host !== deps.getHost()) {
+        if (detail) detail.reason = "checkFailed";
+        return true;
+      }
+      if (reports && detail && (!pending || detail.reason === "commands")) detail.reason = pending ? "both" : "reports";
+      return reports || pending;
     },
     dispose() { backgroundContinuations.dispose(); subagentContinuations.dispose(); },
   };

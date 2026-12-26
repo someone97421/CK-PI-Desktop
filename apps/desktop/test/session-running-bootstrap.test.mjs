@@ -101,6 +101,10 @@ test("a pending terminal releases the parent permission but retains a live deleg
       "ask-1": { index: 0, answers: [{ values: ["Yes"], customSelected: false, customText: "", skipped: false }] },
     },
   }));
+  useAppStore.getState().handleAgentEvent({ sessionId, turnId: "parent", requestPending: true, ts: 2, event: { type: "request_idle" } });
+  assert.equal(useAppStore.getState().runningSessions.running, false);
+  assert.deepEqual(useAppStore.getState().pendingPermissions.running, [child]);
+  assert.deepEqual(useAppStore.getState().pendingAsks.running, [ask]);
   useAppStore.getState().handleAgentEvent({ sessionId, turnId: "parent", ts: 2, event: { type: "request_idle" } });
   assert.equal(useAppStore.getState().runningSessions.running, false);
   assert.equal(useAppStore.getState().isRunning, false);
@@ -188,4 +192,27 @@ test("a session list without a running snapshot remains compatible", async () =>
   await h.useAppStore.getState().bootstrap();
   assert.equal(h.useAppStore.getState().healthOk, true);
   assert.deepEqual(h.useAppStore.getState().runningSessions, {});
+});
+
+test("停止后台等待不改写已完成的消息，迟到的确认不能结束下一轮", async () => {
+  const { useAppStore, api } = harness();
+  await useAppStore.getState().bootstrap();
+  await useAppStore.getState().selectSession("running");
+  const messages = [{ id: "final", role: "assistant", status: "complete", content: "已完成" }];
+  const wait = () => useAppStore.setState({ messages, isRunning: true, runningSessions: { running: true }, requestTurnIds: { running: ["source"] } });
+  wait();
+  api.abort = async () => ({ stoppedWaiting: true });
+  await useAppStore.getState().abort("turn");
+  assert.equal(useAppStore.getState().isRunning, false);
+  assert.equal(useAppStore.getState().requestTurnIds.running, undefined);
+  assert.equal(useAppStore.getState().messages, messages);
+  wait();
+  const receipt = Promise.withResolvers();
+  api.abort = () => receipt.promise;
+  const stopping = useAppStore.getState().abort("turn");
+  useAppStore.setState({ requestTurnIds: { running: ["next"] } });
+  receipt.resolve({ stoppedWaiting: true });
+  await stopping;
+  assert.equal(useAppStore.getState().runningSessions.running, true);
+  assert.deepEqual(useAppStore.getState().requestTurnIds.running, ["next"]);
 });

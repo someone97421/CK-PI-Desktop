@@ -315,8 +315,8 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
       isSessionBusy,
       prepareSessionForTurn,
       isQuitting: deps.isQuitting,
-      onRequestIdle: (sessionId, turnId) => sendToRenderer(IPC.event.agentMessage, {
-        sessionId, turnId, ts: Date.now(), event: { type: "request_idle" },
+      onRequestIdle: (sessionId, turnId, keepDelegates) => sendToRenderer(IPC.event.agentMessage, {
+        sessionId, turnId, ts: Date.now(), requestPending: keepDelegates, event: { type: "request_idle" },
       }),
       steeringJournal: deps.queuedSteeringJournal,
       hasPendingTranscriptMessage: deps.hasPendingTranscriptMessage,

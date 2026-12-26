@@ -54,7 +54,7 @@ export type AgentHostBridgeOptions = {
   isSessionBusy?: (sessionId: string) => boolean;
   /** Apply a main-owned next-turn draft before reading permission ceilings. */
   prepareSessionForTurn?: (sessionId: string) => Promise<void>;
-  onRequestIdle?: (sessionId: string, turnId: string) => void;
+  onRequestIdle?: (sessionId: string, turnId: string, keepDelegates?: boolean) => void;
   isQuitting?: () => boolean;
   /** Renderer fan-out for queue changes (`agent/event/queueChanged`). */
   onQueueChange?: (event: AgentQueueChangedEvent) => void;
@@ -100,9 +100,9 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 export function createAgentHostBridge(options: AgentHostBridgeOptions) {
   const requests = createRequestLifecycle({
     busy: sessionId => !!options.isSessionBusy?.(sessionId),
-    released(sessionId, turnId) {
+    released(sessionId, turnId, keepDelegates) {
       if (options.isQuitting?.()) return;
-      options.onRequestIdle?.(sessionId, turnId);
+      options.onRequestIdle?.(sessionId, turnId, keepDelegates);
       agentHost.kick(sessionId);
     },
     log: error => options.log("warn", "Request reconciliation failed", { error: String(error) }),

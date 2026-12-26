@@ -4,6 +4,8 @@ import { hasActiveBackgroundSubagents } from "./background-subagent-registry";
 import { executionFromResponse, executionListFromResponse, planExecutionFromUnknown } from "@pi-desktop/host-runtime";
 import type { SessionConfigurationQueue } from "./session-configuration";
 import type { RuntimeState } from "./context";
+import type { BackgroundProbe } from "./request-lifecycle";
+import type { RequestWait } from "../../../shared/request-wait";
 import type {
   SessionCoordination,
   TurnEndedPayload,
@@ -79,7 +81,7 @@ export type PlanRuntimeDependencies = {
   onTurnStarted?: (sessionId: string, turnId: string) => void;
   onTurnFinalized?: (sessionId: string, turnId: string) => void;
   onTurnEnded?: (sessionId: string, turnId: string, end: { reason: TurnEndReason; usage?: MessageUsage; errorCode?: string }) => Promise<void>;
-  hasPendingBackgroundWork?: (sessionId: string, sources?: Set<string>) => Promise<boolean>;
+  hasPendingBackgroundWork?: BackgroundProbe;
 };
 
 export function createPlanRuntime({
@@ -239,14 +241,20 @@ function finishTurn(
     try {
       const bridge = runtimeState.agentHostBridge;
       const sources = new Set<string>();
-      const pending = hasPendingBackgroundWork ? await hasPendingBackgroundWork(id, sources).catch((error: unknown) => {
+      const detail: RequestWait = { reason: "checking", since: Date.now() };
+      const pending = hasPendingBackgroundWork ? await hasPendingBackgroundWork(id, sources, detail).catch((error: unknown) => {
+        detail.reason = "checkFailed";
         logger.app("session", "warn", "Request work check failed", { sessionId: id, data: String(error) });
         return true;
       }) : false;
       const current = ownsLiveTurn() && bridge === runtimeState.agentHostBridge;
       const announce = bridge?.requests?.canAnnounce(id, turnId) ?? true;
       if (current) {
-        terminal = bridge?.requests?.settle(id, turnId, pending, hasPendingBackgroundWork, sources);
+        terminal = bridge?.requests?.settle(id, turnId, pending, hasPendingBackgroundWork, sources, detail);
+        // 无终态事件时也要让界面结束本轮；不能伪造一条成功回复。
+        if (!terminal && !pending && !interruptionError) {
+          terminal = { sessionId: id, turnId, ts: Date.now(), event: { type: "request_idle" } };
+        }
       }
       const canNotify = options.createNotification ?? (!wasPlanSubmission && shouldCreateTaskNotification(id) &&
         (reason !== "completed" || !!hasPendingBackgroundWork || !hasActiveBackgroundSubagents(runtimeState, id)));
