@@ -21,7 +21,8 @@ test("MessageMeta places the capsule immediately after the model chip", () => {
 test("the capsule renders only from turn usage and replaces the legacy chip", () => {
   assert.match(shared, /turnUsageBreakdown\(usage\)\.totalTokens > 0/);
   assert.match(shared, /usage && showTurnUsage/);
-  assert.match(shared, /estimated=\{responseOutputEstimated\}/);
+  assert.match(shared, /estimated=\{streamRate\?\.estimated\}/);
+  assert.match(capsule, /turnUsageBreakdown\(mainUsage \?\? usage\)/);
   assert.match(capsule, /estimated\s*\?/);
   assert.match(capsule, /chat\.usageThroughputEstimated/);
   assert.match(shared, /const showThroughput = !usage && throughput !== undefined/);

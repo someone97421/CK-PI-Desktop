@@ -108,14 +108,14 @@ function ModelUsageDetails({ models, total }: { models: readonly TaskModelUsage[
   const rows = models.map((usage) => ({ usage, tokens: turnUsageBreakdown(usage).totalTokens }))
     .filter(({ tokens }) => tokens > 0)
     .sort((a, b) => b.tokens - a.tokens);
-  if (rows.length < 2) return null;
+  if (!rows.length) return null;
   const attributed = rows.reduce((sum, row) => sum + row.tokens, 0);
   const percent = new Intl.NumberFormat(i18n.language, { style: "percent", maximumFractionDigits: 1 }).format;
   return (
     <div className="usage-models">
       <Metric label={t("chat.usageByModel")}>
         {attributed !== total && `${t("chat.taskDelivery.incomplete")} · `}
-        {t("chat.usageModelCount", { amount: rows.length })}
+        {rows.length > 1 && t("chat.usageModelCount", { amount: rows.length })}
       </Metric>
       {rows.map(({ usage, tokens }, index) => {
         const open = expanded === usage.modelId;
@@ -146,8 +146,9 @@ function ModelUsageDetails({ models, total }: { models: readonly TaskModelUsage[
   );
 }
 
-export const UsageDetails = memo(function UsageDetails({ usage, cost, usageByModel, replyStreamTps }: {
+export const UsageDetails = memo(function UsageDetails({ usage, mainUsage, cost, usageByModel, replyStreamTps }: {
   usage: MessageUsage;
+  mainUsage?: MessageUsage;
   cost?: UsageCostText;
   usageByModel?: readonly TaskModelUsage[];
   replyStreamTps?: number;
@@ -156,6 +157,7 @@ export const UsageDetails = memo(function UsageDetails({ usage, cost, usageByMod
   const number = new Intl.NumberFormat(i18n.language).format;
   const percent = new Intl.NumberFormat(i18n.language, { style: "percent", maximumFractionDigits: 1 }).format;
   const { inputTokens, cacheReadTokens, cacheWriteTokens, totalTokens } = turnUsageBreakdown(usage);
+  const mainTokens = mainUsage && turnUsageBreakdown(mainUsage).totalTokens;
   const input = inputTokens + cacheReadTokens + cacheWriteTokens;
   const cacheRate = calculateCacheRate(inputTokens, usage.cacheReadTokens, cacheWriteTokens);
   const cache = [
@@ -169,6 +171,13 @@ export const UsageDetails = memo(function UsageDetails({ usage, cost, usageByMod
         <span>{t("chat.usageDetails")}</span>
         <span><small>{t("chat.usageTotal")}</small><strong>{number(totalTokens)}</strong></span>
       </div>
+      {mainTokens !== undefined && mainTokens < totalTokens && (
+        <div className="usage-group">
+          <Metric label={t("chat.usageMainAgent")}>{number(mainTokens)}</Metric>
+          <Metric label={t("chat.usageOtherAgents")}>{number(totalTokens - mainTokens)}</Metric>
+        </div>
+      )}
+      {usageByModel && <ModelUsageDetails models={usageByModel} total={totalTokens} />}
       <TokenMetrics usage={usage} />
       {replyStreamTps !== undefined && <Metric label={t("chat.usageReplyStreamSpeed")}>
         {t("chat.usageThroughputEstimated", { count: replyStreamTps.toLocaleString(i18n.language) })}
@@ -189,12 +198,11 @@ export const UsageDetails = memo(function UsageDetails({ usage, cost, usageByMod
           ))}
         </div>
       </div>}
-      {usageByModel && usageByModel.length > 1 && <ModelUsageDetails models={usageByModel} total={totalTokens} />}
       {cost && <div className="usage-group turn-usage-cost">
         <Metric label={t("chat.usageCost")}><strong>{cost.text}</strong></Metric>
         <p className="turn-usage-cost-help">{cost.help}</p>
       </div>}
-      <ModelCallDetails usage={usage} />
+      <ModelCallDetails usage={mainUsage ?? usage} />
     </section>
   );
 });

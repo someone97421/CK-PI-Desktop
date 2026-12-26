@@ -77,6 +77,7 @@ function CompositionBar({ breakdown }: { breakdown: TurnUsageBreakdown }) {
  */
 export function TurnUsageCapsule({
   usage,
+  mainUsage,
   usageByModel,
   legacyUsage,
   throughput,
@@ -84,6 +85,7 @@ export function TurnUsageCapsule({
   estimated = false,
 }: {
   usage: MessageUsage;
+  mainUsage?: MessageUsage;
   usageByModel?: readonly TaskModelUsage[];
   legacyUsage?: MessageUsage[];
   throughput?: number;
@@ -101,7 +103,8 @@ export function TurnUsageCapsule({
   const keyboardFocus = useRef(false);
   const hovered = useRef(false);
 
-  const breakdown = turnUsageBreakdown(usage);
+  const breakdown = turnUsageBreakdown(mainUsage ?? usage);
+  const split = mainUsage && breakdown.totalTokens < turnUsageBreakdown(usage).totalTokens;
   const compactTotal = formatCompactTokenCount(breakdown.totalTokens);
   const speed =
     throughput === undefined
@@ -220,7 +223,7 @@ export function TurnUsageCapsule({
       onFocus={(event) => { keyboardFocus.current = event.target.matches(":focus-visible"); show(); }}
       onBlur={blur}
     >
-      <UsageDetails usage={usage} cost={cost} usageByModel={usageByModel} replyStreamTps={replyStreamTps} />
+      <UsageDetails usage={usage} cost={cost} usageByModel={usageByModel} mainUsage={mainUsage} replyStreamTps={replyStreamTps} />
     </div>
   ) : null;
 
@@ -262,7 +265,7 @@ export function TurnUsageCapsule({
         <span className="turn-usage-separator" aria-hidden="true">
           ·
         </span>
-        <span className="turn-usage-total">{compactTotal}</span>
+        <span className="turn-usage-total">{split ? `${t("chat.usageMainAgent")} ` : ""}{compactTotal}</span>
         {inlineCost ? (
           <>
             <span className="turn-usage-separator" aria-hidden="true">

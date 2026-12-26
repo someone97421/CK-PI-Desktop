@@ -115,6 +115,42 @@ test("a partial history page joins explicit sources before and after loading ear
   }
 });
 
+test("一条指令的自动续轮合计含子代理，主代理与同模型子代理分开，跨页与整页结果一致", async () => {
+  const { loadRequestUsage } = await import("../src/lib/request-usage-history.ts");
+  const usage = n => ({ inputTokens: n * 7, cacheReadTokens: n * 2, outputTokens: n, totalTokens: n * 10 });
+  const task = (id, main, child = 0, other = 0) => ({
+    id, status: "completed", finalMessageId: `answer-${id}`, usage: usage(main + child + other),
+    usageByModel: [{ modelId: "primary", ...usage(main + child) },
+      ...(other ? [{ modelId: "reviewer", ...usage(other) }] : [])],
+  });
+  const answer = (task, n) => message(task.finalMessageId, "assistant", "done", {
+    task, turnId: task.id, taskId: task.id, modelId: "primary", status: "complete",
+    usage: { ...usage(n), operationId: task.id, modelId: "primary", modelCall: { durationMs: 1000 } },
+  });
+  const root = task("root", 10, 3, 2);
+  const report = id => subagentBatchCompletionMessage(id, [{ delegationId: id, originTurnId: "root" }], "root");
+  const rows = [message("ask", "user", "build", { task: root, turnId: "root" }),
+    { ...answer(root, 3), id: "worker", parentToolCallId: "child", usage: { ...usage(3), operationId: "worker" } },
+    answer(root, 10), message("other", "user", "separate", { turnId: "other" }), answer(task("other", 100), 100),
+    report("first"), answer(task("first", 1), 1), report("last"), answer(task("last", 4), 4)];
+  const { entries } = buildTranscriptEntries(rows);
+  const last = entries.at(-1);
+  const summary = getRequestSummary(last);
+  assert.equal(getAssistantTurnSummary(last).usage.totalTokens, 40);
+  assert.equal(summary.usage.totalTokens, 200);
+  assert.equal(entries.find(entry => entry.task?.id === "root").requestTotalTokens, summary.usage.totalTokens);
+  assert.equal(entries.find(entry => entry.task?.id === "other").requestTotalTokens, undefined);
+  assert.equal(summary.mainUsage.totalTokens, 150);
+  assert.equal(summary.streamRate.tps, 5);
+  assert.deepEqual(summary.usageByModel.map(row => [row.modelId, row.totalTokens]), [["primary", 180], ["reviewer", 20]]);
+  const page = (from, to) => ({ messages: rows.slice(from, to), messageStart: from, hasMoreBefore: from > 0 });
+  const loaded = await loadRequestUsage("last", page(8), async before => page(Math.max(0, before - 3), before),
+    new AbortController().signal);
+  assert.deepEqual(loaded.usage, summary.usage);
+  assert.deepEqual(loaded.mainUsage, summary.mainUsage);
+  assert.deepEqual(loaded.usageByModel, summary.usageByModel);
+});
+
 test("mixed provider replay keeps hidden usage, error costs and elapsed time without summing parallel workers", async () => {
   const { turnProcessTiming } = await import("../src/lib/turn-process.ts");
   const { summarizeModelCalls } = await import("@pi-desktop/shared");

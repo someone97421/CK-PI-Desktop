@@ -37,10 +37,12 @@ test("command-first and fully-folded use distinct process segmentation", () => {
   assert.match(assistantTurnBodySource, /<TaskProcessDrawer[\s\S]*?<AssistantTurnParts parts=\{process\}/);
 });
 
-test("过程区与浮层使用同一轮用量，分模型明细仅传给浮层", async () => {
+test("过程区与浮层共享任务总量，模型旁另传主代理用量", async () => {
   const drawer = await readTranscriptModule("TaskProcessDrawer.tsx");
-  assert.match(assistantTurnBodySource, /<TaskProcessDrawer[^>]*usage=\{summary\.usage\}/);
-  assert.match(assistantTurnSource, /<MessageMeta[^>]*usageByModel=\{summary\.usageByModel\}/);
+  assert.match(assistantTurnSource, /<AssistantTurnBody[^>]*requestUsage=\{usage\}/);
+  assert.match(assistantTurnBodySource, /<TaskProcessDrawer[^>]*usage=\{requestUsage \?\? summary\.usage\}/);
+  assert.match(assistantTurnSource, /<MessageMeta[^>]*usage=\{usage\}[^>]*mainUsage=\{mainUsage\}[^>]*usageByModel=\{totals\.usageByModel\}/);
+  assert.match(drawer, /requestTotalTokens \?\? turnUsageBreakdown\(usage\)/);
   assert.match(drawer, /turnUsageBreakdown\(usage\)\.totalTokens/);
   assert.match(drawer, /task\.usageIncomplete/);
   assert.doesNotMatch(drawer, /usageByModel|sourceMessages|task-process-usage|summarizeUsageByModel/);

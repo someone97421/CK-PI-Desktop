@@ -35,6 +35,8 @@ export type AssistantTurnSummary = {
   metaMessage?: UiMessage;
   latestUsageMessage?: UiMessage;
   usage?: MessageUsage;
+  mainUsage?: MessageUsage;
+  incomplete?: boolean;
   usageByModel?: TaskModelUsage[];
   legacyUsage?: MessageUsage[];
   responseDurationMs?: number;
@@ -53,16 +55,54 @@ export type AssistantTurnSummary = {
 const summaries = new WeakMap<AssistantTurnEntry, AssistantTurnSummary>();
 const requestSummaries = new WeakMap<AssistantTurnEntry, AssistantTurnSummary>();
 
+function requestModels(segments: readonly AssistantTurnSummary[], usage?: MessageUsage) {
+  // 完整物理账本已按请求去重；历史投影通常只保留各回合的模型小计。
+  if (usage?.operations?.length && usage.operations.reduce((sum, op) => sum + op.totalTokens, 0) === usage.totalTokens) {
+    return summarizeUsageByModel(usage);
+  }
+  const groups = new Map<string, TaskModelUsage[]>();
+  for (const segment of segments) {
+    for (const row of segment.usageByModel ?? []) {
+      const group = groups.get(row.modelId);
+      if (group) group.push(row);
+      else groups.set(row.modelId, [row]);
+    }
+  }
+  if (!groups.size) return undefined;
+  return Array.from(groups, ([modelId, rows]) => ({ ...summarizeUsageRows(rows)!, modelId }))
+    .sort((a, b) => b.totalTokens - a.totalTokens || a.modelId.localeCompare(b.modelId));
+}
+
 export function getRequestSummary(entry: AssistantTurnEntry): AssistantTurnSummary {
-  if (!entry.earlierSegments?.length || entry.task) return getAssistantTurnSummary(entry);
+  if (!entry.earlierSegments?.length) return getAssistantTurnSummary(entry);
   const cached = requestSummaries.get(entry);
   if (cached) return cached;
-  const segments = [...entry.earlierSegments, entry];
-  const summary = getAssistantTurnSummary({
-    kind: "assistant-turn", id: entry.id,
-    parts: segments.flatMap(segment => segment.parts),
-    modelMessages: segments.flatMap(assistantTurnModelMessages),
-  });
+  // 只合并已有请求链上的回合，不把期间插入的另一条用户问题算进来。
+  const segments = [...new Set([...entry.earlierSegments, entry])];
+  const modelMessages = segments.flatMap(assistantTurnModelMessages);
+  let summary: AssistantTurnSummary;
+  if (segments.some(segment => segment.task)) {
+    const parts = segments.map(getAssistantTurnSummary);
+    const usage = summarizeUsageRows(parts.flatMap(part => part.usage ?? []));
+    // 回答、工具和文件改动仍属于各自的过程区，只有统计跟随整条请求。
+    summary = {
+      ...getAssistantTurnSummary(entry), usage,
+      mainUsage: summarizeMessageUsage(modelMessages),
+      usageByModel: requestModels(parts, usage),
+      streamRate: summarizeStreamRate(modelMessages),
+      incomplete: segments.some(segment => segment.task && (segment.task.usageIncomplete || !segment.task.usage)),
+      // 被裁剪的回合账本不含 operations，费用也必须逐段保留，不能只传旧消息费用。
+      legacyUsage: parts.flatMap(part => {
+        if (!part.usage || part.usage.operationId) return [];
+        return part.usage.operations?.length ? part.legacyUsage ?? [] : [part.usage];
+      }),
+    };
+  } else {
+    summary = getAssistantTurnSummary({
+      kind: "assistant-turn", id: entry.id,
+      parts: segments.flatMap(segment => segment.parts), modelMessages,
+    });
+  }
   requestSummaries.set(entry, summary);
   return summary;
 }
@@ -223,8 +263,9 @@ export function getAssistantTurnSummary(entry: AssistantTurnEntry): AssistantTur
   const modelMessages = assistantTurnModelMessages(entry);
   for (const message of modelMessages) noteAssistantMetrics(message);
   result.streamRate = summarizeStreamRate(modelMessages);
-  result.usage = entry.task ? entry.task.usage : summarizeMessageUsage(modelMessages);
-  let output = (entry.task ? summarizeMessageUsage(modelMessages) : result.usage)?.outputTokens ?? 0;
+  result.mainUsage = summarizeMessageUsage(modelMessages);
+  result.usage = entry.task ? entry.task.usage : result.mainUsage;
+  let output = result.mainUsage?.outputTokens ?? 0;
   for (const record of result.usage?.operations ?? []) if (record.outputTokens > 0) estimates.delete(`operation:${record.operationId}`);
   const covered = new Set<string>();
   let totalMs = 0;

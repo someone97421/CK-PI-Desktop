@@ -9,10 +9,13 @@ import { processContainsMessage } from "../../../lib/turn-process";
 import "./task-delivery.css";
 
 /** 只使用持久化的任务边界；旧历史不在视图层猜测结束时间。 */
-export function TaskProcessDrawer({ task, processParts, usage, children }: {
+export function TaskProcessDrawer({ task, processParts, usage, usageIncomplete, continues, requestTotalTokens, children }: {
   task: NonNullable<AssistantTurnEntry["task"]>;
   processParts: readonly AssistantTurnPart[];
   usage?: MessageUsage;
+  usageIncomplete?: boolean;
+  continues?: boolean;
+  requestTotalTokens?: number;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -30,7 +33,9 @@ export function TaskProcessDrawer({ task, processParts, usage, children }: {
     : t("chat.taskDelivery.duration", {
       minutes: Math.floor(seconds / 60), seconds: seconds % 60,
     });
-  const total = turnUsageBreakdown(usage).totalTokens || usage?.totalTokens;
+  const total = requestTotalTokens ?? turnUsageBreakdown(usage).totalTokens;
+  const segment = turnUsageBreakdown(task.usage).totalTokens;
+  const combined = total > segment && segment > 0;
 
   return (
     <details open={disclosure.open} className="task-process-drawer">
@@ -42,8 +47,10 @@ export function TaskProcessDrawer({ task, processParts, usage, children }: {
       >
         <span>
           {task.estimatedDuration ? "≈ " : ""}{duration}
-          {" · "}{total !== undefined ? `${formatCompactTokenCount(total)} tokens` : t("chat.taskDelivery.tokensUnknown")}
-          {task.usageIncomplete || !task.usage ? ` · ${t("chat.taskDelivery.incomplete")}` : ""}
+          {" · "}{continues || combined ? `${t("chat.usageSegment")} ` : ""}
+          {usage ? `${formatCompactTokenCount(combined ? segment : total)} tokens` : t("chat.taskDelivery.tokensUnknown")}
+          {combined && ` · ${t("chat.usageTaskTotal")} ${formatCompactTokenCount(total)} tokens`}
+          {usageIncomplete || task.usageIncomplete || !task.usage ? ` · ${t("chat.taskDelivery.incomplete")}` : ""}
           {task.status === "aborted" || task.status === "failed"
             ? ` · ${t(`chat.taskDelivery.${task.status}`)}` : ""}
         </span>

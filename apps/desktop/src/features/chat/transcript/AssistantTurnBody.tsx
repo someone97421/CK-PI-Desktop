@@ -1,7 +1,7 @@
 import { useSlotSessionId } from "../../../plugins/renderer-slots/use-slots";
 import { useLiveSubagentIndex } from "../subagents/live-subagents-store";
 import { memo, useMemo, useRef } from "react";
-import type { AgentActivity } from "@pi-desktop/shared";
+import type { AgentActivity, MessageUsage } from "@pi-desktop/shared";
 import { ReviewChangeCard } from "../../../components/ReviewChangeCard";
 import { reuseReadonlyMap, type AssistantTurnEntry } from "../../../lib/assistant-turns";
 import { collectDelegationStatuses, collectDelegationTimings, type SubagentOutcome } from "../../../lib/subagent-topology";
@@ -18,8 +18,11 @@ import { TurnProcess } from "./TurnProcess";
 
 export const AssistantTurnBody = memo(function AssistantTurnBody({
   entry, isActive, delegationsLive, runtimeActivity, outcome, defaultProcessOpen,
+  requestUsage, usageIncomplete,
 }: {
   entry: AssistantTurnEntry;
+  requestUsage?: MessageUsage;
+  usageIncomplete?: boolean;
   isActive: boolean;
   delegationsLive?: boolean;
   runtimeActivity?: AgentActivity;
@@ -80,7 +83,9 @@ export const AssistantTurnBody = memo(function AssistantTurnBody({
   return <>
     {settledTask ? (
       <>
-        <TaskProcessDrawer key={settledTask.id} task={settledTask} processParts={process} usage={summary.usage}>
+        <TaskProcessDrawer key={settledTask.id} task={settledTask} processParts={process}
+          usage={requestUsage ?? summary.usage} usageIncomplete={usageIncomplete}
+          continues={entry.continues} requestTotalTokens={entry.requestTotalTokens}>
           <AssistantTurnParts parts={process} {...partContext} />
         </TaskProcessDrawer>
         <AssistantTurnParts parts={responses} {...partContext} />

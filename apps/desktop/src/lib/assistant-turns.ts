@@ -12,7 +12,8 @@ import {
 } from "@pi-desktop/shared";
 import { delegationExecutionKey, getToolAction, isTaskMessage } from "./tool-display";
 import { toolResultPayload } from "./tool-presentation";
-import { getAssistantTurnSummary, messageContentFacts } from "./transcript-summary";
+import { getAssistantTurnSummary, getRequestSummary, messageContentFacts } from "./transcript-summary";
+import { turnUsageBreakdown } from "./context-usage";
 import { continuationSource } from "./continuation-source";
 import { attachRequestResults } from "./request-results";
 import { compactionMarksEqual, type TranscriptCompactionMark } from "./transcript-compaction";
@@ -75,6 +76,7 @@ export type AssistantTurnEntry = {
   task?: UiMessage["task"];
   sourceMessages?: UiMessage[];
   continues?: true;
+  requestTotalTokens?: number;
   earlierSegments?: readonly AssistantTurnEntry[];
   reports?: UiMessage[];
   finalMessageId?: string;
@@ -461,6 +463,13 @@ export function buildTranscriptEntries(
       }
     }
     finishAssistantTurn(entry);
+    // 首段折叠标题与最终回答使用同一份合计，不改变各段自己的账本。
+    if (entry.task && entry.task.status !== "running" && entry.earlierSegments) {
+      const first = entry.earlierSegments.find(part => part.task);
+      if (first?.sourceMessages?.some(row => row.role === "user" && !row.steering)) {
+        first.requestTotalTokens = turnUsageBreakdown(getRequestSummary(entry).usage).totalTokens;
+      }
+    }
   }
 
   return { entries, visible };
@@ -605,6 +614,7 @@ function reuseTranscriptEntry(
       previous.anchorId === next.anchorId &&
       previous.task === next.task &&
       previous.continues === next.continues &&
+      previous.requestTotalTokens === next.requestTotalTokens &&
       previous.earlierSegments === next.earlierSegments &&
       previous.reports === next.reports &&
       previous.finalMessageId === next.finalMessageId &&

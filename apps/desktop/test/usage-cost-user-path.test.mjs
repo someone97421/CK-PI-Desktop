@@ -260,7 +260,7 @@ window.usageCostProbe = async () => {
   await until(() => document.querySelector(".turn-usage-cost strong")?.textContent === "≈$0.042", "popover cost row");
   const note = document.querySelector(".turn-usage-cost-help")?.textContent;
   check(note === "Estimated from the model's list prices.", "popover explanation: " + note);
-  check(!document.querySelector(".usage-models"), "单模型不应增加分组");
+  check(document.querySelector(".usage-model-name")?.textContent === "solo", "单模型任务也应列出模型用量");
 
   // 故意让供应商总量不含缓存，验证排序、占比和展开后的明细沿用同一口径。
   const models = [
@@ -270,9 +270,12 @@ window.usageCostProbe = async () => {
   ];
   const renderModels = (inputTokens) => flushSync(() => rootNode.render(<TurnUsageCapsule
     usage={{ inputTokens, cacheReadTokens: 10, cacheWriteTokens: 1, outputTokens: 3, totalTokens: 9 }}
+    mainUsage={{ inputTokens: 4, outputTokens: 1, totalTokens: 5 }}
     usageByModel={models} />));
   renderModels(6);
   flushSync(() => document.querySelector(".turn-usage-capsule").click());
+  check(document.querySelector(".turn-usage-total").textContent === "Main agent 5", "外层应显示主代理全程用量");
+  check(document.querySelector(".usage-details-heading strong").textContent === "20", "浮层合计应包含所有模型");
   const [large, small] = document.querySelectorAll(".usage-model-toggle");
   check(large.querySelector(".usage-model-name").textContent === "large" &&
     large.textContent.includes("75%") && small.textContent.includes("25%"), "分模型顺序或占比错误");

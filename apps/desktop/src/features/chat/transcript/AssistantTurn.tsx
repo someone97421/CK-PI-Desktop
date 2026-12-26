@@ -46,6 +46,7 @@ import {
   reuseReferences,
 } from "../../../lib/transcript-summary";
 import { AssistantTurnBody } from "./AssistantTurnBody";
+import { useRequestUsage } from "./useRequestUsage";
 import { ActionSlotSide } from "./ActionBarSlots";
 import { EntryExtraStack } from "./EntryExtraStack";
 import { TurnChangesCard } from "./TurnChangesCard";
@@ -69,6 +70,7 @@ function assistantTurnPropsEqual(
     previous.entry.anchorId !== next.entry.anchorId ||
     previous.entry.task !== next.entry.task ||
     previous.entry.continues !== next.entry.continues ||
+    previous.entry.requestTotalTokens !== next.entry.requestTotalTokens ||
     previous.entry.earlierSegments !== next.entry.earlierSegments ||
     previous.entry.reports !== next.entry.reports ||
     previous.entry.sourceMessages !== next.entry.sourceMessages ||
@@ -271,7 +273,9 @@ export const AssistantTurn = memo(function AssistantTurn({
   const hasError = summary.hasError;
   const { actionMessage } = summary;
   const request = getRequestSummary(entry);
-  const { metaMessage, latestUsageMessage, usage, streamRate } = request;
+  const { metaMessage, latestUsageMessage } = request;
+  const totals = useRequestUsage(paneSessionId, entry, request);
+  const { usage, mainUsage, streamRate } = totals;
   const modelSource = metaMessage?.modelId ? metaMessage : latestUsageMessage;
   const modelId = modelSource?.modelId;
   const responseModelId = modelSource?.responseModelId;
@@ -341,7 +345,8 @@ export const AssistantTurn = memo(function AssistantTurn({
     >
       <div className="message-col">
         <TurnFilePathsContext.Provider value={filePaths}>
-          <AssistantTurnBody entry={entry} isActive={isActive} delegationsLive={delegationsLive} runtimeActivity={runtimeActivity} />
+          <AssistantTurnBody entry={entry} isActive={isActive} delegationsLive={delegationsLive} runtimeActivity={runtimeActivity}
+            requestUsage={usage} usageIncomplete={totals.incomplete} />
         </TurnFilePathsContext.Provider>
         {/* Mounted with the reply slots, so a streaming turn never grows it;
             plugin entry extras stay beneath it. */}
@@ -351,8 +356,9 @@ export const AssistantTurn = memo(function AssistantTurn({
             modelId={modelId}
             responseModelId={responseModelId}
             usage={usage}
-            usageByModel={request.usageByModel}
-            legacyUsage={request.legacyUsage}
+            mainUsage={mainUsage}
+            usageByModel={totals.usageByModel}
+            legacyUsage={totals.legacyUsage}
             streamRate={streamRate}
           />
         ) : null}

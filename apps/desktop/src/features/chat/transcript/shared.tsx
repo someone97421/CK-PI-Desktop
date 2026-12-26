@@ -168,6 +168,7 @@ export function MessageMeta({
   modelId,
   responseModelId,
   usage,
+  mainUsage,
   usageByModel,
   legacyUsage,
   streamRate,
@@ -176,6 +177,7 @@ export function MessageMeta({
   /** Concrete model the provider reported serving the turn, when it differs. */
   responseModelId?: string;
   usage?: MessageUsage;
+  mainUsage?: MessageUsage;
   usageByModel?: readonly TaskModelUsage[];
   legacyUsage?: MessageUsage[];
   streamRate?: StreamRate;
@@ -210,6 +212,7 @@ export function MessageMeta({
       {usage && showTurnUsage ? (
         <TurnUsageCapsule
           usage={usage}
+          mainUsage={mainUsage}
           usageByModel={usageByModel}
           legacyUsage={legacyUsage}
           throughput={throughput}
