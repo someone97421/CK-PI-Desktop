@@ -169,9 +169,10 @@ export function registerAgentIpc({
   const pendingMedia = new Map<string, { sessionId: string; turnId: string; status?: AgentStatus; cancelled: boolean }>();
   function runtimeAttachments(prepared: PreparedPromptAttachment[]) {
     return prepared.filter(item => item.inlineData || item.mediaRef || item.message.lineRange || item.enhancementRef)
-      .map(({ message, inlineData, mediaRef, fallbackPath }) => ({
+      .map(({ message, inlineData, mediaRef, fallbackPath, pointingImages }) => ({
         path: message.ref, name: message.name, kind: message.kind,
         mimeType: message.mimeType, size: message.size, data: inlineData, mediaRef,
+        ...(pointingImages && { pointingImages }),
         ...(mediaRef && message.kind === "file" ? { mediaSourcePath: fallbackPath } : {}),
         audioUnderstanding: message.audioUnderstanding, videoUnderstanding: message.videoUnderstanding,
         ...(message.lineRange ? { lineRange: message.lineRange } : {}),
@@ -199,7 +200,9 @@ export function registerAgentIpc({
       const results = await runtime.call<(AudioUnderstanding | VideoUnderstanding | { sizeError: string })[]>("agent.prepareMedia", {
         sessionId, requestId, scratchDir: join(dataDir, "scratch", sessionId), text: text.trim(),
         ...(status ? { audioEnhancement, videoEnhancement } : { expectedTurnId: turnId }),
-        clips: targets.map(item => ({ mediaRef: item.enhancementRef, name: item.message.name })),
+        clips: targets.map(({ enhancementRef, message, pointingImages }) => ({
+          mediaRef: enhancementRef, name: message.name, ...(pointingImages && { pointingImages }),
+        })),
       });
       if (job.cancelled) throw new Error("已取消媒体理解");
       if (results.length !== targets.length) throw new Error("媒体理解结果不完整");

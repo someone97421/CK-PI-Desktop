@@ -446,7 +446,7 @@ export function createQueueSlice({
       return get().sendPrompt(content, draft, sessionId);
     },
 
-    sendPrompt: async (content, draft, requestedSessionId, onAccepted) => {
+    sendPrompt: async (content, draft, requestedSessionId, onAccepted, source) => {
       let sessionId = requestedSessionId ?? get().activeSessionId;
       const target = get().sessions.find((session) => session.id === sessionId) ?? (sessionId ? { id: sessionId } : undefined);
       const leadingTask = draft?.fileReferences.find((reference) => reference.kind === "task")?.path;
@@ -478,7 +478,7 @@ export function createQueueSlice({
         // Capture this session's immutable annotation objects before awaiting the host.
         // Only accepted, unchanged objects are consumed; edits/new attachments survive.
         const annotationSessionId = sessionId;
-        const annotations = get().responseAnnotations[annotationSessionId] ?? [];
+        const annotations = source === "voice-float" ? [] : get().responseAnnotations[annotationSessionId] ?? [];
         const outgoing = responseAnnotationPrompt(content, annotations);
         const consumeAnnotations = () => set((state) => {
           const current = state.responseAnnotations[annotationSessionId] ?? [];

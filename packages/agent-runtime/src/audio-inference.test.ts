@@ -44,6 +44,21 @@ it.each([["audio/wav", ""], ["audio/wav", "当前正文"], ["video/mp4", "描述
   ]);
 });
 
+it("一次增强请求按顺序带上录音和带时间戳的指引页，不改写提示词", async () => {
+  const { input, request } = fixture();
+  input.provider.modelConfig.input = ["text", "image"];
+  const pointingImages = ["BAUG", "BwgJ"].map(data => mediaStore.transientBase64(data, "image/webp"));
+  await inferMedia({ ...input, pointingImages });
+  expect(request).toHaveBeenCalledTimes(1);
+  const body = JSON.parse(String(request.mock.calls[0][1]?.body));
+  expect(body.systemInstruction.parts).toEqual([{ text: "系统" }]);
+  expect(body.contents).toEqual([{ role: "user", parts: [
+    { inlineData: { mimeType: "audio/wav", data: "AQID" } },
+    { inlineData: { mimeType: "image/webp", data: "BAUG" } },
+    { inlineData: { mimeType: "image/webp", data: "BwgJ" } },
+  ] }]);
+});
+
 it.each(["omit", "low", "high"] as const)("Responses 音频请求使用所选推理档位 %s，并脱敏参数错误", async thinkingLevel => {
   const { input, request } = fixture();
   const modelId = "audio-model";

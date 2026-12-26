@@ -1,3 +1,6 @@
+import { isMediaReference, type MediaReference } from "./media-reference.js";
+import type { MessageAttachment } from "./types/messages.js";
+
 export type VideoTransport = "base64" | "url";
 export type AudioTransport = VideoTransport | "data-format";
 export type LitterboxExpiration = "1h" | "12h" | "24h" | "72h";
@@ -27,10 +30,27 @@ export const LITTERBOX_MAX_FILE_BYTES = 1_000_000_000;
 export const DEFAULT_INLINE_AUDIO_MB = 10;
 export const DEFAULT_INLINE_VIDEO_MB = 20;
 
+const recordingName = /^pi-voice-([1-9]\d*)(?:-([a-f0-9]{32}))?\.wav$/;
+
 /** 录音沿用 WAV 附件，文件名中的时长供两端离线展示。 */
 export function voiceDurationMs(name?: string, mimeType?: string): number | undefined {
-  const match = mimeType === "audio/wav" && name?.match(/^pi-voice-([1-9]\d*)\.wav$/);
+  const match = mimeType === "audio/wav" && name?.match(recordingName);
   return match && Number.isSafeInteger(Number(match[1])) ? Number(match[1]) : undefined;
+}
+
+/** 配对标记随附件名穿过草稿和历史。只取同一次录音的指引页，不按相邻位置猜测。 */
+export function voicePointingImages(voice: MessageAttachment, attachments: readonly MessageAttachment[]): MediaReference[] | undefined {
+  const group = voice.mimeType === "audio/wav" && voice.name.match(recordingName)?.[2];
+  if (!group) return;
+  const pages = new Map<number, MediaReference>();
+  for (const { kind, name, ref, mimeType, size } of attachments) {
+    if (kind !== "image" || mimeType !== "image/webp") continue;
+    const match = name.match(/^pi-point-(\d+)-\d+ms-([a-f0-9]{32})\.webp$/);
+    if (match?.[2] !== group) continue;
+    const image = { ref, mimeType, size };
+    if (isMediaReference(image)) pages.set(Number(match[1]), image);
+  }
+  if (pages.size) return [...pages].sort(([a], [b]) => a - b).map(([, image]) => image);
 }
 
 export type MediaInputCapabilities = {

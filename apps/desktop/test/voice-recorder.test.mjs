@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import * as shortcuts from "../electron/shared/voice-shortcut.ts";
 
 // 用实际组件的事件处理函数，模拟麦克风和渲染，不依赖系统输入法或音频设备。
 const source = await readFile(new URL("../src/features/chat/composer/VoiceRecorder.tsx", import.meta.url), "utf8");
@@ -34,7 +35,9 @@ function mount({ hasAudio = true, failOnce = false, click = false, pet = false, 
     },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "react-i18next": { useTranslation: () => ({ i18n: { language: "zh" } }) },
-    "./voice-shortcut": { rightAltRecordingEnabled: () => shortcut },
+    "./voice-shortcut": { voiceShortcutEnabled: () => shortcut, voiceBinding: () => shortcuts.defaultVoiceBinding,
+      globalVoiceShortcutEnabled: () => false, voiceShortcutCapturing: () => false },
+    "../../../../electron/shared/voice-shortcut": shortcuts,
     "../../../stores/app-store": { useAppStore: { getState: () => ({}) } },
     "../../../lib/notification-sound": { playNotificationChime: (_, kind) => {
       assert.equal(kind, "recordingStopped");
@@ -87,7 +90,7 @@ function mount({ hasAudio = true, failOnce = false, click = false, pet = false, 
     return type => nodes.find(n => n.type === type)?.props;
   }
   const key = (code, extra) => {
-    const event = { code, key: code, target: input, altKey: true, preventDefault() { this.prevented = true; },
+    const event = { code, key: code, target: input, ctrlKey: false, metaKey: false, shiftKey: false, altKey: true, preventDefault() { this.prevented = true; },
       stopPropagation() { this.stopped = true; }, ...extra };
     handlers.keydown(event);
     return event;
@@ -100,6 +103,24 @@ function mount({ hasAudio = true, failOnce = false, click = false, pet = false, 
   return { calls, handlers, key, render, document, advance: ms => { time += ms; },
     release(ms = 400) { time += ms; handlers.keyup({ code: "AltRight", preventDefault() {} }); } };
 }
+
+test("自定义组合键和鼠标侧键替换右 Alt，长按只生成一次录音", () => {
+  for (const code of ["KeyK", "Mouse3"]) {
+    const binding = { ...shortcuts.defaultVoiceBinding, code, ctrl: true };
+    const r = mount({ settings: { binding, shortcut: true, pointing: false } });
+    assert.deepEqual(r.calls, []);
+    const mods = { ctrlKey: true, altKey: false, shiftKey: false, metaKey: false };
+    const mouse = { ...mods, button: 3, preventDefault() {}, stopPropagation() {} };
+    if (code === "Mouse3") r.handlers.mousedown(mouse);
+    else r.key(code, mods);
+    r.key("ControlLeft", { ...mods, key: "Control", repeat: true });
+    assert.deepEqual(r.calls, [0]);
+    r.advance(400);
+    if (code === "Mouse3") r.handlers.mouseup(mouse);
+    else r.handlers.keyup({ code, preventDefault() {} });
+    assert.deepEqual(r.calls, [0, "finish"]);
+  }
+});
 
 test("远控语音键按下即录，短按再点结束，长按松手结束", () => {
   for (const duration of [80, 320]) {
@@ -287,6 +308,7 @@ test("主窗口录音时解除后台节流，宠物只可控制当前录音，�
   const channel = "voice:recorder";
   const { acquireBackgroundLease } = await import("../electron/main/live-voice/background-lease.ts");
   runInNewContext(outputText, { exports, Buffer, require: () => ({ VOICE_RECORDER: channel, acquireBackgroundLease,
+    registerGlobalVoice: () => ({ reset() {}, configure() {}, visible: false }),
     samplePointing: async () => ({ crop: Uint8Array.of(1, 2), overview: Uint8Array.of(3) }),
   }), process: { platform: "win32" } });
   const ipc = new EventEmitter(), sender = new EventEmitter(), win = new EventEmitter();

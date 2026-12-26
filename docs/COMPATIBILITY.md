@@ -30,7 +30,7 @@
 | COMPAT-014 | 已替换 | 计划审批本地权限偏好 | 2026-11-17 |
 | COMPAT-015 | 保留 | 插件市场旧目录字段与元数据刷新 | 2026-11-18 |
 | COMPAT-016 | 保留 | 项目目录替换时保留数据绑定 | 2026-11-22 |
-| COMPAT-017 | 保留 | 旧附件记录、源码行引用与音视频理解结果 | 2026-12-17 |
+| COMPAT-017 | 保留 | 旧附件记录、源码行引用与音视频理解结果 | 2026-12-26 |
 | COMPAT-018 | 保留 | 旧单文件夹项目、附加指令与本地目录共享 | 2026-12-21 |
 | COMPAT-019 | 部分保留 | 旧聊天设置、技能文本与 Anthropic 模型绑定 | 2026-12-02 |
 | COMPAT-020 | 已移除 | 子代理状态栏的旧执行计数回退 | 2026-12-02 |
@@ -199,7 +199,9 @@
 
 - **来源与替代**　上游 #2129（`7b8c31690`）。消息附件、队列附件和转录附件块增加可选 `lineRange`，按从 1 开始的闭区间记录。旧记录缺少该字段时继续按原类型读取。
 - **入口**　`packages/shared/src/file-line-reference.ts` 校验范围，`apps/desktop/electron/main/prompt-attachments.ts` 准备附件，`crates/host-core/src/sessions.rs` 读写转录附件块。源码行引用发送时读取实际文件内容，历史只保存引用元数据。
-- **音视频理解**　附件块可选 `audioUnderstanding` / `videoUnderstanding`，分别保存 `audioId` / `videoId` 及 `text`、`providerId`、`modelId`、`createdAt`、`promptHash`，不混入正文。保留原音频 ID 算法与设置，视频独立使用 `video_` 前缀和 `videoEnhancement`，默认关闭。旧消息无需补写或迁移。
+- **音视频理解**　附件块可选 `audioUnderstanding` / `videoUnderstanding`，分别保存 `audioId` / `videoId` 及 `text`、`providerId`、`modelId`、`createdAt`、`promptHash`，不混入正文。视频独立使用 `video_` 前缀和 `videoEnhancement`，默认关闭。
+- **指哪说哪**　新录音与指引页通过同条消息内附件名的配对标记关联，带图的 `audioId` 由音频和有序图片引用共同确定。普通音频及未标记的旧录音沿用原 ID 和时长识别，回听时不推测图片归属，无需迁移。
+- **录音快捷键**　沿用本机 `pi.desktop.voiceRecordRightAlt` 保存启用状态，保留旧版显式关闭的选择。未设置时默认启用右 Alt；自定义绑定和全局监听单独保存，全局默认关闭。
 - **验证依据**　`sessions.rs` 附件往返用例覆盖旧附件、源码行引用与音视频摘要。
 
 ### COMPAT-018：旧单文件夹项目、附加指令与本地目录共享

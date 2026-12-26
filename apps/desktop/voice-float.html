@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:* ws://127.0.0.1:*;"
+    />
+    <title>语音 · Voice</title>
+    <link rel="stylesheet" href="./src/voice-float.css" />
+  </head>
+  <body>
+    <main>
+      <div class="track">
+        <span id="phase" role="status">等待连接 · Connecting…</span>
+        <time></time>
+        <div id="wave" aria-hidden="true"></div>
+        <button id="cancel" hidden>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" /></svg>
+        </button>
+        <button id="stop" hidden>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2" fill="currentColor" stroke="none" /></svg>
+        </button>
+        <button id="send" hidden aria-keyshortcuts="Enter">
+          <span></span>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 3v5a1 1 0 0 1-1 1H3m3.5-3.5L3 9l3.5 3.5" /></svg>
+        </button>
+      </div>
+      <div class="details">
+        <bdi id="session"></bdi>
+        <span id="images" hidden></span>
+        <span id="hint" hidden></span>
+        <span id="error" role="alert"></span>
+      </div>
+    </main>
+    <script type="module" src="./src/voice-float.ts"></script>
+  </body>
+</html>

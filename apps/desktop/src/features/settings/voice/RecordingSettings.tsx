@@ -1,29 +1,69 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SettingsMenuSelect, type MenuSelectOption } from "../../../components/settings/SettingsMenuSelect";
-import { Button, Input, SettingsToggle } from "../../../components/ui";
+import { defaultVoiceBinding, voiceShortcutLabel } from "../../../../electron/shared/voice-shortcut";
+import { IconSnapshot } from "../../../components/icons";
+import { Button, Input, SettingsToggle, TooltipButton } from "../../../components/ui";
 import {
   captureVoice, defaultRecordingTimeout, microphoneId, recordingTimeoutSeconds, selectMicrophone,
   publishRecorderSettings, setRecordingTimeout, setVoicePointing, voicePointingEnabled,
 } from "../../chat/composer/voice-capture";
-import { rightAltRecordingEnabled, setRightAltRecording } from "../../chat/composer/voice-shortcut";
+import {
+  captureVoiceShortcut, globalVoiceShortcutEnabled, setGlobalVoiceShortcutEnabled, setVoiceBinding,
+  setVoiceShortcutEnabled, voiceBinding, voiceShortcutEnabled,
+} from "../../chat/composer/voice-shortcut";
 import { SettingsCard, SettingsRow } from "../primitives";
+
+function localShortcut() {
+  return { shortcut: voiceShortcutEnabled(), binding: voiceBinding(), global: globalVoiceShortcutEnabled() };
+}
 
 export function RecordingSettings() {
   const { t } = useTranslation();
   const [device, setDevice] = useState(microphoneId);
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
   const [listFailed, setListFailed] = useState(false);
-  const [shortcut, setShortcut] = useState(rightAltRecordingEnabled);
+  const [local, setLocal] = useState(localShortcut);
+  const [capturing, setCapturing] = useState(false);
   const [pointing, setPointing] = useState(voicePointingEnabled);
   const [timeoutSeconds, setTimeoutSeconds] = useState(recordingTimeoutSeconds);
   const [inherited, setInherited] = useState(window.piDesktop?.voicePointing?.settings);
   useEffect(() => {
-    const sync = () => setInherited(window.piDesktop?.voicePointing?.settings);
+    const sync = () => {
+      setInherited(window.piDesktop?.voicePointing?.settings);
+      setLocal(localShortcut());
+    };
     window.addEventListener("pi-desktop:voice-settings", sync);
     return () => window.removeEventListener("pi-desktop:voice-settings", sync);
   }, []);
   const [error, setError] = useState("");
+  const shortcut = inherited ?? local;
+  const resetLabel = t("settings.shortcutReset", { action: t("settings.recording.shortcut") });
+  function saveShortcut(save: () => void) {
+    try {
+      save();
+      publishRecorderSettings();
+      setError("");
+    } catch { setError("settings.shortcutSaveFailed"); }
+  }
+
+  useLayoutEffect(() => {
+    if (!capturing || inherited) return;
+    const release = captureVoiceShortcut(binding => {
+      setCapturing(false);
+      if (!binding) return;
+      try {
+        setVoiceBinding(binding);
+        setError("");
+      } catch { setError("settings.shortcutSaveFailed"); }
+    });
+    publishRecorderSettings();
+    return () => {
+      release();
+      publishRecorderSettings();
+    };
+  }, [capturing, inherited]);
+
   const capture = useRef<ReturnType<typeof captureVoice> | null>(null);
   const [level, setLevel] = useState<number | "waiting" | null>(null);
   const active = typeof level === "number";
@@ -141,14 +181,31 @@ export function RecordingSettings() {
         </div>
       </SettingsRow>
       <SettingsRow title={t("settings.recording.shortcut")} description={t("settings.recording.shortcutHint")}>
-        <SettingsToggle label={t("settings.recording.shortcut")} disabled={!!inherited} checked={inherited?.shortcut ?? shortcut} onChange={() => {
-          try {
-            setRightAltRecording(!shortcut);
-            publishRecorderSettings();
-            setShortcut(!shortcut);
-            setError("");
-          } catch { setError("settings.shortcutSaveFailed"); }
-        }} />
+        <div className="shortcut-row-controls">
+          <button type="button" disabled={!!inherited} aria-pressed={capturing}
+            className={`shortcut-recorder${capturing ? " recording" : ""}`}
+            aria-label={t("settings.shortcutChange", { action: t("settings.recording.shortcut") })}
+            onClick={() => setCapturing(!capturing)} onBlur={() => setCapturing(false)}>
+            {capturing ? <span className="shortcut-recording-label">{t("settings.recording.capturing")}</span>
+              : voiceShortcutLabel(shortcut.binding ?? defaultVoiceBinding)}
+          </button>
+          <TooltipButton type="button" className="shortcut-reset" tooltip={resetLabel} ariaLabel={resetLabel}
+            disabled={!!inherited} onClick={() => saveShortcut(() => setVoiceBinding(defaultVoiceBinding))}>
+            <IconSnapshot size={13} />
+          </TooltipButton>
+          <SettingsToggle label={t("settings.recording.shortcut")} disabled={!!inherited} checked={shortcut.shortcut}
+            onChange={() => saveShortcut(() => {
+              if (shortcut.shortcut && shortcut.global) setGlobalVoiceShortcutEnabled(false);
+              setVoiceShortcutEnabled(!shortcut.shortcut);
+            })} />
+        </div>
+      </SettingsRow>
+      <SettingsRow title={t("settings.recording.globalShortcut")} description={t("settings.recording.globalShortcutHint")}>
+        <SettingsToggle label={t("settings.recording.globalShortcut")} disabled={!!inherited} checked={shortcut.global ?? false}
+          onChange={() => saveShortcut(() => {
+            if (!shortcut.global && !shortcut.shortcut) setVoiceShortcutEnabled(true);
+            setGlobalVoiceShortcutEnabled(!shortcut.global);
+          })} />
       </SettingsRow>
       {window.piDesktop?.voicePointing && <SettingsRow title={t("settings.recording.pointing")} description={t("settings.recording.pointingHint")}>
         <SettingsToggle label={t("settings.recording.pointing")} disabled={!!inherited} checked={inherited?.pointing ?? pointing} onChange={() => {

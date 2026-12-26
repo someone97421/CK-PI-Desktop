@@ -7,7 +7,8 @@ import { PLUGIN_REFERENCE_OFFER, PLUGIN_REFERENCE_RESULT } from "@pi-desktop/sha
 import { attachRendererHealthPort, RENDERER_HEALTH_PORT } from "../shared/renderer-health";
 import { onBrowserElement } from "./browser-element";
 import { NATIVE_DROP_SELECTION } from "../shared/composer-file-transfer";
-import { VOICE_POINTING, VOICE_RECORDER, type PointingBridge, type RecorderCommand } from "../shared/voice-pointing";
+import { VOICE_FLOAT, VOICE_POINTING, VOICE_RECORDER, type PointingBridge, type RecorderCommand,
+  type VoiceFloatAction, type VoiceFloatState, type VoiceGlobalCommand } from "../shared/voice-pointing";
 
 const LOCALE_ARGUMENT_PREFIX = "--pi-desktop-locale=";
 
@@ -30,6 +31,12 @@ const api = {
     claimRecorder: input => ipcRenderer.invoke(VOICE_RECORDER, input),
     releaseRecorder: id => ipcRenderer.send(VOICE_RECORDER, { end: id }),
     publishSettings: settings => ipcRenderer.send(VOICE_RECORDER, { settings }),
+    updateFloat: state => ipcRenderer.send(VOICE_FLOAT, state),
+    onGlobalCommand: listener => {
+      const receive = (_: Electron.IpcRendererEvent, command: VoiceGlobalCommand) => listener(command);
+      ipcRenderer.on(VOICE_FLOAT, receive);
+      return () => { ipcRenderer.removeListener(VOICE_FLOAT, receive); };
+    },
     setRecorderStatus: status => ipcRenderer.send(VOICE_RECORDER, status),
     onRecorderCommand: listener => {
       const receive = (_: Electron.IpcRendererEvent, command: RecorderCommand) => listener(command);
@@ -91,6 +98,13 @@ ipcRenderer.on(RENDERER_HEALTH_PORT, ({ ports }) => {
   if (ports.length === 1) attachRendererHealthPort(ports[0], window);
 });
 
-contextBridge.exposeInMainWorld("piDesktop", api);
+if (location.pathname.endsWith("/voice-float.html")) {
+  contextBridge.exposeInMainWorld("voiceFloat", {
+    action: (action: VoiceFloatAction) => ipcRenderer.send(VOICE_FLOAT, action),
+    onState: (listener: (state: VoiceFloatState) => void) => {
+      ipcRenderer.on(VOICE_FLOAT, (_, state) => listener(state));
+    },
+  });
+} else contextBridge.exposeInMainWorld("piDesktop", api);
 
 export type PiDesktopPreloadApi = typeof api;

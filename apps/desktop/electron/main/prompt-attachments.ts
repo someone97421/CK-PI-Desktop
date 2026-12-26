@@ -38,6 +38,7 @@ import {
   mediaInlineBytes,
   mediaUploadOptions,
   inlineMediaSizeError,
+  voicePointingImages,
   type MediaInputCapabilities,
   type AgentPromptAttachment,
   type MessageAttachment,
@@ -94,6 +95,7 @@ export type PreparedPromptAttachment = {
   inlineData?: string;
   mediaRef?: MediaReference;
   enhancementRef?: MediaReference;
+  pointingImages?: MediaReference[];
 };
 
 function pathInside(root: string, candidate: string): boolean {
@@ -431,6 +433,15 @@ export async function preparePromptAttachments(
       if (inlineBytes < budget) break;
     }
     if (inlineBytes >= budget) throw new Error(`附件的 Base64 合计已达到 ${budget / 1_000_000} MB 请求上限，请减少附件、缩小文件或分段发送。`);
+  }
+  // 主模型不能看图时也保留指引页的存储引用，交由音频模型按自身能力选择。
+  if (enhanceAudio) {
+    const messages = prepared.map(item => item.message);
+    for (const item of prepared) {
+      if (item.enhancementRef?.mimeType.startsWith("audio/")) {
+        item.pointingImages = voicePointingImages(item.message, messages);
+      }
+    }
   }
   return prepared;
 }

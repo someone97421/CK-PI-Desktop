@@ -449,6 +449,8 @@ export function createHostRuntime({
           sendToRenderer(IPC.event.toast, { message: toast });
         }
       })();
+    } else if (method === "keyboard.voiceShortcut") {
+      plugins.globalVoice?.key(params as import("../ipc/voice-global").VoiceKeyEvent);
     } else if (method === "keyboard.rightAltReleased") {
       const { id, first } = params as { id: number; first: boolean };
       plugins.rightAltReleased(id, first);
@@ -560,6 +562,7 @@ export function createHostRuntime({
   runtimeState.host = h;
   try {
     await h.handshake();
+    plugins.globalVoice?.sync();
     await h.call("network.configureSystemProxyRelay", {
       url: systemProxyRelayUrl,
     });

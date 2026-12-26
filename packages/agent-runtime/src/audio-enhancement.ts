@@ -5,6 +5,7 @@ import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { isMediaReference, type AudioUnderstanding, type VideoUnderstanding, type MediaReference, type SessionThinkingLevel, type UiMessage } from "@pi-desktop/shared";
 import { inferMedia, MediaSizeError } from "./audio-inference.js";
+import { visionFromModelConfig } from "./model-capabilities.js";
 import type { RuntimeProviderConfig } from "./provider-binding.js";
 
 export type MediaEnhancement = {
@@ -15,10 +16,21 @@ export type MediaEnhancement = {
 };
 export type Enhancements = { audioEnhancement?: MediaEnhancement; videoEnhancement?: MediaEnhancement };
 type Understanding = AudioUnderstanding | VideoUnderstanding;
-type Clip = { mediaRef: MediaReference; name: string };
+type Clip = { mediaRef: MediaReference; name: string; pointingImages?: MediaReference[] };
 type TextMessage = { role: "user" | "assistant"; text: string };
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 export const mediaIdFor = (ref: MediaReference) => `${ref.mimeType.startsWith("video/") ? "video" : "audio"}_${ref.ref.slice("attachments/".length, "attachments/".length + 24)}`;
+
+// 同一段声音搭配不同指引页时，摘要缓存、并发去重和回听都必须独立。
+function clipId({ mediaRef, pointingImages }: Clip) {
+  if (!pointingImages?.length) return mediaIdFor(mediaRef);
+  return `audio_${digest(JSON.stringify([mediaRef.ref, ...pointingImages.map(image => image.ref)])).slice(0, 24)}`;
+}
+
+function inferenceClip(clip: Clip, provider: RuntimeProviderConfig): Clip {
+  if (!clip.pointingImages || visionFromModelConfig(provider.modelConfig)) return clip;
+  return { mediaRef: clip.mediaRef, name: clip.name };
+}
 
 export function enhancementFor(config: Enhancements, mime: string) {
   return mime.startsWith("video/") ? config.videoEnhancement : mime.startsWith("audio/") ? config.audioEnhancement : undefined;
@@ -81,8 +93,9 @@ export async function prepareMedia(config: Enhancements, clips: Clip[], text: st
     const video = clip.mediaRef.mimeType.startsWith("video/");
     const dir = join(scratchDir, video ? "video-understanding" : "audio-understanding");
     await mkdir(dir, { recursive: true });
+    const input = inferenceClip(clip, provider);
     const request = digest(JSON.stringify([provider.id, provider.modelId, thinkingLevel, promptHash, text, history]));
-    const file = join(dir, `${request}-${id}.json`);
+    const file = join(dir, `${request}-${id}${input.pointingImages ? "-vision" : ""}.json`);
     try {
       const saved = JSON.parse(await readFile(file, "utf8")) as Understanding;
       if (("videoId" in saved ? saved.videoId : saved.audioId) === id && saved.providerId === provider.id && saved.modelId === provider.modelId &&
@@ -90,7 +103,7 @@ export async function prepareMedia(config: Enhancements, clips: Clip[], text: st
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
     }
-    const answer = await inferMedia({ provider, thinkingLevel, ...clip, systemPrompt: prompt, history, text, signal });
+    const answer = await inferMedia({ provider, thinkingLevel, ...input, systemPrompt: prompt, history, text, signal });
     const result = { ...(video ? { videoId: id } : { audioId: id }), text: answer, providerId: provider.id, modelId: provider.modelId, createdAt: new Date().toISOString(), promptHash };
     const tmp = `${file}.${randomUUID()}.tmp`;
     await writeFile(tmp, JSON.stringify(result));
@@ -99,7 +112,7 @@ export async function prepareMedia(config: Enhancements, clips: Clip[], text: st
   }
   const results = await Promise.allSettled(clips.map(clip => {
     if (!isMediaReference(clip.mediaRef)) throw new Error("无效的媒体附件引用");
-    const key = mediaIdFor(clip.mediaRef);
+    const key = clipId(clip);
     if (!pending.has(key)) pending.set(key, understand(clip, key));
     return pending.get(key)!;
   }));
@@ -119,11 +132,12 @@ export class SessionMedia {
 
   constructor(public enhancements: Enhancements) {}
 
-  register(file: { path: string; name: string; mimeType?: string; size?: number }): string | undefined {
+  register(file: { path: string; name: string; mimeType?: string; size?: number; pointingImages?: MediaReference[] }): string | undefined {
     const mediaRef = { ref: file.path, mimeType: file.mimeType, size: file.size };
     if (!isMediaReference(mediaRef) || !enhancementFor(this.enhancements, mediaRef.mimeType)) return;
-    const id = mediaIdFor(mediaRef);
-    this.clips.set(id, { mediaRef, name: file.name });
+    const clip = { mediaRef, name: file.name, pointingImages: file.pointingImages };
+    const id = clipId(clip);
+    this.clips.set(id, clip);
     return id;
   }
 
@@ -140,7 +154,7 @@ export class SessionMedia {
     const label = kind === "audio" ? "音频" : "视频";
     if (!clip?.mediaRef.mimeType.startsWith(`${kind}/`)) throw new Error(`当前会话中找不到该${label}`);
     if (!prompt.trim()) throw new Error(`请提供本次${label}理解任务`);
-    const text = await inferMedia({ ...clip, provider: config.provider, thinkingLevel: config.thinkingLevel,
+    const text = await inferMedia({ ...inferenceClip(clip, config.provider), provider: config.provider, thinkingLevel: config.thinkingLevel,
       systemPrompt: prompt, text: "", history: [], signal });
     return { content: [{ type: "text" as const, text }], details: { [`${kind}Id`]: id } };
   }

@@ -589,14 +589,16 @@ export function useComposerDraft({
       }
       commitEditorDom();
     };
-    const onWindowBlur = () => persistDraft();
+    const saveLiveDraft = () => persistDraft();
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("focus", onVisibility);
-    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("blur", saveLiveDraft);
+    window.addEventListener("pi-desktop:snapshot-draft", saveLiveDraft);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("focus", onVisibility);
-      window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("blur", saveLiveDraft);
+      window.removeEventListener("pi-desktop:snapshot-draft", saveLiveDraft);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- callbacks close over refs
   }, []);

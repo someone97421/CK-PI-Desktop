@@ -532,6 +532,11 @@ export function Composer({
       ) &&
       (provider.hasSecret || provider.authKind === "none");
   const target = recordingTarget(provider, selectedBinding, providers, settings?.audioEnhancement);
+  let pointingVision = selectedBinding?.supportsImages ?? (selectedModelInfo && modelMatchesFilter(selectedModelInfo, "vision"));
+  if (pointingVision === false && target && target.model !== selectedBinding) {
+    const info = providerModels[target.provider.id]?.find(candidate => sameComposerModelId(candidate.modelId, target.model.id));
+    pointingVision = target.model.supportsImages ?? (info && modelMatchesFilter(info, "vision"));
+  }
   const voice = useVoiceSubmission(draft,
     modelReady && !sendBlocked && !nativeSession && !remoteSession && !revisionPlan && attachmentsAllowed && !!target,
     JSON.stringify([provider?.id, modelId, provider?.apiStyle, target?.provider.id, target?.model.id, target?.provider.apiStyle, target?.model.maxInlineAudioMB, target?.uploadsRecording]),
@@ -839,7 +844,7 @@ export function Composer({
             runStartedAt={activeRunStartedAt}
             runTiming={activeRunTiming}
             voiceRecorder={<VoiceRecorder {...voice} remote={document.documentElement.dataset.webRemote === "true"}
-              supportsImages={selectedBinding?.supportsImages ?? (selectedModelInfo && modelMatchesFilter(selectedModelInfo, "vision"))} />}
+              supportsImages={pointingVision} />}
             submit={submitFromComposer}
           />
         </div>

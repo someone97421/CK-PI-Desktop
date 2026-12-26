@@ -1,4 +1,4 @@
-//! 桌面录音的右 Alt 松键通知，以及 Windows 系统保留快捷键。
+//! 桌面录音热键、右 Alt 松键通知，以及 Windows 系统保留快捷键。
 //!
 //! Electron's `globalShortcut` uses `RegisterHotKey` on Windows. The shell
 //! reserves Alt+Space for the active window system menu, so that API can
@@ -9,6 +9,19 @@
 //! The notify channel is stored as a weak sender. A strong clone would keep
 //! the stdout writer thread alive after stdin EOF, so `serve()` could never
 //! return on Windows (issue #211).
+
+#[cfg(any(windows, target_os = "macos"))]
+mod voice_shortcut;
+#[cfg(any(windows, target_os = "macos"))]
+pub use voice_shortcut::watch_voice_shortcut;
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn watch_voice_shortcut(
+    _params: serde_json::Value,
+    _tx: &tokio::sync::mpsc::UnboundedSender<String>,
+) -> bool {
+    false
+}
 
 #[cfg(any(windows, target_os = "macos"))]
 fn notify_release(tx: &tokio::sync::mpsc::UnboundedSender<String>, id: u64, first: bool) {

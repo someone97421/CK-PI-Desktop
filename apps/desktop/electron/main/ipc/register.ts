@@ -333,7 +333,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     assertMainWindowSender,
   };
   const voiceRecorder = registerVoiceRecorder(ipcMain, getMainWindow, getHost, error =>
-    logger.app("diagnostics", "warn", "右 Alt 录音监听失败", { data: String(error) }),
+    logger.app("diagnostics", "warn", "录音快捷键或浮条异常", { data: String(error) }),
     event => plugins.sendLanEvent("sidepanel.voice", event));
   ipcMain.handle(VOICE_POINTING, (event, ...args: Parameters<typeof samplePointing>) => {
     assertMainWindowSender(event);

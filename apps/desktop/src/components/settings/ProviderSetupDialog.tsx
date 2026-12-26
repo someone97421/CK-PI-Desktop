@@ -81,7 +81,7 @@ function initialServiceId(
   if (initialService) return initialService;
   if (!initialDraft) return serviceIdFor(provider);
   return initialDraft.apiStyle === OPENCODE_GO_API_STYLE
-    ? NAMED_ENDPOINT_PRESETS.find((preset) => preset.apiStyle === OPENCODE_GO_API_STYLE)?.id ??
+    ? NAMED_ENDPOINT_PRESETS.find((preset) => preset.apiStyle === OPENCODE_GO_API_STYLE && preset.baseUrl === initialDraft.baseUrl)?.id ??
         CUSTOM_SERVICE
     : CUSTOM_SERVICE;
 }
@@ -131,11 +131,12 @@ export function ProviderSetupDialog({
   const [name, setName] = useState(() => initialDraft?.name ?? initialName(provider));
   const [baseUrl, setBaseUrl] = useState(() => initialDraft?.baseUrl ?? initialBaseUrl(provider));
   const [apiKey, setApiKey] = useState("");
+  const [copyKeySourceId, setCopyKeySourceId] = useState(initialDraft?.keySourceId);
   const [clearSavedApiKey, setClearSavedApiKey] = useState(false);
   const [apiStyle, setApiStyle] = useState<CatalogApiStyle>(() =>
     initialDraft?.apiStyle ?? normalizeApiStyle(provider?.apiStyle),
   );
-  const [headerPairs, setHeaderPairs] = useState(() => recordToPairs(provider?.headers));
+  const [headerPairs, setHeaderPairs] = useState(() => recordToPairs(initialDraft?.headers ?? provider?.headers));
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [models, setModels] = useState<ModelBinding[]>(initialDraft?.models ?? provider?.models ?? []);
   const [saving, setSaving] = useState(false);
@@ -149,6 +150,21 @@ export function ProviderSetupDialog({
   const [choosing, setChoosing] = useState(false);
   const [serviceChanged, setServiceChanged] = useState(false);
   const chooserOpen = choosing || !service;
+
+  useEffect(() => {
+    if (!copyKeySourceId) return;
+    let current = true;
+    void api.getProviderSecret(copyKeySourceId).then(({ value }) => {
+      if (!current) return;
+      if (!value) throw new Error(t("settings.copyProviderKeyMissing"));
+      setApiKey(value);
+    }).catch((error) => {
+      if (current) showToast(error instanceof Error ? error.message : String(error), { variant: "error" });
+    }).finally(() => {
+      if (current) setCopyKeySourceId(undefined);
+    });
+    return () => { current = false; };
+  }, [copyKeySourceId, showToast, t]);
 
   useEffect(() => {
     if (editing || !chooserOpen) return;
@@ -206,19 +222,24 @@ export function ProviderSetupDialog({
         format: t(API_STYLE_LABEL_KEYS[resolvedApiStyle]),
       })
     : undefined;
-  const baseUrlIssue = getBaseUrlIssue(resolvedBaseUrl);
+  // 已保存的 HTTP 地址原样复制；带参数的旧地址可以保存，但不交给只接受标准基址的探测器。
+  const copiedUrl = initialDraft?.baseUrl === resolvedBaseUrl;
+  const discoveryUrlIssue = getBaseUrlIssue(resolvedBaseUrl);
+  const baseUrlIssue = copiedUrl && /^https?:\/\//i.test(resolvedBaseUrl) && URL.canParse(resolvedBaseUrl)
+    ? null : discoveryUrlIssue;
   const baseUrlError =
     baseUrlTouched && baseUrlIssue ? t("settings.baseUrlInvalid") : undefined;
   const requiresApiStyleChoice = custom && needsCustomApiStyleChoice(apiStyle, provider?.apiStyle);
   const accountOnlyApiStyle = isAccountOnlyApiStyle(apiStyle);
   const requestBaseUrl = normalizeBaseUrlInput(resolvedBaseUrl, resolvedApiStyle);
-  // Named add-path waits for a key so picking a vendor does not 401-probe.
-  // Editing reuses the stored secret. Custom still probes a valid URL alone.
+  // 换地址后仅手动拉取，避免编辑过程中把副本的密钥或请求头发往新服务。
+  const manualOnly = Boolean(initialDraft && (!copiedUrl || (initialDraft.authKind !== "none" && !apiKey.trim())));
   const discoveryActive =
     !pluginCatalogSetup &&
     Boolean(service) &&
     !requiresApiStyleChoice &&
-    !baseUrlIssue &&
+    !copyKeySourceId &&
+    !discoveryUrlIssue &&
     (custom || Boolean(apiKey.trim()) || Boolean(provider));
   const headers = pairsToRecord(headerPairs);
   const discovery = useProviderModels(
@@ -229,6 +250,7 @@ export function ProviderSetupDialog({
       apiStyle: resolvedApiStyle,
       vendorKey: selectedVendorKey,
       headers,
+      manualOnly,
     },
     clearSavedApiKey ? null : provider,
   );
@@ -254,7 +276,7 @@ export function ProviderSetupDialog({
     not against the field's rewritten form — is what keeps a fresh paste from
     being reverted to the previous result.
   */
-  const discoveredBaseUrl = discovery.effectiveBaseUrl;
+  const discoveredBaseUrl = copiedUrl ? undefined : discovery.effectiveBaseUrl;
   const adoptedFrom = discovery.resolvedFrom;
   useEffect(() => {
     if (named || !discoveredBaseUrl || !adoptedFrom) return;
@@ -318,11 +340,13 @@ export function ProviderSetupDialog({
     }
     // A key belongs to the service it was pasted for.
     if (!provider) setApiKey("");
+    if (initialDraft) setHeaderPairs([]);
     onServiceChange(next);
   };
 
   const commitBaseUrl = () => {
     setBaseUrlTouched(true);
+    if (copiedUrl) return;
     const normalized = normalizeBaseUrlInput(baseUrl, resolvedApiStyle);
     if (normalized !== baseUrl) setBaseUrl(normalized);
   };
@@ -361,17 +385,21 @@ export function ProviderSetupDialog({
     }
   };
 
+  const providerName = resolvedName.trim();
+  const providerBaseUrl = copiedUrl ? resolvedBaseUrl : requestBaseUrl;
+  const canSave =
+    !saving &&
+    !copyKeySourceId &&
+    !requiresApiStyleChoice &&
+    !!service &&
+    !!providerName &&
+    !!providerBaseUrl.trim() &&
+    !baseUrlIssue &&
+    models.length > 0;
+
   const save = async () => {
-    const providerName = resolvedName.trim();
-    const providerBaseUrl = normalizeBaseUrlInput(resolvedBaseUrl, resolvedApiStyle);
     const secretValue = custom ? apiKey.trim() : apiKey;
-    if (
-      requiresApiStyleChoice ||
-      !providerName ||
-      !providerBaseUrl ||
-      getBaseUrlIssue(providerBaseUrl) ||
-      models.length === 0
-    ) {
+    if (!canSave) {
       setBaseUrlTouched(true);
       return;
     }
@@ -406,13 +434,15 @@ export function ProviderSetupDialog({
         });
         await onSaved(result.provider ?? provider, persisted, imageModelIdsToSave);
       } else {
+        const keyAuthKind = initialDraft && !serviceChanged && initialDraft.authKind !== "none"
+          ? initialDraft.authKind : "api_key_and_base_url";
         const result = await api.createProvider({
           name: providerName,
           vendorKey: selectedVendorKey,
           type: "openai_compatible",
           protocol: "openai_compatible",
           baseUrl: providerBaseUrl,
-          authKind: noAuth ? "none" : "api_key_and_base_url",
+          authKind: noAuth ? "none" : keyAuthKind,
           defaultModelId: persisted[0]?.id,
           models: persisted,
           ...(noAuth ? {} : { secretValue: secretValue || undefined }),
@@ -439,15 +469,6 @@ export function ProviderSetupDialog({
       return next.filter((entry) => entry.toLowerCase() !== id.toLowerCase());
     });
   };
-
-  const canSave =
-    !saving &&
-    !requiresApiStyleChoice &&
-    !!service &&
-    !!resolvedName.trim() &&
-    !!resolvedBaseUrl.trim() &&
-    !baseUrlIssue &&
-    models.length > 0;
 
   const formView = (
     <>
@@ -514,7 +535,7 @@ export function ProviderSetupDialog({
             named={named}
             custom={custom}
             editing={editing}
-            saving={saving}
+            saving={saving || Boolean(copyKeySourceId)}
             serviceLabel={namedPreset ? t(namedPreset.labelKey) : t("settings.presetCustomEndpoint")}
             serviceBaseUrl={namedPreset?.baseUrl ?? ""}
             onChangeService={() => setChoosing(true)}

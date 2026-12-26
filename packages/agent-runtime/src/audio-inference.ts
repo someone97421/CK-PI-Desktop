@@ -27,7 +27,7 @@ function mediaRequestError(error: unknown, provider: RuntimeProviderConfig, labe
   const label = `${prefix}（HTTP ${status}）`;
   if (status !== 400 && status !== 422) return new Error(label);
   const reason = provider.apiKey ? message.replaceAll(provider.apiKey, "[REDACTED]") : message;
-  return new Error(`${label}：${reason.replace(/(?:data:(?:audio|video)\/|https?:\/\/)[^\s"']+|[A-Za-z0-9+/=_-]{64,}/g, "[REDACTED]").slice(0, 400)}`);
+  return new Error(`${label}：${reason.replace(/(?:data:(?:audio|video|image)\/|https?:\/\/)[^\s"']+|[A-Za-z0-9+/=_-]{64,}/g, "[REDACTED]").slice(0, 400)}`);
 }
 
 export async function inferMedia(input: {
@@ -37,6 +37,7 @@ export async function inferMedia(input: {
   history: Array<{ role: "user" | "assistant"; text: string }>;
   text: string;
   mediaRef: MediaReference;
+  pointingImages?: MediaReference[];
   name: string;
   signal?: AbortSignal;
 }): Promise<string> {
@@ -68,9 +69,9 @@ export async function inferMedia(input: {
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
       },
     });
-  const media = mediaReferenceBlock(mediaRef);
+  const media = [mediaReferenceBlock(mediaRef), ...(input.pointingImages ?? []).map(mediaReferenceBlock)];
   messages.push({ role: "user", timestamp: Date.now(), content: text.trim()
-    ? [{ type: "text", text }, media] : [media] });
+    ? [{ type: "text", text }, ...media] : media });
   const context = normalizeContext({ systemPrompt, messages });
   const options = { ...withProviderHeaders({
     signal, maxRetries: 0, disableContinuation: true,

@@ -36,6 +36,8 @@ async function bootRenderer() {
     window.addEventListener("pi-desktop:remote-reconnected", () => { void refresh().catch(console.error); });
   } else if (!rendererSurface) {
     const { publishRecorderSettings } = await import("./features/chat/composer/voice-capture");
+    const { installGlobalVoice } = await import("./features/chat/composer/voice-global");
+    installGlobalVoice();
     publishRecorderSettings();
   }
   document.documentElement.dataset.theme = "dark";

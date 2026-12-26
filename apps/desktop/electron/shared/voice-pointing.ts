@@ -1,10 +1,22 @@
+import type { VoiceBinding } from "./voice-shortcut";
+
+export const VOICE_FLOAT = "voice:float";
+export type VoiceFloatState = {
+  phase: "recording" | "preparing" | "preview" | "sending" | "error";
+  seconds: number; peaks: number[]; title: string; zh: boolean;
+  images?: number; error?: string; pointing?: boolean;
+};
+export type VoiceFloatAction = "stop" | "send" | "cancel" | "drag-start" | "drag-move" | "drop" | "drag-cancel";
+export type VoiceGlobalCommand = { action: "down" | "up"; background: boolean } |
+  { action: VoiceFloatAction; point?: Point } | { action: "support"; supported: boolean };
+
 // 原生 IPC 不进入远控调用表；同机侧栏通过已登录的专用连接转接。
 export const VOICE_POINTING = "voice:pointing";
 export const VOICE_RECORDER = "voice:recorder";
 export type RecorderState = "idle" | "recording" | "preview" | "unavailable";
 export type RecorderStatus = { state: Exclude<RecorderState, "recording"> };
 export type RecordingClaim = { id: number; held: boolean; shortcut: boolean };
-export type RecorderSettings = { pointing: boolean; shortcut: boolean; timeout: number };
+export type RecorderSettings = { pointing: boolean; shortcut: boolean; timeout: number; binding?: VoiceBinding; global?: boolean };
 export type SidepanelVoiceRequest = { action: "settings" | "disconnect" } |
   { action: "claim"; id: number; held: boolean } | { action: "end"; id: number } |
   { action: "cursor" | "frame"; id: number; previous?: Region; locator?: Region };
@@ -25,6 +37,8 @@ export type PointingFrame = {
 export type PointingBridge = {
   settings?: RecorderSettings;
   publishSettings?(settings: RecorderSettings): void;
+  updateFloat?(state: VoiceFloatState | null): void;
+  onGlobalCommand?(listener: (command: VoiceGlobalCommand) => void): () => void;
   claimRecorder(claim: RecordingClaim): Promise<boolean>;
   releaseRecorder(id: number): void;
   cursor(): Promise<Cursor>;

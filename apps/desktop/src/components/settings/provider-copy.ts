@@ -1,25 +1,24 @@
 import { API_STYLES, matchNamedPreset, normalizeApiStyle, OAUTH_AUTH_KIND, type CatalogApiStyle, type ModelBinding, type ProviderPublic } from "@pi-desktop/shared";
 
-/** A creation draft cannot identify a stored provider or reuse its credentials. */
+/** 副本只用来源 ID 读取一次密钥，保存时始终新建独立服务。 */
 export type ProviderCopyDraft = {
   name: string;
   baseUrl: string;
+  authKind: string;
+  keySourceId?: string;
+  headers?: Record<string, string>;
   apiStyle: CatalogApiStyle;
   models: ModelBinding[];
 };
 
 export function copyProviderConfiguration(provider: ProviderPublic, name: string): ProviderCopyDraft {
   if (provider.authKind === OAUTH_AUTH_KIND) throw new Error("Vendor accounts cannot be copied as API-key services");
-  let baseUrl = provider.baseUrl ?? "";
-  try {
-    const url = new URL(baseUrl);
-    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) baseUrl = "";
-  } catch {
-    baseUrl = "";
-  }
   return {
     name,
-    baseUrl,
+    baseUrl: provider.baseUrl ?? "",
+    authKind: provider.authKind,
+    ...(provider.hasSecret && provider.authKind !== "none" ? { keySourceId: provider.id } : {}),
+    ...(provider.headers ? { headers: { ...provider.headers } } : {}),
     apiStyle: API_STYLES.some((style) => style === provider.apiStyle)
       ? normalizeApiStyle(provider.apiStyle)
       : matchNamedPreset({ vendorKey: provider.vendorKey, baseUrl: provider.baseUrl, apiStyle: provider.apiStyle })?.apiStyle

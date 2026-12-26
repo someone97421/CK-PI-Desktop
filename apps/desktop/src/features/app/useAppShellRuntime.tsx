@@ -202,6 +202,19 @@ export function useAppShellRuntime() {
     setSidebarCollapsed(false);
   }, [setCompactLayer]);
   useTraySessions({ setSearchOpen, reopenSidebar });
+  useEffect(() => {
+    const reveal = () => {
+      setSearchOpen(false);
+      useAppStore.getState().setPage("chat", { record: false });
+      reopenSidebar();
+    };
+    window.addEventListener("pi-desktop:voice-drag", reveal);
+    window.addEventListener("pi-desktop:voice-inserted", showCompactChat);
+    return () => {
+      window.removeEventListener("pi-desktop:voice-drag", reveal);
+      window.removeEventListener("pi-desktop:voice-inserted", showCompactChat);
+    };
+  }, [reopenSidebar, showCompactChat]);
 
   // Stable identity: the keydown and native-menu handlers register once and
   // must never capture a stale `sidebarCollapsed`. Every invocation is a user

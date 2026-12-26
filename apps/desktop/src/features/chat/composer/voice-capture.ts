@@ -1,7 +1,7 @@
 import { encodePcm16, StreamingPcmResampler } from "@pi-desktop/voice-runtime/live";
 import workletUrl from "../../voice/live/pcm-worklet.js?url&no-inline";
 import type { PointingBridge, RecordingClaim } from "../../../../electron/shared/voice-pointing";
-import { rightAltRecordingEnabled } from "./voice-shortcut";
+import { globalVoiceShortcutEnabled, voiceBinding, voiceShortcutCapturing, voiceShortcutEnabled } from "./voice-shortcut";
 
 const rate = 16_000;
 export const waveBars = 36;
@@ -12,10 +12,20 @@ const pointingKey = "pi.desktop.voicePointing";
 const timeoutKey = "pi.desktop.voiceRecordingTimeoutSeconds";
 export const defaultRecordingTimeout = 300;
 
+let publishing = false;
 export function publishRecorderSettings() {
-  window.piDesktop?.voicePointing?.publishSettings?.({
-    pointing: voicePointingEnabled(), shortcut: rightAltRecordingEnabled(), timeout: recordingTimeoutSeconds(),
-  });
+  if (publishing) return;
+  publishing = true;
+  try {
+    window.piDesktop?.voicePointing?.publishSettings?.({
+      pointing: voicePointingEnabled(), timeout: recordingTimeoutSeconds(),
+      shortcut: !voiceShortcutCapturing() && voiceShortcutEnabled(),
+      binding: voiceBinding(), global: globalVoiceShortcutEnabled(),
+    });
+    window.dispatchEvent(new Event("pi-desktop:voice-settings"));
+  } finally {
+    publishing = false;
+  }
 }
 
 export function recordingTimeoutSeconds() {

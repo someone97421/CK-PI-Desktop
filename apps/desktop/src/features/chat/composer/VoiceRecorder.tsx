@@ -8,7 +8,8 @@ import { useAppStore } from "../../../stores/app-store";
 import { ImageViewer } from "../transcript/ImageViewer";
 import { captureVoice, voicePointingEnabled, waveBars, type VoiceWave } from "./voice-capture";
 import { capturePointing } from "./voice-pointing";
-import { rightAltRecordingEnabled } from "./voice-shortcut";
+import { globalVoiceShortcutEnabled, voiceBinding, voiceShortcutCapturing, voiceShortcutEnabled } from "./voice-shortcut";
+import { isVoiceModifier, matchesVoiceShortcut, voiceBindingFromEvent, voiceControl } from "../../../../electron/shared/voice-shortcut";
 import "./voice-recorder.css";
 
 type Props = {
@@ -25,7 +26,7 @@ type Props = {
 const holdMs = 320;
 let nextRecordingId = 0;
 
-type Trigger = "click" | "alt" | number;
+type Trigger = "click" | "shortcut" | number;
 type Recording = {
   trigger: Trigger;
   modelKey: string;
@@ -148,7 +149,7 @@ function ScopedRecorder({ remote: web, enabled, modelKey, uploadsRecording, supp
     if (capture.hasAudio && !remote) playNotificationChime(useAppStore.getState().settings?.notificationSounds, "recordingStopped");
   }, [preparePreview, remote]);
 
-  const release = useCallback((trigger: "alt" | number) => {
+  const release = useCallback((trigger: "shortcut" | number) => {
     const current = recording.current;
     if (current?.trigger !== trigger) return;
     if (performance.now() - current.pressedAt >= holdMs) finish();
@@ -197,7 +198,8 @@ function ScopedRecorder({ remote: web, enabled, modelKey, uploadsRecording, supp
       const pressedAt = performance.now();
       setPointingFailed(false);
       const id = ++nextRecordingId;
-      const claim = { id, held: trigger === "alt", shortcut: bridge?.settings?.shortcut ?? rightAltRecordingEnabled() };
+      const claim = { id, held: trigger === "shortcut", shortcut: bridge?.settings?.shortcut ??
+        (voiceShortcutEnabled() && (!bridge?.onGlobalCommand || !globalVoiceShortcutEnabled())) };
       const pointing = bridge && (bridge.settings?.pointing ?? voicePointingEnabled())
         ? capturePointing(bridge, () => setPointingFailed(true)) : undefined;
       setTimedOut(false);
@@ -228,25 +230,54 @@ function ScopedRecorder({ remote: web, enabled, modelKey, uploadsRecording, supp
   useLayoutEffect(() => {
     const input = editor.current;
     // 组合键只取消尚未采到音频的长按，不能抹掉已录内容。
-    const interruptAlt = () => {
+    const interruptShortcut = () => {
       if (recording.current?.capture.hasAudio) finish();
       else discard();
     };
     const unsubscribe = bridge?.onRecorderCommand(command => {
       if (command.action === "start") return start("click");
       if (recording.current?.id !== command.id) return;
-      if (command.action === "release" && command.first) release("alt");
+      if (command.action === "release" && command.first) release("shortcut");
       else finish();
     });
     const compositionStart = () => {
       composing.current = true;
-      if (recording.current?.trigger === "alt") interruptAlt();
+      if (recording.current?.trigger === "shortcut") interruptShortcut();
     };
     const compositionEnd = () => { composing.current = false; };
     const inputChanged = (event: Event) => {
       if (event instanceof InputEvent && !event.isComposing) compositionEnd();
     };
+    const binding = () => bridge?.settings?.binding ?? voiceBinding();
+    const allowed = () => !voiceShortcutCapturing() && (bridge?.settings?.shortcut ?? voiceShortcutEnabled());
+    const toggle = () => {
+      if (recording.current?.trigger === "click") finish();
+      else if (!recording.current) start("shortcut");
+    };
+    // 全局监听由主窗口统一分流；聚焦输入框时保留原来的内联录音和草稿发送体验。
+    const hotkey = (event: Event) => {
+      if (event.defaultPrevented || !allowed()) return;
+      const { action, background } = (event as CustomEvent).detail;
+      if (action === "up") {
+        if (recording.current?.trigger === "shortcut") release("shortcut");
+        return;
+      }
+      if (!recording.current && (background || !input || document.activeElement !== input || !enabled)) return;
+      event.preventDefault();
+      if (composing.current) return;
+      if (!file) toggle();
+      else if (voiceControl(binding()) === "send") confirmFromKeyboard(false);
+      else if (voiceControl(binding()) === "cancel") discard();
+    };
+    const press = (event: KeyboardEvent | MouseEvent) => {
+      if (event.defaultPrevented || !enabled || file || !allowed() || !matchesVoiceShortcut(event, binding())) return;
+      if (!recording.current && (!input || document.activeElement !== input)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!("repeat" in event && event.repeat)) toggle();
+    };
     const down = (event: KeyboardEvent) => {
+      if (voiceShortcutCapturing() || event.defaultPrevented) return;
       if (composing.current || event.isComposing || event.keyCode === 229) return;
       if (file && event.key === "Enter" && !event.ctrlKey && !event.metaKey && (!event.altKey || event.repeat) && !event.defaultPrevented &&
           (event.target === input || event.target === panelRef.current)) {
@@ -255,44 +286,46 @@ function ScopedRecorder({ remote: web, enabled, modelKey, uploadsRecording, supp
         if (!event.repeat) confirmFromKeyboard(event.shiftKey);
         return;
       }
-      if (event.key === "Escape" && (recording.current || unfinished)) {
+      if (event.key === "Escape" && (recording.current || unfinished) && !matchesVoiceShortcut(event, binding())) {
         event.preventDefault();
         event.stopPropagation();
         discard();
         return;
       }
-      if (recording.current?.trigger === "alt" && event.code !== "AltRight") {
+      if (recording.current?.trigger === "shortcut" && event.code !== binding().code) {
+        if (isVoiceModifier(event.key, binding())) return;
         if (event.key === "Enter" && recording.current.capture.hasAudio) {
           event.preventDefault();
           event.stopPropagation();
         }
-        interruptAlt();
+        interruptShortcut();
         return;
       }
-      if (!enabled || file || event.code !== "AltRight" || event.repeat || event.defaultPrevented ||
-        event.ctrlKey || event.shiftKey || event.metaKey || event.key === "AltGraph" ||
-        !(bridge?.settings?.shortcut ?? rightAltRecordingEnabled())) return;
-      if (recording.current?.trigger === "click") {
+      press(event);
+    };
+    const up = (event: KeyboardEvent | MouseEvent) => {
+      if (recording.current?.trigger !== "shortcut") return;
+      const key = binding();
+      if (voiceBindingFromEvent(event)?.code === key.code || ("key" in event && isVoiceModifier(event.key, key))) {
         event.preventDefault();
-        finish();
-      } else if (!recording.current && input && document.activeElement === input) {
-        event.preventDefault();
-        start("alt");
+        release("shortcut");
       }
     };
-    const up = (event: KeyboardEvent) => {
-      if (event.code === "AltRight" && recording.current?.trigger === "alt") {
-        event.preventDefault();
-        release("alt");
-      }
+    const suppressButton = (event: MouseEvent) => {
+      if (allowed() && matchesVoiceShortcut(event, binding()) && (recording.current || document.activeElement === input)) event.preventDefault();
     };
     const windowBlur = () => {
       composing.current = false;
-      if (remote) finish();
+      if (remote || (recording.current?.trigger === "shortcut" && binding().code !== "AltRight" && !globalVoiceShortcutEnabled())) finish();
     };
     const visibility = () => { if (document.hidden) finish(); };
     window.addEventListener("keydown", down, true);
     window.addEventListener("keyup", up, true);
+    window.addEventListener("mousedown", press, true);
+    window.addEventListener("mouseup", up, true);
+    window.addEventListener("contextmenu", suppressButton, true);
+    window.addEventListener("auxclick", suppressButton, true);
+    window.addEventListener("pi-desktop:voice-hotkey", hotkey);
     input?.addEventListener("blur", compositionEnd);
     input?.addEventListener("compositionstart", compositionStart);
     input?.addEventListener("compositionend", compositionEnd);
@@ -303,6 +336,11 @@ function ScopedRecorder({ remote: web, enabled, modelKey, uploadsRecording, supp
     return () => {
       window.removeEventListener("keydown", down, true);
       window.removeEventListener("keyup", up, true);
+      window.removeEventListener("mousedown", press, true);
+      window.removeEventListener("mouseup", up, true);
+      window.removeEventListener("contextmenu", suppressButton, true);
+      window.removeEventListener("auxclick", suppressButton, true);
+      window.removeEventListener("pi-desktop:voice-hotkey", hotkey);
       unsubscribe?.();
       input?.removeEventListener("blur", compositionEnd);
       input?.removeEventListener("compositionstart", compositionStart);

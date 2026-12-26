@@ -2271,6 +2271,10 @@ pub(crate) async fn handle_request(
             crate::keyboard::watch_right_alt(id, params["held"] == true, &tx);
             Ok(json!(null))
         }
+        "keyboard.watchVoiceShortcut" => {
+            let supported = crate::keyboard::watch_voice_shortcut(params, &tx);
+            Ok(json!({ "supported": supported }))
+        }
         "keyboard.setGlobalShortcut" => {
             let binding = params
                 .get("binding")

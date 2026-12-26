@@ -63,6 +63,34 @@ it("多段按原顺序返回，部分失败重试复用成功结果，改变语�
   expect(inferMedia).toHaveBeenLastCalledWith(expect.objectContaining({ thinkingLevel: "high", mediaRef: clip.mediaRef }));
 });
 
+it("同音频不同指引页分别缓存和回听，关闭图片能力后不传图也不复用图文摘要", async () => {
+  dir = await mkdtemp(join(tmpdir(), "pointing-test-"));
+  const modelConfig = genericModelConfig(provider.modelId);
+  modelConfig.input = ["text", "image"];
+  const helper = { ...config, provider: { ...provider, modelConfig } };
+  const pair = (key: string) => ({ ...clip, pointingImages: [
+    { ref: `attachments/${key.repeat(64)}`, size: 10, mimeType: "image/webp" },
+  ] });
+  const first = pair("b"), second = pair("c");
+  const run = (audioEnhancement: typeof config) => prepareMedia({ audioEnhancement }, [first, second, first], "", [], dir, new AbortController().signal);
+  vi.mocked(inferMedia).mockImplementation(async input => input.pointingImages?.[0].ref ?? "只听音频");
+  const session = new SessionMedia({ audioEnhancement: helper });
+  const register = (item: typeof first) => session.register({ ...item, ...item.mediaRef, path: item.mediaRef.ref })!;
+  const id1 = register(first), id2 = register(second);
+  expect(id1).not.toEqual(id2);
+  const result = await run(helper);
+  expect(result).toMatchObject([{ audioId: id1, text: first.pointingImages[0].ref },
+    { audioId: id2, text: second.pointingImages[0].ref }, { audioId: id1 }]);
+  expect(await run(helper)).toEqual(result);
+  expect(inferMedia).toHaveBeenCalledTimes(2);
+  expect(await run(config)).toMatchObject([{ text: "只听音频" }, { text: "只听音频" }, { text: "只听音频" }]);
+  const params = { audioId: id1, prompt: "确认指向" };
+  await session.audioTool(helper).execute("listen", params);
+  expect(inferMedia).toHaveBeenLastCalledWith(expect.objectContaining({ ...first, history: [], systemPrompt: params.prompt }));
+  await session.audioTool(config).execute("listen", params);
+  expect(vi.mocked(inferMedia).mock.calls.at(-1)?.[0].pointingImages).toBeUndefined();
+});
+
 it("辅助理解单项超限不丢失其他摘要，未理解的原件不缓存虚假结果", async () => {
   dir = await mkdtemp(join(tmpdir(), "media-test-"));
   const run = () => prepareMedia(enhancements, [clip, video, clip], "分析", [], dir, new AbortController().signal);

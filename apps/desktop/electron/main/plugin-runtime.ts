@@ -2287,6 +2287,10 @@ export class PluginRuntime {
     this.sendLanEvent("desktop:ipc-event", { channel, args });
   }
 
+  get globalVoice() {
+    return this.services.voiceRecorder?.globalVoice;
+  }
+
   rightAltReleased(id: number, first: boolean) {
     this.services.voiceRecorder?.rightAltReleased(id, first);
   }

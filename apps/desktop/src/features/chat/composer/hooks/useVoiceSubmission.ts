@@ -8,8 +8,33 @@ import { draftFileReference, readComposerDraft, writeComposerDraft } from "../..
 import { createFileReference, editorSelectionRange, nextChipToken } from "../editor";
 import type { ComposerDraftController } from "./useComposerDraft";
 
-// 只缓存已确认并导入成功的引用。预览取消后 File 和缓存一起释放。
-const uploaded = new WeakMap<File, ComposerPastedFile>();
+// 指引页临时路径归目标会话所有；更换投递目标不能复用另一会话的路径。
+const uploaded = new WeakMap<File, { owner?: string; file: ComposerPastedFile }>();
+
+export async function stageVoiceChips(file: File, images: File[], sessionId: string | undefined, zh: boolean,
+  assertCurrent?: () => void) {
+  const media = [file, ...images];
+  const missing = media.filter(item => !uploaded.has(item) || uploaded.get(item)?.owner !== sessionId);
+  const draftId = sessionId ? undefined : useAppStore.getState().draftSessionId ?? crypto.randomUUID();
+  for (let i = 0; i < missing.length; i += MAX_FILES) {
+    const batch = missing.slice(i, i + MAX_FILES);
+    const { files } = await stageComposerFiles(batch, sessionId, draftId, true, "recording");
+    assertCurrent?.();
+    batch.forEach((item, index) => {
+      const imported = files[index];
+      if (!imported || imported.mimeType !== item.type || imported.name !== item.name) {
+        throw new Error(zh ? "录音或指引图片导入失败" : "Failed to import voice or pointer images");
+      }
+      uploaded.set(item, { owner: sessionId, file: imported });
+    });
+  }
+  const group = images.length ? crypto.randomUUID().replaceAll("-", "") : undefined;
+  return media.map(item => {
+    const attachment = uploaded.get(item)!.file;
+    const name = group ? attachment.name.replace(/\.[^.]+$/, `-${group}$&`) : attachment.name;
+    return createFileReference(attachment.path, name, sessionId ?? "", { ...attachment, token: nextChipToken() });
+  });
+}
 
 export function useVoiceSubmission(draft: ComposerDraftController, enabled: boolean, modelKey: string,
   uploadsRecording: boolean, submitting: Set<string>) {
@@ -37,25 +62,8 @@ export function useVoiceSubmission(draft: ComposerDraftController, enabled: bool
     const caret = draft.ref.current ? editorSelectionRange(draft.ref.current).start : raw.length;
     submitting.add(key);
     try {
-      const media = [file, ...images];
-      const missing = media.filter(item => !uploaded.has(item));
-      const draftId = sessionId ? undefined : useAppStore.getState().draftSessionId ?? crypto.randomUUID();
-      for (let i = 0; i < missing.length; i += MAX_FILES) {
-        const batch = missing.slice(i, i + MAX_FILES);
-        const { files } = await stageComposerFiles(batch, sessionId, draftId, true, "recording");
-        assertCurrent();
-        batch.forEach((item, index) => {
-          const imported = files[index];
-          if (!imported || imported.mimeType !== item.type || imported.name !== item.name) {
-            throw new Error(zh ? "录音或指引图片导入失败" : "Failed to import voice or pointer images");
-          }
-          uploaded.set(item, imported);
-        });
-      }
-      const chips = media.map(item => {
-        const attachment = uploaded.get(item)!;
-        return createFileReference(attachment.path, attachment.name, draft.referenceSessionId, { ...attachment, token: nextChipToken() });
-      });
+      const chips = await stageVoiceChips(file, images, sessionId, zh, assertCurrent);
+      assertCurrent();
       const [attachment] = chips;
       const tokens = chips.map(chip => chip.token).join("");
       const text = raw.slice(0, caret) + tokens + raw.slice(caret);

@@ -414,7 +414,7 @@ import { fileLineLabel, MAX_FILE_LINE_REFERENCES, parseFileLineRange } from "@pi
 
 export type { RuntimeProviderConfig } from "./provider-binding.js";
 
-import { mediaMimeType, supportsMediaMime, type MediaInputCapabilities } from "@pi-desktop/shared";
+import { mediaMimeType, supportsMediaMime, voicePointingImages, type MediaInputCapabilities } from "@pi-desktop/shared";
 
 export type RuntimePromptAttachment = Omit<AgentPromptAttachment, "kind"> & {
   /** Session references are resolved by Electron main. */
@@ -422,6 +422,7 @@ export type RuntimePromptAttachment = Omit<AgentPromptAttachment, "kind"> & {
   /** Base64 payload is transient and only crosses the sidecar for this turn. */
   data?: string;
   mediaRef?: MediaReference;
+  pointingImages?: MediaReference[];
   mediaSourcePath?: string;
   audioUnderstanding?: MessageAttachment["audioUnderstanding"];
   videoUnderstanding?: MessageAttachment["videoUnderstanding"];
@@ -517,7 +518,7 @@ function promptMediaBlock(attachment: RuntimePromptAttachment, capabilities: Med
 
 function runtimeAttachmentFromMessage(
   attachment: MessageAttachment,
-  data?: string,
+  siblings: MessageAttachment[],
 ): RuntimePromptAttachment {
   return {
     path: attachment.ref,
@@ -531,7 +532,8 @@ function runtimeAttachmentFromMessage(
     // the restored prompt keeps the block there too.
     ...(attachment.inlinePath ? { inlinePath: attachment.inlinePath } : {}),
     ...(attachment.lineRange ? { lineRange: attachment.lineRange } : {}),
-    ...(data ? { data } : {}),
+    ...(attachment.data ? { data: attachment.data } : {}),
+    pointingImages: voicePointingImages(attachment, siblings),
     ...(attachment.mediaRef ? { mediaRef: attachment.mediaRef } : {}),
     ...(attachment.audioUnderstanding ? { audioUnderstanding: attachment.audioUnderstanding } : {}),
     ...(attachment.videoUnderstanding ? { videoUnderstanding: attachment.videoUnderstanding } : {}),
@@ -3827,12 +3829,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       } else if (m.role === "user") {
         toolCarrier = undefined;
         compactedCarrier = undefined;
-        const attachments = (m.attachments ?? []).map((attachment) =>
-          runtimeAttachmentFromMessage(
-            attachment,
-            attachment.data,
-          ),
-        );
+        const attachments = (m.attachments ?? []).map((attachment, _, siblings) =>
+          runtimeAttachmentFromMessage(attachment, siblings));
         const content = promptContent({
           text: m.sessionMessage ? formatSessionMessage(m.content, m.sessionMessage) : m.content,
           attachments,

@@ -76,7 +76,14 @@ function canDiscover(baseUrl: string): boolean {
  */
 export function useProviderModels(
   active: boolean,
-  form: { baseUrl: string; apiKey: string; apiStyle: string; vendorKey?: string; headers?: Record<string, string> },
+  form: {
+    baseUrl: string;
+    apiKey: string;
+    apiStyle: string;
+    vendorKey?: string;
+    headers?: Record<string, string>;
+    manualOnly?: boolean;
+  },
   editingProvider?: ProviderPublic | null,
 ): ProviderModelsDiscovery {
   const [state, setState] = useState<ProviderModelsState>(IDLE);
@@ -85,12 +92,13 @@ export function useProviderModels(
   const requestSeq = useRef(0);
   const endpointRef = useRef<string | null>(null);
 
-  const { baseUrl, apiKey, apiStyle, headers } = form;
+  const { baseUrl, apiKey, apiStyle, headers, manualOnly } = form;
   const vendorKey = form.vendorKey ?? editingProvider?.vendorKey;
   const headersKey = JSON.stringify(headers ?? {});
   const providerId = editingProvider?.id;
-  const paramsRef = useRef({ active, baseUrl, apiKey, apiStyle, vendorKey, headers, providerId });
-  paramsRef.current = { active, baseUrl, apiKey, apiStyle, vendorKey, headers, providerId };
+  const params = { active, baseUrl, apiKey, apiStyle, vendorKey, headers, providerId, manualOnly };
+  const paramsRef = useRef(params);
+  paramsRef.current = params;
   const modelsRef = useRef(state.models);
   modelsRef.current = state.models;
 
@@ -197,7 +205,7 @@ export function useProviderModels(
     const endpointChanged = !first && endpointRef.current !== endpoint;
     endpointRef.current = endpoint;
 
-    if (!active || !canDiscover(baseUrl)) {
+    if (!active || manualOnly || !canDiscover(baseUrl)) {
       requestSeq.current += 1;
       setState(IDLE);
       return;
@@ -209,9 +217,12 @@ export function useProviderModels(
     // An existing provider opens with a known-good config — fetch right away
     // unless the endpoint itself just changed.
     const immediate = !!providerId && !apiKey && !endpointChanged;
-    const timer = setTimeout(() => void run(requestId), immediate ? 0 : FETCH_DEBOUNCE_MS);
+    const timer = setTimeout(() => {
+      // 地址刚变更时，上一轮计时器可能先于 effect 清理触发。
+      if (!paramsRef.current.manualOnly) void run(requestId);
+    }, immediate ? 0 : FETCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [active, baseUrl, apiKey, apiStyle, vendorKey, headersKey, providerId]);
+  }, [active, manualOnly, baseUrl, apiKey, apiStyle, vendorKey, headersKey, providerId]);
 
   const reload = () => {
     if (!paramsRef.current.active || !canDiscover(paramsRef.current.baseUrl)) return;

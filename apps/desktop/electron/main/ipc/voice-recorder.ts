@@ -6,11 +6,13 @@ import {
 import type { HostProcess } from "../host-process";
 import { acquireBackgroundLease } from "../live-voice/background-lease";
 import { samplePointing } from "./voice-pointing";
+import { registerGlobalVoice } from "./voice-global";
 
 export function registerVoiceRecorder(
   ipc: IpcMain, main: () => BrowserWindow | null, host: () => HostProcess | null,
   report: (reason: unknown) => void, publish: (event: SidepanelVoiceEvent) => void,
 ) {
+  const globalVoice = registerGlobalVoice(ipc, main, host, report);
   let desktop: WebContents | undefined;
   let status: RecorderStatus = { state: "unavailable" };
   let settings: RecorderSettings = { pointing: false, shortcut: false, timeout: 300 };
@@ -28,7 +30,7 @@ export function registerVoiceRecorder(
   // 在打开麦克风前原子占用。各个 Renderer 的录音编号会重复，原生监听要独立编号。
   function claim({ id, held, shortcut }: RecordingClaim, connectionId?: string) {
     if (active) return false;
-    const watchId = shortcut ? ++nextWatch : 0;
+    const watchId = shortcut && (!settings.binding || settings.binding.code === "AltRight") ? ++nextWatch : 0;
     active = { connectionId, id, watchId, release: connectionId ? undefined : acquireBackgroundLease(main()) };
     if (watchId) watch(watchId, held);
     return true;
@@ -70,6 +72,7 @@ export function registerVoiceRecorder(
       const reset = () => {
         if (desktop !== sender) return;
         status = { state: "unavailable" };
+        globalVoice.reset();
         end();
       };
       sender.on("did-navigate", reset);
@@ -77,7 +80,7 @@ export function registerVoiceRecorder(
       sender.once("destroyed", reset);
       // macOS 最小化会主动 hide；Windows 关闭到托盘只应停止桌面自己的录音。
       if (process.platform !== "darwin") window.on("hide", () => {
-        if (desktop === sender && !active?.connectionId && !window.isMinimized()) control("stop");
+        if (desktop === sender && !active?.connectionId && !window.isMinimized() && !globalVoice.visible) control("stop");
       });
     }
     return true;
@@ -88,6 +91,7 @@ export function registerVoiceRecorder(
     if (!registerDesktop(event)) return;
     if ("settings" in input) {
       settings = input.settings;
+      globalVoice.configure(settings);
       publish({ settings });
     } else if ("end" in input) end(undefined, input.end);
     else status = input;
@@ -112,5 +116,5 @@ export function registerVoiceRecorder(
     }
   }
 
-  return { control, sidepanel, rightAltReleased, disconnectPlugin() { if (active?.connectionId) end(active.connectionId); } };
+  return { control, sidepanel, rightAltReleased, globalVoice, disconnectPlugin() { if (active?.connectionId) end(active.connectionId); } };
 }
