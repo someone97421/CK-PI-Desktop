@@ -5,9 +5,7 @@
  * or `DesktopAgentRuntime` instance:
  * - Running subagents survive main turn completion, main turn abort (`scope: "turn"`),
  *   and `DesktopAgentRuntime` rebuilds (e.g. model / thinking / mode changes).
- * - Settled subagents (completed, failed, or single-item user stopped) queue
- *   a one-shot delivery item and notify Electron Main so the main AI resumes
- *   automatically once the session is idle (or merges concurrent completions).
+ * - 运行期间新结算的报告由当前主回合优先接收；未消费的报告在回合结束后唤醒桌面续轮。
  * - Explicit `Stop All` (`suppressDelivery: true`) or `disposeSession` aborts
  *   running subagents and suppresses any pending automatic delivery.
  */
@@ -68,6 +66,7 @@ type SessionBucket<T extends ScheduledDelegation> = {
   delegations: Map<string, T>;
   pendingDeliveries: Map<string, SubagentDeliveryItem>;
   inFlight: Map<string, InFlightDelivery>;
+  inline?: { turnId: string; ids: Set<string> };
   disposing?: boolean;
   disposeAttempts?: number;
   disposeTimer?: ReturnType<typeof setTimeout>;
@@ -235,6 +234,27 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
     this.hooks.onStatusChanged?.(sessionId, this.listSummaries(sessionId));
   }
 
+  /** 只保留主回合运行期间新结算的报告，不抢占已经发起的桌面续轮。 */
+  beginParentTurn(sessionId: string, turnId: string): () => void {
+    const entry = this.bucket(sessionId);
+    const owner = { turnId, ids: new Set<string>() };
+    entry.inline = owner;
+    return () => {
+      if (entry.inline !== owner) return;
+      entry.inline = undefined;
+      if (!entry.disposing && [...owner.ids].some(id => entry.pendingDeliveries.has(id))) {
+        this.hooks.onDeliveriesReady?.(sessionId);
+      }
+    };
+  }
+
+  parentDeliveries(sessionId: string, turnId: string | undefined): SubagentDeliveryItem[] {
+    const entry = this.sessions.get(sessionId);
+    if (!entry?.inline || entry.inline.turnId !== turnId || entry.disposing) return [];
+    const { ids } = entry.inline;
+    return [...entry.pendingDeliveries].filter(([id]) => ids.has(id)).map(([, item]) => item);
+  }
+
   /**
    * Record that a subagent reached its terminal state. Unless delivery was
    * explicitly suppressed (e.g. `Stop All`, session deletion, or transcript
@@ -287,8 +307,9 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
       });
     }
     const delivery = entry.pendingDeliveries.get(deliveryId);
+    if (delivery) entry.inline?.ids.add(deliveryId);
     notifySettlement(delivery);
-    if (delivery) this.hooks.onDeliveriesReady?.(sessionId);
+    if (delivery && !entry.inline) this.hooks.onDeliveriesReady?.(sessionId);
     this.notifyStatusChanged(sessionId);
   }
 
@@ -313,10 +334,13 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
       if (sessionId && sid !== sessionId) continue;
       this.sweepExpiredLeases(sid, entry);
       // 同一份快照中区分待领取和已领取，缺少其中任一项都不能推断已送达。
-      if (entry.inFlight.size) inFlight?.push({ sessionId: sid, ids: [...entry.inFlight.keys()] });
-      if (entry.pendingDeliveries.size > 0) {
-        out.push({ sessionId: sid, ids: [...entry.pendingDeliveries.keys()] });
+      const reserved = [...entry.inFlight.keys()];
+      const pending: string[] = [];
+      for (const id of entry.pendingDeliveries.keys()) {
+        (entry.inline?.ids.has(id) ? reserved : pending).push(id);
       }
+      if (reserved.length) inFlight?.push({ sessionId: sid, ids: reserved });
+      if (pending.length) out.push({ sessionId: sid, ids: pending });
     }
     return out;
   }
@@ -332,7 +356,7 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
     const claimedAt = this.now();
     for (const id of targetIds) {
       const item = entry.pendingDeliveries.get(id);
-      if (!item) continue;
+      if (!item || entry.inline?.ids.has(id)) continue;
       entry.pendingDeliveries.delete(id);
       entry.inFlight.set(id, { item, claimedAt });
       const record = deliveryRecord(entry, item);
@@ -371,7 +395,7 @@ export class SubagentScheduler<T extends ScheduledDelegation = ScheduledDelegati
     }
   }
 
-  /** 模型已从 TaskInspect 收到完整报告，主进程也必须撤销对应执行的自动投递。 */
+  /** 模型已从回合内插投或 TaskInspect 收到完整报告，主进程同步撤销对应的自动投递。 */
   ackInspectedDeliveries(sessionId: string, ids: readonly string[]): void {
     const entry = this.sessions.get(sessionId);
     if (!entry) return;

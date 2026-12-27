@@ -2594,7 +2594,7 @@ describe("DesktopAgentRuntime configuration matching", () => {
   it("stops once at a successful finishTurn boundary and lets errors settle", async () => {
     const runtime = createRuntime();
     const agent = (runtime as any).agent;
-    const supervision = vi.spyOn(runtime as any, "queueSupervisionAtBoundary");
+    const supervision = vi.spyOn(runtime as any, "hasSupervision");
     agent.state.isStreaming = true;
 
     expect(runtime.requestGracefulStop()).toEqual({ requested: true });
@@ -2610,10 +2610,10 @@ describe("DesktopAgentRuntime configuration matching", () => {
     await runtime.dispose();
   });
 
-  it("queues supervision only at a successful boundary without a graceful stop", async () => {
+  it("checks supervision only at a successful boundary without a graceful stop", async () => {
     const runtime = createRuntime();
     const agent = (runtime as any).agent;
-    const supervision = vi.spyOn(runtime as any, "queueSupervisionAtBoundary");
+    const supervision = vi.spyOn(runtime as any, "hasSupervision");
 
     expect(await agent.finishTurn({ message: { stopReason: "error" }, toolResults: [] })).toBeUndefined();
     expect(await agent.finishTurn({ message: { stopReason: "aborted" }, toolResults: [] })).toBeUndefined();
@@ -13000,7 +13000,7 @@ describe("DesktopAgentRuntime subagents", () => {
     await secondRuntime.dispose();
   });
 
-  it("多份长报告不在主轮边界截取，全部由调度器完整投递一次", async () => {
+  it("主轮空闲时多份长报告由调度器完整投递一次", async () => {
     const runtime = createRuntime({ subagents: [explorer] });
     subagentRuns.calls.length = 0;
     subagentRuns.instances.length = 0;
@@ -13028,9 +13028,7 @@ describe("DesktopAgentRuntime subagents", () => {
       await internal.delegations.get(ids[index]).completion;
     }
 
-    const steer = vi.spyOn(internal.agent, "steer");
-    internal.queueSupervisionAtBoundary();
-    expect(steer).not.toHaveBeenCalled();
+    expect(internal.hasBoundaryReports()).toBe(false);
     const scheduler = internal.subagentScheduler;
     expect(scheduler.claimDeliveries("session-1")).toMatchObject(ids.map((delegationId, index) => ({
       delegationId, status: "completed", report: `report-${index}-${"x".repeat(12_000)}`,

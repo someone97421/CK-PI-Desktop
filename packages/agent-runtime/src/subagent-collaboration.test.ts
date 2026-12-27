@@ -63,6 +63,14 @@ function parent(interval?: number) {
   });
   return { runtime, events, host, internal: runtime as any };
 }
+// 仅替换供应商流，保留运行时对实际请求正文、成功响应与回执的检查。
+function parentStream(fixture: ReturnType<typeof parent>, respond: Parameters<typeof setStream>[1]) {
+  const fake = {} as Agent;
+  const contexts = setStream(fake, respond);
+  fixture.internal.models = { ...fixture.internal.models, stream: fake.streamFunction, streamSimple: fake.streamFunction };
+  return contexts;
+}
+
 
 describe("subagent continuous collaboration", () => {
   it("摘要和工具分页不截断代理对，按返回偏移可拼回完整结果", () => {
@@ -482,7 +490,7 @@ describe("parent supervision connectivity", () => {
     await fixture.runtime.dispose();
   });
 
-  it("主轮工具执行期间完成的报告不在边界插入，由调度器唯一投递且可显式重读", async () => {
+  it("主轮工具执行期间完成的报告随工具结果插投，确认后可显式重读", async () => {
     interceptChildren(["child-held"]);
     const fixture = parent(32);
     let release!: () => void;
@@ -502,22 +510,21 @@ describe("parent supervision connectivity", () => {
         return result;
       },
     }]);
-    const contexts = setStream(fixture.internal.agent, (_context, index) => !index ? reply(["parent-work"]) : reply());
-    await fixture.internal.agent.prompt("Continue independent work");
+    const contexts = parentStream(fixture, (_context, index) => !index ? reply(["parent-work"]) : reply());
+    await fixture.internal.trackTurnOperation("t", () => fixture.internal.agent.prompt("Continue independent work"));
     expect(contexts).toHaveLength(2);
-    expect(JSON.stringify(contexts[1].messages)).not.toContain(record.result.report);
-    expect(record.reportDelivered).toBe(false);
+    const tail = contexts[1].messages;
+    expect(tail.slice(0, contexts[0].messages.length)).toEqual(contexts[0].messages);
+    expect(tail.findIndex(m => m.role === "toolResult" && m.toolCallId === "parent-work")).toBeGreaterThan(0);
+    expect(JSON.stringify(tail.at(-1))).toContain(record.result.report);
+    expect(record.reportDelivered).toBe(true);
     expect(fixture.internal.agent.state.messages.filter((message: any) => message.role === "user")).toHaveLength(1);
     const scheduler = fixture.internal.subagentScheduler;
-    expect(scheduler.claimDeliveries("s")).toMatchObject([{ delegationId: record.delegationId, report: record.result.report }]);
-    scheduler.ackDeliveries("s", [record.delegationId]);
-    expect(record.reportDelivered).toBe(true);
+    expect(scheduler.outstandingDeliveryCount("s")).toBe(0);
     const reread = await fixture.internal.buildSubagentInspectTool().execute("reread", { delegationId: record.delegationId });
     expect(reread.content[0].text).toContain("child-held");
     expect(reread.details.executions).toMatchObject([{ execution: 1, report: record.result.report }]);
-    const steer = vi.spyOn(fixture.internal.agent, "steer");
-    fixture.internal.queueSupervisionAtBoundary();
-    expect(steer).not.toHaveBeenCalled();
+    expect(fixture.internal.hasBoundaryReports()).toBe(false);
     expect(scheduler.claimDeliveries("s")).toEqual([]);
     await fixture.runtime.dispose();
   });
@@ -582,9 +589,7 @@ describe("parent supervision connectivity", () => {
     if (state === "previous-turn") record.startedEpoch -= 1;
     if (state === "cancelled") fixture.internal.runCancelled = true;
     if (state === "fatal-error") fixture.internal.turnHadError = true;
-    const steer = vi.spyOn(fixture.internal.agent, "steer");
-    fixture.internal.queueSupervisionAtBoundary();
-    expect(steer).not.toHaveBeenCalled();
+    expect(fixture.internal.hasBoundaryReports()).toBe(false);
     expect(record.reportDelivered).toBe(false);
     record.settling = false;
     await fixture.runtime.dispose();
@@ -674,6 +679,186 @@ describe("程序生成的子代理协调快照", () => {
     return record;
   }
 
+  it("末次生成期间完成的多个执行在同一回合合并，后续请求保持完整前缀", async () => {
+    const fixture = parent();
+    const scheduler = fixture.internal.subagentScheduler;
+    const contexts = parentStream(fixture, (_context, index) => {
+      if (index === 0) {
+        for (const id of ["a", "b"]) {
+          const record = register(fixture, id, "completed");
+          Object.assign(record, { startedEpoch: -1, result: { status: "completed", report: `子代理结论-${id}` } });
+          scheduler.recordSettled("s", record);
+        }
+      }
+      return reply();
+    });
+    await fixture.runtime.prompt("首轮");
+    expect(contexts).toHaveLength(2);
+    expect(scheduler.outstandingDeliveryCount("s")).toBe(0);
+    await fixture.runtime.prompt("接着做");
+    expect(contexts).toHaveLength(3);
+    expect(contexts[2].messages.slice(0, contexts[1].messages.length)).toEqual(contexts[1].messages);
+    for (const id of ["a", "b"]) {
+      expect(JSON.stringify(contexts[2].messages).split(`子代理结论-${id}`)).toHaveLength(2);
+    }
+    await fixture.runtime.dispose();
+  });
+
+  it("空回复恢复先清理助手尾消息，报告只随恢复请求投递一次", async () => {
+    const fixture = parent();
+    const { internal, runtime } = fixture;
+    const contexts = parentStream(fixture, (_context, index) => {
+      if (index) return reply();
+      const record = register(fixture, "child", "completed");
+      Object.assign(record, { result: { status: "completed", report: "空回复期间的结论" } });
+      internal.subagentScheduler.recordSettled("s", record);
+      return { ...reply(), content: [] };
+    });
+    await runtime.prompt("检查");
+    expect(contexts).toHaveLength(2);
+    expect(contexts[1].messages.some(message => message.role === "assistant")).toBe(false);
+    expect(JSON.stringify(contexts[1].messages).split("空回复期间的结论")).toHaveLength(2);
+    expect(internal.subagentScheduler.outstandingDeliveryCount("s")).toBe(0);
+    await runtime.dispose();
+  });
+
+  it("自治进度重跑优先于阶段报告续接，收件箱保留至恢复请求", async () => {
+    const fixture = parent();
+    const { internal } = fixture;
+    const record = register(fixture);
+    internal.onSubagentObservation(record, { kind: "stop", source: "user" });
+    internal.pendingProgressTurnRerun = true;
+    expect(await internal.agent.finishTurn({ message: reply(), toolResults: [] })).toEqual({ action: "end" });
+    expect(internal.hasSupervision()).toBe(true);
+    internal.pendingProgressTurnRerun = false;
+    const prepared = await internal.prepareSubagentCoordination({ messages: internal.agent.state.messages });
+    expect(JSON.stringify(prepared.context.messages)).toContain("Do not recreate it");
+    expect(internal.hasSupervision()).toBe(false);
+    internal.delegations.clear();
+    await fixture.runtime.dispose();
+  });
+
+  it("同一次请求确认旧报告的完整检查与新报告的插投后刷新快照", async () => {
+    const fixture = parent();
+    const { internal } = fixture;
+    const scheduler = internal.subagentScheduler;
+    const complete = (id: string) => {
+      const record = register(fixture, id, "completed");
+      Object.assign(record, { result: { status: "completed", report: `结论-${id}` } });
+      scheduler.recordSettled("s", record);
+    };
+    complete("old");
+    internal.agent.setTools([{
+      name: "TaskInspect", label: "TaskInspect", description: "检查", parameters: Type.Object({}),
+      execute: async () => {
+        complete("new");
+        const details = { delegationId: "old", executions: [{ executionId: "old", report: "结论-old" }] };
+        return { details, content: [{ type: "text", text: JSON.stringify(details) }] };
+      },
+    }]);
+    const contexts = parentStream(fixture, (_context, index) => index ? reply() : { ...reply(), stopReason: "toolUse",
+      content: [{ type: "toolCall", name: "TaskInspect", id: "check", arguments: {} }] });
+    await internal.trackTurnOperation("t", () => internal.agent.prompt("检查"));
+    expect(contexts).toHaveLength(2);
+    expect(scheduler.outstandingDeliveryCount("s")).toBe(0);
+    const next = await internal.prepareSubagentCoordination(internal.rebuiltAgentContext());
+    expect(next.context.messages.at(-1).content).toContain("Reports: 0 pending, 2 delivered");
+    await fixture.runtime.dispose();
+  });
+
+  it("压缩期间新完成的报告一起进入下一次请求，失败重试不重复追加", async () => {
+    const fixture = parent();
+    const { internal } = fixture;
+    const scheduler = internal.subagentScheduler;
+    const release = scheduler.beginParentTurn("s", "t");
+    const finish = (id: string) => {
+      const record = register(fixture, id, "completed");
+      Object.assign(record, { result: { status: "completed", report: `压缩边界-${id}` } });
+      scheduler.recordSettled("s", record);
+    };
+    finish("a");
+    internal.compactionEnabled = true;
+    internal.contextBudget = vi.fn(() => ({ tokens: 10, hardLimit: 100 })).mockReturnValueOnce({ tokens: 100, hardLimit: 100 });
+    internal.runCompaction = vi.fn(async () => { finish("b"); return true; });
+    const first = await internal.prepareSubagentCoordination({ messages: internal.agent.state.messages });
+    await internal.agent.finishTurn({ message: { stopReason: "error" }, toolResults: [] });
+    expect(JSON.stringify(internal.agent.state.messages)).not.toContain("压缩边界-");
+    const retry = await internal.prepareSubagentCoordination(internal.rebuiltAgentContext());
+    for (const request of [first, retry]) {
+      for (const id of ["a", "b"]) expect(JSON.stringify(request.context.messages).split(`压缩边界-${id}`)).toHaveLength(2);
+    }
+    expect(internal.runCompaction).toHaveBeenCalledTimes(1);
+    release();
+    expect(scheduler.claimDeliveries("s")).toHaveLength(2);
+    scheduler.ackDeliveries("s");
+    await fixture.runtime.dispose();
+  });
+
+  it("用户插投和终态共用下一次请求，不提前写入未确认正文", async () => {
+    const fixture = parent();
+    const { internal, runtime } = fixture;
+    let staged = false;
+    const contexts = parentStream(fixture, (_context, index) => {
+      if (!index) {
+        const record = register(fixture, "child", "completed");
+        Object.assign(record, { result: { status: "completed", report: "与补充一起投递" } });
+        internal.subagentScheduler.recordSettled("s", record);
+        runtime.steer({ text: "用户补充" }, "t", { id: "extra", role: "user", content: "用户补充", status: "complete", createdAt: new Date().toISOString() });
+      } else {
+        staged = !JSON.stringify(internal.agent.state.messages).includes("与补充一起投递") &&
+          internal.subagentScheduler.outstandingDeliveryCount("s") === 1;
+      }
+      return reply();
+    });
+    await runtime.prompt("检查", undefined, "t");
+    expect(staged).toBe(true);
+    expect(contexts).toHaveLength(2);
+    const input = JSON.stringify(contexts[1].messages);
+    expect(input).toContain("用户补充");
+    expect(input.indexOf("与补充一起投递")).toBeGreaterThan(input.indexOf("用户补充"));
+    expect(internal.subagentScheduler.outstandingDeliveryCount("s")).toBe(0);
+    await runtime.dispose();
+  });
+
+  it("扩展移除报告时不确认、不污染后续前缀，退出后归还桌面续轮", async () => {
+    const fixture = parent();
+    const { internal, runtime } = fixture;
+    internal.extensionContext = async (messages: unknown[]) => messages.filter(message => !JSON.stringify(message).includes("被移除的结论"));
+    const contexts = parentStream(fixture, (_context, index) => {
+      if (!index) {
+        const record = register(fixture, "child", "completed");
+        Object.assign(record, { result: { status: "completed", report: "被移除的结论" } });
+        internal.subagentScheduler.recordSettled("s", record);
+      }
+      return reply();
+    });
+    await runtime.prompt("检查");
+    expect(contexts).toHaveLength(2);
+    expect(JSON.stringify(contexts)).not.toContain("被移除的结论");
+    expect(JSON.stringify(internal.agent.state.messages)).not.toContain("被移除的结论");
+    expect(JSON.stringify(internal.rebuiltAgentContext())).not.toContain("被移除的结论");
+    expect(internal.subagentScheduler.claimDeliveries("s")).toMatchObject([{ report: "被移除的结论" }]);
+    internal.subagentScheduler.ackDeliveries("s");
+    await runtime.dispose();
+  });
+
+  it("阶段报告保留结论与操作，成功工具的大段正文只保留在审计记录里", async () => {
+    const fixture = parent();
+    const record = register(fixture);
+    const observer = new SubagentObserver("child", 1, "dispatch", event => fixture.internal.onSubagentObservation(record, event));
+    observer.begin("read-1", "Read", { path: "sample.ts" });
+    observer.end("read-1", "工具返回的正文", false);
+    observer.noteStatement("已定位入口");
+    observer.completeTurn();
+    const text = fixture.internal.takeSupervision();
+    expect(text).toContain("已定位入口");
+    expect(text).toContain("sample.ts");
+    expect(text).not.toContain("工具返回的正文");
+    expect(JSON.stringify(fixture.events)).toContain("工具返回的正文");
+    fixture.internal.delegations.clear();
+    await fixture.runtime.dispose();
+  });
+
   it("多个事件合并追加快照，后续请求保持已有前缀", async () => {
     const fixture = parent();
     const record = register(fixture);
@@ -737,7 +922,7 @@ describe("程序生成的子代理协调快照", () => {
     });
     const checkpoint = { id: "cp", summary: "任务摘要", firstKeptMessageId: "anchor", throughMessageId: "anchor",
       tokensBefore: 1000, retainedTail: [], details: { generation: 1 }, providerId: "fixture", modelId: "model", createdAt: new Date().toISOString() };
-    expect(await fixture.internal.persistCheckpoint(checkpoint, reason, false, true)).toBe("persisted");
+    expect(await fixture.internal.persistCheckpoint(checkpoint, reason, false, fixture.internal.currentModelBinding(), 100_000)).toBe(true);
     expect(fixture.internal.activeCompaction.summary).toContain("1 active");
     expect(JSON.stringify(fixture.internal.rebuiltAgentContext())).toContain("Subagent status (");
     expect(fixture.internal.coordinationConsumedVersion).toBe(1);
@@ -807,9 +992,10 @@ describe("程序生成的子代理协调快照", () => {
     const checkpoint = { id: "cp", summary: "任务摘要", firstKeptMessageId: "anchor", throughMessageId: "anchor",
       tokensBefore: 1000, retainedTail: [], providerId: "fixture", modelId: "model", createdAt: new Date().toISOString() };
     fixture.host.call.mockRejectedValueOnce(new Error("写入失败"));
-    expect(await fixture.internal.persistCheckpoint(checkpoint, "manual", false, true)).toBe("failed");
+    const save = () => fixture.internal.persistCheckpoint(checkpoint, "manual", false, fixture.internal.currentModelBinding(), 100_000);
+    expect(await save()).toBe(false);
     expect(fixture.internal.transientStatusMessages).toEqual(history);
-    expect(await fixture.internal.persistCheckpoint(checkpoint, "manual", false, true)).toBe("persisted");
+    expect(await save()).toBe(true);
     expect(fixture.internal.transientStatusMessages).toEqual([]);
     expect(JSON.stringify(fixture.internal.rebuiltAgentContext()).match(/Subagent status \(/g)).toHaveLength(1);
     fixture.internal.delegations.clear();
@@ -843,15 +1029,14 @@ describe("程序生成的子代理协调快照", () => {
     register(fixture);
     fixture.internal.contextBudget = () => ({ tokens: 100, hardLimit: 100 });
     fixture.internal.compactionEnabled = true;
-    fixture.internal.runCompaction = async () => {
-      expect(fixture.internal.coordinationRequiresSafeBudget).toBe(true);
+    fixture.internal.runCompaction = vi.fn(async () => {
       fixture.internal.coordinationConsumedVersion = fixture.internal.coordinationVersion;
       fixture.internal.coordinationSnapshotEpoch = fixture.internal.turnEpoch;
       return true;
-    };
+    });
     await expect(fixture.internal.prepareSubagentCoordination({ messages: fixture.internal.agent.state.messages }))
       .rejects.toThrow("CONTEXT_TOO_LARGE");
-    expect(fixture.internal.coordinationRequiresSafeBudget).toBe(false);
+    expect(fixture.internal.runCompaction).toHaveBeenCalledTimes(1);
     fixture.internal.delegations.clear();
     await fixture.runtime.dispose();
   });
@@ -860,13 +1045,11 @@ describe("程序生成的子代理协调快照", () => {
     const fixture = parent();
     register(fixture);
     fixture.internal.appendLiveEntry("anchor", { role: "user", content: "原始任务", timestamp: 1 });
-    fixture.internal.coordinationRequiresSafeBudget = true;
     fixture.internal.contextBudget = () => ({ tokens: 100, hardLimit: 100 });
     const checkpoint = { id: "cp", summary: "任务摘要", firstKeptMessageId: "anchor", throughMessageId: "anchor",
       tokensBefore: 100, retainedTail: [], details: { generation: 1 }, providerId: "fixture", modelId: "model", createdAt: new Date().toISOString() };
-    expect(await fixture.internal.persistCheckpoint(checkpoint, "threshold", false, false)).toBe("oversized");
+    expect(await fixture.internal.persistCheckpoint(checkpoint, "threshold", false, fixture.internal.currentModelBinding(), 100)).toBe(false);
     expect(fixture.host.call.mock.calls.some(([method]: any[]) => method === "session.appendCompaction")).toBe(false);
-    fixture.internal.coordinationRequiresSafeBudget = false;
     fixture.internal.delegations.clear();
     await fixture.runtime.dispose();
   });

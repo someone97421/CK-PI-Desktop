@@ -104,6 +104,51 @@ function findTool(runtime: DesktopAgentRuntime, name: string): AgentTool {
 }
 
 describe("SubagentScheduler", () => {
+  it("主回合保留新报告直至确认或退出，超时不抢投，结束后新报告照常唤醒", () => {
+    const ready = vi.fn();
+    const lifecycle = vi.fn();
+    let now = 0;
+    const scheduler = new SubagentScheduler({ onDeliveriesReady: ready, onLifecycle: lifecycle },
+      { deliveryLeaseMs: 10, now: () => now });
+    const settle = (delegationId: string, execution = 1) => {
+      const { record } = makeDelegation({ delegationId, execution, status: "completed" });
+      scheduler.sessionDelegations("s").set(delegationId, record);
+      scheduler.recordSettled("s", record);
+      return record;
+    };
+    settle("old");
+    const end = scheduler.beginParentTurn("s", "turn");
+    const a = settle("a");
+    settle("b", 2);
+    expect(scheduler.parentDeliveries("s", "other")).toEqual([]);
+    expect(scheduler.parentDeliveries("s", "turn").map(d => d.delegationId)).toEqual(["a", "b"]);
+    now += 100;
+    expect(scheduler.listPendingDeliveries()).toEqual([{ sessionId: "s", ids: ["old"] }]);
+    expect(scheduler.claimDeliveries("s", ["a", "b:2"])).toEqual([]);
+    expect(a.reportDelivered).toBe(false);
+    scheduler.ackInspectedDeliveries("s", ["a"]);
+    expect(a.reportDelivered).toBe(true);
+    expect(lifecycle).toHaveBeenCalledWith({ sessionId: "s", phase: "inspected", ids: ["a"] });
+    expect(ready).toHaveBeenCalledTimes(1);
+    end();
+    expect(ready).toHaveBeenCalledTimes(2);
+    settle("late");
+    expect(ready).toHaveBeenCalledTimes(3);
+    expect(scheduler.claimDeliveries("s").map(d => d.deliveryId ?? d.delegationId)).toEqual(["old", "b:2", "late"]);
+    scheduler.ackDeliveries("s");
+  });
+
+  it("停止全部会清除主回合预留的报告，不再唤醒", async () => {
+    const ready = vi.fn();
+    const scheduler = new SubagentScheduler({ onDeliveriesReady: ready });
+    const end = scheduler.beginParentTurn("s", "turn");
+    scheduler.recordSettled("s", makeDelegation({ status: "failed" }).record);
+    await scheduler.stop("s", undefined, { suppressDelivery: true });
+    expect(scheduler.parentDeliveries("s", "turn")).toEqual([]);
+    end();
+    expect(ready).not.toHaveBeenCalled();
+  });
+
   it("emits native lifecycle exactly once, never for leases, replay, or ACK", async () => {
     vi.useFakeTimers();
     const onLifecycle = vi.fn();
