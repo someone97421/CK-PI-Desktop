@@ -365,7 +365,7 @@ import {
 import { withCodexCacheableInstructions } from "./codex-cacheable-instructions.js";
 import { withFastModeOptions } from "./fast-mode.js";
 import { withSessionAffinityOptions } from "./session-affinity.js";
-import { createSummaryRequestBudget, estimateSummaryTokens, type SummaryRequestBudget } from "./compaction-summary-budget.js";
+import { createSummaryRequestBudget, estimateSummaryTokens, summaryBodyBudget, type SummaryRequestBudget } from "./compaction-summary-budget.js";
 import { generateChunkedSummary, planCompactionSummary } from "./compaction-summary-plan.js";
 import { joinSummariesWithinCap } from "./compaction-summary-text.js";
 import {
@@ -2183,6 +2183,7 @@ export class DesktopAgentRuntime {
   private compactionAborted = false;
   /** Why the latest checkpoint attempt failed, for the turn error it causes. */
   private lastCompactionFailure?: string;
+  private compactionFailureModel?: { providerId: string; modelId: string };
   private readonly compactionBreaker = new CompactionCircuitBreaker();
   /** Set by the `new_context` tool, consumed at the next turn boundary. */
   private pendingModelCompaction = false;
@@ -7754,6 +7755,18 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
   }
 
   private emit(event: AgentEventEnvelope["event"], turnId?: string, ts = Date.now()) {
+    // 自动压缩失败可能先结束压缩，再以助手消息或独立错误结束回合。保留原对话的模型身份。
+    if (this.compactionFailureModel) {
+      const withModel = (error: NonNullable<UiMessage["error"]>) => ({
+        ...error, details: { ...(isRecord(error.details) ? error.details : {}), ...this.compactionFailureModel },
+      });
+      if (event.type === "error" || event.type === "compaction_end") {
+        if (event.error?.code === "CONTEXT_COMPACTION_FAILED") event = { ...event, error: withModel(event.error) };
+      } else if ((event.type === "message_start" || event.type === "message_end" || event.type === "message_update") &&
+          event.message.error?.code === "CONTEXT_COMPACTION_FAILED") {
+        event = { ...event, message: { ...event.message, error: withModel(event.message.error) } };
+      }
+    }
     if (event.type === "message_end") this.observeConversationMessage(event.message, ts);
     if (event.type === "agent_end") this.finishRunClock(ts);
     // Business state is answer-only. Only the transcript transports the original
@@ -8458,6 +8471,10 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     this.publishModelBindings();
     this.compactionAborted = false;
     this.lastCompactionFailure = undefined;
+    this.compactionFailureModel = undefined;
+    this.compactionDiagnosticBudget = undefined;
+    this.compactionRequestShape = undefined;
+    this.compactionShapeLogged = false;
     const previous = this.agentActivity;
     this.setAgentActivity({
       phase: "compacting",
@@ -8557,8 +8574,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       details?: { providerStatus?: unknown; requestId?: unknown };
     };
     this.emitCompactionDiagnostic("compaction_failure", requestId, {
-      provider: binding.provider.id,
-      model: binding.provider.modelId,
+      provider: this.compactionFailureModel?.providerId ?? binding.provider.id,
+      model: this.compactionFailureModel?.modelId ?? binding.provider.modelId,
       reason,
       ...(typeof candidate.code === "string" ? { errorCode: candidate.code } : {}),
       ...(typeof candidate.details?.providerStatus === "number"
@@ -8824,13 +8841,10 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     return rounds;
   }
 
-  /**
-   * One budget per logical compaction, shared by every summary request
-   * (#3099). An active Expert reminder is appended to the checkpoint after
-   * the summary, so it counts against the same cap.
-   */
+  /** 模型正文独立验收；自定义上下文策略仍按原有总预算拼接历史。 */
   private summaryRequestBudget(binding: RequestModelBinding): SummaryRequestBudget {
     const budget = createSummaryRequestBudget({ ...contextBudgetLimitsFor(binding.model, this.coordinator.id), modelMaxTokens: binding.model.maxTokens });
+    if (this.coordinator.usesCheckpoints) return budget;
     const reminder = estimateSummaryTokens(this.expertFinishGate?.compactionReminderNotice() ?? "")
       + estimateSummaryTokens(this.subagentCoordinationSnapshot() ?? "");
     return reminder ? { ...budget, limits: { ...budget.limits, summaryCap: Math.max(1, budget.limits.summaryCap - reminder) } } : budget;
@@ -8847,7 +8861,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     this.compactionRequestShape = undefined;
     this.compactionShapeLogged = false;
     const { model, provider } = binding;
-    const thinkingLevel = compactionThinkingLevel(provider, binding.thinkingLevel);
+    const thinkingLevel = compactionThinkingLevel(provider);
     const models = withCompactionRequestHeaders(
       binding.models,
       provider,
@@ -8869,7 +8883,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         // compaction adapter calls `completeSimple` directly instead of
         // `streamFn`, so headers have to ride on the collection.
         models,
-        thinkingLevel === undefined ? omitThinkingModel(model) : model,
+        model,
         budget,
         undefined,
         thinkingLevel,
@@ -8900,16 +8914,16 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     signal: AbortSignal,
     retentionMode: CompactionRetentionMode,
     binding: RequestModelBinding = this.currentModelBinding(),
+    summaryBinding: RequestModelBinding = this.compactionBindingFor(binding),
   ): Promise<CheckpointBuild> {
-    this.compactionDiagnosticBudget = undefined;
     const entries = this.entriesWithCompaction();
     const context = buildSessionContext(entries, this.reasoningReplayIdentity(binding.model));
     const budget = this.contextBudget(context.messages, binding.model, this.prospectiveModelContext(binding).tools);
-    const summaryBinding = this.compactionBindingFor(binding);
     const summaryWindow = contextBudgetLimitsFor(summaryBinding.model, this.coordinator.id);
     const summaryBudget = this.summaryRequestBudget(summaryBinding);
     const diagnosticBudget = {
-      hardLimit: summaryWindow.hardLimit, outputBudget: summaryBudget.limits.summaryCap,
+      hardLimit: summaryWindow.hardLimit,
+      outputBudget: this.coordinator.usesCheckpoints ? summaryBodyBudget(summaryBudget.limits).bodyCap : summaryBudget.limits.summaryCap,
       legacyOutputBudget: summaryBudget.limits.legacyOutput, fileCap: summaryBudget.limits.fileCap,
     };
     const preparation = this.prepareCompactionInput(
@@ -8924,7 +8938,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         preparation.ok ? "no_new_history" : "summary_budget",
         undefined,
         preparation.ok ? "No new context is available to compact" : preparation.error,
-        { requestShape: "not_sent", ...diagnosticBudget, plannedChunks: 0 }, binding,
+        { requestShape: "not_sent", ...diagnosticBudget, plannedChunks: 0 }, summaryBinding,
       );
       return {
         ok: false,
@@ -8981,6 +8995,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         preparation.value.tokensBefore,
         "Compaction summary input exceeds the safe model budget",
         { requestShape: "not_sent", ...diagnosticBudget, plannedChunks: 0 },
+        summaryBinding,
       );
       return {
         ok: false,
@@ -9017,7 +9032,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         preparation: preparation.value,
         tokensBefore: preparation.value.tokensBefore,
         message: result.error.message,
-        manualMessage: "The provider could not generate a context summary",
+        manualMessage: result.error.code === "summary_rejected" ? result.error.message : "The provider could not generate a context summary",
       };
     }
 
@@ -9107,21 +9122,25 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     binding: RequestModelBinding = this.currentModelBinding(),
   ): Promise<boolean> {
     this.emit({ type: "compaction_start", reason });
-    const bindingKey = JSON.stringify([binding.provider.id, binding.provider.modelId]);
+    const summaryBinding = this.compactionBindingFor(binding);
+    const { id: providerId, modelId } = summaryBinding.provider;
+    const bindingKey = JSON.stringify([binding.provider.id, binding.provider.modelId, providerId, modelId]);
+    this.compactionFailureModel = this.coordinator.usesCheckpoints && this.compactionStrategy === "summary"
+      ? { providerId, modelId } : undefined;
     const paused = this.compactionBreaker.check({
       reason, bindingKey, hasCheckpoint: Boolean(this.activeCompaction),
       rapidRefillStreak: checkpointRapidRefillStreak(this.activeCompaction?.details),
       roundsSinceCheckpoint: this.roundsSinceCheckpoint(),
     });
     if (!paused.ok) {
-      this.emitCompactionFailureDiagnostic(randomUUID(), "paused", undefined, paused.message, { requestShape: "not_sent", pause: paused.kind }, binding);
+      this.emitCompactionFailureDiagnostic(randomUUID(), "paused", undefined, paused.message, { requestShape: "not_sent", pause: paused.kind }, summaryBinding);
       this.emitCompactionFailure(reason, undefined, paused.message);
       return false;
     }
     this.compactionAbort = new AbortController();
     let build: CheckpointBuild;
     try {
-      build = await this.buildCheckpoint(this.compactionAbort.signal, retentionMode, binding);
+      build = await this.buildCheckpoint(this.compactionAbort.signal, retentionMode, binding, summaryBinding);
     } finally {
       this.compactionAbort = undefined;
     }
@@ -9130,8 +9149,10 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     if (!build.ok) {
       this.emitCompactionFailure(reason, build.tokensBefore, reason === "manual" ? build.manualMessage ?? build.message : build.message);
     }
-    if (persisted) this.compactionBreaker.recordSuccess();
-    else if (!this.compactionAborted) this.compactionBreaker.recordFailure(reason, bindingKey);
+    if (persisted) {
+      this.compactionFailureModel = undefined;
+      this.compactionBreaker.recordSuccess();
+    } else if (!this.compactionAborted) this.compactionBreaker.recordFailure(reason, bindingKey);
     return persisted;
   }
 
@@ -9343,7 +9364,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
             this.pendingSteering.delete(event.message);
             if (steering.attachments) this.pendingVoice.collect(id, steering.attachments);
             if (!this.pendingSteering.size) this.emit({ type: "status", status: this.getStatus() });
-            this.compactionBreaker.noteUserPrompt();
+            this.compactionBreaker.setUserProbe(true);
             this.backgroundHandoff.reset();
             // User input is now part of the model context: whatever the model
             // says next answers the user, not a completion notice, so the
@@ -10000,6 +10021,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     this.resetRunRecoveryState();
     this.beginExpertTurn();
     this.turnEpoch += 1;
+    this.compactionFailureModel = undefined;
+    this.compactionBreaker.setUserProbe(false);
     this.currentAssistant = undefined;
     this.liveCommentary = undefined;
     this.requestStartedAt = Date.now();
@@ -10256,6 +10279,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       origin.targetSessionId === this.sessionId &&
       Boolean(origin.messageId?.trim() && origin.replyToMessageId?.trim());
     this.turnEpoch += 1;
+    this.compactionFailureModel = undefined;
     this.requestStartedAt = Date.now();
     this.resetRunStatusReminder();
     this.setAgentActivity({ phase: "starting", since: Date.now() });
@@ -10297,9 +10321,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       };
       const incoming = completion ? completionEntries.map(entry => entry.message)
         : report ? [incomingUserMessage] : [...this.pendingPluginReports, incomingUserMessage];
-      // Only a user prompt reopens the rapid-refill breaker; a background
-      // completion starting its own turn does not.
-      if (!completion && !report) this.compactionBreaker.noteUserPrompt();
+      // 用户点击「继续」与新消息都允许一次重试；后台通知不能重新打开熔断器。
+      this.compactionBreaker.setUserProbe(!completion && !report && !origin);
       try {
         if (preSendReason && this.coordinator.usesCheckpoints) {
           const compacted = await this.runCompaction(preSendReason, false);

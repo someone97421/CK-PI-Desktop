@@ -25,8 +25,9 @@ export const COMPACTION_SUMMARY_CAP_RATIO = 0.05;
 export const COMPACTION_FILE_APPENDIX_CAP_TOKENS = 1_024;
 /** Share of the summary cap the file appendix may take. */
 export const COMPACTION_FILE_APPENDIX_CAP_RATIO = 0.125;
-/** Length the prompt asks the model to aim for, below the hard body cap. */
-export const COMPACTION_SUMMARY_TARGET_MAX_TOKENS = 4_096;
+/** 模型正文的验收线独立于生成目标、推理开销和宿主附加内容。 */
+export const COMPACTION_SUMMARY_BODY_CAP_TOKENS = 4_096;
+export const COMPACTION_SUMMARY_TARGET_MAX_TOKENS = 2_048;
 export const COMPACTION_SUMMARY_TARGET_RATIO = 0.6;
 
 /** 思考与正文共享输出上限时，minimal 单独预留，其余等级共用预算。 */
@@ -76,17 +77,14 @@ export function compactionSummaryLimits(input: {
 }
 
 export type SummaryBodyBudget = {
-  /** Largest model-written body once the appendix is accounted for. */
+  /** 模型可用于输出正文的预算；宿主附加内容由保存前的上下文检查统一计入。 */
   bodyCap: number;
   /** Length the prompt asks for. */
   target: number;
 };
 
-export function summaryBodyBudget(
-  limits: CompactionSummaryLimits,
-  appendixTokens: number,
-): SummaryBodyBudget {
-  const bodyCap = Math.max(1, limits.summaryCap - Math.max(0, appendixTokens));
+export function summaryBodyBudget(limits: CompactionSummaryLimits): SummaryBodyBudget {
+  const bodyCap = Math.min(COMPACTION_SUMMARY_BODY_CAP_TOKENS, limits.legacyOutput);
   const target = Math.max(
     1,
     Math.min(
@@ -111,21 +109,13 @@ export const COMPACTION_SUMMARY_MIN_REASONING_BODY_TOKENS = 1_024;
 
 export type SummaryRequestPlan = {
   thinking: SummaryThinking | undefined;
-  /** Visible body the reply is held to. */
+  /** 本次请求分配给正文的空间，不是验收线。 */
   bodyCap: number;
   /** Output ceiling sent to the provider. */
   maxTokens: number;
 };
 
-/**
- * Reasoning level and output ceiling for one summary request. A model whose
- * API shares the ceiling between reasoning and the answer gets the body cap
- * plus a reasoning reserve, so reasoning cannot consume the summary. When the
- * model's own output limit cannot hold both, the body shrinks to make room;
- * if that would leave less than a useful body, reasoning steps down to
- * `minimal` and then off. Anthropic and Bedrock add their thinking budget on
- * top of the body cap themselves.
- */
+/** omit 时服务端仍可能推理，给共享输出额度的接口保留空间。 */
 export function summaryRequestPlan(
   model: Pick<Model<Api>, "api" | "reasoning">,
   requested: SummaryThinking | undefined,
@@ -133,19 +123,13 @@ export function summaryRequestPlan(
   legacyOutput: number,
 ): SummaryRequestPlan {
   const plain = Math.max(1, Math.min(bodyCap, legacyOutput));
-  if (!requested || ADDITIVE_THINKING_APIS.has(model.api)) {
+  if (!model.reasoning || ADDITIVE_THINKING_APIS.has(model.api)) {
     return { thinking: requested, bodyCap: plain, maxTokens: plain };
   }
-  const levels: SummaryThinking[] = requested === "minimal" ? [requested] : [requested, "minimal"];
-  for (const level of levels) {
-    const reserve = COMPACTION_SUMMARY_REASONING_RESERVE_TOKENS[level === "minimal" ? "minimal" : "low"];
-    const room = legacyOutput - reserve;
-    const body = Math.min(bodyCap, room);
-    if (body >= Math.min(bodyCap, COMPACTION_SUMMARY_MIN_REASONING_BODY_TOKENS)) {
-      return { thinking: level, bodyCap: body, maxTokens: body + reserve };
-    }
-  }
-  return { thinking: undefined, bodyCap: plain, maxTokens: plain };
+  const reserve = COMPACTION_SUMMARY_REASONING_RESERVE_TOKENS[requested === "minimal" ? "minimal" : "low"];
+  const thinking = legacyOutput - reserve >= Math.min(plain, COMPACTION_SUMMARY_MIN_REASONING_BODY_TOKENS)
+    ? requested : undefined;
+  return { thinking, bodyCap: plain, maxTokens: Math.min(legacyOutput, plain + reserve) };
 }
 
 /** Model-aware (CJK-corrected) token estimate of summary text. */

@@ -911,7 +911,7 @@ export class SubagentRun {
       provider,
       model,
       models: createProviderModels(provider, model),
-      thinkingLevel: compactionThinkingLevel(provider, this.thinkingLevel),
+      thinkingLevel: compactionThinkingLevel(provider),
     };
   }
 
@@ -1044,9 +1044,6 @@ export class SubagentRun {
         sessionId: this.opts.sessionId,
         ...(binding.thinkingLevel ? { thinkingLevel: binding.thinkingLevel } : {}),
         signal,
-        // An empty or output-truncated summary would replace the delegate's
-        // whole history with nothing; keep the context and recover instead.
-        requireCompleteSummary: true,
         onUsage: usage => this.recordUsage(usage),
       });
       if (signal.aborted) return "aborted";

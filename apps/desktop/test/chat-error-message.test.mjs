@@ -2,6 +2,7 @@ import { readStoreSource, readTranscriptSource } from "./helpers/source-contract
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { chatErrorModel } from "../src/lib/chat-error-model.ts";
 
 const read = (path) =>
   readFile(new URL(`../${path}`, import.meta.url), "utf8");
@@ -25,6 +26,17 @@ test("provider failures stay in the transcript as structured assistant messages"
   assert.match(store, /assistantErrorMessage\(event\.error\)/);
 });
 
+test("压缩错误只展示当次压缩的模型，不混入对话模型或上次响应", () => {
+  const main = { providerId: "chat", modelId: "main", responseModelId: "served" };
+  const details = { providerId: "summary", modelId: "small" };
+  const failure = { code: "CONTEXT_COMPACTION_FAILED", message: "failed", details };
+  assert.deepEqual(chatErrorModel(failure, main), details);
+  assert.deepEqual(chatErrorModel(failure), details);
+  assert.deepEqual(chatErrorModel({ ...failure, details: undefined }, main), {});
+  assert.deepEqual(chatErrorModel({ ...failure, details: { modelId: "small" } }, main), {});
+  assert.deepEqual(chatErrorModel({ ...failure, code: "PROVIDER_ERROR" }, main), main);
+});
+
 test("assistant error messages expose readable provider details and one Continue action", async () => {
   const transcript = await readTranscriptSource();
   const component = transcript.slice(
@@ -35,8 +47,9 @@ test("assistant error messages expose readable provider details and one Continue
   assert.match(component, /function AssistantErrorMessage/);
   assert.match(component, /aria-expanded=\{open\}/);
   assert.match(component, /error\.message/);
-  assert.match(component, /message\.providerId/);
-  assert.match(component, /message\.modelId/);
+  assert.match(component, /chatErrorModel\(error, message\)/);
+  assert.match(component, /<dd>\{providerId\}<\/dd>/);
+  assert.match(component, /requested: modelId, served: responseModelId/);
   assert.match(component, /copyErrorDetails/);
   assert.doesNotMatch(component, /retryLastPrompt/);
   assert.doesNotMatch(component, /error\.retriable/);

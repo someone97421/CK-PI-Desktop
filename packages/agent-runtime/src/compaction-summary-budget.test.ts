@@ -13,16 +13,15 @@ describe("compactionSummaryLimits (#3099)", () => {
     // contextWindow 265 000, maxTokens 128 000 → headroom 66 250, hardLimit 198 750.
     const limits = compactionSummaryLimits({ hardLimit: 198_750, requestHeadroom: 66_250, modelMaxTokens: 128_000 });
     expect(limits).toEqual({ summaryCap: 8_192, fileCap: 1_024, legacyOutput: 53_000 });
-    expect(summaryBodyBudget(limits, 1_024)).toEqual({ bodyCap: 7_168, target: 4_096 });
-    expect(summaryBodyBudget(limits, 0).target).toBe(4_096);
+    expect(summaryBodyBudget(limits)).toEqual({ bodyCap: 4_096, target: 2_048 });
   });
 
   it("scales with the window between the floor and the ceiling", () => {
     // 100K window: 5% of 83 616 is 4 180.
     expect(compactionSummaryLimits({ hardLimit: 83_616, requestHeadroom: 16_384, modelMaxTokens: 8_192 }))
       .toEqual({ summaryCap: 4_180, fileCap: 522, legacyOutput: 8_192 });
-    expect(summaryBodyBudget({ summaryCap: 4_180, fileCap: 522, legacyOutput: 8_192 }, 200))
-      .toEqual({ bodyCap: 3_980, target: 2_388 });
+    expect(summaryBodyBudget({ summaryCap: 4_180, fileCap: 522, legacyOutput: 8_192 }))
+      .toEqual({ bodyCap: 4_096, target: 2_048 });
   });
 
   it("keeps a usable floor on a small window, but never exceeds the model's own output", () => {
@@ -31,6 +30,8 @@ describe("compactionSummaryLimits (#3099)", () => {
       .toBe(2_048);
     expect(compactionSummaryLimits({ hardLimit: 15_616, requestHeadroom: 16_384, modelMaxTokens: 1_500 }))
       .toEqual({ summaryCap: 1_500, fileCap: 187, legacyOutput: 1_500 });
+    expect(summaryBodyBudget({ summaryCap: 1_500, fileCap: 187, legacyOutput: 1_500 }))
+      .toEqual({ bodyCap: 1_500, target: 900 });
   });
 
   it("does not truncate summary output when normal request headroom is narrowed (#3114)", () => {
@@ -66,24 +67,25 @@ describe("summary request output ceiling", () => {
 
   it("reserves reasoning on top of the body only where reasoning shares the ceiling", () => {
     const completions = { api: "openai-completions", reasoning: true } as const;
-    expect(summaryRequestPlan(completions, "low", 7_168, 53_000)).toEqual({ thinking: "low", bodyCap: 7_168, maxTokens: 11_264 });
-    expect(summaryRequestPlan({ api: "openai-responses", reasoning: true }, "minimal", 7_168, 53_000))
-      .toEqual({ thinking: "minimal", bodyCap: 7_168, maxTokens: 9_216 });
-    // pi-ai adds the thinking budget on top for these adapters.
-    expect(summaryRequestPlan({ api: "anthropic-messages", reasoning: true }, "low", 7_168, 53_000))
-      .toEqual({ thinking: "low", bodyCap: 7_168, maxTokens: 7_168 });
-    expect(summaryRequestPlan({ api: "bedrock-converse-stream", reasoning: true }, "low", 7_168, 53_000).maxTokens).toBe(7_168);
-    expect(summaryRequestPlan({ api: "openai-completions", reasoning: false }, undefined, 7_168, 53_000))
-      .toEqual({ thinking: undefined, bodyCap: 7_168, maxTokens: 7_168 });
+    expect(summaryRequestPlan(completions, "low", 4_096, 53_000)).toEqual({ thinking: "low", bodyCap: 4_096, maxTokens: 8_192 });
+    expect(summaryRequestPlan({ api: "openai-responses", reasoning: true }, "minimal", 4_096, 53_000))
+      .toEqual({ thinking: "minimal", bodyCap: 4_096, maxTokens: 6_144 });
+    expect(summaryRequestPlan(completions, undefined, 4_096, 53_000))
+      .toEqual({ thinking: undefined, bodyCap: 4_096, maxTokens: 8_192 });
+    for (const api of ["anthropic-messages", "bedrock-converse-stream"] as const) {
+      expect(summaryRequestPlan({ api, reasoning: true }, "low", 4_096, 53_000).maxTokens).toBe(4_096);
+    }
+    expect(summaryRequestPlan({ api: "openai-completions", reasoning: false }, undefined, 4_096, 53_000))
+      .toEqual({ thinking: undefined, bodyCap: 4_096, maxTokens: 4_096 });
   });
 
   it("keeps the reasoning reserve when the model's own output limit is tight", () => {
     const completions = { api: "openai-completions", reasoning: true } as const;
-    // An unconfigured model defaults to 8 192 output tokens: the body shrinks to make room.
-    expect(summaryRequestPlan(completions, "low", 7_168, 8_192)).toEqual({ thinking: "low", bodyCap: 4_096, maxTokens: 8_192 });
-    // Too little room for low: step down to minimal, then off — never a ceiling reasoning can fill.
-    expect(summaryRequestPlan(completions, "low", 2_048, 4_500)).toEqual({ thinking: "minimal", bodyCap: 2_048, maxTokens: 4_096 });
-    expect(summaryRequestPlan(completions, "low", 2_048, 2_500)).toEqual({ thinking: undefined, bodyCap: 2_048, maxTokens: 2_048 });
+    expect(summaryRequestPlan(completions, "low", 4_096, 6_144)).toEqual({ thinking: "low", bodyCap: 4_096, maxTokens: 6_144 });
+    // 预算不足时省略思考，不自动降档；明确选择 minimal 则仍可用。
+    expect(summaryRequestPlan(completions, "low", 2_048, 4_500)).toEqual({ thinking: undefined, bodyCap: 2_048, maxTokens: 4_500 });
+    expect(summaryRequestPlan(completions, "minimal", 2_048, 4_500)).toEqual({ thinking: "minimal", bodyCap: 2_048, maxTokens: 4_096 });
+    expect(summaryRequestPlan(completions, "low", 2_048, 2_500)).toEqual({ thinking: undefined, bodyCap: 2_048, maxTokens: 2_500 });
   });
 });
 

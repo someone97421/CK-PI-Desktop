@@ -106,11 +106,11 @@ describe("CompactionCircuitBreaker", () => {
   it("pauses automatic compaction after three rapid refills, allowing one attempt per new prompt", () => {
     const breaker = new CompactionCircuitBreaker();
     expect(breaker.check(refill)).toEqual({ ok: false, kind: "rapid_refill", message: COMPACTION_PAUSED_MESSAGES.rapid_refill });
-    breaker.noteUserPrompt();
+    breaker.setUserProbe(true);
     expect(breaker.check(refill)).toEqual({ ok: true });
     expect(breaker.check(refill)).toMatchObject({ ok: false, kind: "rapid_refill" });
     // The prompt's attempt belongs to its first compaction, refilling or not.
-    breaker.noteUserPrompt();
+    breaker.setUserProbe(true);
     expect(breaker.check({ ...refill, rapidRefillStreak: 0 })).toEqual({ ok: true });
     expect(breaker.check(refill)).toMatchObject({ ok: false, kind: "rapid_refill" });
     expect(breaker.check({ ...refill, roundsSinceCheckpoint: 4 })).toEqual({ ok: true });
@@ -125,8 +125,12 @@ describe("CompactionCircuitBreaker", () => {
     expect(breaker.check(first)).toEqual({ ok: true });
     breaker.recordFailure("overflow", "A");
     expect(breaker.check(first)).toMatchObject({ ok: false, kind: "failures" });
-    // A new prompt does not reset it; a different model or a manual run does.
-    breaker.noteUserPrompt();
+    // 只放行用户主动发起的一次压缩，不清空失败计数。
+    breaker.setUserProbe(true);
+    breaker.setUserProbe(false);
+    expect(breaker.check(first)).toMatchObject({ ok: false, kind: "failures" });
+    breaker.setUserProbe(true);
+    expect(breaker.check(first)).toEqual({ ok: true });
     expect(breaker.check(first)).toMatchObject({ ok: false, kind: "failures" });
     expect(breaker.check({ ...first, bindingKey: "B" })).toEqual({ ok: true });
     expect(breaker.check({ ...first, reason: "manual" })).toEqual({ ok: true });

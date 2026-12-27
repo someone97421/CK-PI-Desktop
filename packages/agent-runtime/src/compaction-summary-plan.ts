@@ -2,6 +2,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
   COMPACTION_SUMMARY_REASONING_RESERVE_TOKENS,
+  summaryBodyBudget,
   type SummaryRequestBudget,
 } from "./compaction-summary-budget.js";
 import {
@@ -45,7 +46,7 @@ export function summaryPromptLimit(
     ...input,
     outputCeiling: compactionSummaryRequestOutputCeiling({
       ...input,
-      summaryCap: budget.limits.summaryCap,
+      summaryCap: summaryBodyBudget(budget.limits).bodyCap,
       reasoningReserve: COMPACTION_SUMMARY_REASONING_RESERVE_TOKENS.low,
     }),
   });
@@ -66,7 +67,7 @@ export function planCompactionSummary<T extends CompactionPreparation>(
     summaryInputLimit: limit,
     reserveTokens: compactionSummaryReserveTokens({
       ...(preparation.previousSummary !== undefined ? { previousSummary: preparation.previousSummary } : {}),
-      outputBudget: budget.limits.summaryCap,
+      outputBudget: summaryBodyBudget(budget.limits).bodyCap,
     }),
   });
   return chunks ? { kind: "chunked", chunks } : { kind: "over_budget" };

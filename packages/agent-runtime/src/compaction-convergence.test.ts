@@ -72,6 +72,8 @@ async function fixture(options: {
   summary?: (index: number, body: Body) => Reply;
   reasoning?: boolean;
   thinkingLevel?: "off" | "high";
+  compactionThinkingLevel?: RuntimeProviderConfig["compactionThinkingLevel"];
+  separateSummaryModel?: boolean;
   history?: UiMessage[];
   compaction?: ContextCompactionRecord;
   contextWindow?: number;
@@ -113,6 +115,7 @@ async function fixture(options: {
   const provider: RuntimeProviderConfig = {
     id: "fixture", name: "Fixture", baseUrl, modelId: "fixture-model", apiKey: "fixture-only",
     supportsReasoning: reasoning, supportedThinkingLevels: reasoning ? ["off", "low", "high"] : ["off"],
+    compactionThinkingLevel: options.compactionThinkingLevel,
     modelConfig: {
       source: "generic", name: "Fixture model", baseUrl, reasoning, input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -122,6 +125,7 @@ async function fixture(options: {
   const runtimeOptions: ConstructorParameters<typeof DesktopAgentRuntime>[0] = {
     sessionId: "convergence", mode: "agent", provider, history: options.history ?? [],
     thinkingLevel: options.thinkingLevel ?? "off",
+    ...(options.separateSummaryModel ? { compactionProvider: { ...provider, id: "summarizer", modelId: "summary-model" } } : {}),
     ...(options.compaction ? { compaction: options.compaction } : {}),
     ...(options.contextStrategy ? { contextStrategy: options.contextStrategy } : {}),
     commandShell: { id: "bash", label: "Bash", dialect: "posix", available: true, isDefault: true },
@@ -176,6 +180,7 @@ describe("compaction convergence across generations (#3099)", () => {
       const limit = Number(body.max_completion_tokens ?? body.max_tokens);
       expect(limit).toBeGreaterThan(0);
       expect(limit).toBeLessThanOrEqual(SUMMARY_CAP);
+      expect(summaryPrompt(body)).toContain("approximately 2048 tokens");
     }
     for (const checkpoint of f.checkpoints) {
       expect(estimateSummaryTokens(checkpoint.summary)).toBeLessThanOrEqual(SUMMARY_CAP);
@@ -187,6 +192,7 @@ describe("compaction convergence across generations (#3099)", () => {
       const prompt = summaryPrompt(body);
       expect(prompt).toContain("<previous-summary>");
       expect(prompt).toContain("Update the existing structured summary");
+      expect(prompt).not.toContain("PRESERVE all existing information");
       const previous = prompt.slice(prompt.indexOf("<previous-summary>"), prompt.indexOf("</previous-summary>"));
       expect(previous).not.toContain("<read-files>");
     }
@@ -199,6 +205,8 @@ describe("compaction convergence across generations (#3099)", () => {
   it("asks once more when the summary is cut off at the output limit, then installs the corrected one", async () => {
     const f = await fixture({
       turn: toolLoop(1),
+      reasoning: true,
+      compactionThinkingLevel: "high",
       summary: (index) => index === 1
         ? { kind: "text", text: "## Goal\nHalf a summ", finish: "length" }
         : { kind: "text", text: summaryText("corrected") },
@@ -206,7 +214,11 @@ describe("compaction convergence across generations (#3099)", () => {
     await f.prompt("Go.");
 
     expect(f.summaryBodies).toHaveLength(2);
-    expect(summaryPrompt(f.summaryBodies[1]!)).toBe(summaryPrompt(f.summaryBodies[0]!));
+    expect(f.summaryBodies[0]!.reasoning_effort).toBe("high");
+    expect(f.summaryBodies[1]).not.toHaveProperty("reasoning_effort");
+    expect(summaryPrompt(f.summaryBodies[1]!)).toContain("Previous attempt: summary was cut off");
+    const ceilings = f.summaryBodies.map(body => Number(body.max_completion_tokens ?? body.max_tokens));
+    expect(ceilings[1]).toBeGreaterThanOrEqual(ceilings[0]!);
     expect(f.checkpoints).toHaveLength(1);
     expect(f.checkpoints[0]!.summary).toContain("corrected");
     expect(f.checkpoints[0]!.summary).not.toContain("Half a summ");
@@ -216,6 +228,7 @@ describe("compaction convergence across generations (#3099)", () => {
   it("fails without moving the boundary when the corrected summary is still unusable", async () => {
     const f = await fixture({
       turn: toolLoop(1),
+      separateSummaryModel: true,
       summary: (index) => index === 1
         ? { kind: "text", text: summaryText("too long", 2_000) }
         : { kind: "text", text: "## Goal\nStill trunc", finish: "length" },
@@ -223,9 +236,13 @@ describe("compaction convergence across generations (#3099)", () => {
     await f.prompt("Go.");
 
     expect(f.summaryBodies).toHaveLength(2);
-    expect(summaryPrompt(f.summaryBodies[1]!)).toBe(summaryPrompt(f.summaryBodies[0]!));
+    expect(summaryPrompt(f.summaryBodies[1]!)).toContain("exceeds the 4096-token limit");
     expect(f.checkpoints).toHaveLength(0);
-    expect(f.errors()).toEqual([expect.objectContaining({ code: "CONTEXT_COMPACTION_FAILED" })]);
+    const details = { providerId: "summarizer", modelId: "summary-model" };
+    expect(f.errors()).toMatchObject([{ code: "CONTEXT_COMPACTION_FAILED", details }]);
+    expect(f.events.some(({ event }) => event.type === "message_end" &&
+      event.message.error?.code === "CONTEXT_COMPACTION_FAILED" &&
+      expect.objectContaining(details).asymmetricMatch(event.message.error.details))).toBe(true);
     expect(f.diagnostics).toContainEqual(expect.objectContaining({
       kind: "compaction_failure", data: expect.objectContaining({ reason: "summary_rejected", correctionUsed: true }),
     }));
@@ -249,16 +266,23 @@ describe("compaction convergence across generations (#3099)", () => {
     expect(f.events.some(({ event }) => event.type === "compaction_end" && !event.ok && event.error?.code === "TURN_ABORTED")).toBe(true);
   });
 
-  it("保留已选择的思考等级并为思考预留预算", async () => {
+  it("压缩缺省时不继承会话思考等级", async () => {
     const f = await fixture({ turn: toolLoop(1), reasoning: true, thinkingLevel: "high" });
+    await f.prompt("Go.");
+    expect(f.turnBodies[0]!.reasoning_effort).toBe("high");
+    expect(f.summaryBodies).toHaveLength(1);
+    expect(f.summaryBodies[0]).not.toHaveProperty("reasoning_effort");
+    expect(f.checkpoints).toHaveLength(1);
+  });
+
+  it("保留显式压缩思考等级并为思考预留预算", async () => {
+    const f = await fixture({ turn: toolLoop(1), reasoning: true, compactionThinkingLevel: "high" });
     await f.prompt("Go.");
 
     expect(f.checkpoints).toHaveLength(1);
     const body = f.summaryBodies[0]!;
     expect(body.reasoning_effort).toBe("high");
-    const appendix = f.checkpoints[0]!.summary.slice(f.checkpoints[0]!.summary.indexOf("\n\n<read-files>"));
-    const bodyCap = SUMMARY_CAP - estimateSummaryTokens(appendix);
-    expect(Number(body.max_completion_tokens ?? body.max_tokens)).toBe(Math.min(8_192, bodyCap + 4_096));
+    expect(Number(body.max_completion_tokens ?? body.max_tokens)).toBe(8_192);
   });
 });
 
@@ -266,14 +290,20 @@ describe("checkpoint admission through the runtime (#3099)", () => {
   it("rejects a checkpoint that would not shrink the context, persisting nothing", async () => {
     const f = await fixture({
       turn: () => ({ kind: "text", text: "Short answer." }),
+      separateSummaryModel: true,
       summary: () => ({ kind: "text", text: summaryText("bigger than the history", 60) }),
     });
     await f.prompt("Hi.");
     await expect(f.runtime.compactManually()).rejects.toThrow(/would not make the context smaller/);
     expect(f.summaryBodies).toHaveLength(1);
     expect(f.checkpoints).toHaveLength(0);
+    expect(f.events.find(({ event }) => event.type === "compaction_end")?.event).toMatchObject({
+      ok: false, error: { details: { providerId: "summarizer", modelId: "summary-model" } },
+    });
     expect(f.diagnostics).toContainEqual(expect.objectContaining({
-      kind: "compaction_failure", data: expect.objectContaining({ reason: "admission", admission: "not_smaller" }),
+      kind: "compaction_failure", data: expect.objectContaining({
+        reason: "admission", admission: "not_smaller", provider: "summarizer", model: "summary-model",
+      }),
     }));
     // The boundary did not move: the next request still carries the whole history.
     await f.prompt("Again.");
@@ -352,26 +382,25 @@ describe("compaction circuit breakers (#3099)", () => {
     expect(restored.failures().at(-1)).toContain("Automatic context compaction is paused");
   });
 
-  it("pauses after three consecutive automatic failures and resumes after a manual compaction", async () => {
+  it.each(["继续", "/compact"])("连续失败三次后用户可以用 %s 主动恢复压缩", async (action) => {
     let failing = true;
     const f = await fixture({
       turn: (index) => ({ kind: "text", text: `Answer ${index}.`, usage: HIGH_USAGE }),
       summary: () => failing ? { kind: "status", status: 400, message: "summary rejected by provider" } : { kind: "text", text: summaryText("manual") },
     });
     await f.prompt("Turn 1.");
-    // Turns 2-4 each try once before their request and fail; turn 5 is refused unsent.
-    for (let turn = 2; turn <= 5; turn += 1) await f.prompt(`Turn ${turn}.`);
+    for (let turn = 2; turn <= 4; turn += 1) await f.prompt(`Turn ${turn}.`);
     expect(f.summaryBodies).toHaveLength(3);
-    expect(f.failures()).toHaveLength(4);
-    expect(f.failures().at(-1)).toContain("paused after 3 consecutive failures");
+    expect(f.failures()).toHaveLength(3);
     expect(f.checkpoints).toHaveLength(0);
     expect(f.turnBodies).toHaveLength(1);
 
     failing = false;
-    await f.runtime.compactManually();
-    expect(f.checkpoints).toHaveLength(1);
     const errorsBefore = f.errors().length;
-    await f.prompt("Turn 6.");
+    if (action === "/compact") await f.runtime.compactManually();
+    await f.prompt("继续");
+    expect(f.summaryBodies).toHaveLength(4);
+    expect(f.checkpoints).toHaveLength(1);
     expect(f.errors()).toHaveLength(errorsBefore);
     expect(f.turnBodies).toHaveLength(2);
   });

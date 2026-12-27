@@ -134,21 +134,13 @@ function estimateChunkMessageTokens(message: AgentMessage): number {
   );
 }
 
-/**
- * Tokens the summary request(s) will carry for this input, using pi's own
- * serialization and text-token estimate. A split turn issues two requests
- * (history, then turn prefix);
- * the larger one is the one that has to fit.
- */
+/** 历史和被截开的轮次前缀按原顺序一起压缩，估算与实际请求共用同一范围。 */
+export function summaryMessages(input: CompactionSummaryInput): AgentMessage[] {
+  return input.isSplitTurn ? [...input.messagesToSummarize, ...input.turnPrefixMessages] : input.messagesToSummarize;
+}
+
 export function estimateSummaryPromptTokens(input: CompactionSummaryInput): number {
-  const history =
-    serializeConversation(convertToLlm(input.messagesToSummarize)) +
-    (input.previousSummary ?? "");
-  const turnPrefix =
-    input.isSplitTurn && input.turnPrefixMessages.length > 0
-      ? serializeConversation(convertToLlm(input.turnPrefixMessages))
-      : "";
-  return Math.max(estimatePromptTextTokens(history), estimatePromptTextTokens(turnPrefix));
+  return estimatePromptTextTokens(serializeConversation(convertToLlm(summaryMessages(input))) + (input.previousSummary ?? ""));
 }
 
 /**
@@ -357,10 +349,7 @@ export function planSummaryChunks(
   input: CompactionSummaryInput,
   options: { summaryInputLimit: number; reserveTokens: number },
 ): AgentMessage[][] | undefined {
-  const range = [
-    ...input.messagesToSummarize,
-    ...(input.isSplitTurn ? input.turnPrefixMessages : []),
-  ];
+  const range = summaryMessages(input);
   // Splitting history cannot make room for a carried summary that already
   // fills the window. Never manufacture a one-token chunk in that case.
   if (range.length === 0 || options.reserveTokens >= options.summaryInputLimit) return undefined;

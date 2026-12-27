@@ -117,7 +117,7 @@ export const COMPACTION_FAILURE_STREAK_LIMIT = 3;
 
 export const COMPACTION_PAUSED_MESSAGES = {
   failures:
-    `Automatic context compaction is paused after ${COMPACTION_FAILURE_STREAK_LIMIT} consecutive failures. Run /compact to retry, or switch models.`,
+    `Automatic context compaction is paused after ${COMPACTION_FAILURE_STREAK_LIMIT} consecutive failures. Send a new message, run /compact, or switch models.`,
   rapid_refill:
     `Automatic context compaction is paused because the context refilled within ${COMPACTION_RAPID_REFILL_MAX_ROUNDS} model requests after each of the last ${COMPACTION_RAPID_REFILL_STREAK_LIMIT} compactions. Send a new message to continue, or run /compact.`,
 } as const;
@@ -152,9 +152,8 @@ export function checkpointRapidRefillStreak(details: unknown): number {
  *   counted from the transcript, so it survives a runtime restart. The first
  *   automatic compaction after each user prompt is allowed; a checkpoint that
  *   again refills at once re-opens the breaker for the rest of the turn.
- * - Failures: consecutive automatic failures for one model binding, kept for
- *   the runtime's lifetime. A manual compaction or a different model resets
- *   it; a new prompt does not, since each failure already ended its turn.
+ * - 连续失败时暂停自动压缩。用户点「继续」或发新消息只放行一次，
+ *   直到真正保存检查点才清除失败记录。
  *
  * A user's Stop is not a failure, and manual `/compact` is never blocked.
  */
@@ -163,8 +162,8 @@ export class CompactionCircuitBreaker {
   private failureBinding: string | undefined;
   private probe = false;
 
-  noteUserPrompt(): void {
-    this.probe = true;
+  setUserProbe(allowed: boolean): void {
+    this.probe = allowed;
   }
 
   check(input: {
@@ -175,20 +174,21 @@ export class CompactionCircuitBreaker {
     roundsSinceCheckpoint: number;
   }): { ok: true } | { ok: false; kind: CompactionPauseKind; message: string } {
     if (input.reason === "manual") return { ok: true };
+    if (this.probe) {
+      this.probe = false;
+      return { ok: true };
+    }
     if (
       this.failureStreak >= COMPACTION_FAILURE_STREAK_LIMIT &&
       this.failureBinding === input.bindingKey
     ) {
       return { ok: false, kind: "failures", message: COMPACTION_PAUSED_MESSAGES.failures };
     }
-    // The first automatic compaction after a user prompt is always allowed.
-    const probe = this.probe;
-    this.probe = false;
     const refilling =
       input.hasCheckpoint &&
       input.rapidRefillStreak >= COMPACTION_RAPID_REFILL_STREAK_LIMIT &&
       input.roundsSinceCheckpoint <= COMPACTION_RAPID_REFILL_MAX_ROUNDS;
-    if (refilling && !probe) {
+    if (refilling) {
       return { ok: false, kind: "rapid_refill", message: COMPACTION_PAUSED_MESSAGES.rapid_refill };
     }
     return { ok: true };

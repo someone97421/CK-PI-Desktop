@@ -111,12 +111,12 @@ describe("estimateSummaryPromptTokens", () => {
     expect(delta).toBeLessThanOrEqual(Math.ceil(4_000 / 3.5));
   });
 
-  it("uses the larger of the two requests on a split turn", () => {
+  it("跨轮摘要按历史与本轮前缀的合计长度规划请求", () => {
     const history = [user("h".repeat(400))];
     const prefix = [user("p".repeat(4_000))];
     const split = input(history, { isSplitTurn: true, turnPrefixMessages: prefix });
     expect(estimateSummaryPromptTokens(split)).toBe(
-      estimateSummaryPromptTokens(input(prefix)),
+      estimateSummaryPromptTokens(input([...history, ...prefix])),
     );
     // The turn prefix only counts when pi will actually summarize it.
     const unsplit = input(history, { isSplitTurn: false, turnPrefixMessages: prefix });

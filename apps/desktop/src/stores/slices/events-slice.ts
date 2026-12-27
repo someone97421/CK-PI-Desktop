@@ -1,3 +1,4 @@
+import { chatErrorModel } from "../../lib/chat-error-model";
 import { mergeModelSwitchStatus } from "../../lib/model-switch-status";
 import { projectPlanHistory } from "../../lib/plan-history";
 import i18n from "i18next";
@@ -676,10 +677,11 @@ export function createEventsSlice({
               });
             }
           } else if (event.reason === "manual") {
-            get().showToast(
-              event.error?.message || i18n.t("contextCompaction.failed"),
-              { variant: "error" },
-            );
+            const { providerId, modelId } = chatErrorModel(event.error);
+            const message = event.error?.message || i18n.t("contextCompaction.failed");
+            get().showToast(providerId && modelId ? `${providerId} / ${modelId}: ${message}` : message, {
+              variant: "error",
+            });
           }
           break;
         case "agent_end": {

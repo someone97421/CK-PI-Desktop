@@ -353,7 +353,7 @@ export type AgentEvent =
       /** Present when a checkpoint was installed: it feeds the transcript row
        * and the context inspector. */
       mark?: ContextCompactionMark;
-      error?: { code: string; message: string };
+      error?: AppError;
     }
   | { type: "error"; error: AppError }
   | { type: "status"; status: AgentStatus };

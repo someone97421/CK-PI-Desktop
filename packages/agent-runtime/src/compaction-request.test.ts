@@ -11,6 +11,7 @@ import {
   withCompactionRequestHeaders,
 } from "./compaction-request.js";
 import type { RuntimeProviderConfig } from "./provider-binding.js";
+import { compactionThinkingLevel } from "./context-compaction.js";
 
 const provider: RuntimeProviderConfig = {
   id: "row-uuid",
@@ -38,6 +39,17 @@ const model = {
 } as Model<Api>;
 
 const context = { messages: [] };
+
+describe("compactionThinkingLevel", () => {
+  it("仅使用压缩模型明确支持的独立设置", () => {
+    const target: RuntimeProviderConfig = { ...provider, supportsReasoning: true, supportedThinkingLevels: ["off", "high"] };
+    expect(compactionThinkingLevel(target)).toBeUndefined();
+    expect(compactionThinkingLevel({ ...target, compactionThinkingLevel: "omit" })).toBeUndefined();
+    expect(compactionThinkingLevel({ ...target, compactionThinkingLevel: "low" })).toBeUndefined();
+    expect(compactionThinkingLevel({ ...target, compactionThinkingLevel: "high" })).toBe("high");
+    expect(compactionThinkingLevel({ ...target, compactionThinkingLevel: "off" })).toBe("off");
+  });
+});
 
 describe("compactionRequestOptions", () => {
   it("does not turn an omitted reasoning option into a supported effort", () => {

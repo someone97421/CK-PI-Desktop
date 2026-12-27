@@ -26,6 +26,7 @@ import { useOpenChatFileRef, useOpenPreviewTarget } from "../../../hooks/use-pre
 import { useChatFileMenu } from "../../../hooks/use-chat-file-menu";
 import { ContextMenu } from "../../../components/ContextMenu";
 import { ImageHoverCard, type ImageHoverAnchor } from "../../../components/ImageHoverCard";
+import { chatErrorModel } from "../../../lib/chat-error-model";
 import { useDisclosureAnchorNotifier } from "../../../lib/disclosure-anchor-context";
 import { isThinkingActive } from "../../../lib/turn-process";
 import { TranscriptSearchContext } from "../../../lib/transcript-search-context";
@@ -246,6 +247,7 @@ export function AssistantErrorMessage({ message }: { message: UiMessage }) {
   );
   const error = message.error;
   if (!error || dismissed) return null;
+  const { providerId, modelId, responseModelId } = chatErrorModel(error, message);
   const networkDetails = error.details;
   const certificateFailure =
     error.code === "NETWORK_ERROR" &&
@@ -344,19 +346,19 @@ export function AssistantErrorMessage({ message }: { message: UiMessage }) {
         hidden={!open}
       >
         <dl>
-          {message.providerId ? (
+          {providerId ? (
             <>
               <dt>{t("chat.errorProvider")}</dt>
-              <dd>{message.providerId}</dd>
+              <dd>{providerId}</dd>
             </>
           ) : null}
-          {message.modelId ? (
+          {modelId ? (
             <>
               <dt>{t("chat.errorModel")}</dt>
               <dd>
-                {message.responseModelId
-                  ? t("chat.servedByModel", { requested: message.modelId, served: message.responseModelId })
-                  : message.modelId}
+                {responseModelId
+                  ? t("chat.servedByModel", { requested: modelId, served: responseModelId })
+                  : modelId}
               </dd>
             </>
           ) : null}

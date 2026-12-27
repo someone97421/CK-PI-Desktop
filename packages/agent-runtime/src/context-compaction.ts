@@ -17,11 +17,10 @@ import { collectMessageFileOperations } from "./pi-runtime-compaction-plan.js";
 import { PI_FILE_OP_TOOL_NAMES } from "./pi-file-ops.js";
 import type { Api, Model, Models, UserMessage } from "@earendil-works/pi-ai";
 import type { ThinkingLevel } from "@pi-desktop/shared";
-import { assistantContent } from "./agent-messages.js";
 import { withCompactionRequestHeaders } from "./compaction-request.js";
 import type { RuntimeProviderConfig } from "./provider-binding.js";
 import { summaryPromptLimit } from "./compaction-summary-plan.js";
-import { clampThinkingLevel, omitThinkingModel } from "./thinking-level.js";
+import { clampThinkingLevel } from "./thinking-level.js";
 import { estimateOutputCapInputTokens, truncateTextWithinOutputCap } from "./output-cap.js";
 
 import {
@@ -346,51 +345,6 @@ export function createFallbackCheckpointPlan(input: {
 }
 
 /**
- * pi's `compact` accepts any summary the provider returned except an
- * `aborted`/`error` one, so a response cut off at the output limit — or an empty
- * one — would be installed as the whole checkpoint and the summarized history
- * would be gone with it. This turns those responses into the error path
- * `compact` already handles, so the caller keeps its original context and takes
- * its own recovery path instead.
- *
- * A caller with no provider-independent fallback (the session runtime, which
- * also has the fallback marker and its own retained-tail checkpoint) leaves this
- * off; a delegate — whose only context is the one in memory — turns it on.
- */
-export function requireCompleteSummaryModels(models: Models): Models {
-  const completeSimple: Models["completeSimple"] = async (
-    model,
-    context,
-    options,
-  ) => {
-    const response = await models.completeSimple(model, context, options);
-    const content = assistantContent(response.content);
-    if (
-      response.stopReason === "error" ||
-      response.stopReason === "length" ||
-      !content.hasText ||
-      !content.text.trim()
-    ) {
-      return {
-        ...response,
-        stopReason: "error",
-        errorMessage:
-          response.stopReason === "length"
-            ? "summarization request was cut off at the model's output limit"
-            : "summarization request produced no summary",
-      };
-    }
-    return response;
-  };
-  return new Proxy(models, {
-    get: (target, property, receiver) =>
-      property === "completeSimple"
-        ? completeSimple
-        : Reflect.get(target, property, receiver),
-  });
-}
-
-/**
  * Issue the summary request.
  *
  * The desktop summary adapter calls the provider directly rather than an
@@ -409,8 +363,6 @@ export async function generateCompactionSummary(input: {
   /** Omitted means the request carries no reasoning setting (the omit path). */
   thinkingLevel?: ThinkingLevel;
   signal: AbortSignal;
-  /** Reject an empty or output-truncated summary (delegate policy). */
-  requireCompleteSummary?: boolean;
   onUsage?: import("./request-usage.js").UsageObserver;
 }): Promise<Awaited<ReturnType<typeof compact>>> {
   const models = withCompactionRequestHeaders(
@@ -421,10 +373,8 @@ export async function generateCompactionSummary(input: {
   );
   return compact(
     input.preparation,
-    input.requireCompleteSummary
-      ? requireCompleteSummaryModels(models)
-      : models,
-    input.thinkingLevel === undefined ? omitThinkingModel(input.model) : input.model,
+    models,
+    input.model,
     createSummaryRequestBudget({ ...contextBudgetLimitsFor(input.model), modelMaxTokens: input.model.maxTokens }),
     undefined,
     input.thinkingLevel,
@@ -434,16 +384,8 @@ export async function generateCompactionSummary(input: {
   );
 }
 
-/**
- * The thinking selection a summary request uses for a provider: the session's
- * own level, clamped to what the provider supports. `undefined` means the
- * request carries no reasoning setting at all.
- */
-export function compactionThinkingLevel(
-  provider: RuntimeProviderConfig,
-  sessionLevel: ThinkingLevel | "omit",
-): ThinkingLevel | undefined {
-  const requested = provider.compactionThinkingLevel ?? sessionLevel;
-  const level = clampThinkingLevel(provider, requested);
-  return requested === "omit" || level === "omit" ? undefined : level;
+/** 压缩请求只使用独立指定且受支持的等级，不继承会话。 */
+export function compactionThinkingLevel(provider: RuntimeProviderConfig): ThinkingLevel | undefined {
+  const level = clampThinkingLevel(provider, provider.compactionThinkingLevel ?? "omit");
+  return level === "omit" ? undefined : level;
 }
