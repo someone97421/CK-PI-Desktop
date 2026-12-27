@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
 import type {
@@ -464,10 +465,13 @@ function fileChipGlyph(kind: ChatNodeKind) {
   }
 }
 
+type RenderVoiceTranscript = (ref: string, text: string) => ReactNode;
+
 /** Compact leaf-name chip matching the composer file node (D320). */
 export function FileRefChip({
   name,
   attachment,
+  renderVoiceTranscript,
   path,
   kind,
   mimeType,
@@ -480,6 +484,7 @@ export function FileRefChip({
 }: {
   name: string;
   attachment?: MessageAttachment;
+  renderVoiceTranscript?: RenderVoiceTranscript;
   path: string;
   kind?: "image" | "file";
   mimeType?: string;
@@ -498,6 +503,7 @@ export function FileRefChip({
   const media = kind === "file" ? mediaMimeType(mimeType, name, path) : undefined;
   const audio = media?.startsWith("audio/") ? media : undefined;
   const duration = audio ? voiceDuration(name, audio) : null;
+  const transcript = duration && attachment?.voiceTranscript?.text.trim();
   const label = attachment?.localReference && attachment.size !== undefined
     ? localFileLabel(name, attachment.size) : name;
   const suffix = attachment?.lineRange ? fileLineLabel(name, attachment.lineRange).slice(name.length) : "";
@@ -511,28 +517,36 @@ export function FileRefChip({
   const Icon = audio ? IconAudio : fileChipGlyph(family);
   const { fileMenu, openFileMenu, closeFileMenu } = useChatFileMenu();
   const html = isHtmlFilePath(path) || isHtmlFilePath(name);
+  const chip = (
+    <button
+      type="button"
+      className="composer-chip chat-file-chip"
+      {...position}
+      data-kind={family}
+      title={fallback ? `${name} — ${fallback}\n${attachment?.text}` : audio || summary ? `${summary ? summaryLabel : t("chat.previewFile")} — ${name}` : `${html ? t("chat.previewUrl") : t("chat.openFile")} — ${path}`}
+      aria-label={`${label}${suffix} — ${duration ?? path}${summary ? ` — ${summaryLabel}` : fallback ? ` — ${fallback}` : ""}`}
+      onClick={audio || summary ? () => setPlaying(true) : openFile}
+      onContextMenu={(event) => openFileMenu(event, { path })}
+    >
+      <span
+        className="composer-chip-icon"
+        data-mono={monogram ?? undefined}
+        aria-hidden
+      >
+        {monogram ? null : <Icon size={13} />}
+      </span>
+      <span className="composer-chip-name">{duration ?? label}{suffix && <span className="composer-chip-extra">{suffix}</span>}</span>
+      {summary && <span className="chat-audio-enhanced" aria-hidden><IconSparkles size={13} /></span>}
+    </button>
+  );
   return (
     <>
-      <button
-        type="button"
-        className="composer-chip chat-file-chip"
-        {...position}
-        data-kind={family}
-        title={fallback ? `${name} — ${fallback}\n${attachment?.text}` : audio || summary ? `${summary ? summaryLabel : t("chat.previewFile")} — ${name}` : `${html ? t("chat.previewUrl") : t("chat.openFile")} — ${path}`}
-        aria-label={`${label}${suffix} — ${duration ?? path}${summary ? ` — ${summaryLabel}` : fallback ? ` — ${fallback}` : ""}`}
-        onClick={audio || summary ? () => setPlaying(true) : openFile}
-        onContextMenu={(event) => openFileMenu(event, { path })}
-      >
-        <span
-          className="composer-chip-icon"
-          data-mono={monogram ?? undefined}
-          aria-hidden
-        >
-          {monogram ? null : <Icon size={13} />}
+      {transcript && renderVoiceTranscript ? (
+        <span className="message-voice-clip">
+          {chip}
+          {renderVoiceTranscript(path, transcript)}
         </span>
-        <span className="composer-chip-name">{duration ?? label}{suffix && <span className="composer-chip-extra">{suffix}</span>}</span>
-        {summary && <span className="chat-audio-enhanced" aria-hidden><IconSparkles size={13} /></span>}
-      </button>
+      ) : chip}
       {playing && media && (
         <VoicePlayer path={path} label={duration ?? name} mimeType={media}
           onOpen={duration ? undefined : openFile} onClose={() => setPlaying(false)}>
@@ -674,10 +688,12 @@ export function MessageAttachmentImage({
 export function LinkifiedText({
   text,
   attachments,
+  renderVoiceTranscript,
   sourceOffset = 0,
 }: {
   text: string;
   attachments?: readonly MessageAttachment[];
+  renderVoiceTranscript?: RenderVoiceTranscript;
   /** Where this run starts in the message content, so offsets stay absolute. */
   sourceOffset?: number;
 }) {
@@ -701,6 +717,8 @@ export function LinkifiedText({
           <FileRefChip
             key={index}
             name={file?.name ?? segment.label}
+            attachment={file}
+            renderVoiceTranscript={renderVoiceTranscript}
             kind={file ? "file" : undefined}
             mimeType={file?.mimeType}
             audioUnderstanding={file?.audioUnderstanding}

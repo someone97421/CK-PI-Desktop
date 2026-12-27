@@ -147,6 +147,18 @@ function persistAgentEvent(envelope: AgentEventEnvelope): UiMessage | undefined 
     return;
   }
   const turnId = envelope.turnId ?? activeTurnId;
+  if (event.type === "voice_transcript") {
+    if (!event.complete || !event.text) return;
+    const { messageId, ref, text } = event;
+    void persistenceOutbox.enqueue({
+      key: `voice:${envelope.sessionId}:${messageId}:${ref}`,
+      sessionId: envelope.sessionId, turnId,
+      voice: { messageId, ref, voiceTranscript: { text, source: "native" } },
+    }, () => runtimeState.host).catch((error: unknown) => {
+      logger.app("persistence", "warn", "录音转写保存失败", { sessionId: envelope.sessionId, data: String(error) });
+    });
+    return;
+  }
   const taskId = envelope.turnId ?? ("message" in event ? event.message.taskId : undefined);
   const usage = usageForEvent(envelope);
   if (usage) {

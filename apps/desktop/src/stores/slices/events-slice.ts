@@ -5,6 +5,7 @@ import {
   dedupeSessionMessages,
   projectMessageEnd,
   projectMessageUpdate,
+  projectVoiceTranscript,
   reconcilePersistedUserMessage,
   settleTranscriptAfterError,
   upsertLiveSessionMessage,
@@ -388,6 +389,7 @@ export function createEventsSlice({
         }
       }
       if (
+        event.type === "voice_transcript" ||
         event.type === "message_start" ||
         event.type === "message_update" ||
         event.type === "message_end" ||
@@ -696,6 +698,12 @@ export function createEventsSlice({
               ? state
               : { messages: upsertLiveSessionMessage(state.messages, event.message) },
           );
+          break;
+        case "voice_transcript":
+          set((state) => {
+            const messages = projectVoiceTranscript(state.messages, event);
+            return messages === state.messages ? state : { messages };
+          });
           break;
         case "message_update":
           set((state) => {

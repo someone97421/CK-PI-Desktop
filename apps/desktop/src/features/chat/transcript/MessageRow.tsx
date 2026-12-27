@@ -276,6 +276,9 @@ export const MessageRow = memo(function MessageRow({
     ));
   }, [message.attachments, message.command, editableUserMessage, invocation, paragraphText, workspaceRoot, userContentParts]);
   const userTextDirection = directionAttr(editableUserMessage && message.command ? message.command : paragraphText);
+  const renderVoiceTranscript = (ref: string, text: string) => (
+    <CollapsibleUserText messageId={message.id} voice={{ ref, text }} />
+  );
   const renderContentPart = (
     part: (typeof userContentParts)[number],
     index: number,
@@ -309,6 +312,7 @@ export const MessageRow = memo(function MessageRow({
         const start = match.index;
         if (start > cursor) pieces.push(
           <LinkifiedText key={`text-${cursor}`} text={part.text.slice(cursor, start)}
+            renderVoiceTranscript={renderVoiceTranscript}
             attachments={message.attachments} sourceOffset={userSourceOffset < 0 ? undefined : userSourceOffset + part.start + cursor} />,
         );
         pieces.push(<DirectoryReferenceCard key={`directory-${start}`} path={path} sessionId={folderSessionId} />);
@@ -316,6 +320,7 @@ export const MessageRow = memo(function MessageRow({
       }
       if (cursor < part.text.length) pieces.push(
         <LinkifiedText key={`text-${cursor}`} text={part.text.slice(cursor)}
+          renderVoiceTranscript={renderVoiceTranscript}
           attachments={message.attachments} sourceOffset={userSourceOffset < 0 ? undefined : userSourceOffset + part.start + cursor} />,
       );
       return <span key={`${keyPrefix}-${index}`}>{pieces}</span>;
@@ -339,6 +344,7 @@ export const MessageRow = memo(function MessageRow({
       <FileRefChip
         key={`${keyPrefix}-${index}`}
         attachment={part.attachment}
+        renderVoiceTranscript={renderVoiceTranscript}
         line={part.attachment.lineRange?.start}
         name={part.attachment.name}
         path={part.attachment.ref}
@@ -374,6 +380,7 @@ export const MessageRow = memo(function MessageRow({
           <span key={`${attachment.ref}:${attachment.name}`} role="listitem">
             <FileRefChip
               attachment={attachment}
+              renderVoiceTranscript={renderVoiceTranscript}
               line={attachment.lineRange?.start}
               name={attachment.name}
               path={attachment.ref}
@@ -486,12 +493,14 @@ export const MessageRow = memo(function MessageRow({
   */
   const onContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!isUser) return;
+    const transcript = event.target instanceof Element
+      ? event.target.closest<HTMLElement>(".voice-transcript .message-user-text") : null;
     openTranscriptMenu(event, {
       label: t("chat.messageMenu"),
       items: userMessageMenuItems({
         t,
-        text: editing ? editValue : requestTextWithoutAnnotations(message.content || ""),
-        selectTarget: event.currentTarget.querySelector<HTMLElement>(
+        text: editing ? editValue : transcript?.textContent ?? requestTextWithoutAnnotations(message.content || ""),
+        selectTarget: transcript ?? event.currentTarget.querySelector<HTMLElement>(
           editing ? ".message-edit-input" : ".message-bubble",
         ),
         editable: editableUserMessage && !editing && !loadingEdit && !transcriptReadOnly,

@@ -221,6 +221,27 @@ export function upsertLiveSessionMessage(
   return registerSessionMessageReplacement(normalized, next, index);
 }
 
+export function projectVoiceTranscript(
+  messages: UiMessage[],
+  event: Extract<AgentEvent, { type: "voice_transcript" }>,
+): UiMessage[] {
+  const index = getSessionMessageSnapshot(messages).positions.get(event.messageId);
+  if (index === undefined) return messages;
+  const row = messages[index];
+  if (row?.role !== "user" || !row.attachments) return messages;
+  let changed = false;
+  const attachments = row.attachments.map((file): MessageAttachment => {
+    if (file.ref !== event.ref || !voiceDurationMs(file.name, file.mimeType) ||
+        (file.voiceTranscript?.text ?? "") === event.text) return file;
+    changed = true;
+    return { ...file, voiceTranscript: event.text ? { text: event.text, source: "native" } : undefined };
+  });
+  if (!changed) return messages;
+  const next = messages.slice();
+  next[index] = { ...row, attachments };
+  return registerSessionMessageReplacement(messages, next, index);
+}
+
 /** Replace only the acknowledged submission identity, never an equal-text row. */
 export function reconcilePersistedUserMessage(
   messages: UiMessage[],

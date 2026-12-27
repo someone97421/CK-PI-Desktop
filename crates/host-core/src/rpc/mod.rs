@@ -3134,6 +3134,30 @@ pub(crate) async fn handle_request(
                 params.get("retryFromTurnIds"),
             )
         }
+        "session.updateVoiceTranscript" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Params {
+                session_id: String,
+                message_id: String,
+                #[serde(rename = "ref")]
+                reference: String,
+                voice_transcript: sessions::VoiceTranscript,
+            }
+            let input: Params = serde_json::from_value(params)
+                .map_err(|e| rpc_err(1002, e.to_string(), "INVALID_PARAMS"))?;
+            // 整段读改写持有同一把锁，避免同条消息的多段录音并发回填互相覆盖。
+            let st = state.lock().await;
+            let updated = sessions::update_voice_transcript(
+                &st.db,
+                &input.session_id,
+                &input.message_id,
+                &input.reference,
+                &input.voice_transcript,
+            )
+            .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            Ok(json!({ "updated": updated }))
+        }
         "session.saveInflightMessage" => {
             let session_id = params
                 .get("sessionId")

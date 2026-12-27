@@ -11,6 +11,8 @@ import {
   draftMatchesExisting,
   providerCreateInputFromDraft,
   isModelConfigImportSource,
+  voiceDurationMs,
+  type UiMessage,
   type AskToolRequest,
   type ModelConfigImportDraft,
   type Mode,
@@ -27,7 +29,7 @@ import type { AgentSidecar } from "../agent-sidecar";
 import { stopBackgroundWorkOrThrow } from "../runtime/background-stop";
 import type { HostProcess } from "../host-process";
 import type { Logger } from "../logger";
-import type { PersistenceOutbox } from "../persistence-outbox";
+import type { PendingVoice, PersistenceOutbox } from "../persistence-outbox";
 import type { PluginRuntime } from "../plugin-runtime";
 import { readSessionCollaboration } from "../services/session-collaboration";
 import { localNativeProjectPaths, searchSessionsAcrossSources } from "../services/session-search";
@@ -428,11 +430,12 @@ export function registerSessionIpc({
         return sidecar.call("native.session.get", { id, ...request });
       }
       // 先取快照，避免 Host 读到旧窗口、随后回执又将同一条待写消息移除。
+      const pendingVoices: PendingVoice[] = [];
       const pendingMessages = request.includePending === true && request.messageBefore === undefined && !request.messageAround
-        ? await persistenceOutbox.pendingMessages(id, request.contentLimit && request.contentLimit > 0 ? request.contentLimit : undefined)
+        ? await persistenceOutbox.pendingMessages(id, request.contentLimit && request.contentLimit > 0 ? request.contentLimit : undefined, pendingVoices)
         : undefined;
       const [result, { providers, defaults }] = await Promise.all([
-        host.call<{ session?: RuntimeSession | null }>("session.get", {
+        host.call<{ session?: (RuntimeSession & { messages: UiMessage[] }) | null }>("session.get", {
           id,
           ...(typeof request.messageAround === "string" && request.messageAround.trim()
             ? { messageAround: request.messageAround }
@@ -450,6 +453,16 @@ export function registerSessionIpc({
         sessionCapabilityContext(),
       ]);
       if (!result.session) return result;
+      if (pendingVoices.length) {
+        for (const row of [...result.session.messages, ...(pendingMessages ?? [])]) {
+          if (row.role !== "user" || !row.attachments) continue;
+          row.attachments = row.attachments.map(file => {
+            if (!voiceDurationMs(file.name, file.mimeType)) return file;
+            const pending = pendingVoices.find(item => item.messageId === row.id && item.ref === file.ref);
+            return pending ? { ...file, voiceTranscript: pending.voiceTranscript } : file;
+          });
+        }
+      }
       const sessionId = result.session.id;
       const pendingAsks = typeof sessionId === "string" && sessionId.trim()
         ? getPendingAsks?.(sessionId)

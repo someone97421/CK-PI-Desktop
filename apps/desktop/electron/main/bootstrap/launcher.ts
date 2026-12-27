@@ -5,12 +5,12 @@ import {
   APP_NAME,
   IPC,
   KEYBOARD_SHORTCUTS,
+  keybindingMatchesEvent,
   keybindingToElectronAccelerator,
   resolveKeybinding,
   type KeybindingOverrides,
   type ShortcutPlatform,
 } from "@pi-desktop/shared";
-import type { HostProcess } from "../host-process";
 import type { Logger } from "../logger";
 import type { WindowLifecycleState } from "./window";
 import { suppressLinuxFramelessSystemMenu } from "../frameless-system-menu";
@@ -26,7 +26,6 @@ import {
 
 export type LauncherState = {
   creationPromise: Promise<BrowserWindow> | null;
-  pluginLauncherAccelerator: string | null;
   toggleWindowAccelerator: string | null;
 };
 
@@ -34,7 +33,6 @@ export type LauncherDependencies = {
   state: WindowLifecycleState;
   launcherState: LauncherState;
   appState: { applicationBooted: boolean };
-  getHost: () => HostProcess | null;
   logger: Pick<Logger, "app">;
   safeOpenExternal: (rawUrl: unknown) => Promise<void>;
   toggleMainWindow: () => void;
@@ -64,7 +62,6 @@ export function createLauncher({
   state,
   launcherState,
   appState,
-  getHost,
   logger,
   safeOpenExternal,
   toggleMainWindow,
@@ -141,7 +138,7 @@ export function createLauncher({
         fullscreenable: false,
         skipTaskbar: true,
         alwaysOnTop: true,
-        hasShadow: true,
+        hasShadow: false,
         autoHideMenuBar: true,
         ...(process.platform === "darwin" ? { type: "panel" as const } : {}),
         webPreferences: {
@@ -153,6 +150,15 @@ export function createLauncher({
         },
       });
       state.pluginLauncherWindow = window;
+      window.webContents.on("before-input-event", (event, input) => {
+        if (input.type !== "keyDown" || input.isComposing) return;
+        if (!keybindingMatchesEvent(state.pluginLauncherBinding, {
+          key: input.key, code: input.code, altKey: input.alt,
+          ctrlKey: input.control, metaKey: input.meta, shiftKey: input.shift,
+        }, platform)) return;
+        event.preventDefault();
+        if (!input.isAutoRepeat) window.hide();
+      });
       suppressLinuxFramelessSystemMenu(window);
 
       if (process.platform === "darwin") {
@@ -261,56 +267,18 @@ export function createLauncher({
     await showPluginLauncher();
   }
 
+  const platform: ShortcutPlatform = process.platform === "darwin"
+    ? "darwin" : process.platform === "win32" ? "win32" : "linux";
+
   function applyPluginLauncherShortcut(keybindings?: KeybindingOverrides) {
     const shortcut = KEYBOARD_SHORTCUTS.find(
       (candidate) => candidate.id === "openPluginLauncher",
     );
     if (!shortcut || !app.isReady()) return;
-    const platform: ShortcutPlatform =
-      process.platform === "darwin"
-        ? "darwin"
-        : process.platform === "win32"
-          ? "win32"
-          : "linux";
     const binding = resolveKeybinding(shortcut, keybindings, platform);
-    const accelerator = keybindingToElectronAccelerator(binding, platform);
     state.pluginLauncherBinding = binding;
+    // 只保留插件冲突检测，防止插件全局占用应用内启动键。
     recordHostGlobalBinding("openPluginLauncher", binding);
-
-    if (process.platform === "win32" && getHost()?.isAvailable()) {
-      void getHost()!
-        .call("keyboard.setGlobalShortcut", { binding })
-        .catch((error) =>
-          logger.app("diagnostics", "warn", "Windows global shortcut mode update failed", {
-            data: String(error),
-          }),
-        );
-    }
-
-    if (launcherState.pluginLauncherAccelerator && launcherState.pluginLauncherAccelerator !== accelerator) {
-      globalShortcut.unregister(launcherState.pluginLauncherAccelerator);
-      launcherState.pluginLauncherAccelerator = null;
-    }
-
-    // Windows reserves Alt+Space for the active window system menu. The
-    // host-core low-level hook owns this exact binding so it still works while
-    // another application is focused; do not ask Electron to register it too.
-    if (process.platform === "win32" && binding === "Alt+Space") return;
-    if (!accelerator || accelerator === launcherState.pluginLauncherAccelerator) return;
-    const registered = globalShortcut.register(accelerator, () => {
-      void togglePluginLauncher().catch((error) =>
-        logger.app("diagnostics", "error", "plugin launcher shortcut failed", {
-          data: String(error),
-        }),
-      );
-    });
-    if (registered) {
-      launcherState.pluginLauncherAccelerator = accelerator;
-    } else {
-      logger.app("diagnostics", "error", "plugin launcher shortcut unavailable", {
-        data: { accelerator, platform: process.platform },
-      });
-    }
   }
 
   /**
@@ -326,12 +294,6 @@ export function createLauncher({
       (candidate) => candidate.id === "toggleWindow",
     );
     if (!shortcut || !app.isReady()) return;
-    const platform: ShortcutPlatform =
-      process.platform === "darwin"
-        ? "darwin"
-        : process.platform === "win32"
-          ? "win32"
-          : "linux";
     const binding = resolveKeybinding(shortcut, keybindings, platform);
     const accelerator = keybindingToElectronAccelerator(binding, platform);
     recordHostGlobalBinding("toggleWindow", binding);

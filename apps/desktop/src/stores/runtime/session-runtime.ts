@@ -15,6 +15,7 @@ import {
   mergePendingSessionMessages,
   projectMessageEnd,
   projectMessageUpdate,
+  projectVoiceTranscript,
   removeLiveSessionMessage,
   settleTranscriptAfterError,
   upsertLiveSessionMessage,
@@ -460,6 +461,9 @@ export function createSessionRuntime({ get, set }: StoreAccess): SessionRuntime 
     const { event } = withTranscriptTurnId(envelope);
     let next = current;
     switch (event.type) {
+      case "voice_transcript":
+        next = projectVoiceTranscript(current, event);
+        break;
       case "message_start":
         next = upsertLiveSessionMessage(current, event.message);
         break;

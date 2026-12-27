@@ -45,6 +45,19 @@ it("只携带最近两轮的人机正文及已有音视频理解，不发系统�
   expect(mediaHistory(messages, 0)).toEqual([]);
 });
 
+it("同一音频只理解一次，只有录音获得独立的讲话原文", async () => {
+  dir = await mkdtemp(join(tmpdir(), "voice-test-"));
+  const recording = { ...clip, name: "pi-voice-1400.wav" };
+  vi.mocked(inferMedia).mockResolvedValue('<voice_transcript id="1">先别改。</voice_transcript>\n有停顿。');
+  const run = () => prepareMedia(enhancements, [clip, recording], "", [], dir, new AbortController().signal);
+  const [file, voice] = await run();
+  expect(file).not.toHaveProperty("transcript");
+  expect(voice).toMatchObject({ transcript: "先别改。", text: "先别改。\n有停顿。" });
+  expect(await run()).toEqual([file, voice]);
+  expect(inferMedia).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(inferMedia).mock.calls[0]![0].systemPrompt).toContain(config.prompt);
+});
+
 it("多段按原顺序返回，部分失败重试复用成功结果，改变语境重新理解", async () => {
   dir = await mkdtemp(join(tmpdir(), "audio-test-"));
   const run = (text: string) => prepareMedia(enhancements, [clip, video, clip], text, [], dir, new AbortController().signal);

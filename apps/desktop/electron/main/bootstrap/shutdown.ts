@@ -30,7 +30,6 @@ export type ShutdownState = {
   quitConfirmed: boolean;
   closeBehavior: CloseBehavior;
   tray: Tray | null;
-  pluginLauncherAccelerator: string | null;
   toggleWindowAccelerator: string | null;
 };
 
@@ -202,10 +201,6 @@ export function registerShutdownHandlers({
     disposePowerSaveBlockers();
     state.tray?.destroy();
     state.tray = null;
-    if (state.pluginLauncherAccelerator) {
-      globalShortcut.unregister(state.pluginLauncherAccelerator);
-      state.pluginLauncherAccelerator = null;
-    }
     if (state.toggleWindowAccelerator) {
       globalShortcut.unregister(state.toggleWindowAccelerator);
       state.toggleWindowAccelerator = null;

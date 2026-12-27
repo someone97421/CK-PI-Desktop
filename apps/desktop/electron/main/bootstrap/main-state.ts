@@ -45,7 +45,6 @@ export class MainProcessState {
   tray: Tray | null = null;
   pluginLauncherWindow: BrowserWindow | null = null;
   pluginLauncherCreationPromise: Promise<BrowserWindow> | null = null;
-  pluginLauncherAccelerator: string | null = null;
   pluginLauncherBinding: string | null = null;
   toggleWindowAccelerator: string | null = null;
 
@@ -125,12 +124,6 @@ export class MainProcessState {
       },
       set creationPromise(value) {
         self.pluginLauncherCreationPromise = value;
-      },
-      get pluginLauncherAccelerator() {
-        return self.pluginLauncherAccelerator;
-      },
-      set pluginLauncherAccelerator(value) {
-        self.pluginLauncherAccelerator = value;
       },
       get toggleWindowAccelerator() {
         return self.toggleWindowAccelerator;
@@ -468,12 +461,6 @@ export class MainProcessState {
       },
       set tray(value) {
         self.tray = value;
-      },
-      get pluginLauncherAccelerator() {
-        return self.pluginLauncherAccelerator;
-      },
-      set pluginLauncherAccelerator(value) {
-        self.pluginLauncherAccelerator = value;
       },
       get toggleWindowAccelerator() {
         return self.toggleWindowAccelerator;

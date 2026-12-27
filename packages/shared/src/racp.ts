@@ -749,6 +749,7 @@ export function racpKindForAgentEvent(
       return { kind: "turn.activity", durable: false };
     case "message_start":
       return { kind: "item.started", durable: true, itemType: "message" };
+    case "voice_transcript":
     case "message_update":
       return { kind: "item.delta", durable: false, itemType: "message" };
     case "message_end":
@@ -790,6 +791,7 @@ export const LOCAL_AGENT_EVENT_TYPES: readonly AgentEvent["type"][] = [
   "subagent_usage",
   "message_start",
   "message_update",
+  "voice_transcript",
   "message_end",
   "user_message_persisted",
   "tool_start",

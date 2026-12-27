@@ -1,26 +1,33 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { IconChevronDown, IconChevronUp } from "../../../components/icons";
 import { Button } from "../../../components/ui";
 import { disclosureKey, useAutomaticDisclosure } from "./disclosure";
-import { useMessageRevealRequest } from "./shared";
+import { TranscriptSearchContext } from "../../../lib/transcript-search-context";
+import { foldSearchText } from "../../../lib/session-search";
+import { SearchHighlight } from "../../../components/SearchHighlight";
 
-export function CollapsibleUserText({ messageId, dir, preview, children }: {
-  messageId: string;
-  dir?: "ltr" | "rtl" | "auto";
-  preview?: ReactNode;
-  children: ReactNode | (() => ReactNode);
-}) {
+type UserTextProps = { messageId: string } & (
+  | { voice?: undefined; dir?: "ltr" | "rtl" | "auto"; preview?: ReactNode; children: ReactNode | (() => ReactNode) }
+  | { voice: { ref: string; text: string }; dir?: never; preview?: never; children?: never }
+);
+
+export function CollapsibleUserText({ messageId, dir, preview, children, voice }: UserTextProps) {
   const { t } = useTranslation();
   const contentId = useId();
-  const previewRef = useRef<HTMLDivElement>(null);
-  const textRef = useRef<HTMLDivElement>(null);
-  const limitRef = useRef<HTMLDivElement>(null);
+  const previewRef = useRef<HTMLSpanElement>(null);
+  const textRef = useRef<HTMLSpanElement>(null);
+  const limitRef = useRef<HTMLSpanElement>(null);
   const [measuredOverflow, setOverflowing] = useState(false);
   const bounded = preview !== undefined;
   const overflowing = bounded || measuredOverflow;
-  const request = useMessageRevealRequest(messageId);
-  const { open, toggle, titleRef } = useAutomaticDisclosure<HTMLDivElement>(false, request, disclosureKey("user-text", messageId));
+  const target = useContext(TranscriptSearchContext);
+  const search = target?.messageId === messageId ? target : null;
+  const query = voice && search ? search.query.trim() : "";
+  const matched = voice && query && foldSearchText(voice.text).includes(foldSearchText(query));
+  const request = !voice || matched ? search?.requestId : undefined;
+  const key = voice ? disclosureKey("voice-transcript", messageId, voice.ref) : disclosureKey("user-text", messageId);
+  const { open, toggle, titleRef } = useAutomaticDisclosure<HTMLSpanElement>(false, request, key);
 
   useLayoutEffect(() => {
     if (bounded) return;
@@ -30,7 +37,8 @@ export function CollapsibleUserText({ messageId, dir, preview, children }: {
     const measure = () => {
       if (!text.clientWidth) return;
       const height = limit.getBoundingClientRect().height;
-      if (height > 0) setOverflowing(text.getBoundingClientRect().height > height + 0.5);
+      // 混排录音逐段折叠，不让正文的六行预览再次裁掉录音和展开按钮。
+      if (height > 0) setOverflowing(!text.querySelector(".voice-transcript") && text.getBoundingClientRect().height > height + 0.5);
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -39,24 +47,28 @@ export function CollapsibleUserText({ messageId, dir, preview, children }: {
     return () => observer.disconnect();
   }, [bounded]);
 
+  const content = voice
+    ? matched ? <SearchHighlight text={voice.text} query={query} /> : voice.text
+    : bounded && !open ? preview : typeof children === "function" ? children() : children;
   return (
-    <div className="user-text-disclosure" ref={titleRef} data-collapsed={overflowing && !open ? "true" : undefined}>
-      <div className="user-text-preview" ref={previewRef}>
-        <div className="user-text-preview-limit" ref={limitRef} aria-hidden="true" />
-        <div
+    <span className={voice ? "user-text-disclosure voice-transcript" : "user-text-disclosure"}
+      ref={titleRef} data-collapsed={overflowing && !open ? "true" : undefined}>
+      <span className="user-text-preview" ref={previewRef}>
+        <span className="user-text-preview-limit" ref={limitRef} aria-hidden="true" />
+        <span
           id={contentId}
           ref={textRef}
           className="message-user-text selectable"
-          dir={dir}
+          dir={voice ? "auto" : dir}
           onFocusCapture={(event) => {
             const preview = previewRef.current;
             if (preview && overflowing && !open &&
               event.target.getBoundingClientRect().bottom > preview.getBoundingClientRect().bottom) toggle();
           }}
         >
-          {bounded && !open ? preview : typeof children === "function" ? children() : children}
-        </div>
-      </div>
+          {content}
+        </span>
+      </span>
       {overflowing ? (
         <Button type="button" variant="ghost" size="sm" className="user-text-toggle"
           aria-expanded={open} aria-controls={contentId} onClick={toggle}>
@@ -64,6 +76,6 @@ export function CollapsibleUserText({ messageId, dir, preview, children }: {
           {open ? <IconChevronUp size={14} aria-hidden /> : <IconChevronDown size={14} aria-hidden />}
         </Button>
       ) : null}
-    </div>
+    </span>
   );
 }

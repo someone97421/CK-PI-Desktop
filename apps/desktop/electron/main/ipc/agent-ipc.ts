@@ -175,6 +175,7 @@ export function registerAgentIpc({
         ...(pointingImages && { pointingImages }),
         ...(mediaRef && message.kind === "file" ? { mediaSourcePath: fallbackPath } : {}),
         audioUnderstanding: message.audioUnderstanding, videoUnderstanding: message.videoUnderstanding,
+        ...(message.voiceTranscript && { voiceTranscript: message.voiceTranscript }),
         ...(message.lineRange ? { lineRange: message.lineRange } : {}),
         ...(message.inlinePath ? { inlinePath: message.inlinePath } : {}),
       }));
@@ -197,7 +198,7 @@ export function registerAgentIpc({
       if (status) emitAgentEvent({ sessionId, turnId, ts: since, event: { type: "status", status } });
       let text = content;
       for (const { message } of prepared) if (message.inlinePath) text = text.replace(message.inlinePath, "");
-      const results = await runtime.call<(AudioUnderstanding | VideoUnderstanding | { sizeError: string })[]>("agent.prepareMedia", {
+      const results = await runtime.call<((AudioUnderstanding & { transcript?: string }) | VideoUnderstanding | { sizeError: string })[]>("agent.prepareMedia", {
         sessionId, requestId, scratchDir: join(dataDir, "scratch", sessionId), text: text.trim(),
         ...(status ? { audioEnhancement, videoEnhancement } : { expectedTurnId: turnId }),
         clips: targets.map(({ enhancementRef, message, pointingImages }) => ({
@@ -214,8 +215,11 @@ export function registerAgentIpc({
           return;
         }
         if ("videoId" in result && message.mimeType?.startsWith("video/")) message.videoUnderstanding = result;
-        else if ("audioId" in result && message.mimeType?.startsWith("audio/")) message.audioUnderstanding = result;
-        else throw new Error("媒体理解结果与附件类型不符");
+        else if ("audioId" in result && message.mimeType?.startsWith("audio/")) {
+          const { transcript, ...understanding } = result;
+          message.audioUnderstanding = understanding;
+          if (transcript) message.voiceTranscript = { text: transcript, source: "enhancement" };
+        } else throw new Error("媒体理解结果与附件类型不符");
       });
     } catch (error) {
       if (status) emitAgentEvent({ sessionId, turnId, ts: Date.now(), event: { type: "status",

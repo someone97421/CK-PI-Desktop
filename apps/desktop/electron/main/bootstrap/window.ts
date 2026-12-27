@@ -661,10 +661,9 @@ export async function createWindow({
       !input.meta &&
       !input.shift;
     if (isPluginLauncherChord) {
-      // Keep a focused-window fallback if the host's Windows hook could not
-      // be installed. The frameless shell has no system menu of its own.
+      // 仅在主窗口内拦截，避免 Windows 打开系统菜单。
       event.preventDefault();
-      void showPluginLauncher();
+      if (!input.isAutoRepeat) void showPluginLauncher();
       return;
     }
     if (input.type !== "keyDown" || !windowState.developerMode) return;

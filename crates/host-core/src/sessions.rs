@@ -235,6 +235,19 @@ pub struct VideoUnderstanding {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum VoiceTranscriptSource {
+    Native,
+    Enhancement,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VoiceTranscript {
+    pub text: String,
+    pub source: VoiceTranscriptSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MessageAttachment {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_reference: Option<String>,
@@ -260,6 +273,8 @@ pub struct MessageAttachment {
     pub line_range: Option<FileLineRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_understanding: Option<AudioUnderstanding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_transcript: Option<VoiceTranscript>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video_understanding: Option<VideoUnderstanding>,
 }
@@ -694,13 +709,16 @@ pub(crate) fn ui_to_record(message: &UiMessage) -> (MessageRecord, Option<String
                 if let Some(understanding) = &attachment.audio_understanding {
                     block.insert("audioUnderstanding".into(), json!(understanding));
                 }
+                if let Some(transcript) = &attachment.voice_transcript {
+                    block.insert("voiceTranscript".into(), json!(transcript));
+                }
                 if let Some(understanding) = &attachment.video_understanding {
                     block.insert("videoUnderstanding".into(), json!(understanding));
                 }
                 blocks.push(Value::Object(block));
             }
         }
-        Some(message.content.clone())
+        Some(index_text(&message.role, message.content.clone(), &blocks))
     };
 
     (
@@ -836,6 +854,9 @@ pub(crate) fn record_to_ui(record: MessageRecord) -> UiMessage {
                 audio_understanding: block
                     .get("audioUnderstanding")
                     .and_then(|value| AudioUnderstanding::deserialize(value).ok()),
+                voice_transcript: block
+                    .get("voiceTranscript")
+                    .and_then(|value| VoiceTranscript::deserialize(value).ok()),
                 video_understanding: block
                     .get("videoUnderstanding")
                     .and_then(|value| VideoUnderstanding::deserialize(value).ok()),
@@ -1163,7 +1184,7 @@ pub(crate) fn dedupe_records(records: Vec<MessageRecord>) -> Vec<MessageRecord> 
     ordered
 }
 
-pub(crate) fn record_index_text(record: &MessageRecord) -> Option<String> {
+fn record_body_text(record: &MessageRecord) -> Option<String> {
     if record.role == "tool" {
         return None;
     }
@@ -1178,6 +1199,33 @@ pub(crate) fn record_index_text(record: &MessageRecord) -> Option<String> {
                 .flatten()
         })
         .collect::<String>();
+    (!text.is_empty()).then_some(text)
+}
+
+// 仅搜索索引合并语音转写；显示和模型重建仍读取原始正文块。
+fn index_text(role: &str, mut body: String, blocks: &[Value]) -> String {
+    if role == "user" {
+        for block in blocks.iter().filter(|block| block["type"] == "attachment") {
+            if let Some(text) = block["voiceTranscript"]["text"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                if !body.is_empty() {
+                    body.push('\n');
+                }
+                body.push_str(text);
+            }
+        }
+    }
+    body
+}
+
+pub(crate) fn record_index_text(record: &MessageRecord) -> Option<String> {
+    let text = index_text(
+        &record.role,
+        record_body_text(record).unwrap_or_default(),
+        record.blocks.as_array()?,
+    );
     (!text.is_empty()).then_some(text)
 }
 
@@ -1371,7 +1419,7 @@ fn recovered_session_title(records: &[MessageRecord]) -> String {
     let title = records
         .iter()
         .find(|record| record.role == "user")
-        .and_then(record_index_text)
+        .and_then(record_body_text)
         .map(|text| {
             text.split_whitespace()
                 .collect::<Vec<_>>()
@@ -2270,7 +2318,7 @@ pub(crate) fn get_session_with_snapshot(
                 // Neighbors and tool payloads keep their presentation limits.
                 let focused = options.message_around.as_deref() == Some(record.id.as_str())
                     && matches!(record.role.as_str(), "user" | "assistant");
-                let content = focused.then(|| record_index_text(&record)).flatten();
+                let content = focused.then(|| record_body_text(&record)).flatten();
                 let mut message = record_to_ui_for_display(record, limit);
                 if let Some(content) = content {
                     message.content = content;
@@ -3691,6 +3739,45 @@ fn indexed_message_record(
         }
         Ok(None)
     })
+}
+
+pub(crate) fn update_voice_transcript(
+    db: &Database,
+    session_id: &str,
+    message_id: &str,
+    reference: &str,
+    transcript: &VoiceTranscript,
+) -> Result<bool> {
+    if !message_indexed(db, session_id, message_id)? {
+        return Ok(false);
+    }
+    let Some(mut record) = indexed_message_record(db, session_id, message_id)? else {
+        return Ok(false);
+    };
+    if record.role != "user" {
+        return Ok(false);
+    }
+    let mut matched = false;
+    for block in record.blocks.as_array_mut().into_iter().flatten() {
+        if block["type"] == "attachment"
+            && block["kind"] == "file"
+            && block["ref"] == reference
+            && block["name"].as_str().is_some_and(|name| {
+                name.starts_with("pi-voice-") && name.ends_with(".wav")
+            })
+        {
+            block["voiceTranscript"] = json!(transcript);
+            matched = true;
+        }
+    }
+    if !matched || !transcripts::update_message(db.data_dir(), session_id, &record)? {
+        return Ok(false);
+    }
+    db.conn().execute(
+        "UPDATE messages SET text = ?3 WHERE session_id = ?1 AND id = ?2",
+        params![session_id, message_id, record_index_text(&record)],
+    )?;
+    Ok(true)
 }
 
 /// 同一工具调用、任务和执行的状态回写；兼容旧版仅 running → 终态的回执。
@@ -5742,7 +5829,7 @@ pub fn search_messages(db: &Database, query: &str, limit: i64) -> Result<Vec<Sea
             .replace('_', "\\_");
         let mut stmt = db.conn().prepare_cached(
             "SELECT m.id, m.session_id, s.title, m.role, m.created_at,
-                    substr(m.text, 1, 160)
+                    m.text
              FROM messages m
              JOIN sessions s ON s.id = m.session_id
              WHERE m.text LIKE '%' || ?1 || '%' ESCAPE '\\'
@@ -5755,7 +5842,7 @@ pub fn search_messages(db: &Database, query: &str, limit: i64) -> Result<Vec<Sea
                 session_title: row.get(2)?,
                 role: row.get(3)?,
                 created_at: ms_to_ts(row.get(4)?),
-                snippet: row.get(5)?,
+                snippet: crate::session_search::excerpt(&row.get::<_, String>(5)?, query, 160),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -8170,6 +8257,7 @@ mod tests {
             local_reference: Some("11111111-2222-4333-8444-555555555555".into()),
             line_range: None,
             audio_understanding: None,
+            voice_transcript: None,
             video_understanding: None,
             kind: "file".into(),
             name: "large.bin".into(),
@@ -8194,6 +8282,7 @@ mod tests {
                 local_reference: None,
                 line_range: None,
                 audio_understanding: None,
+                voice_transcript: None,
                 video_understanding: None,
                 kind: "image".into(),
                 name: "image.png".into(),
@@ -8207,6 +8296,7 @@ mod tests {
                 local_reference: None,
                 line_range: None,
                 audio_understanding: None,
+                voice_transcript: None,
                 video_understanding: None,
                 kind: "session".into(),
                 name: "相关会话".into(),
@@ -8220,6 +8310,7 @@ mod tests {
                 local_reference: None,
                 line_range: Some(FileLineRange { start: 85, end: 86 }),
                 audio_understanding: None,
+                voice_transcript: None,
                 video_understanding: None,
                 kind: "file".into(),
                 name: "gpt.py".into(),
@@ -8252,6 +8343,56 @@ mod tests {
         assert_eq!(blocks[2]["text"], "user: 已确认的工作方案");
         assert_eq!(blocks[3]["lineRange"], json!({ "start": 85, "end": 86 }));
         assert!(blocks[3].get("audioUnderstanding").is_none());
+    }
+
+    #[test]
+    fn voice_transcripts_are_searchable_without_changing_message_content() {
+        let db = test_db();
+        let session = create_session(&db, None, None, None, None, None).unwrap();
+        let mut user = user_msg("voice", &"正文".repeat(100), "2026-12-01T00:00:00Z");
+        user.attachments = Some(serde_json::from_value(json!([
+            { "kind": "file", "name": "other.wav", "ref": "audio-a" },
+            { "kind": "file", "name": "pi-voice-a.wav", "ref": "audio-a",
+              "voiceTranscript": { "text": "旧版录音", "source": "enhancement" } },
+            { "kind": "file", "name": "pi-voice-b.wav", "ref": "audio-b" },
+            { "kind": "file", "name": "pi-voice-a.wav", "ref": "audio-a" },
+            { "kind": "file", "name": "pi-voice-c.mp3", "ref": "audio-c" }
+        ])).unwrap());
+        append_message(&db, &session.id, &user, None).unwrap();
+        assert_eq!(search_messages(&db, "旧版录音", 10).unwrap().len(), 1);
+
+        let transcript = VoiceTranscript {
+            text: "会议纪要".into(),
+            source: VoiceTranscriptSource::Native,
+        };
+        let second = VoiceTranscript {
+            text: "后续安排".into(),
+            source: VoiceTranscriptSource::Native,
+        };
+        let update = |reference: &str, value: &VoiceTranscript| {
+            update_voice_transcript(&db, &session.id, &user.id, reference, value).unwrap()
+        };
+        assert!(!update("audio-c", &transcript));
+        assert!(update("audio-a", &transcript));
+        assert!(update("audio-b", &second));
+        assert!(search_messages(&db, "旧版录音", 10).unwrap().is_empty());
+        for query in ["会议纪要", "纪要", "纪", "后续安排"] {
+            let hits = search_messages(&db, query, 10).unwrap();
+            assert!(hits[0].snippet.contains(query));
+            let page = crate::session_search::search(&db, query, 0, 10).unwrap();
+            assert!(page.hits[0].matches[0].snippet.contains(query));
+        }
+        let record = indexed_message_record(&db, &session.id, &user.id).unwrap().unwrap();
+        assert_eq!(record_body_text(&record).as_deref(), Some(user.content.as_str()));
+        assert!(record_index_text(&record).unwrap().ends_with("会议纪要"));
+        let restored = record_to_ui(record);
+        assert_eq!(restored.content, user.content);
+        let attachments = restored.attachments.unwrap();
+        assert!(attachments[0].voice_transcript.is_none());
+        assert_eq!(attachments[1].voice_transcript.as_ref(), Some(&transcript));
+        assert_eq!(attachments[2].voice_transcript.as_ref(), Some(&second));
+        assert_eq!(attachments[3].voice_transcript.as_ref(), Some(&transcript));
+        assert!(attachments[4].voice_transcript.is_none());
     }
 
     #[test]

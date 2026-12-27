@@ -320,6 +320,9 @@ export class AgentHost {
         this.emit(state, mapping.kind, { itemType: mapping.itemType, itemId: item.id, event }, meta2);
         return;
       }
+      case "voice_transcript":
+        this.emit(state, mapping.kind, { itemType: "message", itemId: event.messageId, event }, meta2);
+        return;
       case "message_update":
       case "tool_update": {
         const itemId = event.type === "message_update" ? event.message.id : event.toolCallId;

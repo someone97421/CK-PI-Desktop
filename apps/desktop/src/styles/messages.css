@@ -2403,6 +2403,13 @@
   line-height: inherit;
 }
 
+.user-text-disclosure,
+.user-text-preview,
+.user-text-preview > .message-user-text,
+.message-voice-clip {
+  display: block;
+}
+
 .user-text-disclosure {
   --user-message-preview-height: 6lh;
 }
@@ -2417,7 +2424,7 @@
   pointer-events: none;
 }
 
-.user-text-disclosure[data-collapsed="true"] .user-text-preview {
+.user-text-disclosure[data-collapsed="true"] > .user-text-preview {
   max-block-size: var(--user-message-preview-height);
   overflow: clip;
   mask-image: linear-gradient(to bottom, #000 calc(100% - 1lh), transparent);
@@ -2428,6 +2435,30 @@
   width: max-content;
   max-width: 100%;
   margin: 2px auto 0;
+}
+
+.message-voice-clip {
+  margin-block: 4px;
+}
+
+.voice-transcript {
+  --user-message-preview-height: 3lh;
+  margin-block-start: 4px;
+  font-size: var(--text-sm-plus);
+  color: var(--ds-text-secondary);
+}
+
+.voice-transcript .message-user-text {
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.voice-transcript[data-collapsed="true"] > .user-text-preview {
+  mask-image: none;
+}
+
+.voice-transcript .user-text-toggle {
+  margin-inline: 0;
 }
 
 /* #2388: inline chips and links inside a message are isolated runs — the
@@ -2524,6 +2555,17 @@
 .message-row.user .message-attachments {
   /* Percentage max-width inflates the shrink-to-fit user plate. */
   max-width: none;
+}
+
+.message-row .message-attachments:has(.message-voice-clip) {
+  display: flex;
+  margin-inline-start: 0;
+  max-width: 100%;
+}
+
+.message-attachments > [role="listitem"]:has(.message-voice-clip) {
+  min-width: 0;
+  flex-basis: 100%;
 }
 
 .message-attachment {

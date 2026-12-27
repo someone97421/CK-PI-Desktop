@@ -299,6 +299,7 @@ export type AgentEvent =
   | { type: "usage"; usage: MessageUsage }
   | { type: "subagent_usage"; delegationId: string; originTurnId?: string; usage: MessageUsage }
   | { type: "turn_end"; subagentUsage?: MessageUsage }
+  | { type: "voice_transcript"; messageId: string; ref: string; text: string; complete: boolean }
   | { type: "message_start"; message: UiMessage }
   | {
       type: "message_update";

@@ -4,11 +4,14 @@ import { decodeBinaryStorage, encodeBinaryStorage } from "@pi-desktop/host-runti
 import { ErrorCodes, type UiMessage } from "@pi-desktop/shared";
 import type { HostProcess } from "./host-process";
 
+export type PendingVoice = { messageId: string; ref: string; voiceTranscript: { text: string; source: "native" } };
+
 type MessageAppend = {
   key: string;
   sessionId: string;
   message?: UiMessage;
   usage?: unknown;
+  voice?: PendingVoice;
   turnId?: string;
 };
 
@@ -197,11 +200,12 @@ export class PersistenceOutbox {
   }
 
   /** 仅用于最新对话窗口，不能用这份投影作为持久化回执或历史修改依据。 */
-  async pendingMessages(sessionId: string, contentLimit = 64 * 1024): Promise<UiMessage[]> {
+  async pendingMessages(sessionId: string, contentLimit = 64 * 1024, voices?: PendingVoice[]): Promise<UiMessage[]> {
     await this.mutations.get(sessionId);
     await this.loaded;
     const rows: UiMessage[] = [];
-    for (const { sessionId: id, message } of this.entries) {
+    for (const { sessionId: id, message, voice } of this.entries) {
+      if (id === sessionId && voice) voices?.push(voice);
       if (id !== sessionId || !message?.id || message.modelSystem || typeof message.content !== "string") continue;
       const { providerReplay: _replay, ...row } = message;
       row.content = displayText(row.content, contentLimit);
@@ -222,6 +226,12 @@ export class PersistenceOutbox {
     for (;;) {
       const current = this.entries.find((item) => item.sessionId === sessionId && !deferred.has(item));
       if (!current) return;
+      // 补充消息暂时让行时，依赖它的录音回填也必须留到下一次回放。
+      const voiceMessageId = current.voice?.messageId;
+      if (voiceMessageId && this.entries.some(item => item.sessionId === sessionId && item.message?.id === voiceMessageId)) {
+        deferred.add(current);
+        continue;
+      }
       const currentHost = getHost();
       if (!currentHost || !currentHost.isAvailable()) return;
       const retry = this.retries.get(current);
@@ -232,11 +242,19 @@ export class PersistenceOutbox {
         continue;
       }
       try {
-        const result = await currentHost.call<{ insertedUserMessageId?: string | null }>(current.usage ? "session.recordUsage" : "session.appendMessage", {
-          sessionId: current.sessionId,
-          ...(current.usage ? { usage: current.usage } : { message: current.message }),
-          turnId: current.turnId,
-        }, requestTimeoutMs);
+        let result: { insertedUserMessageId?: string | null } | undefined;
+        if (current.voice) {
+          const { updated } = await currentHost.call<{ updated: boolean }>("session.updateVoiceTranscript", {
+            sessionId: current.sessionId, ...current.voice,
+          }, requestTimeoutMs);
+          if (!updated) this.logger("warn", "未找到转写对应的录音", { messageId: current.voice.messageId });
+        } else {
+          result = await currentHost.call(current.usage ? "session.recordUsage" : "session.appendMessage", {
+            sessionId: current.sessionId,
+            ...(current.usage ? { usage: current.usage } : { message: current.message }),
+            turnId: current.turnId,
+          }, requestTimeoutMs);
+        }
         if (current.message?.role === "user" && current.message.steering) {
           if (result?.insertedUserMessageId !== current.message.id) {
             this.logger("warn", "session persistence steering append not confirmed", { key: current.key });
@@ -480,7 +498,7 @@ function decodeAppend(value: unknown): MessageAppend {
   if (!entry || typeof entry !== "object" ||
       !("key" in entry) || typeof entry.key !== "string" ||
       !("sessionId" in entry) || typeof entry.sessionId !== "string" ||
-      !("message" in entry || ("usage" in entry && "turnId" in entry && typeof entry.turnId === "string"))) {
+      !("message" in entry || "voice" in entry || ("usage" in entry && "turnId" in entry && typeof entry.turnId === "string"))) {
     throw new Error("Invalid session persistence outbox entry");
   }
   return entry as MessageAppend;

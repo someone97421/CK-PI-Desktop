@@ -89,6 +89,8 @@ export type AudioUnderstanding = {
 export type VideoUnderstanding = Omit<AudioUnderstanding, "audioId"> & { videoId: string };
 
 export type MessageAttachment = {
+  /** 录音的展示和搜索文本，不作为新的模型输入。 */
+  voiceTranscript?: { text: string; source: "native" | "enhancement" };
   audioUnderstanding?: AudioUnderstanding;
   videoUnderstanding?: VideoUnderstanding;
   localReference?: string;

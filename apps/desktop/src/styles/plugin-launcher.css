@@ -26,7 +26,8 @@ html[data-surface="plugin-launcher"] #root {
   border: 1px solid var(--ds-border-strong);
   border-radius: var(--radius-lg-plus);
   background: var(--ds-bg-elevated-opaque);
-  box-shadow: var(--ds-shadow-dialog);
+  /* 让阴影在透明窗口的 10px 留白内淡出。 */
+  box-shadow: 0 2px 6px -1px rgb(0 0 0 / 28%), 0 1px 2px rgb(0 0 0 / 14%);
 }
 
 .plugin-launcher-search-row {

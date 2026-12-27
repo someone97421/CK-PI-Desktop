@@ -67,13 +67,10 @@ test("shared shortcut map drives renderer dispatch and native menu accelerators"
   assert.match(mainSource, /keybindings\?:\s*unknown/);
   assert.match(mainSource, /applyPluginLauncherShortcut/);
   assert.match(mainSource, /globalShortcut\.register/);
-  assert.match(mainSource, /keyboard\.setGlobalShortcut/);
+  assert.doesNotMatch(mainSource, /keyboard\.setGlobalShortcut/);
   assert.match(mainSource, /pluginLauncherBinding: string \| null/);
-  assert.match(
-    mainSource,
-    /launcherState\.pluginLauncherAccelerator && launcherState\.pluginLauncherAccelerator !== accelerator/,
-  );
-  assert.match(mainSource, /method === "keyboard\.shortcut"/);
+  assert.match(appSource, /case "openPluginLauncher":\s*void api\.togglePluginLauncher\(\)/);
+  assert.doesNotMatch(mainSource, /method === "keyboard\.shortcut"/);
 });
 
 test("global shortcut dispatch ignores incomplete keyboard events", () => {

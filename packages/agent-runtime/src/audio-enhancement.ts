@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { isMediaReference, type AudioUnderstanding, type VideoUnderstanding, type MediaReference, type SessionThinkingLevel, type UiMessage } from "@pi-desktop/shared";
+import { isMediaReference, voiceDurationMs, type AudioUnderstanding, type VideoUnderstanding, type MediaReference, type SessionThinkingLevel, type UiMessage } from "@pi-desktop/shared";
 import { inferMedia, MediaSizeError } from "./audio-inference.js";
 import { visionFromModelConfig } from "./model-capabilities.js";
 import type { RuntimeProviderConfig } from "./provider-binding.js";
@@ -15,7 +15,7 @@ export type MediaEnhancement = {
   contextTurns: number;
 };
 export type Enhancements = { audioEnhancement?: MediaEnhancement; videoEnhancement?: MediaEnhancement };
-type Understanding = AudioUnderstanding | VideoUnderstanding;
+type Understanding = (AudioUnderstanding & { transcript?: string }) | VideoUnderstanding;
 type Clip = { mediaRef: MediaReference; name: string; pointingImages?: MediaReference[] };
 type TextMessage = { role: "user" | "assistant"; text: string };
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -79,6 +79,8 @@ export function mediaHistory(messages: UiMessage[], turns: number): TextMessage[
   return history.reverse();
 }
 
+const recordingPrompt = `本次录音的讲话原文放在 <voice_transcript id="1">原文</voice_transcript> 中。忠实保留措辞和自我纠正，适当整理标点，听不清处标记为 [听不清]，无人声时省略该片段。其他听觉信息在标签外补充，不重复转写原文。`;
+
 /** 正式结果随用户附件持久化；发送失败时按相同请求复用已完成的各段。 */
 export async function prepareMedia(config: Enhancements, clips: Clip[], text: string, messages: UiMessage[],
   scratchDir: string, signal: AbortSignal): Promise<Array<Understanding | { sizeError: string }>> {
@@ -87,7 +89,9 @@ export async function prepareMedia(config: Enhancements, clips: Clip[], text: st
     signal.throwIfAborted();
     const selected = enhancementFor(config, clip.mediaRef.mimeType);
     if (!selected) throw new Error("辅助模型不可用，请检查多模态设置");
-    const { provider, thinkingLevel, prompt, contextTurns } = selected;
+    const { provider, thinkingLevel, contextTurns } = selected;
+    const recording = voiceDurationMs(clip.name, clip.mediaRef.mimeType);
+    const prompt = recording ? `${selected.prompt}\n${recordingPrompt}` : selected.prompt;
     const history = mediaHistory(messages, contextTurns);
     const promptHash = digest(prompt);
     const video = clip.mediaRef.mimeType.startsWith("video/");
@@ -104,23 +108,36 @@ export async function prepareMedia(config: Enhancements, clips: Clip[], text: st
       if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
     }
     const answer = await inferMedia({ provider, thinkingLevel, ...input, systemPrompt: prompt, history, text, signal });
-    const result = { ...(video ? { videoId: id } : { audioId: id }), text: answer, providerId: provider.id, modelId: provider.modelId, createdAt: new Date().toISOString(), promptHash };
+    const transcript = recording ? /<voice_transcript\s+id=["']1["']\s*>([\s\S]*?)<\/voice_transcript>/.exec(answer)?.[1]?.trim() : undefined;
+    // 讲话原文仍是主模型理解内容的一部分，只去除展示协议。
+    const understanding = recording ? answer.replace(/<\/?voice_transcript\b[^>]*>/g, "").trim() : answer;
+    const result = { ...(video ? { videoId: id } : { audioId: id }), text: understanding,
+      ...(transcript ? { transcript } : {}), providerId: provider.id, modelId: provider.modelId, createdAt: new Date().toISOString(), promptHash };
     const tmp = `${file}.${randomUUID()}.tmp`;
     await writeFile(tmp, JSON.stringify(result));
     await rename(tmp, file);
     return result;
   }
-  const results = await Promise.allSettled(clips.map(clip => {
+  const recordings = new Map<string, Clip>();
+  for (const clip of clips) {
     if (!isMediaReference(clip.mediaRef)) throw new Error("无效的媒体附件引用");
+    if (voiceDurationMs(clip.name, clip.mediaRef.mimeType)) recordings.set(clipId(clip), clip);
+  }
+  const results = await Promise.allSettled(clips.map(clip => {
     const key = clipId(clip);
-    if (!pending.has(key)) pending.set(key, understand(clip, key));
+    if (!pending.has(key)) pending.set(key, understand(recordings.get(key) ?? clip, key));
     return pending.get(key)!;
   }));
   signal.throwIfAborted();
-  return results.map(result => {
+  return results.map((result, index) => {
     if (result.status === "rejected") {
       if (result.reason instanceof MediaSizeError) return { sizeError: result.reason.message };
       throw result.reason;
+    }
+    const clip = clips[index]!;
+    if ("transcript" in result.value && !voiceDurationMs(clip.name, clip.mediaRef.mimeType)) {
+      const { transcript: _, ...understanding } = result.value;
+      return understanding;
     }
     return result.value;
   });

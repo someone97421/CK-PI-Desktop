@@ -58,6 +58,7 @@ import { scheduledToolParameters, scheduledToolDescriptions } from "./scheduled-
 import { createHash, randomUUID } from "node:crypto";
 import { remoteMutationIdentity } from "./remote-workspace.js";
 import { SessionMedia, summaryText, type Enhancements, type MediaEnhancement } from "./audio-enhancement.js";
+import { NativeVoice } from "./native-voice.js";
 import { mkdirSync } from "node:fs";
 import { withPiFileOpToolNames } from "./pi-file-ops.js";
 import {
@@ -425,6 +426,7 @@ export type RuntimePromptAttachment = Omit<AgentPromptAttachment, "kind"> & {
   pointingImages?: MediaReference[];
   mediaSourcePath?: string;
   audioUnderstanding?: MessageAttachment["audioUnderstanding"];
+  voiceTranscript?: MessageAttachment["voiceTranscript"];
   videoUnderstanding?: MessageAttachment["videoUnderstanding"];
   text?: string;
   /** Set by the runtime when an explicit line reference could not be read. */
@@ -535,6 +537,7 @@ function runtimeAttachmentFromMessage(
     ...(attachment.data ? { data: attachment.data } : {}),
     pointingImages: voicePointingImages(attachment, siblings),
     ...(attachment.mediaRef ? { mediaRef: attachment.mediaRef } : {}),
+    ...(attachment.voiceTranscript ? { voiceTranscript: attachment.voiceTranscript } : {}),
     ...(attachment.audioUnderstanding ? { audioUnderstanding: attachment.audioUnderstanding } : {}),
     ...(attachment.videoUnderstanding ? { videoUnderstanding: attachment.videoUnderstanding } : {}),
   };
@@ -2152,6 +2155,8 @@ export class DesktopAgentRuntime {
   private readonly sessionMedia: SessionMedia;
   get mediaEnhancements(): Enhancements { return this.sessionMedia.enhancements; }
   private pendingUserMessageId?: string;
+  private pendingVoice = new NativeVoice();
+  private activeVoice?: NativeVoice;
   private readonly steeringAdmission = new SteeringAdmission();
   private acceptingSteering = false;
   private steeringContinuation = false;
@@ -2161,7 +2166,7 @@ export class DesktopAgentRuntime {
   private readonly pendingFileLineSteering = new Map<string, {
     turnId: string; fingerprint: string; result: Promise<{ accepted: boolean; turnId: string }>;
   }>();
-  private pendingSteering = new Map<AgentMessage, { id: string; toolNames: string[] }>();
+  private pendingSteering = new Map<AgentMessage, { id: string; toolNames: string[]; attachments?: RuntimePromptAttachment[] }>();
   private pendingOverflow = false;
   private overflowRecoveryAttempted = false;
   private overflowRecoveryInProgress = false;
@@ -2682,7 +2687,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
           this.pendingContextBudgetReminder = undefined;
           const projectedInput = projectAutomaticCompletionsForRequest(projected.messages, automaticCompletionsAsUserText(requestBinding.provider, requestBinding.thinkingLevel));
           const input = reminder ? [...projectedInput, reminder] : projectedInput;
-          return this.modelRequestMessages(this.dropDuplicateToolCalls(input.map(message => {
+          const request = this.modelRequestMessages(this.dropDuplicateToolCalls(input.map(message => {
             if (message === reminder && message.role === "user") return { ...message, runtimeReminder: true };
             if (message.role === "custom" && (message.customType === "run-status" ||
                 message.customType === "subagent-coordination" || message.customType === "subagent-supervision")) {
@@ -2690,6 +2695,15 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
             }
             return message;
           })));
+          // 转写要求只存在于首次供应商请求，不写入历史、工具续轮或重试。
+          const instruction = this.pendingVoice.instruction();
+          if (!instruction) return request;
+          const voice = this.pendingVoice;
+          this.pendingVoice = new NativeVoice();
+          if (!mediaCapabilitiesForProvider(requestBinding.provider).supportsAudio) return request;
+          this.activeVoice = voice;
+          const note = { role: "user" as const, content: instruction, timestamp: Date.now(), runtimeReminder: true };
+          return [...request, note];
         } catch (error) {
           if (binding) this.rejectModelPreparation(binding, error);
           throw error;
@@ -7840,6 +7854,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
    * following turn ends invisibly even though nothing went wrong in it.
    */
   private resetRunRecoveryState(): void {
+    this.pendingVoice = new NativeVoice();
+    this.activeVoice = undefined;
     this.pendingContextBudgetReminder = undefined;
     this.pendingOverflow = false;
     this.overflowRecoveryAttempted = false;
@@ -9133,7 +9149,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         if (event.message.role === "assistant") {
           this.clearAgentActivity();
           this.streamStartedAt = Date.now();
-          const content = assistantContent(event.message.content);
+          const content = assistantContent(this.activeVoice?.project(event.message.content, false, e => this.emit(e)) ?? event.message.content);
           const retryingAssistant =
             this.providerRetryInProgress ||
             this.overflowRecoveryInProgress ||
@@ -9201,7 +9217,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       case "message_update": {
         if (this.currentAssistant && event.message.role === "assistant") {
           this.applyHostedSearch(event.message);
-          const content = assistantContent(event.message.content);
+          const content = assistantContent(this.activeVoice?.project(event.message.content, false, e => this.emit(e)) ?? event.message.content);
           const previousCommentary = this.liveCommentary;
           if (content.hasText) this.liveCommentary = content.transcript;
           const previousText = this.currentAssistant.content;
@@ -9271,6 +9287,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
               this.setAgentTools();
             }
             this.pendingSteering.delete(event.message);
+            if (steering.attachments) this.pendingVoice.collect(id, steering.attachments);
             if (!this.pendingSteering.size) this.emit({ type: "status", status: this.getStatus() });
             this.compactionBreaker.noteUserPrompt();
             this.backgroundHandoff.reset();
@@ -9290,7 +9307,10 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         }
         if (this.currentAssistant && event.message.role === "assistant") {
           const assistantId = this.currentAssistant.id;
-          const content = assistantContent(event.message.content);
+          const visibleBlocks = this.activeVoice?.project(event.message.content, true, e => this.emit(e)) ?? event.message.content;
+          this.activeVoice?.discardPartial(e => this.emit(e));
+          this.activeVoice = undefined;
+          const content = assistantContent(visibleBlocks);
           const visibleTranscript = content.hasText ? content.transcript?.text : this.liveCommentary?.text;
           this.liveCommentary = content.transcript;
           // pi-agent-core encodes stream failures in the final message
@@ -9415,7 +9435,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
           const exemptSilence = silence && (this.allowSilentCompletion || this.backgroundHandoff.canEndSilently);
           if (!failed && !aborted) this.allowSilentCompletion = false;
           const silentTurn = silence && !exemptSilence;
-          if (silentTurn && !this.silentTurnRerunAttempted) {
+          // 只有转写、没有答复时提供继续入口，不为转写再发一次请求。
+          if (silentTurn && visibleBlocks === event.message.content && !this.silentTurnRerunAttempted) {
             this.silentTurnRerunAttempted = true;
             this.pendingSilentTurnRerun = true;
             this.suppressSilentTurnRunEnd = true;
@@ -9608,7 +9629,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
             providerReplay: failed || exemptSilence
               ? undefined
               : providerReplayForBubble(
-                  captureAssistantProviderReplay(event.message.content),
+                  captureAssistantProviderReplay(visibleBlocks),
                   nextText === content.text && nextThinking === content.thinking,
                 ),
           };
@@ -9753,6 +9774,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         });
         break;
       case "agent_end":
+        this.activeVoice?.discardPartial(e => this.emit(e));
+        this.activeVoice = undefined;
         if (this.pendingSteering.size && this.acceptingSteering && !this.runCancelled && !this.turnHadError) break;
         if (
           this.suppressOverflowRunEnd ||
@@ -10264,6 +10287,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       } else if (typeof modelInput === "string") {
         await this.agent.prompt(modelInput);
       } else {
+        if (userMessageId && modelInput.attachments) this.pendingVoice.collect(userMessageId, modelInput.attachments);
         await this.agent.prompt(incomingUserMessage);
       }
       await this.waitForIdleAndSteering();
@@ -10516,7 +10540,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     if (this.expertFinishGate?.hasPendingConfirmation()) {
       throw Object.assign(new Error("Resolve the pending Expert confirmation before steering"), { errorCode: "EXPERT_CONFIRMATION_PENDING" });
     }
-    this.pendingSteering.set(queued, { id: message.id, toolNames });
+    this.pendingSteering.set(queued, { id: message.id, toolNames, attachments: input.attachments });
     this.agent.steer(queued);
     this.expertFinishGate?.invalidateInFlight();
     this.backgroundHandoff.reset();

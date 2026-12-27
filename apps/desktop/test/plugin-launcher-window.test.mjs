@@ -12,7 +12,7 @@ const [main, renderer, launcher, styles] = await Promise.all([
   readFile(new URL("../src/styles/plugin-launcher.css", import.meta.url), "utf8"),
 ]);
 
-test("global plugin launcher is a centered frameless cross-platform utility window", () => {
+test("应用内插件启动器使用居中无边框窗口", () => {
   assert.match(main, /screen\.getDisplayNearestPoint\(screen\.getCursorScreenPoint\(\)\)/);
   assert.match(main, /frame: false/);
   assert.match(main, /minimizable: false/);
@@ -20,8 +20,11 @@ test("global plugin launcher is a centered frameless cross-platform utility wind
   assert.match(main, /fullscreenable: false/);
   assert.match(main, /process\.platform === "darwin" \? \{ type: "panel" as const \}/);
   assert.match(main, /input\.code === "Space"[\s\S]*input\.alt/);
-  assert.match(main, /globalShortcut\.register\(accelerator/);
-  assert.match(main, /keyboard\.setGlobalShortcut/);
+  const launcherBinding = main.slice(main.indexOf("function applyPluginLauncherShortcut"), main.indexOf("function applyToggleWindowShortcut"));
+  assert.doesNotMatch(launcherBinding, /globalShortcut\.register|keyboard\.setGlobalShortcut/);
+  assert.match(main, /keybindingMatchesEvent\(state\.pluginLauncherBinding/);
+  assert.match(main, /hasShadow: false/);
+  assert.doesNotMatch(styles, /var\(--ds-shadow-dialog\)/);
   assert.match(main, /pluginLauncherBinding === "Alt\+Space"/);
   assert.match(main, /creationPromise: Promise<BrowserWindow> \| null/);
   assert.match(

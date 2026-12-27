@@ -34,7 +34,6 @@ export type HostRuntimeDependencies = {
   /** Settles the session mode of a run that closed; true when it changed. */
   settleModeReturn: (sessionId: string, run: { id: string; state: string }) => Promise<boolean>;
   emitAgentEvent: (envelope: AgentEventEnvelope) => void;
-  togglePluginLauncher: () => Promise<void>;
   finishTurn: FinishTurn;
   finishApprovedExecution: (
     executionId: string,
@@ -74,7 +73,6 @@ export function createHostRuntime({
   sendToRenderer,
   settleModeReturn,
   emitAgentEvent,
-  togglePluginLauncher,
   finishTurn,
   isTurnDispatchable,
   finishApprovedExecution,
@@ -454,16 +452,6 @@ export function createHostRuntime({
     } else if (method === "keyboard.rightAltReleased") {
       const { id, first } = params as { id: number; first: boolean };
       plugins.rightAltReleased(id, first);
-    } else if (
-      method === "keyboard.shortcut" &&
-      process.platform === "win32" &&
-      (params as { binding?: unknown })?.binding === "Alt+Space"
-    ) {
-      void togglePluginLauncher().catch((error) =>
-        logger.app("diagnostics", "error", "Windows global shortcut failed", {
-          data: String(error),
-        }),
-      );
     } else if (method === "plans.changed") {
       sendToRenderer(IPC.event.plansChanged, params);
     } else if (method === "modes.changed") {

@@ -358,6 +358,19 @@
     calc(var(--composer-dock-height, 228px) + 16px);
 }
 
+@media (max-width: 640px) {
+  /* 虚线内只留半个拖拽热区，避免手柄挡住正文。 */
+  .thread-content,
+  .transcript-settle-veil-band {
+    padding-inline: 8px;
+  }
+
+  /* 折叠条向左伸出 32px，仅展开的执行过程需要额外空间。 */
+  .thread-content .turn-process-body {
+    margin-left: 24px;
+  }
+}
+
 .transcript-skeleton-row {
   display: flex;
   flex-direction: column;
