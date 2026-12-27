@@ -64,7 +64,7 @@ test("model selection does not itself record usage", () => {
   assert.match(modelMenuSource, /setSection\(null\)/);
 });
 test("switching models adopts the target default without resetting same-model overrides", () => {
-  assert.match(modelMenuSource, /const selectedSameModel =\s*activeSessionId &&\s*candidate\.id === provider\?\.id &&\s*sameComposerModelId\(modelId \?\? "", nextModelId\);/);
+  assert.match(modelMenuSource, /const selectedSameModel =\s*candidate\.id === provider\?\.id &&\s*sameComposerModelId\(modelId \?\? "", nextModelId\);/);
   assert.match(
     modelMenuSource,
     /const nextThinkingLevel = selectedSameModel\s*\?\s*thinkingLevelForProvider\(nextModelProvider, thinkingLevel\)[\s\S]*?initialThinkingLevelForBinding\(\s*nextBinding,\s*nextModelProvider\?\.supportedThinkingLevels,\s*\)[\s\S]*?initialThinkingLevelForUnmatchedModel\(\s*nextBinding,\s*nextModelProvider\?\.supportedThinkingLevels,\s*\)/,
@@ -73,7 +73,8 @@ test("switching models adopts the target default without resetting same-model ov
 test("the menu root carries the reasoning slider itself", () => {
   // The root view renders the slider and nothing else for the level: there is
   // no reasoning entry left to open a list of levels.
-  assert.match(composerSource, /\{thinkingMenuLevels\.length > 1 \? \(/);
+  assert.match(pickerSource, /\{thinkingMenuLevels\.length > 1 \? \(\s*<span className="composer-model-thinking-level">\{thinkingLabel\}/);
+  assert.match(pickerSource, /\{thinkingMenuLevels\.length > 1 \? \(\s*<div className="composer-model-reasoning">[\s\S]*?<ThinkingLevelSlider/);
   assert.match(composerSource, /className="composer-thinking-slider"/);
   assert.doesNotMatch(composerSource, /showView\("thinking"\)/);
   assert.doesNotMatch(composerSource, /composer-thinking-list/);

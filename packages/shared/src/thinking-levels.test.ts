@@ -36,75 +36,45 @@ describe("nearestSupportedThinkingLevel", () => {
   });
 });
 
-describe("initialThinkingLevelForBinding", () => {
-  it("uses the stored default when it is still enabled", () => {
-    expect(
-      initialThinkingLevelForBinding({
-        thinkingLevels: ["low", "high", "max"],
-        defaultThinkingLevel: "low",
-      }),
-    ).toBe("low");
-  });
+for (const initial of [initialThinkingLevelForBinding, initialThinkingLevelForUnmatchedModel]) {
+  describe(initial.name, () => {
+    it("没有明确默认值时不选最高档，也不自动关闭", () => {
+      expect(initial(undefined)).toBe("omit");
+      expect(initial(undefined, ["low", "high"])).toBe("omit");
+      expect(initial({ thinkingLevels: ["off"] })).toBe("omit");
+      expect(initial({ thinkingLevels: [], defaultThinkingLevel: null })).toBe("omit");
+      expect(initial({ thinkingLevels: ["low", "max", "high"], defaultThinkingLevel: null })).toBe("omit");
+    });
 
-  it("clamps a stale stored default onto the enabled ladder", () => {
-    expect(
-      initialThinkingLevelForBinding({
-        thinkingLevels: ["high", "max"],
-        defaultThinkingLevel: "low",
-      }),
-    ).toBe("high");
-  });
+    it("保留显式支持的档位和 omit", () => {
+      for (const defaultThinkingLevel of ["off", "low", "high", "max", "omit"] as const) {
+        expect(initial({
+          thinkingLevels: ["high", "off", "max", "low"], defaultThinkingLevel,
+        })).toBe(defaultThinkingLevel);
+      }
+      expect(initial({ thinkingLevels: ["off"], defaultThinkingLevel: "off" })).toBe("off");
+      expect(initial({ thinkingLevels: ["off"], defaultThinkingLevel: "omit" })).toBe("omit");
+    });
 
-  it("falls back to the strongest enabled level when no default is stored", () => {
-    expect(
-      initialThinkingLevelForBinding({
-        thinkingLevels: ["low", "high", "max"],
-        defaultThinkingLevel: null,
-      }),
-    ).toBe("max");
-    expect(initialThinkingLevelForBinding(undefined, ["low", "high"])).toBe("high");
+    it("失效档位不向上或向下替换，也不退到 off", () => {
+      expect(initial({ thinkingLevels: ["low", "high", "max"], defaultThinkingLevel: "medium" })).toBe("omit");
+      expect(initial({ thinkingLevels: ["off", "low"], defaultThinkingLevel: "max" })).toBe("omit");
+      expect(initial({ thinkingLevels: ["off"], defaultThinkingLevel: "high" })).toBe("omit");
+      expect(initial({ thinkingLevels: ["high"], defaultThinkingLevel: "off" })).toBe("omit");
+    });
   });
+}
 
-  it("honors an explicit off default and empty bindings", () => {
-    expect(
-      initialThinkingLevelForBinding({
-        thinkingLevels: ["off", "low"],
-        defaultThinkingLevel: "off",
-      }),
-    ).toBe("off");
-    expect(
-      initialThinkingLevelForBinding({
-        thinkingLevels: [],
-        defaultThinkingLevel: null,
-      }),
-    ).toBe("off");
-  });
+it("已匹配模型的空绑定不允许从候选档位恢复失效默认值", () => {
+  expect(initialThinkingLevelForBinding({ thinkingLevels: [], defaultThinkingLevel: "off" }, ["off"])).toBe("omit");
 });
 
-describe("initialThinkingLevelForUnmatchedModel", () => {
-  it("starts unmatched models at off without overriding an explicit default", () => {
-    expect(
-      initialThinkingLevelForUnmatchedModel({
-        thinkingLevels: ["low", "high", "max"],
-        defaultThinkingLevel: null,
-      }),
-    ).toBe("off");
-    expect(initialThinkingLevelForUnmatchedModel(undefined, ["low", "high"])).toBe("off");
-    expect(
-      initialThinkingLevelForUnmatchedModel({
-        thinkingLevels: ["low", "high"],
-        defaultThinkingLevel: "low",
-      }),
-    ).toBe("low");
-    for (const defaultThinkingLevel of [null, "off", "high", "omit"] as const) {
-      expect(initialThinkingLevelForUnmatchedModel({
-        thinkingLevels: [], defaultThinkingLevel,
-      }, ["off"])).toBe(defaultThinkingLevel ?? "off");
-    }
-    expect(initialThinkingLevelForUnmatchedModel({
-      thinkingLevels: ["off"], defaultThinkingLevel: "high",
-    })).toBe("off");
-  });
+it("未知模型的空绑定尊重候选档位，没有候选限制时可选完整档位", () => {
+  for (const defaultThinkingLevel of [null, "off", "high", "omit"] as const) {
+    const binding = { thinkingLevels: [], defaultThinkingLevel };
+    expect(initialThinkingLevelForUnmatchedModel(binding, ["off"])).toBe(defaultThinkingLevel === "off" ? "off" : "omit");
+    expect(initialThinkingLevelForUnmatchedModel(binding)).toBe(defaultThinkingLevel ?? "omit");
+  }
 });
 
 describe("publishedThinkingLevels", () => {
@@ -122,9 +92,7 @@ describe("publishedThinkingLevels", () => {
     })).toEqual(["off", "max"]);
   });
 
-  it("treats an explicitly non-reasoning model as having no enableable level", () => {
-    // A capability projection spells this as ["off"]; ADR 0114 wants an empty
-    // list so the settings dialog offers no chip at all.
+  it("不支持推理的目录记录不自动填充绑定档位", () => {
     expect(publishedThinkingLevels({
       reasoning: false,
       supportedThinkingLevels: ["off"],
@@ -146,32 +114,29 @@ describe("session thinking omit", () => {
   it("accepts omit as a session selector without treating it as a capability", () => {
     expect(isSessionThinkingLevel("omit")).toBe(true);
     expect(isSessionThinkingLevel("high")).toBe(true);
-    expect(isSessionThinkingLevel("turbo")).toBe(false);
-    expect(sessionThinkingMenuLevels(["low", "high"])).toEqual(["omit", "low", "high"]);
-    expect(sessionThinkingMenuLevels([])).toEqual(["off"]);
     expect(canonicalThinkingLevel("omit")).toBe("off");
     expect(canonicalThinkingLevel("high")).toBe("high");
+    expect(isSessionThinkingLevel("turbo")).toBe(false);
   });
 
-  it("offers omit as a Settings default on a reasoning binding", () => {
-    expect(bindingDefaultThinkingMenuLevels(["low", "high"])).toEqual(["omit", "low", "high"]);
-    expect(bindingDefaultThinkingMenuLevels(["high"])).toEqual(["omit", "high"]);
-    expect(bindingDefaultThinkingMenuLevels(["off"])).toEqual(["off"]);
-    expect(bindingDefaultThinkingMenuLevels([])).toEqual(["off"]);
+  it("会话与绑定默认值菜单始终首先提供 omit，不凭空添加 off", () => {
+    for (const menu of [sessionThinkingMenuLevels, bindingDefaultThinkingMenuLevels]) {
+      expect(menu([])).toEqual(["omit"]);
+      expect(menu(["off"])).toEqual(["omit", "off"]);
+      expect(menu(["high"])).toEqual(["omit", "high"]);
+      expect(menu(["low", "high"])).toEqual(["omit", "low", "high"]);
+      expect(menu(["off", "high"])).toEqual(["omit", "off", "high"]);
+    }
+  });
+
+  it("绑定默认值只保留明确支持的选择，不取首档", () => {
     expect(resolveBindingDefaultThinkingLevel("omit", ["low", "high"])).toBe("omit");
-    expect(resolveBindingDefaultThinkingLevel("omit", ["off"])).toBe("off");
-    expect(resolveBindingDefaultThinkingLevel(null, ["low", "high"])).toBe("low");
-    expect(
-      initialThinkingLevelForBinding({
-        thinkingLevels: ["low", "high"],
-        defaultThinkingLevel: "omit",
-      }),
-    ).toBe("omit");
-    expect(
-      initialThinkingLevelForBinding({
-        thinkingLevels: ["off"],
-        defaultThinkingLevel: "omit",
-      }),
-    ).toBe("off");
+    expect(resolveBindingDefaultThinkingLevel("omit", ["off"])).toBe("omit");
+    expect(resolveBindingDefaultThinkingLevel(null, ["low", "high"])).toBe("omit");
+    expect(resolveBindingDefaultThinkingLevel(null, [])).toBe("omit");
+    expect(resolveBindingDefaultThinkingLevel("high", ["low", "high"])).toBe("high");
+    expect(resolveBindingDefaultThinkingLevel("off", ["off"])).toBe("off");
+    expect(resolveBindingDefaultThinkingLevel("off", [])).toBe("omit");
+    expect(resolveBindingDefaultThinkingLevel("low", ["off", "high"])).toBe("omit");
   });
 });

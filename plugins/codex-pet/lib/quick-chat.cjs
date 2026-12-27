@@ -53,7 +53,7 @@ class QuickChat {
     if (model) {
       input.providerId = model.providerId;
       input.modelId = model.modelId;
-      if (model.thinkingLevels?.includes(defaults?.defaultThinkingLevel)) input.thinkingLevel = defaults.defaultThinkingLevel;
+      input.thinkingLevel = model.thinkingLevels?.includes(defaults?.defaultThinkingLevel) ? defaults.defaultThinkingLevel : 'omit';
     }
     const created = await this.invoke('session/create', [input]);
     const id = created?.session?.id || created?.id || created?.sessionId;

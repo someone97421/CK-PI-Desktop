@@ -314,9 +314,9 @@ export function ModelConfigPage() {
         </div>
         <SettingsMenuSelect
           label={label}
-          value={level == null ? "inherit" : thinkingLevelForProvider(capabilities, level)}
+          value={isDefault && level == null ? "inherit" : thinkingLevelForProvider(capabilities, level)}
           options={[
-            { id: "inherit", label: t(isDefault ? "settings.thinkingModelDefault" : "settings.thinkingFollowSession") },
+            ...(isDefault ? [{ id: "inherit", label: t("settings.thinkingModelDefault") }] : []),
             ...levels.map((id) => ({ id, label: id === "omit" ? t("settings.reasoningEffortOmit") : id })),
           ]}
           onChange={(id) => {

@@ -133,12 +133,12 @@ fn spawn_response(db: &Database, message: Message) -> Result<Value> {
     Ok(response)
 }
 
-fn validate_spawn_thinking_level(
+fn resolve_spawn_thinking_level(
     db: &Database,
     provider_id: &str,
     model_id: &str,
     level: &str,
-) -> Result<()> {
+) -> Result<String> {
     let configured: Option<(String, Option<String>, bool)> = db
         .conn()
         .query_row(
@@ -155,23 +155,15 @@ fn validate_spawn_thinking_level(
         bindings = providers::discovered_plugin_bindings(db, provider_id)?;
     }
     let binding = bindings
-        .iter()
+        .into_iter()
         .find(|binding| binding.id.eq_ignore_ascii_case(model_id))
         .ok_or_else(|| anyhow!("MODEL_NOT_CONFIGURED: model is unavailable for provider"))?;
-    // Only `off` is accepted independently of the configured reasoning ladder.
-    let supported = level == "off"
-        || if binding.thinking_levels.is_empty() {
-            providers::config_thinking_levels_override(&raw)
-                .is_some_and(|levels| levels.iter().any(|supported| supported == level))
-        } else {
-            binding.thinking_levels.iter().any(|supported| supported == level)
-        };
-    if !supported {
-        return Err(anyhow!(
-            "UNSUPPORTED_THINKING_LEVEL: model does not support thinkingLevel {level}"
-        ));
-    }
-    Ok(())
+    let levels = if binding.thinking_levels.is_empty() {
+        providers::config_thinking_levels_override(&raw).unwrap_or_default()
+    } else {
+        binding.thinking_levels
+    };
+    Ok(providers::model_thinking_default(Some(level), &levels))
 }
 
 fn spawn(db: &Database, input: &Value) -> Result<Value> {
@@ -186,13 +178,20 @@ fn spawn(db: &Database, input: &Value) -> Result<Value> {
         Some(Value::String(level)) => Some(level.as_str()),
         Some(_) => return Err(anyhow!("INVALID_ARGUMENT: thinkingLevel must be a string")),
     };
-    if requested_thinking_level
-        .is_some_and(|level| !sessions::is_valid_thinking_level(level) || level == "omit")
-    {
+    if requested_thinking_level.is_some_and(|level| !sessions::is_valid_thinking_level(level)) {
         return Err(anyhow!(
             "INVALID_ARGUMENT: thinkingLevel must be a canonical thinking level"
         ));
     }
+    let resolve_level = |level: &str| {
+        if level == "omit" {
+            return Ok(level.to_owned());
+        }
+        let (provider_id, model_id) = provider_id.zip(model_id).ok_or_else(|| {
+            anyhow!("MODEL_NOT_CONFIGURED: explicit thinkingLevel requires a selected model")
+        })?;
+        resolve_spawn_thinking_level(db, provider_id, model_id, level)
+    };
     if let Some(existing) = repository::existing(db, plugin, source, key)? {
         if existing.content != content || existing.kind != "task" {
             return Err(anyhow!("IDEMPOTENCY_CONFLICT"));
@@ -204,7 +203,12 @@ fn spawn(db: &Database, input: &Value) -> Result<Value> {
         if requested_model_key
             .as_deref()
             .is_some_and(|model| response["modelKey"] != model)
-            || requested_thinking_level.is_some_and(|level| response["thinkingLevel"] != level)
+            || match requested_thinking_level {
+                Some(level) if response["thinkingLevel"] != level => {
+                    response["thinkingLevel"] != resolve_level(level)?
+                }
+                _ => false,
+            }
         {
             return Err(anyhow!(
                 "IDEMPOTENCY_CONFLICT: modelKey or thinkingLevel differs from the spawned session"
@@ -245,12 +249,7 @@ fn spawn(db: &Database, input: &Value) -> Result<Value> {
         },
     )?
     .ok_or_else(|| anyhow!("NOT_FOUND: parent session"))?;
-    if let Some(level) = requested_thinking_level {
-        let (provider_id, model_id) = provider_id.zip(model_id).ok_or_else(|| {
-            anyhow!("MODEL_NOT_CONFIGURED: explicit thinkingLevel requires a selected model")
-        })?;
-        validate_spawn_thinking_level(db, provider_id, model_id, level)?;
-    }
+    let thinking_level = requested_thinking_level.map(resolve_level).transpose()?;
     let created = sessions::create_session_with_options(
         db,
         sessions::SessionCreateOptions {
@@ -267,11 +266,7 @@ fn spawn(db: &Database, input: &Value) -> Result<Value> {
             model_id: model_id.map(str::to_owned),
             project_path: parent.summary.project_path,
             temporary_workspace_path: parent.summary.temporary_workspace_path,
-            thinking_level: Some(
-                requested_thinking_level
-                    .unwrap_or(&parent.summary.thinking_level)
-                    .to_string(),
-            ),
+            thinking_level,
             permission_mode: Some(parent.summary.permission_mode),
             // Delegated workers keep the default tier (ADR 0334).
             fast_mode: false,

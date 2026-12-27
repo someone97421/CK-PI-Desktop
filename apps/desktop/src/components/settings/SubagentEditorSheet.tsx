@@ -7,7 +7,6 @@ import {
   SUBAGENT_ASSIGNABLE_TOOLS,
   SUBAGENT_INHERIT_TOKEN,
   SUBAGENT_PRESETS,
-  SUBAGENT_THINKING_LEVELS,
   findSubagentPreset,
   imageGenerationBindings,
   isSubagentAssignableTool,
@@ -32,8 +31,7 @@ import {
   subagentPluginModelChoices,
 } from "./subagent-models";
 import { SubagentModelPicker } from "./SubagentModelPicker";
-import { SubagentFallbackModels } from "./SubagentFallbackModels";
-import { SettingsMenuSelect } from "./SettingsMenuSelect";
+import { SubagentFallbackModels, SubagentThinkingSelect } from "./SubagentFallbackModels";
 
 /** Hard cap host-core enforces on a definition document. */
 export const MAX_SUBAGENT_BYTES = 32 * 1024;
@@ -467,23 +465,13 @@ function ModelField({
           label={t("extensions.subagents.thinking")}
           hint={t("extensions.subagents.thinkingHint")}
         >
-          <SettingsMenuSelect
-            fullWidth
+          <SubagentThinkingSelect
+            choice={choices.find((choice) => choice.value === modelValue)}
+            providers={providers}
             label={t("extensions.subagents.thinking")}
+            inheritLabel={t("extensions.subagents.thinkingInherit")}
             value={draft.thinkingLevel}
-            onChange={(id) =>
-              setDraft({
-                ...draft,
-                thinkingLevel: id as SubagentThinkingLevel | "",
-              })
-            }
-            options={[
-              { id: "", label: t("extensions.subagents.thinkingInherit") },
-              { id: "omit", label: t("extensions.subagents.thinkingOmit") },
-              ...SUBAGENT_THINKING_LEVELS.filter((level) => level !== "omit").map(
-                (level) => ({ id: level, label: level }),
-              ),
-            ]}
+            onChange={(thinkingLevel) => setDraft({ ...draft, thinkingLevel })}
           />
         </Field>
       </div>

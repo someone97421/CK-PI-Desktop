@@ -8,7 +8,7 @@ fn spawn_applies_only_supported_explicit_thinking_levels_and_reports_effective_s
         &db,
         sessions::SessionCreateOptions {
             temporary_workspace_path: Some(dir.path().to_string_lossy().into_owned()),
-            thinking_level: Some("omit".into()),
+            thinking_level: Some("high".into()),
             ..Default::default()
         },
     )
@@ -66,24 +66,26 @@ fn spawn_applies_only_supported_explicit_thinking_levels_and_reports_effective_s
         .to_string()
         .starts_with("IDEMPOTENCY_CONFLICT"));
 
-    for (model, level, error) in [
-        ("reasoning-model", "max", "UNSUPPORTED_THINKING_LEVEL"),
-        ("plain-model", "low", "UNSUPPORTED_THINKING_LEVEL"),
-        ("reasoning-model", "omit", "INVALID_ARGUMENT"),
-    ] {
-        let mut rejected = request("rejected", model);
-        rejected["thinkingLevel"] = json!(level);
-        assert!(spawn(&db, &rejected)
-            .unwrap_err()
-            .to_string()
-            .starts_with(error));
-    }
+    let mut rejected = request("rejected", "reasoning-model");
+    rejected["thinkingLevel"] = json!("invalid");
+    assert!(spawn(&db, &rejected)
+        .unwrap_err()
+        .to_string()
+        .starts_with("INVALID_ARGUMENT"));
+
+    let mut unsupported = request("unsupported", "plain-model");
+    unsupported["thinkingLevel"] = json!("low");
+    let omitted = spawn(&db, &unsupported).unwrap();
+    assert_eq!(omitted["thinkingLevel"], "omit");
+    assert_eq!(spawn(&db, &unsupported).unwrap()["sessionId"], omitted["sessionId"]);
+    unsupported["thinkingLevel"] = json!("omit");
+    assert_eq!(spawn(&db, &unsupported).unwrap()["sessionId"], omitted["sessionId"]);
 
     let mut off = request("plain-off", "plain-model");
     off["thinkingLevel"] = json!("off");
     assert_eq!(spawn(&db, &off).unwrap()["thinkingLevel"], "off");
-    let inherited = spawn(&db, &request("inherited-level", "reasoning-model")).unwrap();
-    assert_eq!(inherited["thinkingLevel"], "omit");
+    let defaulted = spawn(&db, &request("default-level", "reasoning-model")).unwrap();
+    assert_eq!(defaulted["thinkingLevel"], "omit");
 
     db.conn().execute(
         "INSERT INTO providers(id,name,created_at,updated_at,owner_plugin_id,config_json)
@@ -95,10 +97,7 @@ fn spawn_applies_only_supported_explicit_thinking_levels_and_reports_effective_s
          VALUES('dynamic','discovered','Discovered','discovered','[]',?1)",
         params![now_ms()],
     ).unwrap();
-    let mut dynamic = request("dynamic-off", "discovered");
-    dynamic["providerId"] = json!("dynamic");
-    dynamic["thinkingLevel"] = json!("off");
-    assert_eq!(spawn(&db, &dynamic).unwrap()["modelKey"], "dynamic/discovered");
-    assert!(validate_spawn_thinking_level(&db, "dynamic", "unknown", "off")
+    assert_eq!(resolve_spawn_thinking_level(&db, "dynamic", "discovered", "off").unwrap(), "omit");
+    assert!(resolve_spawn_thinking_level(&db, "dynamic", "unknown", "off")
         .unwrap_err().to_string().starts_with("MODEL_NOT_CONFIGURED"));
 }

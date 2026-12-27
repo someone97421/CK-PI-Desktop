@@ -22,11 +22,12 @@ fn normalize_model_limit_source(value: Option<&str>) -> Option<String> {
         .then_some(trimmed)
 }
 
-fn default_thinking_level_allowed(level: &str, thinking_levels: &[String]) -> bool {
-    if level == "omit" {
-        return thinking_levels.iter().any(|item| item != "off");
-    }
-    thinking_levels.iter().any(|item| item == level)
+pub(crate) fn model_thinking_default(level: Option<&str>, levels: &[String]) -> String {
+    level
+        .map(str::trim)
+        .filter(|level| levels.iter().any(|item| item == *level))
+        .unwrap_or("omit")
+        .to_string()
 }
 
 pub(crate) fn normalize_model_bindings(bindings: &[ModelBinding]) -> Vec<ModelBinding> {
@@ -43,13 +44,10 @@ pub(crate) fn normalize_model_bindings(bindings: &[ModelBinding]) -> Vec<ModelBi
                 .as_deref()
                 .filter(|protocol| THINKING_PROTOCOLS.contains(protocol))
                 .map(str::to_string);
-            let default_thinking_level = binding
-                .default_thinking_level
-                .as_deref()
-                .map(str::trim)
-                .filter(|level| default_thinking_level_allowed(level, &thinking_levels))
-                .map(str::to_string)
-                .or_else(|| thinking_levels.first().cloned());
+            let default_thinking_level = Some(model_thinking_default(
+                binding.default_thinking_level.as_deref(),
+                &thinking_levels,
+            ));
             Some(ModelBinding {
                 id: id.to_string(),
                 alias: binding
@@ -117,7 +115,7 @@ fn legacy_model_binding(model_id: Option<String>) -> Vec<ModelBinding> {
                 context_window: DEFAULT_CONTEXT_WINDOW,
                 max_tokens: DEFAULT_MAX_TOKENS,
                 thinking_levels: Vec::new(),
-                default_thinking_level: None,
+                default_thinking_level: Some("omit".into()),
                 thinking_protocol: None,
                 supports_reasoning_effort: None,
                 supports_images: None,
@@ -676,19 +674,20 @@ mod tests {
     }
 
     #[test]
-    fn omit_default_survives_on_reasoning_bindings_only() {
+    fn missing_or_unsupported_defaults_omit_without_adding_a_model_level() {
         let mut reasoning = binding("r", DEFAULT_CONTEXT_WINDOW);
-        reasoning.thinking_levels = vec!["high".into(), "medium".into()];
-        reasoning.default_thinking_level = Some("omit".into());
+        reasoning.thinking_levels = vec!["omit".into(), "high".into()];
         let mut off_only = binding("plain", DEFAULT_CONTEXT_WINDOW);
         off_only.thinking_levels = vec!["off".into()];
-        off_only.default_thinking_level = Some("omit".into());
+        off_only.default_thinking_level = Some("high".into());
         let normalized = normalize_model_bindings(&[reasoning, off_only]);
-        assert_eq!(
-            normalized[0].default_thinking_level.as_deref(),
-            Some("omit")
-        );
-        assert_eq!(normalized[1].default_thinking_level.as_deref(), Some("off"));
+        assert_eq!(normalized[0].thinking_levels, ["high"]);
+        for model in &normalized {
+            assert_eq!(model.default_thinking_level.as_deref(), Some("omit"));
+        }
+        let again = normalize_model_bindings(&normalized);
+        assert_eq!(again[1].default_thinking_level.as_deref(), Some("omit"));
+        assert_eq!(model_thinking_default(Some("off"), &again[1].thinking_levels), "off");
     }
 
     /// A binding that omits its limits is one binding, not a broken array: the

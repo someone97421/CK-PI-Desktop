@@ -42,7 +42,7 @@ test('快捷聊天继承默认模型和模式，显式模型覆盖默认且仅�
   assert.deepEqual(await chat.send({ text: '默认模型消息', requestId: 'default' }), { sessionId: 'session-1' });
   assert.deepEqual(data.created[0].input, { title: '默认模型消息', mode: 'plan', providerId: 'default', modelId: 'chat', thinkingLevel: 'high' });
   await chat.send({ text: '显式模型消息', modelKey: 'explicit/chat', requestId: 'explicit' });
-  assert.deepEqual(data.created[1].input, { title: '显式模型消息', mode: 'plan', providerId: 'explicit', modelId: 'chat' });
+  assert.deepEqual(data.created[1].input, { title: '显式模型消息', mode: 'plan', providerId: 'explicit', modelId: 'chat', thinkingLevel: 'omit' });
 });
 
 test('Enter 重复提交同 nonce 时合并正在发送的请求，成功回执可复用', async (t) => {

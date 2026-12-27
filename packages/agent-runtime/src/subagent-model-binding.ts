@@ -17,6 +17,7 @@ import { mergeProviderHeaders, withProviderHeaders } from "./provider-headers.js
 import { clampOutputToContext, requestTranscript } from "./output-cap.js";
 import {
   agentThinkingLevel as agentThinkingLevelFor,
+  effectiveThinkingLevel,
   omitThinkingModel as withOmittedThinking,
 } from "./thinking-level.js";
 import { captureProviderResponse, carriesRetryDelayHeaders, createProviderRetryStream } from "./provider-retry.js";
@@ -54,8 +55,9 @@ export function subagentModelBinding(opts: {
       ? { ...builtModel, maxTokens: opts.maxTokens }
       : builtModel;
   const models = createProviderModels(opts.provider, model, opts.requestLimitBytes);
-  const omitThinking = opts.thinkingLevel === "omit";
-  const agentThinkingLevel = agentThinkingLevelFor(opts.thinkingLevel);
+  const level = effectiveThinkingLevel(model, opts.thinkingLevel);
+  const omitThinking = level === "omit";
+  const agentThinkingLevel = agentThinkingLevelFor(level);
   // The Responses adapter's low-level stream still uses a model-level
   // `off` mapping as its fallback. Null it only for the omit path so the
   // provider receives no synthesized reasoning setting at all.

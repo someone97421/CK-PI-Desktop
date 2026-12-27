@@ -1,6 +1,8 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { SUBAGENT_THINKING_LEVELS, imageGenerationBindings, type SubagentThinkingLevel, type ProviderPublic } from "@pi-desktop/shared";
+import { THINKING_LEVELS, sessionThinkingMenuLevels, imageGenerationBindings, type SubagentThinkingLevel, type ProviderPublic } from "@pi-desktop/shared";
+import { thinkingProviderForModel } from "../../features/chat/composer/model";
+import { providerThinkingLevels } from "../../lib/session-thinking";
 import { useAppStore } from "../../stores/app-store";
 import { Button, Field } from "../ui";
 import { SubagentModelPicker } from "./SubagentModelPicker";
@@ -11,6 +13,33 @@ import {
   subagentModelSelectValue,
   type SubagentModelChoice,
 } from "./subagent-models";
+
+export function SubagentThinkingSelect({ choice, providers, value, label, inheritLabel, onChange }: {
+  choice?: Pick<SubagentModelChoice, "providerId" | "modelId"> | null;
+  providers: readonly ProviderPublic[];
+  value: SubagentThinkingLevel | "";
+  label: string;
+  inheritLabel: string;
+  onChange: (level: SubagentThinkingLevel | "") => void;
+}) {
+  const { t } = useTranslation();
+  const catalog = useAppStore((state) => choice && state.providerModels[choice.providerId]);
+  const provider = providers.find((entry) => entry.id === choice?.providerId);
+  // 跟随会话或尚不能解析的模型，没有固定能力表，保留用户的显式偏好。
+  const levels = sessionThinkingMenuLevels(provider && choice
+    ? providerThinkingLevels(thinkingProviderForModel(provider, choice.modelId, catalog ?? undefined))
+    : THINKING_LEVELS);
+  return <SettingsMenuSelect
+    fullWidth
+    label={label}
+    value={value && !levels.includes(value) ? "omit" : value}
+    onChange={(id) => onChange(levels.find((level) => level === id) ?? "")}
+    options={[
+      { id: "", label: inheritLabel },
+      ...levels.map((id) => ({ id, label: id === "omit" ? t("extensions.subagents.thinkingOmit") : id })),
+    ]}
+  />;
+}
 
 /** Ordered alternatives use the same configured-model catalog as the primary. */
 export function SubagentFallbackModels({ primary, values, choices, providers, thinkingLevels, onChange, onThinkingChange }: {
@@ -77,18 +106,13 @@ export function SubagentFallbackModels({ primary, values, choices, providers, th
               <Button size="sm" variant="secondary" onClick={() => onChange(values.filter((_, position) => position !== index))}
                 aria-label={t("extensions.subagents.fallbackRemove", { model: label })}>×</Button>
               <div className="w-full">
-                <SettingsMenuSelect
-                  fullWidth
+                <SubagentThinkingSelect
+                  choice={choice}
+                  providers={providers}
                   label={`${label} · ${t("extensions.subagents.thinking")}`}
+                  inheritLabel={t("extensions.subagents.fallbackThinkingInherit")}
                   value={thinkingLevels[pin] ?? ""}
-                  onChange={(level) => onThinkingChange(pin, level as SubagentThinkingLevel | "")}
-                  options={[
-                    { id: "", label: t("extensions.subagents.fallbackThinkingInherit") },
-                    { id: "omit", label: t("extensions.subagents.thinkingOmit") },
-                    ...SUBAGENT_THINKING_LEVELS.filter((level) => level !== "omit").map(
-                      (level) => ({ id: level, label: level }),
-                    ),
-                  ]}
+                  onChange={(level) => onThinkingChange(pin, level)}
                 />
               </div>
             </li>

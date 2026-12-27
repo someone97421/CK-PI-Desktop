@@ -345,8 +345,8 @@ describe("prepareDelegateTurnContext", () => {
     expect(requests).toHaveLength(2);
     // 32K window: 5% of the safe budget is below the floor, so the cap is 2 048.
     for (const request of requests) expect(request.maxTokens).toBeLessThanOrEqual(2_048);
-    expect(requests[1]!.prompt).toBe(requests[0]!.prompt);
-    expect(requests[1]!.maxTokens).toBeLessThan(requests[0]!.maxTokens!);
+    expect(requests[1]!.prompt).toContain("Previous attempt: summary was cut off");
+    expect(requests[1]!.maxTokens).toBe(requests[0]!.maxTokens);
     if (outcome.kind !== "compacted") return;
     expect(JSON.stringify(outcome.messages)).toContain("Complete delegate summary.");
     expect(JSON.stringify(outcome.messages)).not.toContain("## Goal\\nHalf\"");

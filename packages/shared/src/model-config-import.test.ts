@@ -268,7 +268,7 @@ describe("parsePiModelConfig", () => {
       contextWindow: 200000,
       maxTokens: 16384,
       supportsImages: true,
-      defaultThinkingLevel: "medium",
+      defaultThinkingLevel: "omit",
     });
   });
 });
@@ -315,7 +315,7 @@ describe("parsePiAuthModelConfig", () => {
       contextWindow: 1000000,
       maxTokens: 384000,
       supportsImages: true,
-      defaultThinkingLevel: "medium",
+      defaultThinkingLevel: "omit",
     });
   });
 

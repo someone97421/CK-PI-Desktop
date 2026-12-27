@@ -46,7 +46,7 @@ export async function resolveComputerUseProvider(input: {
     ...(provider.authKind ? { authKind: provider.authKind } : {}),
     ...(provider.apiStyle ? { apiStyle: provider.apiStyle } : {}),
     supportsReasoning: false,
-    supportedThinkingLevels: ["off"],
+    supportedThinkingLevels: [],
     ...(provider.headers ? { headers: provider.headers } : {}),
     ...(provider.authKind === "oauth" ? { resolveAuth: () => input.resolveAuth(provider.id) } : {}),
   };

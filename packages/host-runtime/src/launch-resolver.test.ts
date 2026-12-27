@@ -105,6 +105,7 @@ describe("createHeadlessLaunchResolver", () => {
     expect(launch.sidecarParams.pluginTools).toEqual([]);
     expect(launch.sidecarParams.projectMemory).toBe("remember me");
     expect(launch.sidecarParams.commandShell).toMatchObject({ id: "bash" });
+    expect(launch.sidecarParams.thinkingLevel).toBe("omit");
     expect(launch.sidecarParams.providerRetryCount).toBe(10);
     expect(calls.some((call) => call.method === "providers.getSecret")).toBe(true);
   });
@@ -125,6 +126,8 @@ describe("createHeadlessLaunchResolver", () => {
     expect(routed.sidecarParams.provider.modelId).toBe(routedId);
     expect(routed.sidecarParams.provider.modelConfig).toMatchObject({ name: routedId, contextWindow: 32_000, maxTokens: 4_096 });
     expect(routed.sidecarParams.thinkingLevel).toBe("high");
+    const unsupported = await resolver.resolve("s1", { providerId: "p1", modelId: routedId }, {}, { thinkingLevel: "low" });
+    expect(unsupported.sidecarParams.thinkingLevel).toBe("omit");
 
     const plain = await resolver.resolve("s1", { providerId: "p1", modelId: "model" }, {});
     expect(plain.sidecarParams.provider.modelConfig).toMatchObject({ name: "model", contextWindow: 16_000, maxTokens: 2_048 });
@@ -133,7 +136,7 @@ describe("createHeadlessLaunchResolver", () => {
     row.models = [row.models![0]];
     const unbound = await resolver.resolve("s1", { providerId: "p1", modelId: routedId }, {});
     expect(unbound.sidecarParams.provider.modelConfig).toMatchObject({ name: routedId, contextWindow: 128_000, maxTokens: 8_192 });
-    expect(unbound.sidecarParams.thinkingLevel).toBe("off");
+    expect(unbound.sidecarParams.thinkingLevel).toBe("omit");
     expect(unbound.sidecarParams.provider.modelId).toBe(routedId);
   });
 

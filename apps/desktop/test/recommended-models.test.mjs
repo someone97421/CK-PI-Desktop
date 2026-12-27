@@ -187,6 +187,6 @@ test("picks are the same bindings a manual pick creates", () => {
   assert.equal(binding.contextWindow, 400000);
   assert.equal(binding.maxTokens, 128000);
   assert.equal(binding.contextWindowSource, "catalog");
-  assert.equal(binding.defaultThinkingLevel, "medium");
+  assert.equal(binding.defaultThinkingLevel, "omit");
   assert.equal(binding.supportsImages, null);
 });

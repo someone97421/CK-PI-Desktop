@@ -37,7 +37,7 @@ pub(crate) use repository::{delete_provider_row, discovered_plugin_bindings, pro
 pub(crate) use catalog::{
     config_model_bindings, config_thinking_levels_override, config_with_model_bindings,
     ensure_model_bindings_update_safe, forget_cached_models, forget_missing_discovered_models,
-    normalize_model_bindings, CANONICAL_THINKING_LEVELS, DEFAULT_CONTEXT_WINDOW,
+    model_thinking_default, normalize_model_bindings, CANONICAL_THINKING_LEVELS, DEFAULT_CONTEXT_WINDOW,
     DEFAULT_MAX_TOKENS, PROVIDER_SELECT,
 };
 pub(crate) use credentials::{

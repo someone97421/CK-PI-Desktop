@@ -217,5 +217,5 @@ test("every turn admission publishes Skill sources only after the Host admits it
     assert.doesNotMatch(await source(path), /publishSkillSources/);
   }
   // The voice classifier borrows a work session's id: it must not re-register it.
-  assert.match(await source("live-voice/work-bridge.ts"), /thinkingLevel: "off",\s*\/\/[^\n]*\n\s*registerSession: false,/);
+  assert.match(await source("live-voice/work-bridge.ts"), /thinkingLevel: "omit",\s*\/\/[^\n]*\n\s*registerSession: false,/);
 });

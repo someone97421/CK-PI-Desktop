@@ -370,8 +370,16 @@ test("spawn validates and forwards an explicit supported thinking level", async 
   assert.equal(spawns[0].params.thinkingLevel, "high");
 });
 
-test("spawn rejects malformed or unsupported thinking levels before host creation", async () => {
-  for (const [thinkingLevel, code] of [["omit", "INVALID_ARGUMENT"], ["max", "UNSUPPORTED_THINKING_LEVEL"], [7, "INVALID_ARGUMENT"], [null, "INVALID_ARGUMENT"]]) {
+test("协作会话保留明确支持的 off，不支持的等级回退 omit", async () => {
+  for (const [thinkingLevel, expected] of [["off", "off"], ["omit", "omit"], ["max", "omit"]]) {
+    const host = spawnHost();
+    await invokeSpawn(spawnService(host), { task: "Review", modelKey: "provider-a/delegable-model", thinkingLevel });
+    assert.equal(methodCalls(host, "session.collaboration.spawn")[0].params.thinkingLevel, expected);
+  }
+});
+
+test("spawn rejects malformed thinking levels before host creation", async () => {
+  for (const [thinkingLevel, code] of [["invalid", "INVALID_ARGUMENT"], [7, "INVALID_ARGUMENT"], [null, "INVALID_ARGUMENT"]]) {
     const host = spawnHost();
     await assert.rejects(
       invokeSpawn(spawnService(host), { task: "Review the diff", modelKey: "provider-a/delegable-model", thinkingLevel }),

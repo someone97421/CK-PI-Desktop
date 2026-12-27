@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import {
-  THINKING_LEVELS,
+  isSessionThinkingLevel,
   type AgentStatus,
   type AppSettings,
   type SessionCollaborationDelivery,
   type SessionCollaborationMessage,
   type SessionCollaborationSummary,
-  type ThinkingLevel,
+  type SessionThinkingLevel,
 } from "@pi-desktop/shared";
 import { DESKTOP_PRINCIPAL, type AgentHostBridge } from "../agent-host-bridge";
 import { listReadyPluginModels } from "../plugin-agent-complete";
@@ -318,7 +318,7 @@ export function createSessionCollaborationService(deps: SessionCollaborationDepe
           if (!spawn && data.thinkingLevel !== undefined) fail("INVALID_ARGUMENT", "thinkingLevel is only valid for spawn");
           const deliveryHint = spawn ? "queue" : deliveryMode(data.delivery);
           let model: { providerId: string; modelId: string } | undefined;
-          let requestedThinkingLevel: ThinkingLevel | undefined;
+          let requestedThinkingLevel: SessionThinkingLevel | undefined;
           if (spawn) {
             const [listed, settings] = await Promise.all([
               host.call<{ providers: Parameters<typeof listReadyPluginModels>[0] }>("providers.list", { includeDisabled: false }),
@@ -344,12 +344,9 @@ export function createSessionCollaborationService(deps: SessionCollaborationDepe
               fail("PERMISSION_DENIED", `Model "${requested}" is not enabled for AI delegation. Turn on "Available for AI delegation" for it in model settings, or omit modelKey to inherit.`);
             }
             if (data.thinkingLevel !== undefined) {
-              const level = THINKING_LEVELS.find((level) => level === data.thinkingLevel);
-              if (level === undefined) fail("INVALID_ARGUMENT", "thinkingLevel must be a canonical thinking level");
-              if (level !== "off" && !chosen.thinkingLevels.includes(level)) {
-                fail("UNSUPPORTED_THINKING_LEVEL", `Model "${chosen.key}" does not support thinking level "${level}"`);
-              }
-              requestedThinkingLevel = level;
+              const level = data.thinkingLevel;
+              if (!isSessionThinkingLevel(level)) fail("INVALID_ARGUMENT", "Invalid thinkingLevel");
+              requestedThinkingLevel = chosen.thinkingLevels.includes(level) ? level : "omit";
             }
             model = { providerId: chosen.providerId, modelId: chosen.modelId };
           }

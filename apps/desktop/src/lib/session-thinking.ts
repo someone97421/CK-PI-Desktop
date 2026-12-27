@@ -38,21 +38,13 @@ export type ThinkingProviderLike = {
 export function providerThinkingLevels(
   provider?: ThinkingProviderLike | null,
 ): ThinkingLevel[] {
-  if (!provider?.supportsReasoning) return [];
-  const declared = new Set(
-    Array.isArray(provider.supportedThinkingLevels)
-      ? provider.supportedThinkingLevels
-      : [],
+  const declared = new Set(provider?.supportedThinkingLevels);
+  return THINKING_LEVELS.filter((level) =>
+    declared.has(level) && (provider?.supportsReasoning || level === "off"),
   );
-  return THINKING_LEVELS.filter((level) => declared.has(level));
 }
 
-/**
- * Prefer a pinned session's enriched capabilities only when they actually
- * expose a thinking menu. Empty or `supportsReasoning: false` snapshots —
- * including unpinned sessions that Electron still degraded to `off` — must
- * not hide the selected model's catalog/binding levels.
- */
+/** 已绑定会话的有效能力优先；缺失或降级的快照沿用模型目录。 */
 export function resolveComposerThinkingProvider<T extends ThinkingProviderLike>({
   provider,
   modelId,
@@ -74,12 +66,10 @@ export function resolveComposerThinkingProvider<T extends ThinkingProviderLike>(
       ? {
           ...provider,
           supportsReasoning: session.supportsReasoning,
-          supportedThinkingLevels: Array.isArray(session.supportedThinkingLevels)
-            ? session.supportedThinkingLevels
-            : (["off"] as ThinkingLevel[]),
+          supportedThinkingLevels: session.supportedThinkingLevels,
         }
       : null;
-  return sessionThinkingProvider &&
+  return sessionThinkingProvider?.supportsReasoning &&
     providerThinkingLevels(sessionThinkingProvider).length > 0
     ? sessionThinkingProvider
     : catalogThinkingProvider;

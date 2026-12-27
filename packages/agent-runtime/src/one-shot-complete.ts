@@ -13,7 +13,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import { addUsage, type MessageUsage, type SessionThinkingLevel } from "@pi-desktop/shared";
 import { accountModelStream } from "./request-usage.js";
-import { omitThinkingModel, requestThinkingLevel } from "./thinking-level.js";
+import { simpleRequestThinking } from "./thinking-level.js";
 import { classifyAgentError } from "./agent-errors.js";
 import { clampOutputToContext } from "./output-cap.js";
 import { assistantContent, usageFromPi } from "./agent-messages.js";
@@ -91,8 +91,7 @@ export async function completeOneShot(
   thinkingLevel: SessionThinkingLevel,
   options: OneShotCompleteOptions = {},
 ): Promise<OneShotCompleteResult> {
-  const providerModel = buildProviderModel(provider);
-  const model = thinkingLevel === "omit" ? omitThinkingModel(providerModel) : providerModel;
+  const { model, reasoning } = simpleRequestThinking(buildProviderModel(provider), provider, thinkingLevel);
   const models = createProviderModels(provider, model);
   const streamSimple =
     options.stream ??
@@ -118,7 +117,7 @@ export async function completeOneShot(
         ...(options.signal ? { signal: options.signal } : {}),
         maxRetries: 0,
         disableContinuation: true,
-        reasoning: requestThinkingLevel(model, thinkingLevel),
+        reasoning,
         fetch: providerRequestFetch(
           model.api,
           captureProviderResponse(undefined, (response, _requestBytes, failure) => {

@@ -29,7 +29,7 @@ export function ScheduledModelPicker({ value, disabled, onChange }: {
     .find(model => sameComposerModelId(model.modelId, value.modelId ?? ""));
   const thinkingProvider = thinkingProviderForModel(provider, value.modelId,
     provider ? providerModels[provider.id] : undefined);
-  const thinkingLevel = thinkingLevelForProvider(thinkingProvider, value.thinkingLevel ?? "off");
+  const thinkingLevel = thinkingLevelForProvider(thinkingProvider, value.thinkingLevel);
   const controller = useComposerModelMenu({
     mode: "agent", activeSessionId: null, provider, modelId: value.modelId,
     thinkingProvider, thinkingLevel, controlsBlocked: disabled,

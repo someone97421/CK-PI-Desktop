@@ -38,7 +38,7 @@ function fixture({ authKind = "apiKey", vendorBinding } = {}) {
     getWorkspacePath: unexpected, pluginActiveInProject: unexpected,
     bindingForModel: (row, id) => row.models.find((binding) => binding.id === id),
     effectiveSubagentModelConfig: unexpected,
-    normalizeThinkingLevel: () => "off",
+    normalizeThinkingLevel: (level) => level ?? "omit",
   });
   return { runtime, provider, calls, sessionProjects };
 }
@@ -46,11 +46,11 @@ function fixture({ authKind = "apiKey", vendorBinding } = {}) {
 test("插件独立补全无需真实会话、工作目录或工具环境", async () => {
   const f = fixture();
   const result = await f.runtime.resolveAgentModel({}, {}, {
-    providerId: f.provider.id, modelId: "title-model", thinkingLevel: "off",
+    providerId: f.provider.id, modelId: "title-model", thinkingLevel: "omit",
   });
   assert.equal(result.providerId, f.provider.id);
   assert.equal(result.modelId, "title-model");
-  assert.equal(result.thinkingLevel, "off");
+  assert.equal(result.thinkingLevel, "omit");
   assert.equal(result.provider.apiKey, "fixture-secret");
   assert.equal(result.provider.baseUrl, f.provider.baseUrl);
   assert.equal(result.provider.apiStyle, "openai-chat");

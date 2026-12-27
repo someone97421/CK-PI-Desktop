@@ -1583,14 +1583,14 @@ describe("SubagentRun retries before fallback", () => {
     }
   });
 
-  it("reclamps the raw Task override on fallback and snapshot restoration", () => {
+  it.each(["max", "xhigh"] as const)("回退和恢复时按原始 Task 覆盖值 %s 重新判断是否支持", (thinkingOverride) => {
     const primary: RuntimeProviderConfig = { ...provider, supportsReasoning: true, supportedThinkingLevels: ["off", "high"] };
     const backup: RuntimeProviderConfig = { ...provider, id: "backup", modelId: "backup-model", supportsReasoning: true, supportedThinkingLevels: ["off", "low", "xhigh"] };
     const { run } = createRun({
       definition: definition({ fallbackThinkingLevels: { "backup/backup-model": "low" } }),
       provider: primary,
-      thinkingLevel: "high",
-      thinkingOverride: "max",
+      thinkingLevel: "omit",
+      thinkingOverride,
       fallbackModels: [{ key: "backup/backup-model", provider: backup }],
     });
     run.streamError = { code: "MODEL_UNAVAILABLE", message: "primary is down" };
@@ -1598,14 +1598,16 @@ describe("SubagentRun retries before fallback", () => {
 
     expect(run.useNextModel()).toBe(true);
     expect(run.provider.id).toBe("backup");
-    expect(run.currentThinkingLevel).toBe("xhigh");
+    const expected = thinkingOverride === "xhigh" ? "xhigh" : "omit";
+    expect(run.currentThinkingLevel).toBe(expected);
     run.lastStatus = "completed";
     const snapshot = run.exportSnapshot({ projectRealPath: "/fixture", executionId: "execution-1", generation: 1 });
-    expect(snapshot.modelBinding).toMatchObject({ thinkingLevel: "xhigh", thinkingOverride: "max" });
+    expect(snapshot.modelBinding).toMatchObject({ thinkingLevel: expected, thinkingOverride });
 
     const restoreOptions = { ...run.opts, provider: primary, thinkingLevel: "off" as const };
     const restored = SubagentRun.restore(JSON.parse(JSON.stringify(snapshot)), restoreOptions);
-    expect(restored.currentThinkingLevel).toBe("high");
+    expect(restored.currentThinkingLevel).toBe("omit");
+    expect(restored["agent"].state.thinkingLevel).toBe("off");
     delete snapshot.modelBinding.thinkingOverride;
     expect(SubagentRun.restore(snapshot, restoreOptions).currentThinkingLevel).toBe("off");
   });

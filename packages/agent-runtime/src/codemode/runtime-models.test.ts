@@ -41,7 +41,7 @@ describe("codemode runtime model host", () => {
     });
     await expect(host.complete!({ prompt: "hi", system: "be brief", maxOutputTokens: 50 }, new AbortController().signal))
       .resolves.toEqual({ text: "done" });
-    expect(calls).toEqual([{ id: "account-7", thinking: "off", max: 50, session: "session-9",
+    expect(calls).toEqual([{ id: "account-7", thinking: "omit", max: 50, session: "session-9",
       context: { systemPrompt: "be brief", messages: [expect.objectContaining({ role: "user", content: "hi" })] } }]);
     expect(usage).toEqual([expect.objectContaining({ operationId: "op-1", providerId: "account-7", modelId: "relay-model" })]);
   });

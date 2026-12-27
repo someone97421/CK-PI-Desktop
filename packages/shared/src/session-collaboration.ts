@@ -1,5 +1,5 @@
 /** Host-owned provenance and delivery projections for durable session collaboration. */
-import type { SessionThinkingLevel, ThinkingLevel } from "./types/models.js";
+import type { SessionThinkingLevel } from "./types/models.js";
 export type SessionMessageKind = "task" | "message" | "completion";
 export type CompletionSource = { messageId: string; sourceSessionId: string; sourceTitle: string; replyToMessageId: string };
 export type SessionMessageStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
@@ -107,8 +107,8 @@ export type SessionCollaborationSpawnRequest = {
   task: string;
   title?: string;
   modelKey?: string;
-  /** Explicit session thinking level; omitted preserves the source-session inheritance behavior. */
-  thinkingLevel?: ThinkingLevel;
+  /** 未指定或目标模型不支持时省略思考参数。 */
+  thinkingLevel?: SessionThinkingLevel;
   notifyOnCompletion?: boolean;
   idempotencyKey?: string;
 };

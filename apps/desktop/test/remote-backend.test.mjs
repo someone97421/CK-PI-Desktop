@@ -106,8 +106,8 @@ test("racpSessionToSummary maps the host-agnostic renderer summary", () => {
   assert.equal(summary.source, "remote");
   assert.equal(summary.mode, "agent");
   assert.equal(summary.permissionMode, "allow");
-  // RACP never carries thinkingLevel; it defaults to "off" for the renderer.
-  assert.equal(summary.thinkingLevel, "off");
+  // RACP 不提供思考等级，不能把它显示为显式关闭。
+  assert.equal(summary.thinkingLevel, "omit");
   assert.equal(summary.messageCount, 7);
 });
 

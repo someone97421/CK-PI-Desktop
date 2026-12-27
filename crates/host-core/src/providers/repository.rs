@@ -110,7 +110,7 @@ pub(crate) fn discovered_plugin_bindings(db: &Database, provider_id: &str) -> Re
                 context_window: model.context_window.unwrap_or(DEFAULT_CONTEXT_WINDOW),
                 max_tokens: DEFAULT_MAX_TOKENS,
                 thinking_levels: Vec::new(),
-                default_thinking_level: None,
+                default_thinking_level: Some("omit".into()),
                 thinking_protocol: None,
                 supports_reasoning_effort: None,
                 supports_images: model

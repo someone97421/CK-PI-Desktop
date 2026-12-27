@@ -289,19 +289,21 @@ async function main() {
       `status=${errorCode(missingStatusError)} send=${errorCode(missingSendError)}`,
     );
 
-    const unsupported = await expectRpcError(host, "session.collaboration.spawn", {
+    const unsupported = await host.call("session.collaboration.spawn", {
       sourceSessionId: source.id,
       pluginId: PLUGIN_ID,
       providerId: configured.provider.id,
       modelId: "plain-model",
       title: "E2E unsupported thinking worker",
-      content: "must not start",
+      content: "E2E omit fallback",
       idempotencyKey: "e2e-unsupported-thinking",
+      notifyOnCompletion: false,
       thinkingLevel: "low",
     });
-    record(ORCHESTRATOR_ID,
-      errorCode(unsupported) === "UNSUPPORTED_THINKING_LEVEL" && rpcCode(unsupported) === 1002,
-      `unsupported=${errorCode(unsupported)} rpc=${rpcCode(unsupported)}`);
+    knownMessageIds.push(unsupported.message.id);
+    await completeDelivery(host, unsupported.message, "Fallback result.");
+    record(ORCHESTRATOR_ID, unsupported.thinkingLevel === "omit",
+      `unsupported=${unsupported.thinkingLevel}`);
 
     const spawned = await host.call("session.collaboration.spawn", {
       sourceSessionId: source.id,

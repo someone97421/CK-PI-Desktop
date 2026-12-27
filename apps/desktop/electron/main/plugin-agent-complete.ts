@@ -32,7 +32,7 @@ export function parsePluginModelKey(modelKey: string): { providerId: string; mod
 }
 
 export function asPluginThinkingLevel(value: unknown): SessionThinkingLevel {
-  return isSessionThinkingLevel(value) ? value : "off";
+  return isSessionThinkingLevel(value) ? value : "omit";
 }
 
 type ListedProvider = {
@@ -80,10 +80,7 @@ export function listReadyPluginModels(
     for (const binding of bindings) {
       const modelId = String(binding.id ?? "").trim();
       if (!modelId) continue;
-      const thinkingLevels =
-        binding.thinkingLevels
-          ? [...binding.thinkingLevels]
-          : [...(provider.supportedThinkingLevels ?? ["off"])];
+      const thinkingLevels = [...(binding.thinkingLevels ?? provider.supportedThinkingLevels ?? [])];
       const isDefault = !defaultAssigned && provider.id === defaultProvider?.id && modelId === defaultModelId;
       if (isDefault) defaultAssigned = true;
       models.push({
@@ -230,8 +227,7 @@ export function createPluginCompletion({ getHost, resolveAgentModel, vendorOAuth
     const sessionContext = input.includeSessionContext && input.sessionId
       ? await readPluginSessionContext(host, input.sessionId, input.stripToolName, input.signal, session)
       : undefined;
-    // 不支持推理的模型在会话配置里会被归为 off，但请求仍须遵守显式的不发送选项。
-    const thinkingLevel = input.thinkingLevel === "omit" ? "omit" : launch.thinkingLevel;
+    const { thinkingLevel } = launch;
     const result = await complete(
       runtimeProvider,
       pluginCompleteContext({ ...input, sessionContext }),

@@ -173,11 +173,10 @@ async function applyConfig(acp, session, model, thinkingLevel, force = false) {
   else if (!modelConfig && session.models?.availableModels?.some(item => item.modelId === model)) {
     if (force || session.models.currentModelId !== model) await acp.request('session/set_model', { sessionId: session.sessionId, modelId: model });
   } else throw new Error(`本机 Antigravity CLI 不提供模型 ${model}。请在插件面板刷新。`);
-  if (thinkingLevel && thinkingLevel !== 'default') {
+  if (thinkingLevel && thinkingLevel !== 'default' && thinkingLevel !== 'omit') {
     const thought = configOptions.find(item => item.id === 'thought_level' || item.category === 'thought_level');
     const levels = options(thought).map(item => item.value);
     if (levels.includes(thinkingLevel)) await setConfig(thought, thinkingLevel);
-    else throw new Error(`模型 ${model} 不支持推理强度 ${thinkingLevel}。${levels.length ? ` 可选：${levels.join('、')}。` : ''}`);
   }
   const mode = configOptions.find(item => item.id === 'mode' || item.category === 'mode');
   if (options(mode).some(item => item.value === 'default')) await setConfig(mode, 'default');

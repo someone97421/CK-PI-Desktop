@@ -75,7 +75,7 @@ export function createRuntimeModelHost(options: RuntimeModelHostOptions): Codemo
         messages: [{ role: "user", content: request.prompt, timestamp: Date.now() }],
       };
       try {
-        const result = await complete(provider, context, "off", {
+        const result = await complete(provider, context, "omit", {
           signal,
           maxOutputTokens: request.maxOutputTokens,
           sessionId: options.sessionId,

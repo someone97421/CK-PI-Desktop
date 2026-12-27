@@ -323,7 +323,6 @@ export function useComposerModelMenu({
         sameComposerModelId(entry.modelId, nextModelId),
       );
       const selectedSameModel =
-        activeSessionId &&
         candidate.id === provider?.id &&
         sameComposerModelId(modelId ?? "", nextModelId);
       const nextThinkingLevel = selectedSameModel

@@ -94,7 +94,7 @@ pub fn is_valid_thinking_level(level: &str) -> bool {
 }
 
 fn default_thinking_level() -> String {
-    "off".to_string()
+    "omit".to_string()
 }
 
 /// Per-session permission mode (D115). `inherit` defers to the global
@@ -6665,6 +6665,7 @@ mod tests {
     fn configure_session_persists_pi_runtime_selection() {
         let db = test_db();
         let session = create_session(&db, None, None, None, None, Some("/tmp/x".into())).unwrap();
+        assert_eq!(session.thinking_level, "omit");
         db.conn()
             .execute(
                 "INSERT INTO providers (

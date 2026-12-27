@@ -314,7 +314,7 @@ fn model_bindings_roundtrip_and_legacy_model_migrates_on_read() {
         provider.models[0].default_thinking_level.as_deref(),
         Some("medium")
     );
-    assert_eq!(provider.models[1].default_thinking_level, None);
+    assert_eq!(provider.models[1].default_thinking_level.as_deref(), Some("omit"));
     assert_eq!(provider.models[0].available_for_subagents, Some(true));
     assert_eq!(provider.models[1].available_for_subagents, None);
     assert_eq!(provider.models[0].fast_mode_allowed, Some(true));
@@ -398,7 +398,7 @@ fn model_bindings_roundtrip_and_legacy_model_migrates_on_read() {
     assert_eq!(legacy.models[0].context_window, DEFAULT_CONTEXT_WINDOW);
     assert_eq!(legacy.models[0].max_tokens, DEFAULT_MAX_TOKENS);
     assert!(legacy.models[0].thinking_levels.is_empty());
-    assert_eq!(legacy.models[0].default_thinking_level, None);
+    assert_eq!(legacy.models[0].default_thinking_level.as_deref(), Some("omit"));
     assert_eq!(
         config_model_bindings(
             r#"{"modelId":"config-legacy"}"#,

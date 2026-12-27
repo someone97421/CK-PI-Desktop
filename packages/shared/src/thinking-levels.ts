@@ -31,34 +31,17 @@ export function canonicalThinkingLevel(level: SessionThinkingLevel): ThinkingLev
 export function sessionThinkingMenuLevels(
   available: readonly ThinkingLevel[] | undefined,
 ): SessionThinkingLevel[] {
-  if (!available || available.length === 0) return ["off"];
-  return ["omit", ...available];
+  return ["omit", ...(available ?? [])];
 }
 
-function enablesReasoning(levels: readonly ThinkingLevel[] | undefined): boolean {
-  return Boolean(levels?.some((level) => level !== "off"));
-}
-
-/**
- * Settings default picker: `omit` first when the binding enables any
- * reasoning level. Capability chips stay canonical.
- */
-export function bindingDefaultThinkingMenuLevels(
-  enabled: readonly ThinkingLevel[] | undefined,
-): SessionThinkingLevel[] {
-  const levels = enabled?.length ? [...enabled] : [];
-  if (!enablesReasoning(levels)) return levels.length > 0 ? levels : ["off"];
-  return ["omit", ...levels];
-}
+export const bindingDefaultThinkingMenuLevels = sessionThinkingMenuLevels;
 
 /** Keep a stored default when it is still a legal picker value. */
 export function resolveBindingDefaultThinkingLevel(
   stored: SessionThinkingLevel | null | undefined,
   enabled: readonly ThinkingLevel[] | undefined,
-): SessionThinkingLevel | null {
-  const choices = bindingDefaultThinkingMenuLevels(enabled);
-  if (stored && choices.includes(stored)) return stored;
-  return enabled?.[0] ?? null;
+): SessionThinkingLevel {
+  return stored && stored !== "omit" && enabled?.includes(stored) ? stored : "omit";
 }
 
 export function highestSupportedThinkingLevel(
@@ -101,53 +84,22 @@ export function nearestSupportedThinkingLevel(
   return "off";
 }
 
-function initialThinkingLevelForBindingInternal(
-  binding: ThinkingLevelBindingSource | null | undefined,
-  fallbackLevels?: readonly ThinkingLevel[],
-  defaultToOff = false,
-): SessionThinkingLevel {
-  const enabled = binding?.thinkingLevels ?? fallbackLevels;
-  const stored = binding?.defaultThinkingLevel;
-  if (stored === "omit") return enablesReasoning(enabled) ? "omit" : "off";
-  if (stored != null) return nearestSupportedThinkingLevel(stored, enabled);
-  return defaultToOff ? "off" : highestSupportedThinkingLevel(enabled);
-}
-
-/**
- * Thinking level a new draft or session starts at for a known model binding.
- *
- * Prefer the stored default when it is still enabled, including `omit` on a
- * reasoning binding. Otherwise clamp that default onto the enabled ladder.
- * With no stored default, fall back to the strongest enabled level so a
- * reasoning model never starts at `off` merely because Settings has not
- * picked a default yet.
- */
+/** 只沿用当前模型仍支持的显式默认值。 */
 export function initialThinkingLevelForBinding(
   binding: ThinkingLevelBindingSource | null | undefined,
   fallbackLevels?: readonly ThinkingLevel[],
 ): SessionThinkingLevel {
-  return initialThinkingLevelForBindingInternal(binding, fallbackLevels);
+  return resolveBindingDefaultThinkingLevel(binding?.defaultThinkingLevel, binding?.thinkingLevels ?? fallbackLevels);
 }
 
-/**
- * Thinking level for a model absent from the catalog.
- *
- * An explicit binding default still wins, but an unknown model must not
- * enable reasoning implicitly. Its available levels remain selectable in the
- * Composer while a new draft/session starts at `off`.
- */
 export function initialThinkingLevelForUnmatchedModel(
   binding: ThinkingLevelBindingSource | null | undefined,
   fallbackLevels?: readonly ThinkingLevel[],
 ): SessionThinkingLevel {
-  // An empty generic seed is not an explicit restriction. The same effective
-  // ladder is used by Composer and runtime; non-empty bindings still win.
-  return initialThinkingLevelForBindingInternal({
-    ...binding,
-    thinkingLevels: binding?.thinkingLevels?.length
-      ? binding.thinkingLevels
-      : THINKING_LEVELS,
-  }, fallbackLevels, true);
+  return resolveBindingDefaultThinkingLevel(
+    binding?.defaultThinkingLevel,
+    binding?.thinkingLevels?.length ? binding.thinkingLevels : fallbackLevels?.length ? fallbackLevels : THINKING_LEVELS,
+  );
 }
 
 /** Published record a thinking-level candidate list can be derived from. */

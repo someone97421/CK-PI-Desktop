@@ -740,7 +740,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(session.summary.permission_mode, "inherit");
-        assert_eq!(session.summary.thinking_level, "off");
+        assert_eq!(session.summary.thinking_level, "omit");
         assert_eq!(
             session.summary.provider_id.as_deref(),
             Some("provider-default")

@@ -327,11 +327,10 @@ describe("googleThinkingLevelMap", () => {
     for (const thinking of [
       thinkingConfigOf(await captureOneShotBody(catalogProvider, "off")),
       thinkingConfigOf(await captureOneShotBody(catalogProvider, "minimal")),
-      thinkingConfigOf(await captureDisabledStreamBody(catalogProvider)),
     ]) {
-      expect(thinking?.thinkingLevel).toBe("LOW");
-      expect(thinking).not.toHaveProperty("thinkingBudget");
+      expect(thinking).toEqual({ includeThoughts: true });
     }
+    expect(thinkingConfigOf(await captureDisabledStreamBody(catalogProvider))).toEqual({ thinkingLevel: "LOW" });
 
     // Custom/unlisted Gemini 3 Pro and custom-gateway Gemini 3.1 Pro bypass models.dev.
     for (const modelId of ["gemini-3-pro-preview", "gemini-3.1-pro-preview", "gemini-4-pro-preview", "gemini-pro-latest"]) {
@@ -340,11 +339,10 @@ describe("googleThinkingLevelMap", () => {
       for (const thinking of [
         thinkingConfigOf(await captureOneShotBody(provider, "off")),
         thinkingConfigOf(await captureOneShotBody(provider, "minimal")),
-        thinkingConfigOf(await captureDisabledStreamBody(provider)),
       ]) {
-        expect(thinking?.thinkingLevel).toBe("LOW");
-        expect(thinking).not.toHaveProperty("thinkingBudget");
+        expect(thinking).toEqual({ includeThoughts: true });
       }
+      expect(thinkingConfigOf(await captureDisabledStreamBody(provider))).toEqual({ thinkingLevel: "LOW" });
 
       const vertexMap = googleThinkingLevelMap(generic, modelId, "google-vertex");
       expect(vertexMap?.off).toBeNull();
@@ -400,7 +398,8 @@ describe("googleThinkingLevelMap", () => {
     );
     for (const config of [catalogFlash, customFlash]) {
       const provider = googleProvider("gemini-3-flash-preview", config);
-      expect(thinkingConfigOf(await captureOneShotBody(provider, "off"))?.thinkingLevel).toBe("MINIMAL");
+      provider.supportedThinkingLevels = ["off", "minimal", "low", "medium", "high"];
+      expect(thinkingConfigOf(await captureOneShotBody(provider, "off"))).toEqual({ includeThoughts: true });
       expect(thinkingConfigOf(await captureOneShotBody(provider, "minimal"))?.thinkingLevel).toBe("MINIMAL");
       expect(thinkingConfigOf(await captureDisabledStreamBody(provider))?.thinkingLevel).toBe("MINIMAL");
     }

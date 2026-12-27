@@ -5,7 +5,7 @@
  * `source: "remote"` badge and the namespaced id distinguish it (spec §3.4).
  *
  * RACP does not carry a per-session `thinkingLevel` (it is a desktop provider
- * concern), so remote summaries default it to `"off"`; the renderer treats it
+ * concern), so remote summaries default it to `"omit"`; the renderer treats it
  * as advisory display state and never round-trips it back to the host.
  */
 import type {
@@ -42,7 +42,7 @@ export function racpSessionToSummary(
     // RACP's mode and permission-mode literals are a subset of the renderer's,
     // so they pass through unchanged; `inherit` is desktop-only and never sent.
     mode: session.mode,
-    thinkingLevel: "off",
+    thinkingLevel: "omit",
     permissionMode: session.permissionMode,
     updatedAt: session.updatedAt,
     createdAt: session.createdAt,

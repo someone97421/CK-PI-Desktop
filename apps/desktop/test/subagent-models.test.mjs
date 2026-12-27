@@ -489,15 +489,15 @@ test("model choices recompute when image metadata arrives while the sheet stays 
   ]);
 });
 
-test("the editor exposes the no-pass thinking option", async () => {
-  const source = await readFile(
-    new URL("../src/components/settings/SubagentEditorSheet.tsx", import.meta.url),
-    "utf8",
+test("主模型和回退模型按各自能力提供不传思考参数选项", async () => {
+  const [editor, fallback] = await Promise.all(
+    ["SubagentEditorSheet", "SubagentFallbackModels"].map((name) =>
+      readFile(new URL(`../src/components/settings/${name}.tsx`, import.meta.url), "utf8"),
+    ),
   );
-  const thinkingField = source.slice(
-    source.indexOf('label={t("extensions.subagents.thinking")}'),
-  );
-  assert.match(thinkingField, /id: "omit"/);
-  assert.match(thinkingField, /extensions\.subagents\.thinkingOmit/);
-  assert.match(thinkingField, /SUBAGENT_THINKING_LEVELS/);
+  assert.match(editor, /<SubagentThinkingSelect[\s\S]*?extensions\.subagents\.thinkingInherit/);
+  assert.match(fallback, /<SubagentThinkingSelect[\s\S]*?extensions\.subagents\.fallbackThinkingInherit/);
+  assert.match(fallback, /sessionThinkingMenuLevels\([\s\S]*?providerThinkingLevels\(thinkingProviderForModel\(provider, choice\.modelId/);
+  assert.match(fallback, /value && !levels\.includes\(value\) \? "omit" : value/);
+  assert.match(fallback, /levels\.map\(\(id\) => \(\{ id, label: id === "omit" \? t\("extensions\.subagents\.thinkingOmit"\) : id/);
 });

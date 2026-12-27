@@ -509,7 +509,7 @@ fn write_and_index(
                 id, title, project_id, provider_id, model_id, mode,
                 thinking_level, permission_mode, source, last_seq,
                 created_at, updated_at
-            ) VALUES (?1, ?2, ?3, NULL, NULL, 'agent', 'off', 'inherit',
+            ) VALUES (?1, ?2, ?3, NULL, NULL, 'agent', 'omit', 'inherit',
                        ?4, ?5, ?6, ?7)",
             params![
                 prepared.session_id,
@@ -751,7 +751,7 @@ pub fn import_batch(db: &Database, plugin_id: &str, params: &Value) -> Result<Va
                     id, title, project_id, provider_id, model_id, mode,
                     thinking_level, permission_mode, source, last_seq,
                     created_at, updated_at
-                ) VALUES (?1, ?2, ?3, NULL, NULL, 'agent', 'off', 'inherit',
+                ) VALUES (?1, ?2, ?3, NULL, NULL, 'agent', 'omit', 'inherit',
                            ?4, ?5, ?6, ?7)",
                 params![
                     item.session_id,

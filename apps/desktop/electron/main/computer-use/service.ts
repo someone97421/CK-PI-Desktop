@@ -252,7 +252,7 @@ export function createComputerUseTool(options: {
 
     const decide = async (request: DecisionRequest): Promise<string> => {
       signal.throwIfAborted();
-      const result = await complete(provider, decisionContext(request), "off", {
+      const result = await complete(provider, decisionContext(request), "omit", {
         sessionId,
         signal,
       });

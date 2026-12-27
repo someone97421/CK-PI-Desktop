@@ -2,7 +2,7 @@ import { normalizeContext, type Message } from "@earendil-works/pi-ai";
 import { inlineMediaSizeError, isMediaReference, mediaInlineBytes, mediaReferenceBlock, supportsMediaMime, type MediaReference, type SessionThinkingLevel } from "@pi-desktop/shared";
 import { assistantContent } from "./agent-messages.js";
 import { classifyAgentError } from "./agent-errors.js";
-import { omitThinkingModel, requestThinkingLevel } from "./thinking-level.js";
+import { simpleRequestThinking } from "./thinking-level.js";
 import { clampOutputToContext } from "./output-cap.js";
 import {
   buildProviderModel, copilotRequestHeaders, createProviderModels, mediaCapabilitiesForProvider,
@@ -57,8 +57,7 @@ export async function inferMedia(input: {
     if (sizeError) throw new MediaSizeError(sizeError);
   }
 
-  const providerModel = buildProviderModel(provider);
-  const model = input.thinkingLevel === "omit" ? omitThinkingModel(providerModel) : providerModel;
+  const { model, reasoning } = simpleRequestThinking(buildProviderModel(provider), provider, input.thinkingLevel);
   const messages = history.map<Message>(({ role, text }, timestamp) => role === "user"
     ? { role, content: text, timestamp }
     : {
@@ -75,7 +74,7 @@ export async function inferMedia(input: {
   const context = normalizeContext({ systemPrompt, messages });
   const options = { ...withProviderHeaders({
     signal, maxRetries: 0, disableContinuation: true,
-    reasoning: requestThinkingLevel(model, input.thinkingLevel),
+    reasoning,
     maxTokens: clampOutputToContext(model, context, undefined),
     fetch: providerRequestFetch(model.api, undefined, provider.authKind),
   }, mergeProviderHeaders(copilotRequestHeaders(provider, context), provider.headers), model.api), requireMedia: true };

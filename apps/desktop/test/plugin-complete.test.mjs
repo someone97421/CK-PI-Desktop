@@ -358,7 +358,7 @@ test("标题生成默认不发思考级别，保留支持的显式选项", async
     getHost: () => ({ call: async () => ({}) }),
     async resolveAgentModel(_session, _settings, overrides) {
       assert.equal(overrides.thinkingLevel, "omit");
-      return { ...overrides, provider: { authKind: "none" }, thinkingLevel: "off" };
+      return { ...overrides, provider: { authKind: "none" } };
     },
   }, async (_provider, _context, level) => {
     assert.equal(level, "omit");
@@ -405,8 +405,8 @@ test("the public plugin completion only reads transcript context when requested"
       assert.deepEqual(metadata.remoteWorkspace, launchMetadata.remoteWorkspace);
       assert.equal(metadata.projectPath, launchMetadata.projectPath);
       assert.equal(metadata.fastMode, true);
-      assert.deepEqual(overrides, { providerId: "prov", modelId: "model", thinkingLevel: "off" });
-      return { providerId: "prov", modelId: "model", provider: { authKind: "oauth", apiStyle: "responses", modelConfig: { contextWindow: 500000 } }, thinkingLevel: "off" };
+      assert.deepEqual(overrides, { providerId: "prov", modelId: "model", thinkingLevel: "omit" });
+      return { ...overrides, provider: { authKind: "oauth", apiStyle: "responses", modelConfig: { contextWindow: 500000 } } };
     },
     vendorOAuth: { async resolveAuth(providerId) {
       assert.equal(providerId, "prov");
@@ -416,7 +416,7 @@ test("the public plugin completion only reads transcript context when requested"
     assert.equal(provider.apiStyle, "responses");
     assert.equal(provider.modelConfig.contextWindow, 500000);
     assert.equal((await provider.resolveAuth()).apiKey, "fixture-oauth");
-    assert.equal(thinkingLevel, "off");
+    assert.equal(thinkingLevel, "omit");
     assert.equal(options.sessionId, launchMetadata.id);
     assert.equal(options.emptyErrorCode, "INVALID_ARGUMENT");
     prompts.push(context.messages.map(row => row.content));
@@ -514,7 +514,7 @@ test("plugin completion with omitted thinkingLevel avoids THINKING_LEVEL_MINIMAL
           throw new Error(`unexpected host call: ${method}`);
         },
       }),
-      async resolveAgentRuntimeLaunch(_sessionId, _session, _settings, overrides) {
+      async resolveAgentModel(_session, _settings, overrides) {
         const modelId = overrides.modelId;
         const catalogConfig = catalogModelConfigFor(catalog, {
           providerId: "google",
@@ -528,32 +528,25 @@ test("plugin completion with omitted thinkingLevel avoids THINKING_LEVEL_MINIMAL
         return {
           providerId: "google",
           modelId,
-          sidecarParams: {
-            provider: {
-              id: "google",
-              name: "Google Gemini",
-              vendorKey: "google",
-              apiStyle: "google_generative_ai",
-              baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-              modelId,
-              apiKey: "AIza-test",
-              authKind: "api_key",
-              ...caps,
-              modelConfig,
-            },
-            thinkingLevel: clampThinkingLevel(caps, overrides.thinkingLevel ?? "off"),
+          provider: {
+            id: "google",
+            name: "Google Gemini",
+            vendorKey: "google",
+            apiStyle: "google_generative_ai",
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+            modelId,
+            apiKey: "AIza-test",
+            authKind: "api_key",
+            ...caps,
+            modelConfig,
           },
+          thinkingLevel: clampThinkingLevel(caps, overrides.thinkingLevel),
         };
       },
       vendorOAuth: {},
     });
 
-    for (const [modelId, expectedLevel] of [
-      ["gemini-3.1-pro-preview", "LOW"],
-      ["gemini-3-pro-preview", "LOW"],
-      ["gemini-3-pro-custom", "LOW"],
-      ["gemini-3-flash-preview", "MINIMAL"],
-    ]) {
+    for (const modelId of Object.keys(bindingsByModel)) {
       const before = capturedBodies.length;
       const result = await complete({
         modelKey: `google/${modelId}`,
@@ -562,7 +555,8 @@ test("plugin completion with omitted thinkingLevel avoids THINKING_LEVEL_MINIMAL
       assert.equal(result.text, "Short Title");
       assert.equal(capturedBodies.length, before + 1);
       const thinking = capturedBodies.at(-1)?.generationConfig?.thinkingConfig;
-      assert.equal(thinking?.thinkingLevel, expectedLevel, modelId);
+      assert.equal(result.thinkingLevel, "omit", modelId);
+      assert.equal(thinking?.thinkingLevel, undefined, modelId);
       assert.equal(thinking?.thinkingBudget, undefined, modelId);
     }
   } finally {

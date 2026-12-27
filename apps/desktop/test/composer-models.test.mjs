@@ -9,7 +9,21 @@ import {
   composerModelsForProvider,
   sameComposerModelId,
 } from "../src/lib/composer-models.ts";
-import { thinkingProviderForModel } from "../src/features/chat/composer/model.ts";
+import { thinkingLevelForProvider, thinkingProviderForModel } from "../src/features/chat/composer/model.ts";
+
+test("未指定或不受支持的思考档位不发送，显式 off 必须有模型声明", () => {
+  const offOnly = { supportsReasoning: false, supportedThinkingLevels: ["off"] };
+  const highOnly = { supportsReasoning: true, supportedThinkingLevels: ["high"] };
+  for (const provider of [undefined, offOnly, highOnly]) {
+    for (const level of [undefined, null, "omit", "low"]) {
+      assert.equal(thinkingLevelForProvider(provider, level), "omit");
+    }
+  }
+  assert.equal(thinkingLevelForProvider(offOnly, "off"), "off");
+  assert.equal(thinkingLevelForProvider(highOnly, "off"), "omit");
+  assert.equal(thinkingLevelForProvider(highOnly, "high"), "high");
+  assert.equal(thinkingLevelForProvider({ supportsReasoning: false, supportedThinkingLevels: [] }, "off"), "omit");
+});
 
 const binding = (id) => ({
   id,

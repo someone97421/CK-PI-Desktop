@@ -64,7 +64,7 @@ export function capabilitiesFromModelConfig(
   if (!model?.reasoning) {
     return {
       supportsReasoning: false,
-      supportedThinkingLevels: ["off"],
+      supportedThinkingLevels: model?.supportedThinkingLevels?.includes("off") ? ["off"] : [],
     };
   }
   return {
@@ -88,7 +88,7 @@ export function capabilitiesFromModelInfo(model?: ModelInfo | null): ModelCapabi
   if (!model?.reasoning) {
     return {
       supportsReasoning: false,
-      supportedThinkingLevels: ["off"],
+      supportedThinkingLevels: model?.supportedThinkingLevels?.includes("off") ? ["off"] : [],
     };
   }
   return {

@@ -4,6 +4,7 @@ import { hostedSearchFromMessage } from "@pi-desktop/shared";
 import { Type } from "typebox";
 import { classifyAgentError } from "./agent-errors.js";
 import { GOOGLE_SEARCH_TOOL_NAME } from "./google-native-features.js";
+import { omitThinkingModel } from "./thinking-level.js";
 import { buildProviderModel, createProviderModels, type RuntimeProviderConfig } from "./provider-binding.js";
 
 export { GOOGLE_SEARCH_TOOL_NAME } from "./google-native-features.js";
@@ -11,7 +12,7 @@ export { GOOGLE_SEARCH_TOOL_NAME } from "./google-native-features.js";
 /** A separate grounding request avoids gateways that cannot mix native and function tools. */
 export function createGoogleSearchTool(provider: RuntimeProviderConfig): AgentTool | undefined {
   if (provider.extensionAgentKey || provider.modelConfig?.webSearch !== true) return undefined;
-  const model = buildProviderModel(provider);
+  const model = omitThinkingModel(buildProviderModel(provider));
   if (model.api !== "google-generative-ai" || model.webSearch !== true) return undefined;
   const models = createProviderModels(provider, model);
   const failure = (cause: unknown, aborted: boolean) => {

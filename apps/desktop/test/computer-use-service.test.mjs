@@ -144,7 +144,7 @@ function deps(h, overrides = {}) {
       modelId: "ui",
       apiKey: "",
       supportsReasoning: false,
-      supportedThinkingLevels: ["off"],
+      supportedThinkingLevels: [],
     }),
     capture: async () => undefined,
     complete: async () => ({ text: '{"kind":"done","summary":"nothing to do"}' }),
@@ -259,7 +259,8 @@ test("the live indicator follows each host debit and window switch before the ne
   let displayed;
   const result = await createComputerUseTool(deps(session, {
     onGrant: (grant) => { displayed = grant; },
-    complete: async (_provider, context) => {
+    complete: async (_provider, context, thinkingLevel) => {
+      assert.equal(thinkingLevel, "omit");
       seen.push([displayed?.targetLabel, displayed?.remainingBudget]);
       observations.push(context.messages[0].content);
       return { text: answers.shift() };

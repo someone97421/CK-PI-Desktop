@@ -1233,13 +1233,13 @@ export class VendorOAuth {
       const binding = await this.bindingFor(session.providerId, option.modelId).catch(
         () => undefined,
       );
-      const levels = binding?.supportedThinkingLevels ?? ["off"];
+      const levels = binding?.supportedThinkingLevels ?? [];
       modelBindings.push({
         id: option.modelId,
         contextWindow: binding?.modelConfig.contextWindow ?? 128_000,
         maxTokens: binding?.modelConfig.maxTokens ?? 8_192,
         thinkingLevels: [...levels],
-        defaultThinkingLevel: levels.includes("medium") ? "medium" : levels[0] ?? null,
+        defaultThinkingLevel: "omit",
       });
     }
     await this.deps.call("providers.update", {

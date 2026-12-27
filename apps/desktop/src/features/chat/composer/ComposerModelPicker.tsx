@@ -103,7 +103,7 @@ export function ComposerModelPicker({
         >
           <span className="composer-model-thinking-model">{modelLabel}</span>
           {contextScrub?.capped && <span className="model-context-dot" aria-hidden="true" />}
-          {thinkingLevel !== "off" ? (
+          {thinkingMenuLevels.length > 1 ? (
             <span className="composer-model-thinking-level">{thinkingLabel}</span>
           ) : null}
           {fastMode ? (

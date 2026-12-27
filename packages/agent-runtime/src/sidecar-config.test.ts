@@ -11,15 +11,15 @@ describe("sidecar thinking-level boundary", () => {
     expect(normalizeThinkingLevel("omit")).toBe("omit");
   });
 
-  it("fails closed to off for malformed or absent params", () => {
-    expect(normalizeThinkingLevel(undefined)).toBe("off");
-    expect(normalizeThinkingLevel("invalid")).toBe("off");
-    expect(normalizeThinkingLevel(3)).toBe("off");
+  it("缺省或非法参数统一省略", () => {
+    expect(normalizeThinkingLevel(undefined)).toBe("omit");
+    expect(normalizeThinkingLevel(null)).toBe("omit");
+    expect(normalizeThinkingLevel("invalid")).toBe("omit");
+    expect(normalizeThinkingLevel(3)).toBe("omit");
   });
 
   it("normalizes provider capability metadata at the sidecar boundary", () => {
     expect(normalizeSupportedThinkingLevels(undefined, true)).toEqual([
-      "off",
       "minimal",
       "low",
       "medium",
@@ -28,6 +28,8 @@ describe("sidecar thinking-level boundary", () => {
     expect(normalizeSupportedThinkingLevels(["high", "high", "invalid"], true)).toEqual([
       "high",
     ]);
-    expect(normalizeSupportedThinkingLevels(["high"], false)).toEqual(["off"]);
+    expect(normalizeSupportedThinkingLevels([], true)).toEqual([]);
+    expect(normalizeSupportedThinkingLevels(["high"], false)).toEqual([]);
+    expect(normalizeSupportedThinkingLevels(["off"], false)).toEqual(["off"]);
   });
 });

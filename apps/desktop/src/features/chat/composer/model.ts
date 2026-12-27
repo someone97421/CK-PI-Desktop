@@ -82,28 +82,12 @@ export function isPermissionMode(value: unknown): value is PermissionMode {
   );
 }
 
-/**
- * Preserve the current level when changing providers, but never carry a
- * reasoning level into a provider that cannot accept it.
- */
 export function thinkingLevelForProvider(
   provider: ProviderPublic | null | undefined,
-  current: SessionThinkingLevel,
+  current?: SessionThinkingLevel | null,
 ): SessionThinkingLevel {
-  const available = providerThinkingLevels(provider);
-  if (!provider?.supportsReasoning) return "off";
-  if (current === "omit") return "omit";
-  if (available.includes(current)) return current;
-  const requestedIndex = THINKING_LEVELS.indexOf(current);
-  for (let index = requestedIndex; index < THINKING_LEVELS.length; index += 1) {
-    const candidate = THINKING_LEVELS[index];
-    if (available.includes(candidate)) return candidate;
-  }
-  for (let index = requestedIndex - 1; index >= 0; index -= 1) {
-    const candidate = THINKING_LEVELS[index];
-    if (available.includes(candidate)) return candidate;
-  }
-  return "off";
+  return current && current !== "omit" && providerThinkingLevels(provider).includes(current)
+    ? current : "omit";
 }
 
 /**
@@ -125,7 +109,7 @@ export function thinkingProviderForModel(
   const binding = provider.models.find((candidate) =>
     sameComposerModelId(candidate.id, modelId),
   );
-  const configuredLevels = binding
+  const configuredLevels = binding?.thinkingLevels
     ? THINKING_LEVELS.filter((level) => binding.thinkingLevels.includes(level))
     : undefined;
 

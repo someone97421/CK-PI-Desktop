@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { DEFAULT_AUDIO_ENHANCEMENT_PROMPT, DEFAULT_VIDEO_ENHANCEMENT_PROMPT, type AppSettings, type ProviderPublic, type SessionThinkingLevel } from "@pi-desktop/shared";
+import { DEFAULT_AUDIO_ENHANCEMENT_PROMPT, DEFAULT_VIDEO_ENHANCEMENT_PROMPT, sessionThinkingMenuLevels, type AppSettings, type ProviderPublic } from "@pi-desktop/shared";
 import { SettingsMenuSelect } from "../../../components/settings/SettingsMenuSelect";
 import { Button, Input, SettingsToggle, Textarea } from "../../../components/ui";
 import { enhancementModels } from "../../chat/composer/voice-model";
@@ -40,7 +40,7 @@ function MediaEnhancement({ media, settings, providers, saveSettings }: Props & 
     providerId: provider.id, modelId: model.id, thinkingLevels: model.thinkingLevels,
   }));
   const selected = choices.find(c => c.providerId === config.providerId && c.modelId === config.modelId);
-  const levels: SessionThinkingLevel[] = ["omit", ...(selected?.thinkingLevels ?? [])];
+  const levels = sessionThinkingMenuLevels(selected?.thinkingLevels);
   const thinkingLevel = levels.find(level => level === config.thinkingLevel) ?? "omit";
   const unavailable = !choices.length ? t(audio ? "settings.recording.audioEmpty" : "settings.recording.videoEmpty")
     : !selected && config.modelId ? t("settings.recording.unavailable") : undefined;

@@ -7,10 +7,9 @@ import type {
 import {
   contextCompactionMark,
   appDefaultThinkingLevel,
-  initialThinkingLevelForBinding,
-  initialThinkingLevelForUnmatchedModel,
   normalizeBaseMode,
 } from "@pi-desktop/shared";
+import { thinkingLevelForProvider, thinkingProviderForModel } from "../../features/chat/composer/model";
 import { useExpertsStore } from "../../features/experts/experts-store";
 import { api } from "../../lib/api";
 import { sameComposerModelId } from "../../lib/composer-models";
@@ -363,20 +362,13 @@ export function createSessionCoordination({
     const inheritedBinding = defaultProvider?.models.find((candidate) =>
       sameComposerModelId(candidate.id, inherited.modelId ?? ""),
     );
-    const catalogModel = inherited.providerId && inherited.modelId
-      ? state.providerModels[inherited.providerId]?.find((candidate) =>
-          sameComposerModelId(candidate.modelId, inherited.modelId ?? ""),
-        )
-      : undefined;
-    const defaultThinkingLevel = catalogModel?.catalogSource === "models.dev"
-      ? initialThinkingLevelForBinding(
-          inheritedBinding,
-          defaultProvider?.supportedThinkingLevels,
-        )
-      : initialThinkingLevelForUnmatchedModel(
-          inheritedBinding,
-          defaultProvider?.supportedThinkingLevels,
-        );
+    const thinkingProvider = thinkingProviderForModel(
+      defaultProvider,
+      inherited.modelId,
+      defaultProvider ? state.providerModels[defaultProvider.id] : undefined,
+    );
+    const defaultThinkingLevel = appDefaultThinkingLevel(settings, inherited.providerId, inherited.modelId)
+      ?? inheritedBinding?.defaultThinkingLevel;
     const previousSessionId = state.activeSessionId;
     revealEmptyCreatingSession(active);
     let created: Awaited<ReturnType<typeof api.createSession>>;
@@ -384,8 +376,7 @@ export function createSessionCoordination({
       created = await api.createSession({
         title: untitledTaskTitle(),
         mode: selectedExpert ? expertDraft.baseMode : normalizeBaseMode(draftConfig?.mode ?? settings?.defaultMode),
-        thinkingLevel: draftConfig?.thinkingLevel ??
-          appDefaultThinkingLevel(settings, inherited.providerId, inherited.modelId) ?? defaultThinkingLevel,
+        thinkingLevel: thinkingLevelForProvider(thinkingProvider, draftConfig?.thinkingLevel ?? defaultThinkingLevel),
         ...(!projectPath && draftSessionId ? { draftId: draftSessionId } : {}),
         ...(projectPath ? {} : temporaryWorkspacePath ? { temporaryWorkspacePath } : {}),
         permissionMode: draftConfig?.permissionMode,

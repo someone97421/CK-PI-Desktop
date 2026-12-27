@@ -106,7 +106,7 @@ function normalizeThinkingLevel(value: unknown): SessionThinkingLevel {
   return typeof value === "string" &&
     (SESSION_THINKING_LEVELS as readonly string[]).includes(value)
     ? (value as SessionThinkingLevel)
-    : "off";
+    : "omit";
 }
 
 function launchError(message: string, errorCode: string): Error {

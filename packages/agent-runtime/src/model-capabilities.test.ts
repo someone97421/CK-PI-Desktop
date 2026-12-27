@@ -43,7 +43,7 @@ describe("main-supplied model capabilities", () => {
     });
     expect(capabilitiesFromModelConfig(genericModelConfig("unknown"))).toEqual({
       supportsReasoning: false,
-      supportedThinkingLevels: ["off"],
+      supportedThinkingLevels: [],
     });
   });
 
@@ -169,13 +169,15 @@ describe("main-supplied model capabilities", () => {
     expect(cataloguedNonReasoning.supportedThinkingLevels).toEqual(["medium"]);
   });
 
-  it("clamps sparse catalog capability lists using the nearest supported level", () => {
+  it("稀疏能力表只保留明确支持的等级，不自动升档或降档", () => {
     const capabilities: ModelCapabilities = {
       supportsReasoning: true,
       supportedThinkingLevels: ["off", "low", "high"] as ThinkingLevel[],
     };
-    expect(clampThinkingLevel(capabilities, "minimal")).toBe("low");
-    expect(clampThinkingLevel(capabilities, "max")).toBe("high");
+    expect(clampThinkingLevel(capabilities, "minimal")).toBe("omit");
+    expect(clampThinkingLevel(capabilities, "max")).toBe("omit");
+    expect(clampThinkingLevel(capabilities, "off")).toBe("off");
+    expect(clampThinkingLevel({ ...capabilities, supportedThinkingLevels: ["high"] }, "off")).toBe("omit");
   });
 });
 

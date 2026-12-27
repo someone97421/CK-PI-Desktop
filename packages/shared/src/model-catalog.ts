@@ -311,9 +311,7 @@ export function bindingFromModelInfo(model: ModelInfo): ModelBinding {
     maxTokens: model.maxTokens || model.limit?.output || CATALOG_DEFAULT_MAX_TOKENS,
     maxTokensSource: "catalog",
     thinkingLevels,
-    defaultThinkingLevel: thinkingLevels.includes("medium")
-      ? "medium"
-      : (thinkingLevels[0] ?? null),
+    defaultThinkingLevel: "omit",
     ...(model.thinkingProtocol ? { thinkingProtocol: model.thinkingProtocol } : {}),
     // Absent overrides keep following models.dev, so a catalog correction still
     // reaches an already saved binding.
@@ -349,7 +347,7 @@ export function bindingForCustomModel(id: string): ModelBinding {
     maxTokens: CATALOG_DEFAULT_MAX_TOKENS,
     maxTokensSource: "catalog",
     thinkingLevels: [],
-    defaultThinkingLevel: null,
+    defaultThinkingLevel: "omit",
     supportsImages: null,
     supportsDocuments: null,
   };

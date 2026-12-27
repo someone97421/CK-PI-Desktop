@@ -741,10 +741,7 @@ export type PluginProviderModelContrib = {
    * dropped. Omit for a model that exposes no reasoning control.
    */
   thinkingLevels?: string[];
-  /**
-   * Which of `thinkingLevels` a new session opens on. Ignored unless it names
-   * one of them. Omit to let the runtime pick the first available level.
-   */
+  /** 新会话默认使用 `omit`（不发送思考参数），也可指定 `thinkingLevels` 中的等级。 */
   defaultThinkingLevel?: string;
   /** Chat Completions reasoning_effort support; omit to use host compatibility defaults. */
   supportsReasoningEffort?: boolean;
@@ -1085,6 +1082,7 @@ export type PluginRevealViewInput = {
 
 export type PluginCompleteInput = {
   modelKey: string;
+  /** 缺省或不支持时使用 `omit`，仅显式选择且模型支持时使用 `off`。 */
   thinkingLevel?: string;
   system?: string;
   messages?: Array<{ role: "user" | "assistant"; content: string }>;

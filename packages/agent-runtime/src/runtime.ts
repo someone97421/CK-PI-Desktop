@@ -327,7 +327,7 @@ import {
   createGoalCheckpointTool,
 } from "./modes/goal-checkpoint-tool.js";
 import type { ModeArtifactReader } from "./modes/stage-brief.js";
-import { agentThinkingLevel, clampThinkingLevel, omitThinkingModel } from "./thinking-level.js";
+import { agentThinkingLevel, clampThinkingLevel, effectiveThinkingLevel, omitThinkingModel } from "./thinking-level.js";
 import {
   alignRetainedReasoningIdentity,
   harvestRetainedReasoning,
@@ -2392,7 +2392,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       identity: DESKTOP_AGENT_IDENTITY,
       streamFn: (m, context, options) => {
         const binding = this.modelSwitch.active ?? this.currentModelBinding();
-        const { provider, models, thinkingLevel, fastMode } = binding;
+        const { provider, models, fastMode } = binding;
+        const thinkingLevel = effectiveThinkingLevel(m, binding.thinkingLevel);
         this.setAgentActivity({ phase: "waiting-model", since: Date.now() });
         this.providerResponseStatus = undefined;
         this.providerRetryHeaders = undefined;
@@ -2843,12 +2844,12 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       this.delegations.set(entry.delegationId, {
         delegationId: entry.delegationId, execution: entry.execution, sessionId: this.sessionId,
         taskInstruction: entry.taskInstruction, agentName: entry.agentName ?? "subagent",
-        modelId: entry.modelId ?? "", thinkingLevel: "off",
+        modelId: entry.modelId ?? "", thinkingLevel: "omit",
         status: entry.status === "completed" ? "completed" : entry.status === "revoked" ? "stopped" : "failed",
         startedAt: entry.updatedAt, completedAt: entry.updatedAt,
         turns: entry.lastResult?.turns ?? 0, toolCalls: entry.lastResult?.toolCalls ?? 0,
         result: entry.lastResult ? {
-          agentName: entry.agentName ?? "subagent", modelId: entry.modelId ?? "", thinkingLevel: "off",
+          agentName: entry.agentName ?? "subagent", modelId: entry.modelId ?? "", thinkingLevel: "omit",
           status: entry.status === "completed" ? "completed" : "failed", report: entry.lastResult.report,
           turns: entry.lastResult.turns, toolCalls: entry.lastResult.toolCalls, usage: entry.lastResult.usage,
           executionUsage: entry.lastResult.executionUsage, error: entry.lastResult.error,

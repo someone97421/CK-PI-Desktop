@@ -146,14 +146,10 @@ export function useModelSelection(
   const bindingsToPersist = useMemo(
     () =>
       models.map((binding) => {
-        // Canonical order, because this is the same order the panel offers the
-        // default in: picking the first entry of an insertion-ordered list here
-        // would save a different default than the one the user was shown.
         const thinkingLevels = sortThinkingLevels(binding.thinkingLevels);
-        const enabled = thinkingLevels;
         const defaultThinkingLevel = resolveBindingDefaultThinkingLevel(
           binding.defaultThinkingLevel,
-          enabled,
+          thinkingLevels,
         );
         if (
           thinkingLevels.length === binding.thinkingLevels.length &&

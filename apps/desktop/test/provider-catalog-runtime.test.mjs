@@ -234,6 +234,15 @@ test("full wire IDs isolate configured bindings while catalog aliases remain met
   assert.deepEqual(runtime.enrichSession(session, [otherProvider, provider]).supportedThinkingLevels, ["low", "high"]);
 });
 
+test("未指定和非法等级归一为 omit，明确选择 off 不变", async () => {
+  const { runtime } = await fixtureRuntime();
+  for (const value of [undefined, null, "", "turbo", "omit"]) {
+    assert.equal(runtime.normalizeThinkingLevel(value), "omit");
+  }
+  assert.equal(runtime.normalizeThinkingLevel("off"), "off");
+  assert.equal(runtime.normalizeThinkingLevel("high"), "high");
+});
+
 test("unmatched models expose selectable thinking in providers, sessions and subagents", async () => {
   const { runtime } = await fixtureRuntime();
   const modelId = "ag/gemini-pro-agent";

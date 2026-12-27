@@ -39,8 +39,7 @@ export function delegateDescription(message: UiMessage): string {
   return typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
 }
 
-/** Effective thinking level resolved for this delegation, from the Task result.
- * `off` and `omit` deliberately have no visible suffix. */
+/** 只显示实际发送的档位；显式 off 不等于 omit。 */
 export function delegateThinkingLevel(message: UiMessage): ThinkingLevel | undefined {
   const payload = toolResultPayload(message);
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
@@ -49,7 +48,6 @@ export function delegateThinkingLevel(message: UiMessage): ThinkingLevel | undef
   const value = (payload as { thinkingLevel?: unknown }).thinkingLevel;
   if (
     typeof value !== "string" ||
-    value === "off" ||
     !THINKING_LEVELS.includes(value as ThinkingLevel)
   ) {
     return undefined;

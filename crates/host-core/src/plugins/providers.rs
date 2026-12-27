@@ -84,27 +84,6 @@ fn declared_thinking_levels(model: &serde_json::Map<String, Value>) -> Vec<Strin
     normalize_thinking_levels(&declared)
 }
 
-/// The level a declared model opens on, when the plugin names one that exists.
-///
-/// A name outside the model's own list is dropped rather than stored: the
-/// runtime selects a default by matching it against the available levels, and a
-/// value that matches nothing would silently fall back to the first entry while
-/// the row claimed otherwise.
-fn declared_default_thinking_level(model: &serde_json::Map<String, Value>) -> Option<String> {
-    let named = model
-        .get("defaultThinkingLevel")
-        .and_then(Value::as_str)?
-        .trim();
-    if named.is_empty() {
-        return None;
-    }
-    let levels = declared_thinking_levels(model);
-    levels
-        .iter()
-        .any(|level| level == named)
-        .then(|| named.to_string())
-}
-
 /// Read `contributes.providers` off a manifest that has already passed
 /// `validate_contributions`. Shapes that validation rejects are skipped here
 /// rather than re-reported: this function runs on every load and must not be
@@ -154,6 +133,7 @@ pub(crate) fn declared_providers(manifest: &PluginManifest) -> Vec<DeclaredPlugi
                             if model_id.is_empty() {
                                 return None;
                             }
+                            let thinking_levels = declared_thinking_levels(model);
                             Some(ModelBinding {
                                 id: model_id,
                                 alias: model
@@ -175,8 +155,11 @@ pub(crate) fn declared_providers(manifest: &PluginManifest) -> Vec<DeclaredPlugi
                                     .and_then(Value::as_u64)
                                     .and_then(|value| u32::try_from(value).ok())
                                     .unwrap_or(0),
-                                thinking_levels: declared_thinking_levels(model),
-                                default_thinking_level: declared_default_thinking_level(model),
+                                default_thinking_level: Some(providers::model_thinking_default(
+                                    model.get("defaultThinkingLevel").and_then(Value::as_str),
+                                    &thinking_levels,
+                                )),
+                                thinking_levels,
                                 thinking_protocol: model
                                     .get("thinkingProtocol")
                                     .and_then(Value::as_str)

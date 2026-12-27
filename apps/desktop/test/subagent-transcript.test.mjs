@@ -171,7 +171,8 @@ test("a Task node shows the effective thinking level", () => {
     /modelId: record\.modelId,\s*thinkingLevel: record\.thinkingLevel,/,
   );
   assert.match(transcriptSource, /function delegateThinkingLevel\(message: UiMessage\)/);
-  assert.match(transcriptSource, /value === "off"/);
+  assert.match(transcriptSource, /!THINKING_LEVELS\.includes\(value as ThinkingLevel\)\s*\) \{\s*return undefined;/);
+  assert.doesNotMatch(transcriptSource, /value === "off"/);
   assert.match(transcriptSource, /const thinkingLabel = thinkingLevel \?\? "";/);
   assert.doesNotMatch(transcriptSource, /thinkingLevel\./);
   assert.match(

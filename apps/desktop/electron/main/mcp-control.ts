@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { isIP } from "node:net";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { SESSION_THINKING_LEVELS } from "@pi-desktop/shared";
 import {
   createGatewayAttachmentImporter,
   GATEWAY_ATTACHMENT_OPERATIONS,
@@ -333,7 +334,7 @@ const CORE_TOOL_SPECS = [
       mode: { type: "string", enum: ["agent", "ptc", "plan", "goal"] },
       providerId: stringSchema(),
       modelId: stringSchema(),
-      thinkingLevel: { type: "string", enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"] },
+      thinkingLevel: { type: "string", enum: [...SESSION_THINKING_LEVELS] },
     }),
     "session/create",
     (input) => [stripSecretMaterial(input)],
@@ -379,7 +380,7 @@ const CORE_TOOL_SPECS = [
       mode: { type: "string", enum: ["agent", "ptc", "plan", "goal"] },
       providerId: stringSchema(),
       modelId: stringSchema(),
-      thinkingLevel: { type: "string", enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"] },
+      thinkingLevel: { type: "string", enum: [...SESSION_THINKING_LEVELS] },
       permissionMode: { type: "string", enum: ["inherit", "ask", "accept-edits", "auto"] },
       confirm: booleanSchema("Required acknowledgement, including permission-mode changes."),
     }, ["id", "mode", "confirm"]),

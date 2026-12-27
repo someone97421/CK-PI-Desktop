@@ -15,7 +15,7 @@ import { assertLiveHttpsEndpoint } from "./websocket-transport";
 import type { MicrophoneLeaseRegistry } from "./microphone-lease";
 import type { LiveOwner } from "./call-service";
 import { createLiveWorkBridge } from "./work-bridge";
-import type { ThinkingLevel } from "@pi-desktop/shared";
+import type { SessionThinkingLevel } from "@pi-desktop/shared";
 
 export function createLiveCallService(input: {
   getHost: () => HostProcess | null;
@@ -27,7 +27,7 @@ export function createLiveCallService(input: {
     sessionId: string,
     session: Record<string, unknown>,
     settings: unknown,
-    overrides: { providerId?: string; modelId?: string; thinkingLevel?: ThinkingLevel; registerSession?: false },
+    overrides: { providerId?: string; modelId?: string; thinkingLevel?: SessionThinkingLevel; registerSession?: false },
   ) => Promise<{
     providerId: string;
     sidecarParams: { provider: import("@pi-desktop/agent-runtime").RuntimeProviderConfig };

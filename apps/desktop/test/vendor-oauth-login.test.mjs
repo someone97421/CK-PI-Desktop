@@ -278,15 +278,15 @@ test("a completed login stores the credential and configures the row", async () 
       id: "claude-opus-5",
       contextWindow: 128_000,
       maxTokens: 8_192,
-      thinkingLevels: ["off"],
-      defaultThinkingLevel: "off",
+      thinkingLevels: [],
+      defaultThinkingLevel: "omit",
     },
     {
       id: "claude-haiku-5",
       contextWindow: 128_000,
       maxTokens: 8_192,
-      thinkingLevels: ["off"],
-      defaultThinkingLevel: "off",
+      thinkingLevels: [],
+      defaultThinkingLevel: "omit",
     },
   ]);
 
@@ -604,14 +604,14 @@ test("OAuth model configuration comes from the supplied models.dev snapshot", as
       contextWindow: 250_000,
       maxTokens: 20_000,
       thinkingLevels: ["low", "medium", "high"],
-      defaultThinkingLevel: "medium",
+      defaultThinkingLevel: "omit",
     },
     {
       id: "claude-haiku-5",
       contextWindow: 150_000,
       maxTokens: 8_192,
-      thinkingLevels: ["off"],
-      defaultThinkingLevel: "off",
+      thinkingLevels: [],
+      defaultThinkingLevel: "omit",
     },
   ]);
 });
@@ -1002,7 +1002,7 @@ test("an xAI account offers the chat models its /models endpoint returns", async
     assert.deepEqual(row.models.map((model) => model.id), ["grok-4.6", "grok-4.7"]);
     const offered = row.models.find((model) => model.id === "grok-4.7");
     assert.equal(offered.contextWindow, 128_000);
-    assert.deepEqual(offered.thinkingLevels, ["off"]);
+    assert.deepEqual(offered.thinkingLevels, []);
     assert.equal(await oauth.bindingFor(done.providerId, "grok-2"), undefined);
     const binding = await oauth.bindingFor(done.providerId, "grok-4.7");
     assert.equal(binding.apiStyle, "responses");
@@ -1058,7 +1058,7 @@ test("live account metadata never inherits a sibling model record", async () => 
   assert.equal(binding.modelConfig.source, "generic");
   assert.equal(binding.modelConfig.contextWindow, 128_000);
   assert.equal(binding.modelConfig.maxTokens, 8_192);
-  assert.deepEqual(binding.supportedThinkingLevels, ["off"]);
+  assert.deepEqual(binding.supportedThinkingLevels, []);
 });
 
 async function liveCopilotBinding(sibling, options = {}) {
@@ -1126,8 +1126,8 @@ test("live-only reasoning models do not inherit a sibling effort map", async () 
     ...adaptiveSonnet,
     thinkingLevelMap: { xhigh: "xhigh", max: "max" },
   });
-  assert.deepEqual(binding.supportedThinkingLevels, ["off"]);
-  assert.equal(clampThinkingLevel(binding, "high"), "off");
+  assert.deepEqual(binding.supportedThinkingLevels, []);
+  assert.equal(clampThinkingLevel(binding, "high"), "omit");
 });
 
 test("live-only models do not inherit reasoning restrictions from siblings", async () => {
@@ -1135,16 +1135,16 @@ test("live-only models do not inherit reasoning restrictions from siblings", asy
     ...adaptiveSonnet,
     thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: null, xhigh: "xhigh", max: null },
   });
-  assert.deepEqual(restricted.supportedThinkingLevels, ["off"]);
+  assert.deepEqual(restricted.supportedThinkingLevels, []);
   const nonReasoning = await liveCopilotBinding({ ...adaptiveSonnet, reasoning: false });
   assert.equal(nonReasoning.supportsReasoning, false);
-  assert.deepEqual(nonReasoning.supportedThinkingLevels, ["off"]);
+  assert.deepEqual(nonReasoning.supportedThinkingLevels, []);
 });
 
 test("a live-only model without a same-tier sibling keeps generic capabilities", async () => {
   const binding = await liveCopilotBinding(adaptiveSonnet, { modelId: "claude-haiku-99" });
   assert.equal(binding.supportsReasoning, false);
-  assert.deepEqual(binding.supportedThinkingLevels, ["off"]);
+  assert.deepEqual(binding.supportedThinkingLevels, []);
   assert.equal(binding.modelConfig.compat, undefined);
   assert.equal(binding.modelConfig.thinkingLevelMap, undefined);
 });
@@ -1173,7 +1173,10 @@ test("OAuth preserves selected thinking levels instead of expanding the publishe
     const binding = await liveCopilotBinding(adaptiveSonnet, { modelConfigFor: async () => effective });
     assert.deepEqual(binding.modelConfig.supportedThinkingLevels, levels);
     assert.equal(binding.modelConfig.reasoning, effective.reasoning);
-    assert.deepEqual(binding.supportedThinkingLevels, effective.reasoning ? levels : ["off"]);
+    assert.deepEqual(binding.supportedThinkingLevels, levels);
+    assert.equal(clampThinkingLevel(binding, "omit"), "omit");
+    assert.equal(clampThinkingLevel(binding, "off"), levels.includes("off") ? "off" : "omit");
+    assert.equal(clampThinkingLevel(binding, "high"), levels.includes("high") ? "high" : "omit");
   }
 });
 
@@ -1243,7 +1246,7 @@ test("legacy thinking siblings do not define an unknown model's thinking metadat
   assert.equal(binding.modelConfig.maxTokens, 8_192);
   assert.notEqual(binding.modelConfig.compat?.forceAdaptiveThinking, true);
   assert.equal(binding.modelConfig.thinkingLevelMap, undefined);
-  assert.deepEqual(binding.supportedThinkingLevels, ["off"]);
+  assert.deepEqual(binding.supportedThinkingLevels, []);
 });
 
 test("live-only models do not inherit thinking restrictions from a sibling", async () => {

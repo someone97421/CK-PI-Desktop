@@ -480,8 +480,7 @@ export function Composer({
   const selectedModelInfo = selectedModelCatalog?.find((candidate) =>
     sameComposerModelId(candidate.modelId, modelId ?? ""),
   );
-  // A draft without a session starts at the selected model's stored default
-  // thinking level, clamped onto that binding's enabled ladder.
+  // 草稿优先使用显式选择，其次才是应用和模型默认值。
   const draftThinkingLevel = selectedModelInfo?.catalogSource === "models.dev"
     ? initialThinkingLevelForBinding(
         selectedBinding,
@@ -491,14 +490,10 @@ export function Composer({
         selectedBinding,
         thinkingProvider?.supportedThinkingLevels,
       );
-  const sessionThinkingLevel =
-    activeSession?.thinkingLevel ??
-    (!activeSession ? draftConfiguration?.thinkingLevel : undefined) ??
-    (!activeSession ? appDefaultThinkingLevel(settings, provider?.id, modelId) : undefined) ??
-    draftThinkingLevel;
-  const configuredThinkingLevel = isThinkingLevel(sessionThinkingLevel)
-    ? sessionThinkingLevel
-    : "off";
+  const sessionThinkingLevel = activeSession
+    ? activeSession.thinkingLevel
+    : draftConfiguration?.thinkingLevel ?? appDefaultThinkingLevel(settings, provider?.id, modelId) ?? draftThinkingLevel;
+  const configuredThinkingLevel = isThinkingLevel(sessionThinkingLevel) ? sessionThinkingLevel : "omit";
   const thinkingLevel = thinkingLevelForProvider(
     thinkingProvider,
     configuredThinkingLevel,

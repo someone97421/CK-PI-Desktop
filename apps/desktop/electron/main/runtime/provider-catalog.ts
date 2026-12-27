@@ -192,7 +192,7 @@ export function createProviderCatalogRuntime({
     typeof value === "string" &&
     (SESSION_THINKING_LEVELS as readonly string[]).includes(value)
       ? (value as SessionThinkingLevel)
-      : "off";
+      : "omit";
 
   const normalizeSettings = <T>(
     settings: T,
@@ -488,7 +488,7 @@ export function createProviderCatalogRuntime({
         ...session,
         supportsReasoning: false,
         supportsVision: false,
-        supportedThinkingLevels: ["off"],
+        supportedThinkingLevels: [],
       };
     }
     const { provider, modelId } = target;

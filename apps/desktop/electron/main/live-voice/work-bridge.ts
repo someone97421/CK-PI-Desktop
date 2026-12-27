@@ -17,7 +17,7 @@ import {
   OAUTH_AUTH_KIND,
   type LiveWorkBinding,
   type LiveWorkSelectionOption,
-  type ThinkingLevel,
+  type SessionThinkingLevel,
 } from "@pi-desktop/shared";
 import type { AgentHostBridge } from "../agent-host-bridge";
 import { DESKTOP_PRINCIPAL } from "../agent-host-bridge";
@@ -98,7 +98,7 @@ export function createLiveWorkBridge(input: {
     sessionId: string,
     session: Record<string, unknown>,
     settings: unknown,
-    overrides: { providerId?: string; modelId?: string; thinkingLevel?: ThinkingLevel; registerSession?: false },
+    overrides: { providerId?: string; modelId?: string; thinkingLevel?: SessionThinkingLevel; registerSession?: false },
   ) => Promise<LaunchResult>;
   onOperation: (callId: string, update: LiveWorkOperationUpdate) => void;
   onAnnouncementPolicy?: (input: { callId: string; policy: "normal" | "silent" }) => void;
@@ -328,7 +328,7 @@ export function createLiveWorkBridge(input: {
         {
           ...(typeof session.providerId === "string" ? { providerId: session.providerId } : {}),
           ...(typeof session.modelId === "string" ? { modelId: session.modelId } : {}),
-          thinkingLevel: "off",
+          thinkingLevel: "omit",
           // The work session may be running a turn: never re-register its project.
           registerSession: false,
         },
@@ -343,7 +343,7 @@ export function createLiveWorkBridge(input: {
         systemPrompt: INTENT_SYSTEM_PROMPT,
         messages: [{ role: "user", content: contextInput, timestamp: Date.now() }],
       };
-      const result = await completeOneShot(provider, context, "off", { sessionId: binding.workSessionId });
+      const result = await completeOneShot(provider, context, "omit", { sessionId: binding.workSessionId });
       const output = result.text.trim();
       if (new TextEncoder().encode(output).byteLength > 8 * 1024) return null;
       try {

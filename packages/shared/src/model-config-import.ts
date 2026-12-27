@@ -1019,7 +1019,6 @@ function bindingFromPiModel(value: unknown): ModelBinding | null {
     return {
       ...binding,
       thinkingLevels: ["off", "low", "medium", "high"] satisfies ThinkingLevel[],
-      defaultThinkingLevel: "medium",
       supportsImages,
     };
   }

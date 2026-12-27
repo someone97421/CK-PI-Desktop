@@ -895,7 +895,7 @@ fn declared_thinking_configuration_survives_into_the_row() {
         );
         // The second model declares nothing, so it keeps offering no menu.
         assert!(declared[0].models[1].thinking_levels.is_empty());
-        assert!(declared[0].models[1].default_thinking_level.is_none());
+        assert_eq!(declared[0].models[1].default_thinking_level.as_deref(), Some("omit"));
         assert_eq!(
             declared[0].models[0].supports_reasoning_effort,
             supports_reasoning_effort
@@ -923,17 +923,15 @@ fn declared_thinking_levels_are_normalized() {
     // "ultra" is not a canonical level and "low" repeats, so the stored list
     // must come back canonical and deduplicated rather than as declared.
     value["contributes"]["providers"][0]["models"][0]["thinkingLevels"] =
-        json!(["low", "ultra", "low", "  high  ", 7]);
+        json!(["low", "omit", "ultra", "low", "  high  ", 7]);
     let manifest: PluginManifest = serde_json::from_value(value).unwrap();
     let declared = declared_providers(&manifest);
     assert_eq!(declared[0].models[0].thinking_levels, ["low", "high"]);
 }
 
 #[test]
-fn a_default_outside_the_declared_list_is_dropped() {
+fn a_default_outside_the_declared_list_omits_thinking() {
     let mut value = serde_json::to_value(manifest_with_thinking_levels()).unwrap();
-    // Naming a level the model does not offer must not be stored: the runtime
-    // would silently open on a different one while the row claimed otherwise.
     value["contributes"]["providers"][0]["models"][0]["defaultThinkingLevel"] = json!("max");
     let manifest: PluginManifest = serde_json::from_value(value).unwrap();
     let declared = declared_providers(&manifest);
@@ -941,7 +939,7 @@ fn a_default_outside_the_declared_list_is_dropped() {
         declared[0].models[0].thinking_levels,
         ["off", "low", "high"]
     );
-    assert!(declared[0].models[0].default_thinking_level.is_none());
+    assert_eq!(declared[0].models[0].default_thinking_level.as_deref(), Some("omit"));
 }
 
 #[test]

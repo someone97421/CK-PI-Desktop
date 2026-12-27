@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
+import { isSessionThinkingLevel } from "@pi-desktop/shared";
 
 export const PROMPT_ENHANCEMENT_PLUGIN_ID = "pi.prompt-enhancement";
 
@@ -20,7 +21,6 @@ export type LegacyPromptEnhancementSettings = {
 };
 
 const MIGRATION_MARKER = "host-settings-migration-v1.json";
-const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "max"]);
 
 /**
  * Copy the former host-owned preferences into the optional plugin's private
@@ -65,8 +65,7 @@ export function migrateLegacyPromptEnhancementSettings(
   const thinkingLevel = nonEmptyString(legacy.promptEnhancementThinkingLevel);
   if (
     !Object.hasOwn(settings, "thinkingLevel") &&
-    thinkingLevel &&
-    THINKING_LEVELS.has(thinkingLevel)
+    isSessionThinkingLevel(thinkingLevel)
   ) {
     next.thinkingLevel = thinkingLevel;
     migrated.push("thinkingLevel");

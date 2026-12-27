@@ -6483,11 +6483,12 @@ describe("DesktopAgentRuntime plan transitions", () => {
 });
 
 describe("DesktopAgentRuntime thinking configuration", () => {
-  it("clamps the requested level and exposes model reasoning capability", async () => {
+  it("不支持的等级省略，Agent 仍记为 off 并保留模型能力", async () => {
     const runtime = createRuntime({ thinkingLevel: "minimal" });
     const agent = (runtime as any).agent;
 
-    expect(agent.state.thinkingLevel).toBe("low");
+    expect((runtime as any).thinkingLevel).toBe("omit");
+    expect(agent.state.thinkingLevel).toBe("off");
     expect(agent.state.model.reasoning).toBe(true);
     expect(agent.state.model.thinkingLevelMap.minimal).toBeNull();
     expect(agent.state.model.thinkingLevelMap.xhigh).toBeNull();
@@ -6495,7 +6496,7 @@ describe("DesktopAgentRuntime thinking configuration", () => {
     await runtime.dispose();
   });
 
-  it("forces off for providers without reasoning support", async () => {
+  it("非推理模型省略不支持的请求等级", async () => {
     const noReasoning: RuntimeProviderConfig = {
       ...provider,
       supportsReasoning: false,
@@ -6508,13 +6509,14 @@ describe("DesktopAgentRuntime thinking configuration", () => {
     });
     const agent = (runtime as any).agent;
 
+    expect((runtime as any).thinkingLevel).toBe("omit");
     expect(agent.state.thinkingLevel).toBe("off");
     expect(agent.state.model.reasoning).toBe(false);
 
     await runtime.dispose();
   });
 
-  it("omits the provider thinking override when the session level is omit", async () => {
+  it.each(["omit", "medium"] as const)("Responses 请求省略显式 omit 或不支持的等级：%s", async (thinkingLevel) => {
     const responseProvider: RuntimeProviderConfig = {
       ...provider,
       id: "responses",
@@ -6535,7 +6537,7 @@ describe("DesktopAgentRuntime thinking configuration", () => {
         maxTokens: 8_192,
       },
     };
-    const runtime = createRuntime({ provider: responseProvider, thinkingLevel: "omit" });
+    const runtime = createRuntime({ provider: responseProvider, thinkingLevel });
     const agent = (runtime as any).agent;
     expect(agent.state.thinkingLevel).toBe("off");
     expect((runtime as any).thinkingLevel).toBe("omit");
@@ -6547,7 +6549,7 @@ describe("DesktopAgentRuntime thinking configuration", () => {
     const stream = agent.streamFunction(agent.state.model, { systemPrompt: "system", messages: [], tools: [] }, { fetch });
     await stream.result();
     expect(requests).toHaveLength(1);
-    expect(requests[0].reasoning).toBeUndefined();
+    expect(requests[0]).not.toHaveProperty("reasoning");
     await runtime.dispose();
   });
 
@@ -11436,10 +11438,10 @@ describe("DesktopAgentRuntime subagents", () => {
     expect(tool.description).toContain("Task.model is ignored");
     expect(tool.parameters.properties.model.description).toContain("Ignored when the definition pins a primary model");
     const result = await tool.execute("allowed", { agent: "reviewer", task: "Review.", model });
-    expect(result.details).toMatchObject({ modelId: "remote-model", thinkingLevel: "off" });
+    expect(result.details).toMatchObject({ modelId: "remote-model", thinkingLevel: "omit" });
     expect(subagentRuns.calls).toHaveLength(1);
     expect(subagentRuns.calls[0].provider).toBe(pinnedProvider);
-    expect(subagentRuns.calls[0].thinkingLevel).toBe("off");
+    expect(subagentRuns.calls[0].thinkingLevel).toBe("omit");
     expect(subagentRuns.calls[0].inheritedThinkingLevel).toBe("high");
     expect(subagentRuns.calls[0].fallbackModels).toEqual([{ key: "allowed/selected-model", provider: selected }]);
     expect(host.call).not.toHaveBeenCalled();
@@ -11986,7 +11988,7 @@ describe("DesktopAgentRuntime subagents", () => {
     await runtime.dispose();
   });
 
-  it("clamps Task.thinkingLevel and preserves explicit provider-default omit", async () => {
+  it("Task 省略不支持的等级并保留原始覆盖值及显式 omit", async () => {
     const runtime = createRuntime({ subagents: [explorer], thinkingLevel: "low" });
     const tool = taskTool(runtime);
     subagentRuns.calls.length = 0;
@@ -11998,7 +12000,7 @@ describe("DesktopAgentRuntime subagents", () => {
       task: "Inspect the project.",
       thinkingLevel: "max",
     });
-    expect(subagentRuns.calls[0].thinkingLevel).toBe("high");
+    expect(subagentRuns.calls[0].thinkingLevel).toBe("omit");
     expect(subagentRuns.calls[0].thinkingOverride).toBe("max");
 
     subagentRuns.calls.length = 0;
@@ -12071,9 +12073,8 @@ describe("DesktopAgentRuntime subagents", () => {
       "Read",
       "Bash",
     ]);
-    // The remote provider advertises no reasoning, so the session level is
-    // clamped rather than passed through.
-    expect(options.thinkingLevel).toBe("off");
+    expect(options.inheritedThinkingLevel).toBe("high");
+    expect(options.thinkingLevel).toBe("omit");
     expect(options.systemPrompt).toContain('You are the "reviewer" subagent');
     expect(options.systemPrompt).toContain("Review the change.");
     // Task is non-blocking (ADR 0089): it returns a started notice, not the
@@ -12084,7 +12085,7 @@ describe("DesktopAgentRuntime subagents", () => {
       agent: "reviewer",
       status: "running",
       modelId: "remote-model",
-      thinkingLevel: "off",
+      thinkingLevel: "omit",
     });
     const delegationId = (result.details as any).delegationId as string;
     expect(delegationId.length).toBeGreaterThan(0);

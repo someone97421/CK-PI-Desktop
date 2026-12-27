@@ -111,9 +111,7 @@ test("Composer owns the mode and model controls", () => {
 
   assert.ok(modeControl >= 0, "the left toolbar owns the mode trigger");
   assert.ok(permissionControl > modeControl, "approval follows the mode trigger");
-  // The task draft has no session, so its picker must not claim one: with
-  // `activeSessionId` unset the menu resolves the selected model's binding
-  // default thinking level instead of pinning the draft to its current value.
+  assert.match(scheduledModelPickerSource, /const thinkingLevel = thinkingLevelForProvider\(thinkingProvider, value\.thinkingLevel\)/);
   assert.match(scheduledModelPickerSource, /activeSessionId: null/);
   assert.doesNotMatch(scheduledModelPickerSource, /useId\(/);
   assert.match(scheduledModelPickerSource, /composerModelDisplayName\(provider, value\.modelId \?\? ""\)/);
@@ -156,12 +154,12 @@ test("model menus do not expose desktop-owned reasoning overrides", () => {
   assert.doesNotMatch(composerSource, /supportsReasoning:\s*true/);
 });
 
-test("switching to a provider without reasoning resets the session level", () => {
+test("仅保留模型支持的显式档位，其他请求不传思考参数", () => {
   assert.match(
     composerSource,
-    /if\s*\(!provider\?\.supportsReasoning\)\s*return\s*"off"/,
+    /return current && current !== "omit" && providerThinkingLevels\(provider\)\.includes\(current\)\s*\? current : "omit";/,
   );
-  // Composer owns both the reasoning-level guard and its session write.
+  assert.match(composerSource, /isThinkingLevel\(sessionThinkingLevel\) \? sessionThinkingLevel : "omit"/);
   assert.match(
     composerSource,
     /const thinkingLevel = thinkingLevelForProvider\(\s*thinkingProvider,\s*configuredThinkingLevel,\s*\)/,
@@ -190,7 +188,7 @@ test("draft Composer thinking follows the exact model selected in its menu", () 
   );
   assert.match(
     composerSource,
-    /const selectedSameModel =\s*activeSessionId &&\s*candidate\.id === provider\?\.id &&\s*sameComposerModelId\(modelId \?\? "", nextModelId\);/,
+    /const selectedSameModel =\s*candidate\.id === provider\?\.id &&\s*sameComposerModelId\(modelId \?\? "", nextModelId\);/,
   );
   assert.match(
     composerSource,
@@ -203,9 +201,8 @@ test("draft Composer thinking follows the exact model selected in its menu", () 
   );
   assert.match(composerSource, /initialThinkingLevelForUnmatchedModel\(/);
   assert.match(modelMenuSource, /initialThinkingLevelForUnmatchedModel\(/);
-  assert.match(sessionCoordinationSource, /initialThinkingLevelForUnmatchedModel\(/);
   assert.match(modelMenuSource, /nextModel\?\.catalogSource === "models\.dev"/);
-  assert.match(sessionCoordinationSource, /catalogModel\?\.catalogSource === "models\.dev"/);
+  assert.match(sessionCoordinationSource, /const thinkingProvider = thinkingProviderForModel\(/);
   assert.doesNotMatch(composerSource, /highestSupportedThinkingLevel/);
 });
 
@@ -218,13 +215,19 @@ test("new sessions default to the selected model binding's thinking level", () =
     materializeSource.length > 0,
     "materializeDraftSession implementation not found",
   );
-  assert.match(materializeSource, /initialThinkingLevelForBinding\(/);
-  assert.match(materializeSource, /inheritedBinding/);
+  assert.match(materializeSource, /const defaultThinkingLevel = appDefaultThinkingLevel\(settings, inherited\.providerId, inherited\.modelId\)\s*\?\? inheritedBinding\?\.defaultThinkingLevel/);
   assert.match(
     materializeSource,
-    /thinkingLevel:[\s\S]*?defaultThinkingLevel/,
+    /thinkingLevel: thinkingLevelForProvider\(thinkingProvider, draftConfig\?\.thinkingLevel \?\? defaultThinkingLevel\)/,
   );
   assert.doesNotMatch(materializeSource, /highestSupportedThinkingLevel\(/);
+});
+
+test("仅默认模型允许继承，压缩未指定时直接按 omit 处理", () => {
+  assert.match(settingsSource, /const isDefault = field === "defaultThinkingLevel"/);
+  assert.match(settingsSource, /value=\{isDefault && level == null \? "inherit" : thinkingLevelForProvider\(capabilities, level\)\}/);
+  assert.match(settingsSource, /isDefault \? \[\{ id: "inherit", label: t\("settings\.thinkingModelDefault"\) \}\] : \[\]/);
+  assert.match(settingsSource, /thinkingLevelRow\("compactionThinkingLevel", compactionProvider, compactionModelId\)/);
 });
 
 test("main resolves reasoning from each session's exact selected model", () => {

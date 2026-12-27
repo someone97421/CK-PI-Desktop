@@ -1,4 +1,4 @@
-import { clampThinkingLevel as clampPiThinkingLevel, type Api, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels, type Api, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type {
   ModelCost,
   ModelExperimentalMetadata,
@@ -96,16 +96,6 @@ export type ModelConfig = {
   api?: string;
 };
 
-const THINKING_LEVELS: ThinkingLevel[] = [
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-];
-
 /** Agent bookkeeping value: omit is stored as off so pi-ai does not synthesize a level. */
 export function agentThinkingLevel(level: SessionThinkingLevel): ThinkingLevel {
   return level === "omit" ? "off" : level;
@@ -113,12 +103,15 @@ export function agentThinkingLevel(level: SessionThinkingLevel): ThinkingLevel {
 
 const THINKING_OMITTED = Symbol("pi-desktop.thinkingOmitted");
 
-/** Null the Responses/simple-stream `off` fallback so omit sends no thinking field. */
-export function omitThinkingModel<T extends { thinkingLevelMap?: Partial<Record<string, string | null>> }>(
+/** 只调整请求副本；部分兼容格式即使 off 映射为空也会强制发送关闭开关。 */
+export function omitThinkingModel<T extends { api?: Api; compat?: object; thinkingLevelMap?: Partial<Record<string, string | null>> }>(
   model: T,
 ): T {
   return {
     ...model,
+    ...(model.api === "openai-completions" && {
+      compat: { ...model.compat, thinkingFormat: "openai", supportsReasoningEffort: false },
+    }),
     thinkingLevelMap: { ...model.thinkingLevelMap, off: null },
     [THINKING_OMITTED]: true,
   };
@@ -134,7 +127,7 @@ export function effectiveThinkingLevel(
   model: Model<Api>,
   requested: SessionThinkingLevel,
 ): SessionThinkingLevel {
-  return requested === "omit" ? "omit" : clampPiThinkingLevel(model, requested);
+  return requested !== "omit" && getSupportedThinkingLevels(model).includes(requested) ? requested : "omit";
 }
 
 /** Simple requests encode off by omitting reasoning, unlike Agent bookkeeping. */
@@ -146,24 +139,20 @@ export function requestThinkingLevel(
   return effective === "off" || effective === "omit" ? undefined : effective;
 }
 
-/** Apply the canonical nearest-supported-level rule to catalog metadata. */
+/** 不支持的等级不映射到其他档位，交由服务端决定。 */
 export function clampThinkingLevel(
   capabilities: ThinkingCapabilitySet,
   requested: SessionThinkingLevel,
 ): SessionThinkingLevel {
-  if (!capabilities.supportsReasoning) return "off";
-  if (requested === "omit") return "omit";
-  const supported = new Set(capabilities.supportedThinkingLevels ?? ["off"]);
-  if (supported.has(requested)) return requested;
+  if (requested === "omit" || (!capabilities.supportsReasoning && requested !== "off")) return "omit";
+  return capabilities.supportedThinkingLevels?.includes(requested) ? requested : "omit";
+}
 
-  const requestedIndex = THINKING_LEVELS.indexOf(requested);
-  for (let index = requestedIndex; index < THINKING_LEVELS.length; index += 1) {
-    const candidate = THINKING_LEVELS[index];
-    if (supported.has(candidate)) return candidate;
-  }
-  for (let index = requestedIndex - 1; index >= 0; index -= 1) {
-    const candidate = THINKING_LEVELS[index];
-    if (supported.has(candidate)) return candidate;
-  }
-  return "off";
+/** 简单调用必须同时切换模型映射；只清空 reasoning 会让适配器补回 none。 */
+export function simpleRequestThinking(model: Model<Api>, capabilities: ThinkingCapabilitySet, requested: SessionThinkingLevel) {
+  const level = effectiveThinkingLevel(model, clampThinkingLevel(capabilities, requested));
+  return {
+    model: level === "omit" ? omitThinkingModel(model) : model,
+    reasoning: level === "omit" || level === "off" ? undefined : level,
+  };
 }
