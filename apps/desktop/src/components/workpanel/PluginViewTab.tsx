@@ -7,6 +7,8 @@ import { Button } from "../ui";
 import { usePluginViewSurface } from "./use-plugin-view-surface";
 import { WorkTabEmpty } from "./WorkTabEmpty";
 import { RemotePluginViewTab } from "./RemotePluginViewTab";
+import { RemoteBrowser } from "./RemoteBrowser";
+import { detachRemoteWindow } from "../../lib/remote-window";
 
 /**
  * A plugin-contributed work panel view (ADR 0104).
@@ -20,6 +22,11 @@ import { RemotePluginViewTab } from "./RemotePluginViewTab";
  */
 export function PluginViewTab(props: Parameters<typeof NativePluginViewTab>[0]) {
   if (document.documentElement.dataset.webRemote === "true") {
+    const { pluginId, viewId, sessionId, openTarget, blocked } = props;
+    if (pluginId === "pi.browser" && viewId === "browser" && sessionId) {
+      return <RemoteBrowser sessionId={sessionId} tabId={openTarget?.id} location={openTarget?.location} blocked={blocked}
+        onDetach={(mode, tabId) => detachRemoteWindow(mode, { kind: "browser", sessionId, tabId })} />;
+    }
     return <RemotePluginViewTab key={JSON.stringify([props.pluginId, props.viewId, props.sessionId, props.openTarget?.id])} {...props} />;
   }
   return <NativePluginViewTab {...props} />;

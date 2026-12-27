@@ -1,6 +1,8 @@
 import { readFile, realpath, stat } from "node:fs/promises";
 import { dirname, extname, isAbsolute, relative, resolve } from "node:path";
 import { ErrorCodes, FILE_LINES_ADD_CHANNEL, IPC, parseFileLineReference, normalizeProjectPath } from "@pi-desktop/shared";
+import { resolvePluginLocalizedString } from "@pi-desktop/plugin-sdk";
+import type { BrowserHost } from "./browser-host";
 import { canUseFileLineView, fileLinePathInProject } from "./file-line-reference";
 import type { HostProcess } from "./host-process";
 import type { PluginPanelHost } from "./plugin-panel-host";
@@ -90,7 +92,7 @@ async function viewAsset(root: string, entry: string, requested: unknown, main: 
   }
 }
 
-export async function remotePluginViewSession(host: HostProcess, sessionId: string) {
+async function localViewSession(host: HostProcess, sessionId: string) {
   if (typeof sessionId !== "string" || !sessionId || sessionId.startsWith("remote:")) unavailable();
   const result = await host.call<{ session?: {
     projectPath?: string | null; remoteWorkspace?: unknown; temporaryWorkspacePath?: string | null; worktree?: unknown;
@@ -98,44 +100,72 @@ export async function remotePluginViewSession(host: HostProcess, sessionId: stri
     "session.get", { id: sessionId, messageLimit: 1, contentLimit: 1 },
   );
   const session = result.session;
-  if (!session || session.remoteWorkspace || session.projectPath?.startsWith("remote-project:")) unavailable();
+  if (!session) unavailable();
+  return session.remoteWorkspace || session.projectPath?.startsWith("remote-project:") ? null : session;
+}
+
+export async function remotePluginViewSession(host: HostProcess, sessionId: string) {
+  const session = await localViewSession(host, sessionId);
+  if (!session) unavailable();
   return session;
 }
 
-export function createRemotePluginViewHandler({ plugins, pluginPanels, getHost, pluginActiveInProject }: {
+export function createRemotePluginViewHandler({ plugins, pluginPanels, getHost, pluginActiveInProject, getUpdaterLocale, browserHost }: {
+  getUpdaterLocale: () => string;
+  browserHost: BrowserHost;
   plugins: PluginRuntime;
   pluginPanels: PluginPanelHost;
   getHost: () => HostProcess | null;
   pluginActiveInProject: (pluginId: string, projectPath: string | null) => boolean;
 }) {
   return async (request: unknown) => {
-    const { op, pluginId, viewId, sessionId, path, channel, payload } = (request ?? {}) as Record<string, unknown>;
+    const { op, pluginId, viewId, sessionId, path, channel, payload, streamId } = (request ?? {}) as Record<string, unknown>;
+    if (op === "browser") {
+      if (typeof sessionId !== "string" || !sessionId || typeof streamId !== "string" || !streamId) unavailable();
+      const action = (payload as { action?: unknown } | null)?.action;
+      if (action === "start") {
+        const host = getHost();
+        if (!host) unavailable();
+        const session = await remotePluginViewSession(host, sessionId);
+        if (host !== getHost() || !pluginActiveInProject("pi.browser", session.projectPath ?? null)) unavailable();
+      }
+      return browserHost.remoteBrowser(sessionId, streamId, payload);
+    }
     if ((op !== "open" && op !== "asset" && op !== "invoke") ||
       typeof pluginId !== "string" || typeof viewId !== "string" ||
       typeof sessionId !== "string") unavailable();
     const host = getHost();
     if (!host) throw Object.assign(new Error("Host unavailable"), { errorCode: ErrorCodes.HOST_UNAVAILABLE });
-    const session = await remotePluginViewSession(host, sessionId);
-    const projectPath = session.projectPath ?? null;
+    const panel = viewId === "@panel";
+    // 远端工作区没有本机目录，独立面板只能使用全局插件上下文。
+    const session = panel ? (sessionId ? await localViewSession(host, sessionId) : null)
+      : await remotePluginViewSession(host, sessionId);
+    const projectPath = session?.projectPath ?? null;
     const loaded = plugins.getLoaded(pluginId);
-    const view = loaded?.manifest.contributes?.views?.find((item) => item.id === viewId);
+    const ui = panel ? loaded?.manifest.ui : undefined;
+    const entryPath = panel ? ui?.panel : loaded?.manifest.contributes?.views?.find((item) => item.id === viewId)?.entry;
     const check = () => {
-      if (!loaded || plugins.getLoaded(pluginId) !== loaded || loaded.disposing || !loaded.permissions.has("ui.view") ||
+      if (!loaded || plugins.getLoaded(pluginId) !== loaded || loaded.disposing || !loaded.permissions.has(panel ? "ui.panel" : "ui.view") ||
         getHost() !== host || !pluginActiveInProject(pluginId, projectPath)) unavailable();
     };
-    if (!loaded || !view || !/\.html?$/i.test(view.entry)) unavailable();
+    if (!loaded || !entryPath || !/\.html?$/i.test(entryPath)) unavailable();
     check();
-    const entry = await viewAsset(loaded.path, view.entry, view.entry, loaded.manifest.main);
+    const entry = await viewAsset(loaded.path, entryPath, entryPath, loaded.manifest.main);
     check();
     const composerFileLines = pluginId === "pi.file-manager" && viewId === "manager" && !!projectPath && canUseFileLineView(loaded);
-    if (op === "open") return { entry: view.entry, capabilities: { composerFileLines } };
+    if (op === "open") return {
+      entry: entryPath, capabilities: { composerFileLines },
+      ...(ui ? { panel: { title: resolvePluginLocalizedString(ui.title, getUpdaterLocale(), loaded.manifest.name),
+        width: ui.width ?? 480, height: ui.height ?? 360, resizable: ui.resizable !== false } } : {}),
+    };
     if (op === "asset") {
-      const asset = path === view.entry ? entry : await viewAsset(loaded.path, view.entry, path, loaded.manifest.main);
+      const asset = path === entryPath ? entry : await viewAsset(loaded.path, entryPath, path, loaded.manifest.main);
       const body = (await readFile(asset.path)).toString("base64");
       check();
       return { contentType: asset.contentType, body };
     }
     if (typeof channel !== "string" || !channel || channel.length > 160) unavailable();
+    if (!session) return pluginPanels.invokeRemoteView(pluginId, channel, payload, { sessionId: "", projectPath, workspacePath: null });
     const workspace = await resolveSessionWorkspace(host, sessionId, session);
     if (!isAbsolute(workspace.path)) unavailable();
     check();

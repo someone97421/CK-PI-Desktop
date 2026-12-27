@@ -733,6 +733,55 @@ test("HTML 预览目录链支持相对资源、Windows 路径和 sandbox 来源�
   assert.equal((await fetch(preview)).status, 401);
 });
 
+test("远端插件弹窗无活动会话时使用隔离实例，启动参数不进入地址或宿主窗口", async context => {
+  const { post, token, endpoint } = await fixture(context, { ipcInvoke: (channel, [request]) => {
+    assert.equal(channel, "pi-desktop/remotePluginView");
+    assert.equal(request.viewId, "@panel");
+    assert.equal(request.sessionId, "");
+    if (request.op === "open") return { ok: true, data: { entry: "panel/index.html", panel: { title: "设置", width: 520 } } };
+    assert.equal(request.op, "asset");
+    return { ok: true, data: { contentType: "text/html", body: Buffer.from("<html><head></head></html>").toString("base64") } };
+  } });
+  const input = { pluginId: "fixture", viewId: "@panel", triggerId: "show", payload: "</script>秘密" };
+  const { result } = await (await post("/api/plugin-view/open", input, token)).json();
+  assert.equal(result.width, 520);
+  assert.equal(result.title, "设置");
+  assert.ok(!decodeURIComponent(result.url).includes(input.payload));
+  const html = await (await fetch(endpoint + result.url)).text();
+  assert.ok(html.includes("pi-plugin-view:close") && html.includes("秘密"));
+  assert.ok(!html.includes(input.payload) && !html.includes(token));
+});
+
+test("投屏客户端同序号不共享租约，二进制帧只发回请求方，断开释放各自订阅", async () => {
+  const { createBrowserStreams } = await import("../server/browser-streams.cjs");
+  const calls = [], frames = [], inFlight = new Set();
+  const streams = createBrowserStreams({ inFlight, activeConnection: () => true, log: assert.fail,
+    sendWs: (_, packet) => assert.ok(!packet.error, packet.error),
+    ipcInvoke: async (_, [call]) => {
+      calls.push(call);
+      return { ok: true, data: call.payload.action === "start" ? { tabId: "browser" }
+        : { data: "YQ==", width: 100, height: 80, state: null } };
+    } });
+  const client = () => ({ streams: new Map(), ws: { send: data => frames.push(data) } });
+  const a = client(), b = client();
+  const start = { id: 1, sessionId: "s", request: { action: "start" } };
+  await streams.receive(a, start);
+  await streams.receive(b, start);
+  assert.notEqual(calls[0].streamId, calls[1].streamId);
+  streams.close(a);
+  await Promise.all(inFlight);
+  assert.equal(calls[2].streamId, calls[0].streamId);
+  await streams.receive(b, { id: 1, sessionId: "other", request: { action: "next" } });
+  assert.equal(calls[3].sessionId, "s");
+  assert.equal(calls[3].streamId, calls[1].streamId);
+  assert.equal(frames.length, 1);
+  const end = 4 + frames[0].readUInt32BE();
+  assert.equal(JSON.parse(frames[0].toString("utf8", 4, end)).width, 100);
+  assert.equal(frames[0].toString("utf8", end), "a");
+  streams.close(b);
+  await Promise.all(inFlight);
+});
+
 test("远控插件视图保留相对资源、注入同步桥并隔离设备凭据", async (context) => {
   const input = { pluginId: "fixture.plugin", viewId: "work", sessionId: "session-1" };
   const hostChannel = "pi-desktop/remotePluginView";

@@ -24,7 +24,7 @@
 | COMPAT-008 | 已移除 | `ContextWindowSource` 类型别名 | 2026-11-14 |
 | COMPAT-009 | 已移除 | `PlanProposalStatus` 类型别名 | 2026-11-14 |
 | COMPAT-010 | 保留 | 旧联网搜索消息缺少正文引用位置 | 2026-11-14 |
-| COMPAT-011 | 保留数据、移除旧界面与业务接口 | 局域网远控 V2 | 2026-12-03 |
+| COMPAT-011 | 保留数据、移除旧界面与业务接口 | 局域网远控 V2 | 2026-12-27 |
 | COMPAT-012 | 保留 | 模式运行 schema 29→33 与旧阶段调用 | 2026-11-17 |
 | COMPAT-013 | 保留 | 崩溃留下的转录 EOF 截断行 | 2026-11-17 |
 | COMPAT-014 | 已替换 | 计划审批本地权限偏好 | 2026-11-17 |
@@ -161,6 +161,7 @@
 - **保留数据与入口**：[插件入口](../plugins/lan-remote-control/main.cjs)沿用 `local.lan-remote-control` 的数据目录和 `port`、`bindAddress`、`autoStart` 设置。`bindAddress` 只影响首选直连链接。[认证存储](../plugins/lan-remote-control/server/auth.cjs)沿用 `remote-access.json` version 1 的密码哈希与设备记录，缺少 `password.username` 时读取为 `admin`。保存账号密码时才写入新字段并撤销旧会话，无需批量迁移。
 - **损坏时重置**：读取认证文件时，编码、JSON 或认证记录损坏会直接删除 `remote-access.json`，不留备份，回到未设置密码状态。重新设置后设备需重新登录；不清理端口、自动启动设置或 MCP 数据。文件无法读取或版本不受支持时保留原件。
 - **行为与移除条件**：不复制旧界面、不提供页面回退；Renderer 或宿主转换能力缺失时明确失败。认证与开启意图仍有实际数据依赖，需先提供显式迁移方案并核实数据后才能移除读取。旧界面及业务接口的移除结论保留在本项。
+- **插件弹窗和浏览器投射**：沿用 V2 设备认证。`@panel` 使用 `ui.panel` 和原有视图实例接口；`ready.browserStream` 标记支持按连接订阅的二进制画面。旧客户端忽略新字段，不主动接收画面；新客户端遇到不支持投射的旧插件提示升级，不回退到桌面开窗。
 - **即开即用调整（2026-11-16，插件 2.0.15，源码提交见本项 Git 历史）**：此前插件 2.0.14（桌面源码 `6028bf8f8`）依赖 PATH 中的 Browse 且仅在 `autoStart` 时监听；现由[固定源码构建](../scripts/prepare-builtin-browse.mjs)与[宿主路径解析](../apps/desktop/electron/main/bundled-browse.ts)交付 CLI，既有插件托管 MCP 声明接替用户手写配置。裸 `browse` 优先使用内置路径，显式可执行路径沿原行为；非内置宿主的 bridge 仍可查找 PATH，待不再支持独立插件宿主后评估移除。插件启用时常驻回环通道，`autoStart` 只控制私网远控意图，既有端口、密码及设备文件保持兼容，用户明确禁用插件的状态不被覆盖。
 - **统一登录（2026-11-19）**：替换插件 `2.0.18` 与扩展 `0.0.20` 的专用免密路径。网页和侧栏使用 `/api/login` 提交账号和密码，共用持久化设备会话；删除 `/api/extension-session` 和扩展 ID 设置，旧值不再读取。远控开启监听 `0.0.0.0`，关闭监听 `127.0.0.1`。旧账号兜底需保留至不再支持无用户名的认证文件。回归用例覆盖旧认证文件、同一套账号密码、域名转发和监听切换。
 - **验证依据**：[网络/IPC/资源测试](../plugins/lan-remote-control/scripts/ipc.test.mjs)、[生命周期测试](../plugins/lan-remote-control/scripts/lifecycle.test.mjs)及插件投影/文件/准星回归共 62 项通过，扩展会话与侧栏 20 项、桌面内置插件配置 12 项通过，扩展类型检查与插件 2.0.15 pack 通过。桌面 typecheck 仍有原有 21 项诊断，归一行号后与修改前日志一致。新版桌面由预发布 Actions 构建，真实安装升级、手机与 Chrome 全流程验收尚未进行。最近复核 2026-11-16。

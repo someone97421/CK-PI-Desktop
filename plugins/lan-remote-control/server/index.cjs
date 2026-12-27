@@ -17,6 +17,7 @@ const { OPERATION_META: BROWSE_OPERATIONS } = require("../browse-bridge.cjs");
 const { RESOURCE_SCHEMES, rewriteResourceCsp, rewriteResourceText } = require("./resources.cjs");
 const { fileResponse, fileViewUrl, parseFileViewUrl } = require("./files.cjs");
 const { createPluginViews, PREFIX: PLUGIN_VIEW_PREFIX, HOST_CHANNEL: PLUGIN_VIEW_CHANNEL, HOST_EVENT: PLUGIN_VIEW_EVENT } = require("./plugin-views.cjs");
+const { createBrowserStreams } = require("./browser-streams.cjs");
 
 const WS_PATH = "/ws";
 const AUTH_TIMEOUT_MS = 10_000;
@@ -265,6 +266,8 @@ function createRemoteServer(options = {}) {
 
   // --- websocket plumbing ---------------------------------------------------
 
+  const browserStreams = createBrowserStreams({ ipcInvoke, activeConnection, sendWs, inFlight: state.inFlight, log });
+
   function wsOpen(conn) {
     return conn.ws.readyState === 1;
   }
@@ -309,6 +312,7 @@ function createRemoteServer(options = {}) {
       conn.authTimer = null;
     }
     const removed = state.connections.delete(conn);
+    if (removed) browserStreams.close(conn);
     if (removed && conn.voiceAttached) {
       const task = Promise.resolve().then(() => sidepanelVoice(conn.id, { action: "disconnect" }));
       state.inFlight.add(task);
@@ -326,7 +330,7 @@ function createRemoteServer(options = {}) {
   }
 
   function sendReady(conn) {
-    sendWs(conn, { type: "ready", protocolVersion: 2, connectionId: conn.id,
+    sendWs(conn, { type: "ready", protocolVersion: 2, connectionId: conn.id, browserStream: true,
       device: { id: conn.deviceId, name: conn.device.name }, voice: conn.voice });
   }
 
@@ -403,6 +407,8 @@ function createRemoteServer(options = {}) {
       return;
     }
     switch (message.type) {
+      case "browser-stream":
+        return browserStreams.receive(conn, message);
       case "voice": {
         const { requestId } = message;
         if (!Number.isFinite(requestId)) return wsError(conn, "INVALID_PARAMS", "invalid voice requestId");
@@ -449,6 +455,7 @@ function createRemoteServer(options = {}) {
     const conn = {
       id: crypto.randomUUID(),
       ws,
+      streams: new Map(),
       address: clientAddress(req),
       localVoice: typeof sidepanelVoice === "function" && localVoiceOrigin(req),
       device: null,

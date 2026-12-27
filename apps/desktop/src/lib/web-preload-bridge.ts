@@ -3,6 +3,8 @@ import { createLanPasswordGate } from "./lan-password-gate";
 import type { FileMenuContext } from "./file-menu-extension";
 import { executeWebNativeMenuAction } from "./web-native-menu";
 import { sidepanelVoice } from "./sidepanel-voice";
+import { bindBrowserTransport, receiveBrowserPacket } from "./remote-browser-transport";
+import { detachedTokenKey, setRemoteWindowLogin } from "./remote-window";
 
 declare global {
   interface Window {
@@ -11,7 +13,8 @@ declare global {
     __piDesktopBrowseAction?: (method: BrowseMethod) => Promise<unknown>;
     __piDesktopBrowseStatus?: BrowseStatus;
     __piDesktopPluginViews?: {
-      open: (input: { pluginId: string; viewId: string; sessionId?: string }) => Promise<{ id: string; url: string }>;
+      open: (input: { pluginId: string; viewId: string; sessionId?: string; triggerId?: string; payload?: string }) =>
+        Promise<{ id: string; url: string; title?: string; width?: number; height?: number; resizable?: boolean }>;
       close: (id: string) => Promise<void>;
       addFileLines: (sessionId: string, value: unknown) => void;
     };
@@ -60,10 +63,12 @@ export async function initializeWebPreloadBridge(): Promise<void> {
   const parentOrigin = parent === window ? null : parseExtensionOrigin(params.get("parentOrigin"));
   const sidepanelOrigin = parentOrigin && origin === location.origin && location.ancestorOrigins?.[0] === parentOrigin
     ? parentOrigin : undefined;
-  const storageKey = parentOrigin ? `${TOKEN_KEY}:sidepanel:${parentOrigin}:${origin}`
+  const detached = params.get("surface") === "remote-window";
+  const storageKey = detached ? `${detachedTokenKey}:${origin}` : parentOrigin ? `${TOKEN_KEY}:sidepanel:${parentOrigin}:${origin}`
     : origin === location.origin ? TOKEN_KEY : `${TOKEN_KEY}:${origin}`;
-  const tokenStorages = [() => localStorage, () => sessionStorage];
+  const tokenStorages = detached ? [() => sessionStorage] : [() => localStorage, () => sessionStorage];
   let token = "";
+  setRemoteWindowLogin(origin, () => token);
   for (const storage of tokenStorages) {
     try { token = storage().getItem(storageKey) || ""; } catch { /* 继续尝试其他存储。 */ }
     if (token) break;
@@ -234,9 +239,13 @@ export async function initializeWebPreloadBridge(): Promise<void> {
       }
       const entry = new URL(url, origin);
       if (entry.origin !== origin) throw bridgeError("INVALID_RESPONSE", "插件面板地址无效");
-      return { id, url: entry.href };
+      return { ...response.result, id, url: entry.href };
     },
-    async close(id) { await jsonRequest("/api/plugin-view/close", { id }); },
+    async close(id) {
+      await request("/api/plugin-view/close", {
+        method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }),
+      });
+    },
     addFileLines(sessionId, value) {
       const reference = parseFileLineReference(value);
       if (reference && sessionId === panelSessionId) emit(IPC.event.composerFileLines, [{ sessionId, reference }]);
@@ -320,6 +329,14 @@ export async function initializeWebPreloadBridge(): Promise<void> {
         if (channel === IPC.invoke.pluginSessionActive) {
           const id = (args[0] as { sessionId?: string } | undefined)?.sessionId;
           panelSessionId = typeof id === "string" ? id : null;
+        }
+        if (channel === IPC.invoke.pluginOpenPanel) {
+          const input = typeof args[0] === "string" ? { pluginId: args[0] } : args[0] as { pluginId?: string; triggerId?: string; payload?: string };
+          if (!input?.pluginId) throw bridgeError("INVALID_ARGUMENT", "缺少插件 ID");
+          window.dispatchEvent(new CustomEvent("pi-desktop:open-remote-panel", {
+            detail: { ...input, sessionId: panelSessionId && !/^(remote|native-pi):/.test(panelSessionId) ? panelSessionId : undefined },
+          }));
+          return { ok: true, data: { ok: true } as T };
         }
         if (channel === IPC.invoke.pluginViews) {
           if (!panelSessionId) return { ok: true, data: [] as T };
@@ -464,6 +481,7 @@ export async function initializeWebPreloadBridge(): Promise<void> {
     if (socket && socket.readyState < WebSocket.CLOSING) return;
     gate.connecting();
     const ws = new WebSocket(`${origin.replace(/^http/, "ws")}/ws`);
+    ws.binaryType = "arraybuffer";
     socket = ws;
     const authTimeout = setTimeout(() => ws.close(4000, "ready timeout"), 15_000);
     let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -481,9 +499,11 @@ export async function initializeWebPreloadBridge(): Promise<void> {
     ws.addEventListener("message", (event) => {
       if (socket !== ws) return;
       lastMessage = Date.now();
+      if (event.data instanceof ArrayBuffer) return receiveBrowserPacket(event.data);
       let frame: any;
       try { frame = JSON.parse(String(event.data)); } catch { return; }
       if (frame.type === "ready") {
+        bindBrowserTransport(ws, frame.browserStream === true);
         clearTimeout(authTimeout); attempts = 0;
         connectionId = typeof frame.connectionId === "string" ? frame.connectionId : "";
         status.authenticated = true; status.online = true;
@@ -495,6 +515,7 @@ export async function initializeWebPreloadBridge(): Promise<void> {
         if (!mounted) { mounted = true; resolveReady(); }
         else window.dispatchEvent(new CustomEvent("pi-desktop:remote-reconnected"));
       } else if (frame.type === "voice-result" || frame.type === "voice-event") voice?.receive(frame);
+      else if (frame.type === "browser-stream") receiveBrowserPacket(frame);
       else if (frame.type === "ipc-event" && typeof frame.channel === "string" && Array.isArray(frame.args)) emit(frame.channel, frame.args);
       else if (frame.type === "ping") ws.send(JSON.stringify({ type: "pong", ts: frame.ts }));
       else if (frame.type === "error" && ["UNAUTHORIZED", "FORBIDDEN"].includes(frame.error?.code)) expire();

@@ -141,6 +141,7 @@ export class BrowserPane {
   private bounds = { x: 0, y: 0, width: 0, height: 0 };
   private viewportPinned = false;
   private operationTail: Promise<void> = Promise.resolve();
+  private readonly rendering = new WeakMap<WebContents, { count: number; throttled: boolean }>();
   private onState: (state: BrowserState) => void;
   private fileRoot: string | null = null;
   private watcher: FSWatcher | null = null;
@@ -211,6 +212,22 @@ export class BrowserPane {
     return wc;
   }
 
+  /** 投屏与短时截图可以重叠，最后一个使用者离开才恢复后台限流。 */
+  retainRendering(wc: WebContents): () => void {
+    let entry = this.rendering.get(wc);
+    if (!entry) {
+      entry = { count: 0, throttled: wc.getBackgroundThrottling() };
+      wc.setBackgroundThrottling(false);
+      this.rendering.set(wc, entry);
+    }
+    entry.count++;
+    return () => {
+      if (--entry.count) return;
+      this.rendering.delete(wc);
+      if (!wc.isDestroyed()) wc.setBackgroundThrottling(entry.throttled);
+    };
+  }
+
   /** Captures and pointer input share one page-local viewport owner. */
   captureScreenshot<T>(capture: (wc: WebContents) => Promise<T>): Promise<T> {
     return this.withStableViewport(capture);
@@ -223,14 +240,13 @@ export class BrowserPane {
       if (!wc || wc.isDestroyed() || this.getWebContents() !== wc) {
         throw Object.assign(new Error("browser guest is not available"), { code: "UNAVAILABLE" });
       }
-      const throttled = wc.getBackgroundThrottling();
+      const release = this.retainRendering(wc);
       this.viewportPinned = true;
-      wc.setBackgroundThrottling(false);
       try {
         return await operation(wc);
       } finally {
         this.viewportPinned = false;
-        if (!wc.isDestroyed()) wc.setBackgroundThrottling(throttled);
+        release();
         this.applyBounds();
       }
     });
@@ -254,6 +270,11 @@ export class BrowserPane {
     this.stateEventsEpoch = null;
     this.stateUrl = null;
     this.nativeNavigationPending = false;
+  }
+
+  async prepareBlankPage(): Promise<void> {
+    const wc = this.ensureView().webContents;
+    if (!wc.getURL() && !wc.isLoading()) await wc.loadURL("about:blank");
   }
 
   navigate(raw: string, fileRoot: string | null = null): BrowserState | null {

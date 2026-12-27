@@ -1,0 +1,73 @@
+.remote-panel-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  pointer-events: none;
+}
+
+.remote-panel {
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  pointer-events: auto;
+  color: var(--ds-text-primary);
+  background: var(--ds-bg-elevated-opaque);
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 12px;
+  box-shadow: 0 14px 48px #0003;
+}
+.remote-panel.is-full {
+  inset: 0;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+.remote-panel > header {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: var(--ds-bg-dock-raised);
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  user-select: none;
+}
+.remote-panel > header > span {
+  flex: 1;
+  padding: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  touch-action: none;
+}
+.remote-panel:not(.is-full) > header > span { cursor: move; }
+.remote-panel > header > button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 6px;
+  color: var(--ds-text-secondary);
+  background: transparent;
+  cursor: pointer;
+}
+.remote-panel > header > button:hover { background: var(--ds-bg-hover); color: var(--ds-text-primary); }
+.remote-panel > header > button[aria-pressed="true"] { background: var(--ds-bg-active); color: var(--ds-accent); }
+.remote-panel > header > button:focus-visible { outline: 2px solid var(--ds-focus); }
+.remote-panel.is-mobile {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.remote-panel.is-mobile > header > button { width: 44px; height: 44px; }
+.remote-panel-grip {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 20px;
+  height: 20px;
+  touch-action: none;
+  cursor: nwse-resize;
+  background: linear-gradient(135deg, transparent 52%, var(--ds-text-muted) 53% 58%, var(--ds-bg-elevated-opaque) 59% 68%, var(--ds-text-muted) 69% 74%, var(--ds-bg-elevated-opaque) 75%);
+}

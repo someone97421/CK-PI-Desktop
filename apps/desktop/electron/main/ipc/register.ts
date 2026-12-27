@@ -685,7 +685,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     settleComposerReferences,
     dropPluginFile,
   });
-  const remotePluginView = createRemotePluginViewHandler({ plugins, pluginPanels, getHost, pluginActiveInProject });
+  const remotePluginView = createRemotePluginViewHandler({ plugins, pluginPanels, getHost, pluginActiveInProject, getUpdaterLocale, browserHost });
   registeredIpcHandlers.set(IPC.invoke.remotePluginView, (request) => wrap(() => remotePluginView(request)));
   registerPluginLauncherIpc({
     registrar,

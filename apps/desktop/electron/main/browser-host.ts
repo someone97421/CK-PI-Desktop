@@ -3,6 +3,8 @@ import type { BrowserAction, BrowserState } from "@pi-desktop/shared";
 import type { BrowserPane } from "./browser-view";
 import type { BrowserCookieSyncResult } from "./browser-cookie-sync";
 import { BrowserCdp } from "./browser-cdp";
+import { RemoteBrowser } from "./remote-browser";
+import { parseRemoteBrowserRequest } from "./remote-browser-request";
 import { captureScreenshotWithDeadline, withCdpDeadline } from "./browser-cdp-deadline";
 import type { ElementPickResult } from "./browser-element-picker";
 import { BrowserElementPickSession, type AcceptPick } from "./browser-element-pick-session";
@@ -148,7 +150,7 @@ type BrowserPage = {
   state: BrowserState | null;
   started: boolean;
   navigationVersion: number;
-  navigating: boolean;
+  navigating: Promise<BrowserState | null> | null;
   /** Last time the user showed or the agent operated on the page. */
   usedAt: number;
   /** Agent operations in flight; a page is never released under one. */
@@ -172,6 +174,7 @@ export class BrowserHost {
   private hole: BrowserRect | null = null;
   private holePluginId: string | null = null;
   private readonly elementPick = new BrowserElementPickSession();
+  private readonly remote = new RemoteBrowser<BrowserPage>();
   private idleSweep: ReturnType<typeof setInterval> | null = null;
 
   constructor(deps: BrowserHostDeps) { this.deps = deps; }
@@ -294,7 +297,7 @@ export class BrowserHost {
     if (existing) return existing;
     const page: BrowserPage = {
       key, sessionId, tabId, cdp: new BrowserCdp(), state: null,
-      started: false, navigationVersion: 0, navigating: false,
+      started: false, navigationVersion: 0, navigating: null,
       usedAt: this.now(), operations: 0, released: false, restoring: null,
       pane: this.deps.createPane(
         (state) => {
@@ -417,10 +420,14 @@ export class BrowserHost {
     return target ? this.navigatePage(page, target) : this.stateFor(page);
   }
 
-  private async navigatePage(page: BrowserPage, target: string): Promise<BrowserState | null> {
+  private navigatePage(page: BrowserPage, target: string): Promise<BrowserState | null> {
+    page.navigating = this.loadPage(page, target);
+    return page.navigating;
+  }
+
+  private async loadPage(page: BrowserPage, target: string): Promise<BrowserState | null> {
     this.elementPick.cancel(page);
     const version = ++page.navigationVersion;
-    page.navigating = true;
     page.released = false;
     page.usedAt = this.now();
     this.locations.set(page.key, target);
@@ -435,7 +442,7 @@ export class BrowserHost {
       }
     } catch (error) {
       if (!current()) return null;
-      page.navigating = false;
+      page.navigating = null;
       page.started = false;
       page.state = { url: target, title: "", isLoading: false, canGoBack: false,
         canGoForward: false, loadError: error instanceof Error ? error.message : String(error) };
@@ -449,7 +456,7 @@ export class BrowserHost {
       state = await page.pane.navigateAndWait(target, roots[0] ?? null);
     } catch (error) {
       if (!current()) return null;
-      page.navigating = false;
+      page.navigating = null;
       page.started = false;
       page.state = { url: target, title: "", isLoading: false, canGoBack: false,
         canGoForward: false, loadError: error instanceof Error ? error.message : String(error) };
@@ -458,7 +465,7 @@ export class BrowserHost {
       return null;
     }
     if (!current()) return null;
-    page.navigating = false;
+    page.navigating = null;
     page.started = state !== null;
     page.usedAt = this.now();
     if (state) this.scheduleIdleSweep();
@@ -547,7 +554,7 @@ export class BrowserHost {
     for (const page of this.pages.values()) {
       if (!page.started || page.navigating) continue;
       const state = page.pane.getState();
-      if (page === this.active || page.operations > 0 || state?.isLoading || state?.audible ||
+      if (page === this.active || this.remote.has(page) || page.operations > 0 || state?.isLoading || state?.audible ||
         this.deps.isSessionBusy?.(page.sessionId)) {
         page.usedAt = now;
         continue;
@@ -602,7 +609,7 @@ export class BrowserHost {
     if (!this.deps.isPluginLoaded(BROWSER_PLUGIN_ID)) return [];
     return [...this.pages.values()].filter((page) => page.sessionId === sessionId && page.tabId !== null)
       .map((page) => this.stateFor(page) ?? {
-        url: "", title: "", isLoading: page.navigating, canGoBack: false, canGoForward: false,
+        url: "", title: "", isLoading: !!page.navigating, canGoBack: false, canGoForward: false,
         ...this.contextFor(page),
       });
   }
@@ -610,6 +617,63 @@ export class BrowserHost {
   openExternal(sessionId?: string, tabId?: string): void {
     const page = this.operationPage(sessionId, tabId);
     if (page.started) page.pane.openExternal();
+  }
+
+  async remoteBrowser(sessionId: string, streamId: string, request: unknown): Promise<unknown> {
+    const id = sessionId.trim();
+    if (!id || !streamId.trim()) throw this.unavailableError("缺少浏览器会话或连接标识");
+    const key = this.key(id, streamId);
+    const input = parseRemoteBrowserRequest(request);
+    if (input.action === "stop") {
+      this.remote.stop(key);
+      return { ok: true };
+    }
+    this.assertPluginAvailable();
+    if (input.action === "start") {
+      // 只读桌面选中项，不改动桌面或智能体的标签绑定。
+      const selected = this.selectedTabs.has(id) ? this.selectedTabs.get(id) : this.connectedTabs.get(id);
+      const tab = input.tabId ?? selected ?? DEFAULT_BROWSER_TAB_ID;
+      // 桌面尚未分配资源标签 ID 时，默认页面以 null 为键。
+      const pageId = tab === DEFAULT_BROWSER_TAB_ID && selected === null && !this.pages.has(this.key(id, tab)) ? null : tab;
+      const existing = this.pages.get(this.key(id, pageId));
+      if (!existing && !input.location && tab !== DEFAULT_BROWSER_TAB_ID) {
+        this.remote.stop(key);
+        throw this.unavailableError("浏览器页面不存在且未指定地址");
+      }
+      const page = existing ?? this.pageFor(id, pageId);
+      await this.remote.start(key, page, input, async () => {
+        if (page.navigating) await page.navigating;
+        else if (!page.started) {
+          const location = this.locations.get(page.key) || input.location;
+          if (location) await this.restore(page, location);
+        }
+        if (!page.started && this.pages.get(page.key) === page) {
+          // 新标签或首次导航失败仍要保留可编辑的地址栏。
+          await page.pane.prepareBlankPage();
+          page.started = true;
+          page.released = false;
+          this.scheduleIdleSweep();
+        }
+        return this.requireWebContents(page);
+      });
+      page.usedAt = this.now();
+      return { tabId: tab, state: this.stateFor(page) };
+    }
+    const { page, next } = this.remote.get(key);
+    page.usedAt = this.now();
+    switch (input.action) {
+      case "next":
+        return { ...await next(), state: this.stateFor(page) };
+      case "navigate":
+        await this.navigatePage(page, input.url);
+        break;
+      case "mouse": case "key": case "text":
+        await page.cdp.send(this.requireWebContents(page), input.method, input.params);
+        break;
+      default:
+        page.pane.action(input.action === "stopLoading" ? "stop" : input.action);
+    }
+    return { state: this.stateFor(page) };
   }
 
   private requireWebContents(page: BrowserPage): WebContents {
@@ -729,7 +793,7 @@ export class BrowserHost {
   }
 
   /** Resolve containment roots from the owning session, not the visible UI. */
-  getFileRoots(sessionId?: string): Promise<readonly string[]> {
+  async getFileRoots(sessionId?: string): Promise<readonly string[]> {
     return this.deps.getFileRoots(sessionId);
   }
 
@@ -744,6 +808,7 @@ export class BrowserHost {
     const key = this.key(sessionId, tabId);
     const page = this.pages.get(key);
     if (page) {
+      this.remote.close(page);
       this.elementPick.cancel(page);
       this.pages.delete(key);
       page.navigationVersion += 1;
@@ -790,6 +855,7 @@ export class BrowserHost {
     if (this.idleSweep) clearInterval(this.idleSweep);
     this.idleSweep = null;
     for (const page of this.pages.values()) {
+      this.remote.close(page);
       page.navigationVersion += 1;
       page.cdp.detach(page.pane.getWebContents() ?? undefined);
       page.pane.dispose();

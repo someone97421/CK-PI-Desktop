@@ -24,10 +24,18 @@ const VIEW_CSP = [
   "frame-ancestors 'self' chrome-extension:",
 ].join("; ");
 
-function installBridge(invokeUrl, capabilities) {
+function installBridge(invokeUrl, capabilities, panel) {
   const handlers = new Map();
-  let launcherPayload = null;
+  let launcherPayload = panel?.launch ?? null;
+  if (panel) {
+    document.documentElement.style.setProperty("--pi-plugin-titlebar-height", "0px");
+    window.addEventListener("pointerdown", () => window.parent.postMessage({ type: "pi-plugin-view:open" }, "*"), true);
+  }
   async function invoke(channel, payload = {}) {
+    if (panel && (channel === "ui.closePanel" || channel === "ui.openPanel")) {
+      window.parent.postMessage({ type: channel === "ui.closePanel" ? "pi-plugin-view:close" : "pi-plugin-view:open" }, "*");
+      return { ok: true };
+    }
     const response = await fetch(invokeUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -97,8 +105,8 @@ const OPENING_HTML = /^(?:\uFEFF)?(?:\s|<!--[\s\S]*?-->)*(?:<!doctype\b[^>]*>(?:
 const TAG_OR_RAW_TEXT = /<!--[\s\S]*?-->|<(script|style|textarea|title|xmp|iframe|noembed|noframes)\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?(?:<\/\1\s*>|$)|<\/?[a-z](?:[^>"']|"[^"]*"|'[^']*')*>/gi;
 const META_CSP_ATTR = /(?:^|\s)http-equiv\s*=\s*(?:"content-security-policy"|'content-security-policy'|content-security-policy(?=[\s/>]))/i;
 
-function injectBridge(html, invokeUrl, capabilities) {
-  const args = JSON.stringify([invokeUrl, capabilities ?? null]).replace(/</g, "\\u003c");
+function injectBridge(html, invokeUrl, capabilities, panel) {
+  const args = JSON.stringify([invokeUrl, capabilities ?? null, panel ?? null]).replace(/</g, "\\u003c");
   const script = `<script>(${installBridge.toString()})(...${args});</script>`;
   const source = html.replace(TAG_OR_RAW_TEXT, (tag) => {
     return /^<meta\b/i.test(tag) && META_CSP_ATTR.test(tag) ? "" : tag;
@@ -181,8 +189,9 @@ function createPluginViews({ ipcInvoke, authenticate, deviceActive, currentGener
       if (view?.deviceId === device.id) views.delete(id);
       return http.sendResult(res, { closed: view?.deviceId === device.id });
     }
-    const { pluginId, viewId, sessionId } = body.value;
-    if (![pluginId, viewId, sessionId].every((value) => typeof value === "string" && value.trim())) {
+    const { pluginId, viewId, sessionId = "", triggerId, payload } = body.value;
+    if (![pluginId, viewId].every(value => typeof value === "string" && value.trim()) ||
+        typeof sessionId !== "string" || (viewId !== "@panel" && !sessionId.trim())) {
       return http.sendError(res, 400, "INVALID_PARAMS", "pluginId, viewId and sessionId are required");
     }
     if (typeof ipcInvoke !== "function") return http.sendError(res, 501, "UNSUPPORTED", "host IPC invoke is unavailable");
@@ -202,8 +211,12 @@ function createPluginViews({ ipcInvoke, authenticate, deviceActive, currentGener
       if (!relativePath(result?.entry)) throw new Error("invalid plugin view entry");
       const entry = result.entry.split("/").map(encodeURIComponent).join("/");
       view.capabilities = result.capabilities;
+      if (viewId === "@panel") {
+        if (!result.panel) throw new Error("当前主程序不支持远端插件弹窗");
+        view.panel = { launch: typeof triggerId === "string" && typeof payload === "string" ? { triggerId, payload } : null };
+      }
       view.ready = true;
-      http.sendResult(res, { id, url: `${PREFIX}${id}/asset/${entry}` });
+      http.sendResult(res, { ...result.panel, id, url: `${PREFIX}${id}/asset/${entry}` });
     } finally {
       if (!view.ready) views.delete(id);
     }
@@ -253,7 +266,7 @@ function createPluginViews({ ipcInvoke, authenticate, deviceActive, currentGener
     if (typeof result?.contentType !== "string" || typeof result.body !== "string") throw new Error("invalid plugin view asset response");
     const html = /^text\/html(?:\s*;|$)/i.test(result.contentType);
     const content = Buffer.from(result.body, "base64");
-    const bytes = html ? Buffer.from(injectBridge(content.toString("utf8"), `${PREFIX}${id}/invoke`, view.capabilities)) : content;
+    const bytes = html ? Buffer.from(injectBridge(content.toString("utf8"), `${PREFIX}${id}/invoke`, view.capabilities, view.panel)) : content;
     res.writeHead(200, { "Content-Type": html ? "text/html; charset=utf-8" : result.contentType, "Content-Length": String(bytes.length) });
     res.end(req.method === "HEAD" ? undefined : bytes);
   }

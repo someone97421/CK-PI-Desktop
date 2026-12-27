@@ -7,6 +7,7 @@ import { remoteEn, remoteZh } from "./locales/remote";
 import { MAC_TRAFFIC_LIGHT_EDGE_DIP } from "@pi-desktop/shared";
 import { installScrollbarReveal } from "./lib/scrollbar-reveal";
 import { initializeWebPreloadBridge } from "./lib/web-preload-bridge";
+import { detachedTarget, detachRemoteWindow } from "./lib/remote-window";
 import "./styles/globals.css";
 import { installDevReactMeasureGuard } from "./lib/dev-react-measure-guard";
 
@@ -22,10 +23,10 @@ async function bootRenderer() {
     await import("./features/computer-use/ComputerCursor");
     return;
   }
-  const [{ default: App }, { PluginLauncher }, { initLanguageSync, resolveOsLocale }] = await Promise.all([
-    import("./App"), import("./components/PluginLauncher"), import("./lib/app-language"),
-  ]);
-  if (document.documentElement.dataset.webRemote === "true") {
+  const web = document.documentElement.dataset.webRemote === "true";
+  const target = web ? detachedTarget() : undefined;
+  const { initLanguageSync, resolveOsLocale } = await import("./lib/app-language");
+  if (web && !target) {
     const { createRefreshCoordinator } = await import("./lib/refresh-coordinator");
     const refresh = createRefreshCoordinator(async () => {
       const [{ useAppStore }, { api }, { refreshRemoteSessionState }] = await Promise.all([
@@ -63,11 +64,26 @@ async function bootRenderer() {
   initLanguageSync();
 
   try {
-    ReactDOM.createRoot(rootEl).render(
-      <React.StrictMode>
-        {rendererSurface === "plugin-launcher" ? <PluginLauncher /> : <App />}
-      </React.StrictMode>,
-    );
+    let content: React.ReactNode;
+    if (target?.kind === "browser") {
+      const { RemoteBrowser } = await import("./components/workpanel/RemoteBrowser");
+      document.title = locale === "zh-CN" ? "远程浏览器" : "Remote browser";
+      content = <RemoteBrowser sessionId={target.sessionId} tabId={target.tabId} />;
+    } else if (rendererSurface === "plugin-launcher") {
+      const { PluginLauncher } = await import("./components/PluginLauncher");
+      content = <PluginLauncher />;
+    } else {
+      if (!target) {
+        const { default: App } = await import("./App");
+        content = <App />;
+      }
+      if (web) {
+        const { RemotePanels } = await import("./components/remote/RemotePanels");
+        content = <>{content}<RemotePanels standalone={target?.request}
+          onDetach={(mode, request) => detachRemoteWindow(mode, { kind: "panel", request })} /></>;
+      }
+    }
+    ReactDOM.createRoot(rootEl).render(<React.StrictMode>{content}</React.StrictMode>);
   } catch (error) {
     const crashCatalog = catalogs[resolveLocale(i18n.resolvedLanguage ?? i18n.language ?? locale)];
     const panel = document.createElement("div");

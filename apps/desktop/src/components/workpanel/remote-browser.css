@@ -1,0 +1,124 @@
+.remote-browser {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--ds-bg-dock);
+  color: var(--ds-text-primary);
+  font-size: var(--text-sm);
+  container-type: inline-size;
+}
+
+.remote-browser-bar {
+  --control: 28px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--ds-border-subtle);
+  background: var(--ds-bg-dock-raised);
+}
+
+.remote-browser-bar > button {
+  display: grid;
+  place-items: center;
+  flex: 0 0 var(--control);
+  height: var(--control);
+  border: 0;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  color: var(--ds-text-muted);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.remote-browser-bar > button:disabled { opacity: .35; cursor: default; }
+.remote-browser-bar > button:enabled:hover {
+  color: var(--ds-text-primary);
+  background: var(--ds-bg-hover);
+}
+.remote-browser-bar > button:is(:enabled:active, [aria-pressed="true"]) {
+  color: var(--ds-text-primary);
+  background: color-mix(in oklab, currentColor 12%, transparent);
+}
+.remote-browser-bar > button:focus-visible,
+.remote-browser-bar input:focus {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: -2px;
+}
+.remote-browser-bar form { min-width: 0; flex: 1; }
+.remote-browser-bar input {
+  width: 100%;
+  height: var(--control);
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: var(--radius-full);
+  font: inherit;
+  color: inherit;
+  background: color-mix(in oklab, currentColor 4%, transparent);
+}
+.remote-browser-bar[data-loading="true"] input {
+  border-color: color-mix(in oklab, var(--ds-accent) 50%, transparent);
+}
+
+.remote-browser-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  container-type: size;
+  display: grid;
+  place-items: center;
+}
+.remote-browser-stage canvas {
+  width: min(100cqw, 100cqh * var(--viewport-ratio));
+  height: min(100cqh, 100cqw / var(--viewport-ratio));
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.remote-browser-stage textarea {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+  font-size: 16px;
+}
+.remote-browser-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  overflow: auto;
+  padding: 16px;
+  gap: 8px;
+  color: var(--ds-text-muted);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.remote-browser-status small { max-width: 44ch; font-size: var(--text-sm); }
+.remote-browser-status[role="alert"] span { color: var(--ds-text-primary); }
+
+@media (pointer: coarse) {
+  .remote-browser-bar { --control: 36px; gap: 2px; padding: 4px; }
+  .remote-browser-bar input { font-size: 16px; }
+}
+@container (width < 328px) {
+  .remote-browser-bar { flex-wrap: wrap; justify-content: space-between; }
+  .remote-browser-bar form { order: -1; flex-basis: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .remote-browser-bar > button { transition: none; }
+}

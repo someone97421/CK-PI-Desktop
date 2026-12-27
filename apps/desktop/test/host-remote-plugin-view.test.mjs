@@ -27,11 +27,12 @@ function makeHandler(path, manifest) {
   const invoke = createRemotePluginViewHandler({
     plugins: { getLoaded: (id) => id === manifest.id ? plugin : undefined },
     pluginPanels: { invokeRemoteView: async (...args) => { calls.push(args); return { ok: true }; } },
+    getUpdaterLocale: () => "zh-CN",
     getHost: () => host,
     pluginActiveInProject: (id, project) => id === manifest.id && project === projectPath,
   });
   return {
-    calls, projectPath, workspacePath,
+    calls, projectPath, workspacePath, plugin,
     request: (op, options) => invoke({ op, pluginId: manifest.id, viewId: manifest.contributes.views[0].id, sessionId: "s1", ...options }),
   };
 }
@@ -76,6 +77,19 @@ async function fixture(t) {
   const manifest = { id: "test.panel", main: "assets/main.js", contributes: { views: [{ id: "panel", entry: "index.html" }] } };
   return { ...makeHandler(root, manifest), files };
 }
+
+test("弹窗使用独立的 ui.panel 权限和清单尺寸，不借用工作面板授权", async t => {
+  const { plugin, request, calls, workspacePath } = await fixture(t);
+  const target = { viewId: "@panel" };
+  plugin.manifest.ui = { panel: "index.html", title: "设置", width: 512, height: 440 };
+  await assert.rejects(request("open", target));
+  plugin.permissions = new Set(["ui.panel"]);
+  assert.deepEqual((await request("open", target)).panel, { title: "设置", width: 512, height: 440, resizable: true });
+  await assert.rejects(request("open"));
+  await assert.rejects(request("asset", { ...target, path: "assets/main.js" }));
+  await request("invoke", { ...target, channel: "workspace.get" });
+  assert.equal(calls.at(-1)[3].workspacePath, workspacePath);
+});
 
 test("根目录面板开放入口、显式脚本和样式以及构建静态资源", async (t) => {
   const { request, files } = await fixture(t);

@@ -384,10 +384,10 @@ export class PluginPanelHost {
     pluginId: string,
     channel: string,
     payload: unknown,
-    scope: { sessionId: string; projectPath: string | null; workspacePath: string },
+    scope: { sessionId: string; projectPath: string | null; workspacePath: string | null },
   ): Promise<unknown> {
     const { workspacePath, sessionId, projectPath } = scope;
-    const workspaceScope = { path: workspacePath, name: basename(workspacePath) || workspacePath };
+    const workspaceScope = workspacePath ? { path: workspacePath, name: basename(workspacePath) || workspacePath } : null;
     const input = payload && typeof payload === "object" ? payload as Record<string, unknown> : undefined;
     return this.bridge(pluginId, channel, input, {
       workspaceScope,

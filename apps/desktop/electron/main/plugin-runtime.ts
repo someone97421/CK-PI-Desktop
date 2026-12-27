@@ -318,7 +318,7 @@ export type PluginPanelBridgeContext = {
   remoteSession?: PluginActiveSession;
 };
 
-const remotePanelWorkspace = new AsyncLocalStorage<string>();
+const remotePanelWorkspace = new AsyncLocalStorage<string | null>();
 
 /** Transport to one plugin host process (ADR 0008). */
 export type PluginProcessHandle = {
@@ -874,7 +874,7 @@ type PendingCall = {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
-  panelWorkspace?: string;
+  panelWorkspace?: string | null;
 };
 
 export type LoadedPlugin = {
@@ -2818,8 +2818,9 @@ export class PluginRuntime {
       const invoke = () => this.toolInvocations.withoutContext(() =>
         this.invokePanelWithoutToolContext(pluginId, channel, payload, context, gestureToken),
       );
-      return await (context?.remoteSession && context.workspaceScope
-        ? remotePanelWorkspace.run(context.workspaceScope.path, invoke)
+      // 无会话的远端设置面板也要隔离，不能借用桌面当前目录。
+      return await (context?.remoteSession
+        ? remotePanelWorkspace.run(context.workspaceScope?.path ?? null, invoke)
         : invoke());
     } finally {
       this.endUserGesture(pluginId, gestureToken);
