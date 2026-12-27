@@ -3,7 +3,7 @@ import type { BrowserCdp } from "./browser-cdp";
 import type { BrowserPane } from "./browser-view";
 
 type Frame = { data: string; width: number; height: number };
-type Page = { pane: BrowserPane; cdp: BrowserCdp };
+type Page = { pane?: Pick<BrowserPane, "retainRendering">; cdp: BrowserCdp };
 type Lease = {
   cursor: number;
   timer: NodeJS.Timeout;
@@ -29,7 +29,7 @@ class Cast {
   async start(page: Page, wc: WebContents, width: number, height: number, end: () => void): Promise<void> {
     await page.cdp.attach(wc);
     if (!this.leases.size) return;
-    const release = page.pane.retainRendering(wc);
+    const release = page.pane?.retainRendering(wc);
     const debug = wc.debugger;
     const message = (_event: unknown, method: string, params: Record<string, unknown>) => {
       if (method !== "Page.screencastFrame") return;
@@ -55,10 +55,11 @@ class Cast {
           if (page.cdp.isAttached(wc)) console.warn("浏览器停止投屏失败", error);
         });
       }
-      release();
+      release?.();
     };
     await debug.sendCommand("Page.startScreencast", {
-      format: "jpeg", quality: 70, maxWidth: width, maxHeight: height,
+      // 独立画布窗口随远端同步调整尺寸，不能用首次连接的窄屏尺寸限制后续帧。
+      format: "jpeg", quality: 70, ...(page.pane ? { maxWidth: width, maxHeight: height } : {}),
     });
     if (!this.leases.size || this.frame) return;
     // 静态页面不一定重绘；补一张首屏，不能覆盖先到达的实时帧。
@@ -104,6 +105,12 @@ export class RemoteBrowser<PageType extends Page> {
   private readonly streams = new Map<string, { page: PageType; cast: Cast; lease: Lease }>();
   private readonly casts = new Map<PageType, Cast>();
 
+  private readonly onIdle?: (page: PageType) => void;
+
+  constructor(onIdle?: (page: PageType) => void) { this.onIdle = onIdle; }
+
+  owns(key: string): boolean { return this.streams.has(key); }
+
   has(page: PageType): boolean { return this.casts.has(page); }
 
   async start(key: string, page: PageType, size: { width: number; height: number }, prepare: () => Promise<WebContents>): Promise<void> {
@@ -148,6 +155,7 @@ export class RemoteBrowser<PageType extends Page> {
     if (!cast.leases.size) {
       this.casts.delete(page);
       cast.close();
+      this.onIdle?.(page);
     }
   }
 

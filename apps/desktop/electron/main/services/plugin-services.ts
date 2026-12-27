@@ -211,10 +211,10 @@ export function createPluginServices({
           }
           if (channel === "fs.reveal") shell.showItemInFolder(target);
           else if (channel === "fs.openInBrowser") {
-            if (context.remoteSession) throw new Error("Opening a native browser view requires the desktop");
             if (![".html", ".htm", ".xhtml"].includes(extname(target).toLowerCase())) {
               throw new Error("only HTML files can be opened in the Browser");
             }
+            if (context.remoteSession) return { ok: true, path: target };
             await openFileInBrowser(target);
           } else {
             const error = await shell.openPath(target);
@@ -232,23 +232,25 @@ export function createPluginServices({
             const loaded = plugins.getLoaded(pluginId);
             const root = workspacePath === undefined ? getWorkspacePath() : workspacePath;
             const revision = pluginSession.getSelectionRevision();
-            const visible = () => pluginViews.isVisibleViewSender(sender, FILE_LINES_VIEW_KEY);
-            if (!root || !visible() || !canUseFileLineView(loaded) || !pluginActiveInProject(pluginId, root)) {
+            const remote = context.remoteSession;
+            const visible = () => remote ? pluginActiveInProject(pluginId, remote.projectPath) : pluginViews.isVisibleViewSender(sender, FILE_LINES_VIEW_KEY);
+            if (!root || !visible() || !canUseFileLineView(loaded) || (!remote && !pluginActiveInProject(pluginId, root))) {
               throw new Error("File Manager unavailable");
             }
             const result = await plugins.invokePanelBridge(pluginId, channel, { ...payload, workspacePath: root },
               { ...context, workspaceScope: workspace });
             if (!result || typeof result !== "object" || !("ok" in result) || !result.ok) return result;
-            const selected = pluginSession.snapshot();
+            const selected = remote ?? pluginSession.snapshot();
             if (!("path" in result) || typeof result.path !== "string" ||
                 (payload.sessionDirectory !== undefined
                   ? !selected || !await isSessionDirectoryFile(dataDir, selected.sessionId, result.path)
                   : !fileLinePathInProject(result.path, root, undefined, root === getWorkspacePath() ? currentProjectKey() : undefined))) {
               throw new Error("File outside the active workspace");
             }
-            if (!visible() || pluginSession.getSelectionRevision() !== revision || plugins.getLoaded(pluginId) !== loaded) {
+            if (!visible() || (!remote && pluginSession.getSelectionRevision() !== revision) || plugins.getLoaded(pluginId) !== loaded) {
               throw new Error("File Manager selection changed");
             }
+            if (remote) return { ok: true, workspace: remote.projectPath ?? root, path: result.path };
             // 新任务没有会话 ID，仍由渲染端按当前草稿目录核对归属。
             sendToRenderer(IPC.event.composerFile, {
               sessionId: selected?.sessionId ?? null, workspace: root, path: result.path,
@@ -947,6 +949,8 @@ export function createPluginServices({
         references: staged.map((file) => ({ file })),
       });
     },
+    captureRemoteCanvas: (input, id) => pluginViews.remoteCanvas.captureForTool(input, id),
+    revealRemoteCanvas: (sessionId, id, location) => pluginViews.remoteCanvas.reveal(sessionId, id, location),
     captureView: async (pluginId, input) => {
       const selection = pluginSession.getSelectionRevision();
       const captured = await pluginViews.capture(pluginId, input, pluginSession.snapshot()?.projectPath ?? null);

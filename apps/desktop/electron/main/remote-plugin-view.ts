@@ -6,6 +6,8 @@ import type { BrowserHost } from "./browser-host";
 import { canUseFileLineView, fileLinePathInProject } from "./file-line-reference";
 import type { HostProcess } from "./host-process";
 import type { PluginPanelHost } from "./plugin-panel-host";
+import type { PluginViewHost } from "./plugin-view-host";
+import { pluginViewScope, resolvePluginViewInstance } from "./plugin-view-scope";
 import type { PluginRuntime } from "./plugin-runtime";
 import { resolveSessionWorkspace } from "./runtime/session-workspace";
 
@@ -110,7 +112,10 @@ export async function remotePluginViewSession(host: HostProcess, sessionId: stri
   return session;
 }
 
-export function createRemotePluginViewHandler({ plugins, pluginPanels, getHost, pluginActiveInProject, getUpdaterLocale, browserHost }: {
+export function createRemotePluginViewHandler({ plugins, pluginPanels, getHost, pluginActiveInProject, getUpdaterLocale, browserHost, pluginViews, dataDir, getPluginPanelTheme }: {
+  dataDir: string;
+  pluginViews: PluginViewHost;
+  getPluginPanelTheme: () => "dark" | "light";
   getUpdaterLocale: () => string;
   browserHost: BrowserHost;
   plugins: PluginRuntime;
@@ -122,11 +127,35 @@ export function createRemotePluginViewHandler({ plugins, pluginPanels, getHost, 
     const { op, pluginId, viewId, sessionId, path, channel, payload, streamId } = (request ?? {}) as Record<string, unknown>;
     if (op === "browser") {
       if (typeof sessionId !== "string" || !sessionId || typeof streamId !== "string" || !streamId) unavailable();
-      const action = (payload as { action?: unknown } | null)?.action;
+      const input = (payload ?? {}) as Record<string, unknown>;
+      const { action } = input;
+      const canvasKey = JSON.stringify([sessionId, streamId]);
+      if (pluginViews.remoteCanvas.owns(canvasKey)) return pluginViews.remoteCanvas.control(canvasKey, input);
       if (action === "start") {
         const host = getHost();
         if (!host) unavailable();
         const session = await remotePluginViewSession(host, sessionId);
+        if (input.surface === "canvas") {
+          const id = "local.canvas-bridge";
+          const loaded = plugins.getLoaded(id);
+          const view = loaded?.manifest.contributes?.views?.find(item => item.id === "canvas");
+          if (!loaded || !view || view.scope !== "session") unavailable();
+          const projectPath = session.projectPath ?? null;
+          const check = () => {
+            if (getHost() !== host || plugins.getLoaded(id) !== loaded || loaded.disposing ||
+                !loaded.permissions.has("ui.view") || !pluginActiveInProject(id, projectPath)) unavailable();
+          };
+          check();
+          const entry = await viewAsset(loaded.path, view.entry, view.entry, loaded.manifest.main);
+          check();
+          return pluginViews.remoteCanvas.start(canvasKey, input, {
+            pluginId: id, viewId: view.id, htmlPath: entry.path, dataDir, check,
+            context: { scope: "session", sessionId, projectPath },
+            theme: getPluginPanelTheme(), locale: getUpdaterLocale(),
+            netDomains: loaded.manifest.net?.domains, netAnyHost: loaded.permissions.has("net.anyHost"),
+            invoke: (name, body) => pluginPanels.invokeRemoteView(id, name, body, { sessionId, projectPath, workspacePath: null }),
+          });
+        }
         if (host !== getHost() || !pluginActiveInProject("pi.browser", session.projectPath ?? null)) unavailable();
       }
       return browserHost.remoteBrowser(sessionId, streamId, payload);
@@ -143,7 +172,8 @@ export function createRemotePluginViewHandler({ plugins, pluginPanels, getHost, 
     const projectPath = session?.projectPath ?? null;
     const loaded = plugins.getLoaded(pluginId);
     const ui = panel ? loaded?.manifest.ui : undefined;
-    const entryPath = panel ? ui?.panel : loaded?.manifest.contributes?.views?.find((item) => item.id === viewId)?.entry;
+    const view = panel ? undefined : loaded?.manifest.contributes?.views?.find(item => item.id === viewId);
+    const entryPath = ui?.panel ?? view?.entry;
     const check = () => {
       if (!loaded || plugins.getLoaded(pluginId) !== loaded || loaded.disposing || !loaded.permissions.has(panel ? "ui.panel" : "ui.view") ||
         getHost() !== host || !pluginActiveInProject(pluginId, projectPath)) unavailable();
@@ -152,14 +182,23 @@ export function createRemotePluginViewHandler({ plugins, pluginPanels, getHost, 
     check();
     const entry = await viewAsset(loaded.path, entryPath, entryPath, loaded.manifest.main);
     check();
-    const composerFileLines = pluginId === "pi.file-manager" && viewId === "manager" && !!projectPath && canUseFileLineView(loaded);
-    if (op === "open") return {
-      entry: entryPath, capabilities: { composerFileLines },
-      ...(ui ? { panel: { title: resolvePluginLocalizedString(ui.title, getUpdaterLocale(), loaded.manifest.name),
-        width: ui.width ?? 480, height: ui.height ?? 360, resizable: ui.resizable !== false } } : {}),
-    };
+    const files = pluginId === "pi.file-manager" && viewId === "manager";
+    const composerFileLines = files && !!(projectPath || session?.temporaryWorkspacePath) && canUseFileLineView(loaded);
+    const pet = panel && pluginId === "local.codex-pet";
+    if (op === "open") {
+      const instance = resolvePluginViewInstance(pluginViewScope(view), { projectPath, sessionId });
+      if ("error" in instance) unavailable();
+      return {
+        entry: entryPath, context: instance.context,
+        capabilities: { composerFileLines, remoteFiles: files, terminalLinks: pluginId === "cc.fee.pi-terminal" && viewId === "terminal", embeddedWidget: pet },
+        ...(ui ? { panel: { title: resolvePluginLocalizedString(ui.title, getUpdaterLocale(), loaded.manifest.name),
+          width: pet ? 680 : ui.width ?? 480, height: pet ? 560 : ui.height ?? 360, resizable: pet || ui.resizable !== false } } : {}),
+      };
+    }
     if (op === "asset") {
-      const asset = path === entryPath ? entry : await viewAsset(loaded.path, entryPath, path, loaded.manifest.main);
+      // 宠物面板与渲染扩展共用这两个前端模块，其余根目录文件仍不作为视图资源。
+      const assetEntry = pet && (path === "shared/geometry.js" || path === "shared/format.js") ? path : entryPath;
+      const asset = path === entryPath ? entry : await viewAsset(loaded.path, assetEntry, path, loaded.manifest.main);
       const body = (await readFile(asset.path)).toString("base64");
       check();
       return { contentType: asset.contentType, body };
@@ -172,11 +211,12 @@ export function createRemotePluginViewHandler({ plugins, pluginPanels, getHost, 
     if (channel === FILE_LINES_ADD_CHANNEL) {
       const reference = parseFileLineReference(payload);
       if (!composerFileLines || !reference ||
-        !projectPath || normalizeProjectPath(reference.workspace) !== normalizeProjectPath(workspace.path) ||
+        normalizeProjectPath(reference.workspace) !== normalizeProjectPath(workspace.path) ||
         !fileLinePathInProject(reference.path, workspace.path)) unavailable();
-      return { ok: true, reference };
+      return { ok: true, reference: { ...reference, workspace: projectPath ?? workspace.path } };
     }
-    return pluginPanels.invokeRemoteView(pluginId, channel, payload, {
+    const body = view?.scope === "session" ? { ...(payload as Record<string, unknown>), sessionId } : payload;
+    return pluginPanels.invokeRemoteView(pluginId, channel, body, {
       sessionId, projectPath, workspacePath: workspace.path,
     });
   };

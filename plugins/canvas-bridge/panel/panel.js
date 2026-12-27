@@ -161,6 +161,8 @@ async function apply(next, restoreProject = null) {
   el('profiles').replaceChildren(new Option('新连接', ''), ...next.profiles.map(item =>
     new Option([item.address, item.username].filter(Boolean).join(' · '), item.id)));
   el('historyRow').hidden = !next.profiles.length;
+  // 系统下拉弹窗不在页面投屏里，远控改用页内列表。
+  if (query.has('piRemoteCanvas')) el('profiles').size = Math.min(4, next.profiles.length + 1);
   const selected = profile(next.activeProfileId || previous);
   if (selected && (next.status === 'connected' || !el('address').value || selected.id === previous)) selectProfile(selected);
   closeEmbed();

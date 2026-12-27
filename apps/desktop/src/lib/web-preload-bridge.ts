@@ -17,6 +17,7 @@ declare global {
         Promise<{ id: string; url: string; title?: string; width?: number; height?: number; resizable?: boolean }>;
       close: (id: string) => Promise<void>;
       addFileLines: (sessionId: string, value: unknown) => void;
+      fileAction: (id: string, sessionId: string, channel: "fm.composerFile" | "fs.openInBrowser", payload: unknown) => Promise<string>;
     };
   }
 }
@@ -249,6 +250,16 @@ export async function initializeWebPreloadBridge(): Promise<void> {
     addFileLines(sessionId, value) {
       const reference = parseFileLineReference(value);
       if (reference && sessionId === panelSessionId) emit(IPC.event.composerFileLines, [{ sessionId, reference }]);
+    },
+    async fileAction(id, sessionId, channel, payload) {
+      if (sessionId !== panelSessionId) throw bridgeError("SESSION_CHANGED", "会话已切换");
+      const { result } = await jsonRequest(`/api/plugin-view/${id}/invoke`, { channel, payload }, false);
+      if (sessionId !== panelSessionId) throw bridgeError("SESSION_CHANGED", "会话已切换");
+      if (!result?.ok || typeof result.path !== "string") throw bridgeError("INVALID_RESPONSE", result?.message || "文件操作失败");
+      if (channel === "fm.composerFile") {
+        emit(IPC.event.composerFile, [{ sessionId, path: result.path, workspace: result.workspace }]);
+      }
+      return result.path;
     },
   };
   window.__piDesktopReadRemoteFile = async (context: FileMenuContext) => {

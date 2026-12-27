@@ -318,7 +318,8 @@ export type PluginPanelBridgeContext = {
   remoteSession?: PluginActiveSession;
 };
 
-const remotePanelWorkspace = new AsyncLocalStorage<string | null>();
+type RemotePanelWorkspace = { path: string | null; session: PluginActiveSession };
+const remotePanelWorkspace = new AsyncLocalStorage<RemotePanelWorkspace>();
 
 /** Transport to one plugin host process (ADR 0008). */
 export type PluginProcessHandle = {
@@ -569,7 +570,7 @@ export type PluginHostServices = PluginWorkspaceServices & {
   };
   getActiveSession?: () => PluginActiveSession | null;
   artifacts?: ArtifactDependencies;
-  getActiveDirectory?: (pluginId: string) => Promise<PluginSessionDirectory | null>;
+  getActiveDirectory?: (pluginId: string, remote?: PluginActiveSession) => Promise<PluginSessionDirectory | null>;
   /**
    * Whether a plugin's contributions still apply to the shell's current
    * project. The same scope check every view IPC applies, so a project-scoped
@@ -594,6 +595,8 @@ export type PluginHostServices = PluginWorkspaceServices & {
   suggestComposer?: (offer: ComposerSuggestionOffer) => Promise<ComposerSuggestionOutcome>;
   /** `pi.composer.clearSuggestion`: drop this plugin's own line. */
   captureView?: (pluginId: string, input: PluginViewCaptureInput) => Promise<PluginViewCaptureResult>;
+  captureRemoteCanvas?: (input: PluginViewCaptureInput, remoteCanvasId: number) => Promise<PluginViewCaptureResult>;
+  revealRemoteCanvas?: (sessionId: string, id: number, location: string) => void;
   insertComposerAttachments?: (pluginId: string, input: PluginInsertAttachmentsInput) => Promise<PluginInsertAttachmentsResult>;
   insertComposerReferences?: (input: Omit<import("@pi-desktop/shared").PluginReferenceOffer, "requestId" | "expiresAt">) => Promise<PluginInsertReferencesResult>;
   clearComposerSuggestion?: (pluginId: string, sessionId?: string) => void;
@@ -874,7 +877,7 @@ type PendingCall = {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
-  panelWorkspace?: string | null;
+  panelWorkspace?: RemotePanelWorkspace;
 };
 
 export type LoadedPlugin = {
@@ -2820,7 +2823,7 @@ export class PluginRuntime {
       );
       // 无会话的远端设置面板也要隔离，不能借用桌面当前目录。
       return await (context?.remoteSession
-        ? remotePanelWorkspace.run(context.workspaceScope?.path ?? null, invoke)
+        ? remotePanelWorkspace.run({ path: context.workspaceScope?.path ?? null, session: context.remoteSession }, invoke)
         : invoke());
     } finally {
       this.endUserGesture(pluginId, gestureToken);
@@ -3622,11 +3625,12 @@ export class PluginRuntime {
         return this.readActiveSession(loaded);
       case "session.getActiveDirectory": {
         this.assertPermission(loaded, "fs.read");
-        if (loaded.fsPolicy.read?.root !== "workspace" || !this.services.isPluginActiveInProject?.(pluginId)) {
+        const remote = remotePanelWorkspace.getStore()?.session;
+        if (loaded.fsPolicy.read?.root !== "workspace" || (!remote && !this.services.isPluginActiveInProject?.(pluginId))) {
           throw apiError("PERMISSION_DENIED", "active workspace read scope required");
         }
-        const directory = await this.services.getActiveDirectory?.(pluginId);
-        if (this.loaded.get(pluginId) !== loaded || loaded.disposing || !this.services.isPluginActiveInProject?.(pluginId)) return null;
+        const directory = await this.services.getActiveDirectory?.(pluginId, remote);
+        if (this.loaded.get(pluginId) !== loaded || loaded.disposing || (!remote && !this.services.isPluginActiveInProject?.(pluginId))) return null;
         this.services.audit?.({ pluginId, api: "session.getActiveDirectory", ok: true, ts: Date.now() });
         return directory ?? null;
       }
@@ -5281,7 +5285,7 @@ export class PluginRuntime {
    */
   private async revealWorkPanelView(
     loaded: LoadedPlugin,
-    input?: PluginRevealViewInput,
+    input?: PluginRevealViewInput & { remoteCanvasId?: number },
   ): Promise<void> {
     this.assertPermission(loaded, "ui.view");
     // A sidebar page is a navigation destination the user opens; a plugin
@@ -5289,9 +5293,6 @@ export class PluginRuntime {
     const views = workPanelViews(loaded.manifest.contributes?.views ?? []);
     if (views.length === 0) {
       throw apiError("NOT_FOUND", "plugin does not declare a work panel view");
-    }
-    if (!this.services.isPluginActiveInProject?.(loaded.manifest.id)) {
-      throw apiError("PERMISSION_DENIED", "plugin is not active in this project");
     }
     const requested = typeof input?.viewId === "string" ? input.viewId.trim() : "";
     const view = requested
@@ -5315,6 +5316,14 @@ export class PluginRuntime {
       );
     }
     const named = typeof input?.sessionId === "string" ? input.sessionId.trim() : "";
+    // 远控网页不接收桌面窗口的 reveal 事件。把确认与定位交还上报上下文的原页面。
+    if (loaded.manifest.id === "local.canvas-bridge" && view.id === "canvas" && named && location && input?.remoteCanvasId !== undefined) {
+      if (!this.services.revealRemoteCanvas) throw apiError("UNSUPPORTED", "远端画布不可用");
+      return this.services.revealRemoteCanvas(named, input.remoteCanvasId, location);
+    }
+    if (!this.services.isPluginActiveInProject?.(loaded.manifest.id)) {
+      throw apiError("PERMISSION_DENIED", "plugin is not active in this project");
+    }
     const active = this.services.getActiveSession?.() ?? null;
     const sessionId = named || active?.sessionId || "";
     if (!sessionId) {
@@ -5746,7 +5755,7 @@ export class PluginRuntime {
   private async fsRoot(loaded: LoadedPlugin, rule: PluginFsRule): Promise<string | null> {
     if (rule.root === "userSelected") return loaded.userRoot ?? null;
     const panelWorkspace = remotePanelWorkspace.getStore();
-    if (panelWorkspace !== undefined) return panelWorkspace;
+    if (panelWorkspace) return panelWorkspace.path;
     const sessionId = this.inFlightTool(loaded.manifest.id)?.sessionId.trim() || undefined;
     return pluginWorkspacePath(this.services, sessionId);
   }
@@ -6412,7 +6421,16 @@ export class PluginRuntime {
           this.revealWorkPanelView(loaded, input),
       },
       views: {
-        capture: async (input: PluginViewCaptureInput) => {
+        capture: async (input: PluginViewCaptureInput & { remoteCanvasId?: number }) => {
+          // 画布工具只能截取本次工具调用所属会话的活动投屏，不能借用桌面选中的其他会话。
+          if (pluginId === "local.canvas-bridge" && input?.viewId === "canvas" && input.remoteCanvasId !== undefined) {
+            this.assertPermission(loaded, "ui.view");
+            if (!input.sessionId || this.inFlightTool(pluginId)?.sessionId !== input.sessionId) {
+              throw apiError("SESSION_CHANGED", "画布截图会话已切换");
+            }
+            if (!this.services.captureRemoteCanvas) throw apiError("UNSUPPORTED", "远端画布不可用");
+            return this.services.captureRemoteCanvas(input, input.remoteCanvasId);
+          }
           this.assertEmbeddingSession(loaded, input?.sessionId);
           if (typeof input.viewId !== "string" || !input.viewId.trim()) {
             throw apiError("INVALID_ARGUMENT", "viewId is required");

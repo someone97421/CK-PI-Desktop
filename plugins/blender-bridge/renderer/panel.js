@@ -1,4 +1,6 @@
-const sessionId = new URLSearchParams(location.search).get('piSessionId');
+const params = new URLSearchParams(location.search);
+const sessionId = params.get('piSessionId');
+const remote = params.get('piRemoteView') === '1';
 const action = document.getElementById('action');
 const info = document.getElementById('info');
 const warning = document.getElementById('error');
@@ -10,7 +12,7 @@ const manual = document.getElementById('manual');
 const choose = document.getElementById('choose');
 const reset = document.getElementById('reset');
 const file = document.getElementById('file');
-const windows = navigator.platform.startsWith('Win');
+const windows = !remote && navigator.platform.startsWith('Win');
 let surface;
 let shown = false;
 let canLaunch = false;
@@ -36,9 +38,11 @@ async function checkEnvironment(path) {
     canLaunch = blender && native;
     statusRow('blender', blender, blender ? version || '已安装' : custom ? '路径失效' : '未找到');
     document.getElementById('blender').title = blenderPath || '';
-    choose.textContent = blender || custom ? '更换路径' : '选择路径';
-    choose.title = windows ? '选择 blender.exe' : '选择 Blender.app';
-    reset.hidden = !custom;
+    if (!remote) {
+      choose.textContent = blender || custom ? '更换路径' : '选择路径';
+      choose.title = windows ? '选择 blender.exe' : '选择 Blender.app';
+      reset.hidden = !custom;
+    }
     statusRow('native', native, native ? '已就绪' : '缺失 · 请检查插件');
     statusRow('uv', uv, uv ? '已安装' : '未找到');
     statusRow('mcp', mcp, mcpError ? (mcpVersion ? `${mcpVersion} · 接口检测失败` : '检测失败') : mcpVersion || '未安装');
@@ -62,17 +66,6 @@ async function checkEnvironment(path) {
 }
 
 check.onclick = () => checkEnvironment();
-file.accept = windows ? '.exe' : '.app';
-choose.onclick = () => file.click();
-file.onchange = () => {
-  const selected = file.files[0];
-  if (!selected) return;
-  file.value = '';
-  const path = window.pluginBridge.getDroppedFilePath(selected);
-  if (path) checkEnvironment(path);
-  else feedback.textContent = '无法读取文件路径，请重新选择。';
-};
-reset.onclick = () => checkEnvironment('');
 copy.onclick = async () => {
   try {
     await navigator.clipboard.writeText(manual.value);
@@ -81,7 +74,7 @@ copy.onclick = async () => {
     manual.hidden = false;
     manual.select();
     if (!document.execCommand('copy')) {
-      feedback.textContent = `提示词已选中，按 ${windows ? 'Ctrl+C' : '⌘C'} 复制。`;
+      feedback.textContent = remote ? '提示词已选中，请手动复制。' : `提示词已选中，按 ${windows ? 'Ctrl+C' : '⌘C'} 复制。`;
       return;
     }
     manual.hidden = true;
@@ -131,7 +124,28 @@ async function request(method = 'sync', extra = {}) {
     }
   }
 }
-if (sessionId && window.pluginBridge) {
+if (!sessionId || !window.pluginBridge) {
+  info.textContent = '请在助手工作面板中打开 Blender 插件';
+} else if (remote) {
+  // 同步和释放都会影响被控端当前窗口，远控面板只检测环境。
+  info.textContent = '远控仅支持环境检测。请在被控端本机操作 Blender 原生窗口。';
+  document.getElementById('environment').textContent = '被控端环境';
+  choose.hidden = true;
+  setup.hidden = false;
+  checkEnvironment();
+} else {
+  action.hidden = false;
+  file.accept = windows ? '.exe' : '.app';
+  choose.onclick = () => file.click();
+  file.onchange = () => {
+    const selected = file.files[0];
+    if (!selected) return;
+    file.value = '';
+    const path = window.pluginBridge.getDroppedFilePath(selected);
+    if (path) checkEnvironment(path);
+    else feedback.textContent = '无法读取文件路径，请重新选择。';
+  };
+  reset.onclick = () => checkEnvironment('');
   if (windows) {
     window.pluginBridge.on('view:native-surface', value => {
       shown = Boolean(value);
@@ -157,7 +171,4 @@ if (sessionId && window.pluginBridge) {
   window.pluginBridge.on('view:tab-closed', () => request('release'));
   window.addEventListener('pagehide', () => request('release'));
   request();
-} else {
-  info.textContent = '请在助手工作面板中打开 Blender 插件';
-  action.hidden = true;
 }

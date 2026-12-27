@@ -24,6 +24,8 @@ label, legend { font-weight: 550; }
 #fields > label, #credentials label { display: grid; gap: 4px; min-width: 0; }
 input, select, button, a { font: inherit; color: inherit; }
 input:not([type=radio]), select { width: 100%; min-width: 0; height: 36px; padding-inline: 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); font-weight: 400; }
+#profiles[size] { height: auto; padding: 3px; }
+#profiles[size] option { padding: 6px 8px; border-radius: 5px; }
 legend { padding: 0 0 4px; }
 .segments { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px; padding: 4px; border-radius: var(--radius); background: var(--wash); }
 .segments label { position: relative; cursor: pointer; }

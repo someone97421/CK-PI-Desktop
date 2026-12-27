@@ -23,6 +23,9 @@ import { detachRemoteWindow } from "../../lib/remote-window";
 export function PluginViewTab(props: Parameters<typeof NativePluginViewTab>[0]) {
   if (document.documentElement.dataset.webRemote === "true") {
     const { pluginId, viewId, sessionId, openTarget, blocked } = props;
+    if (pluginId === "local.canvas-bridge" && viewId === "canvas" && sessionId) {
+      return <RemoteBrowser sessionId={sessionId} surface="canvas" openTarget={openTarget} blocked={blocked} />;
+    }
     if (pluginId === "pi.browser" && viewId === "browser" && sessionId) {
       return <RemoteBrowser sessionId={sessionId} tabId={openTarget?.id} location={openTarget?.location} blocked={blocked}
         onDetach={(mode, tabId) => detachRemoteWindow(mode, { kind: "browser", sessionId, tabId })} />;

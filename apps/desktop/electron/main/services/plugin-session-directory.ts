@@ -1,6 +1,6 @@
 import { lstat } from "node:fs/promises";
 import { join, relative } from "node:path";
-import type { PluginSessionDirectory } from "@pi-desktop/plugin-sdk";
+import type { PluginActiveSession, PluginSessionDirectory } from "@pi-desktop/plugin-sdk";
 import type { HostProcess } from "../host-process";
 import type { PluginSessionContext } from "./plugin-session-context";
 
@@ -21,14 +21,14 @@ async function isDirectory(path: string) {
 }
 
 export function createPluginSessionDirectory({ dataDir, getHost, pluginSession, pluginActiveInProject }: Dependencies) {
-  return async (pluginId: string): Promise<PluginSessionDirectory | null> => {
-    const selection = pluginSession.snapshot();
+  return async (pluginId: string, remote?: PluginActiveSession): Promise<PluginSessionDirectory | null> => {
+    const selection = remote ?? pluginSession.snapshot();
     const host = getHost();
     if (!selection || !host?.isAvailable()) return null;
     const { sessionId, projectPath } = selection;
     if (!/^[\w-]{1,128}$/.test(sessionId) || projectPath?.startsWith("remote-project:")) return null;
     const revision = pluginSession.getSelectionRevision();
-    const current = () => revision === pluginSession.getSelectionRevision() && getHost() === host &&
+    const current = () => (remote || revision === pluginSession.getSelectionRevision()) && getHost() === host &&
       host.isAvailable() && pluginActiveInProject(pluginId, projectPath);
     if (!current()) return null;
     const { path } = await host.call<{ path: string | null }>(

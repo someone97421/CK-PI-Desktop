@@ -39,7 +39,7 @@ body[data-state=docked] svg,body[data-state=docked] h1{display:none}
 <svg viewBox="0 0 64 64" fill="none" stroke="#ff993f" stroke-width="2.3" stroke-linejoin="round"><path fill="#ff993f" fill-opacity=".12" d="M32 4 57 18 57 46 32 60 7 46 7 18Z"/><path d="M7 18 32 32 57 18M32 32V60"/><path stroke-dasharray="3 4" opacity=".45" d="M32 4V32L7 46M32 32 57 46"/></svg>
 <h1>Blender</h1><p id="info">在此面板中打开原生工作区</p>
 <section id="setup" hidden aria-label="环境检测">
-  <header>本机环境<button id="check" type="button">重新检测</button></header>
+  <header><span id="environment">本机环境</span><button id="check" type="button">重新检测</button></header>
   <div class="list" aria-live="polite">
     <div class="item"><div>Blender</div><div class="paths">
       <span id="blender">—</span>
@@ -55,5 +55,5 @@ body[data-state=docked] svg,body[data-state=docked] h1{display:none}
   <p id="feedback" role="status"></p>
   <textarea id="manual" aria-label="安装提示词" rows="3" readonly hidden></textarea>
 </section>
-<button id="action" type="button">启动 Blender</button><p id="error" role="alert"></p>
+<button id="action" type="button" hidden>启动 Blender</button><p id="error" role="alert"></p>
 </main><script src="panel.js"></script></body></html>

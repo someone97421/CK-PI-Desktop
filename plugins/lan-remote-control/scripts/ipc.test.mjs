@@ -782,6 +782,22 @@ test("投屏客户端同序号不共享租约，二进制帧只发回请求方�
   await Promise.all(inFlight);
 });
 
+test("会话面板从授权租约取得会话标识，编码项目路径并保留相对资源", async t => {
+  const sessionId = "s-remote";
+  const projectPath = "C:/项目 & 草稿";
+  const { endpoint, post, token } = await fixture(t, { ipcInvoke: async () => ({ ok: true, data: {
+    entry: "renderer/index.html", context: { scope: "session", sessionId: "other", projectPath },
+  } }) });
+  const response = await post("/api/plugin-view/open", { pluginId: "local.blender-bridge", viewId: "blender", sessionId }, token);
+  const { result } = await response.json();
+  const page = new URL(result.url, endpoint);
+  assert.equal(page.searchParams.get("piRemoteView"), "1");
+  assert.equal(page.searchParams.get("piViewScope"), "session");
+  assert.equal(page.searchParams.get("piSessionId"), sessionId);
+  assert.equal(page.searchParams.get("piProjectPath"), projectPath);
+  assert.equal(new URL("./panel.js", page).pathname, `/api/plugin-view/${result.id}/asset/renderer/panel.js`);
+});
+
 test("远控插件视图保留相对资源、注入同步桥并隔离设备凭据", async (context) => {
   const input = { pluginId: "fixture.plugin", viewId: "work", sessionId: "session-1" };
   const hostChannel = "pi-desktop/remotePluginView";

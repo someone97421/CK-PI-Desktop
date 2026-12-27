@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { register } from "node:module";
 import { tmpdir } from "node:os";
@@ -140,4 +141,93 @@ test("内置 PI-Terminal 的实际入口和全部 JS/CSS 可由宿主读取", as
     const asset = await request("asset", { path });
     assert.deepEqual(Buffer.from(asset.body, "base64"), await readFile(join(root, path)), path);
   }
+});
+
+test("远控会话型视图从主机获取上下文，不接受页面改写会话", async t => {
+  const { request, plugin, projectPath, calls } = await fixture(t);
+  plugin.manifest.contributes.views[0].scope = "session";
+  assert.deepEqual((await request("open")).context, { scope: "session", projectPath, sessionId: "s1" });
+  await request("invoke", { channel: "blender.check", payload: { sessionId: "s2" } });
+  assert.equal(calls.at(-1)[2].sessionId, "s1");
+});
+
+test("宠物面板只额外提供其引用的两个共享模块", async () => {
+  const root = fileURLToPath(new URL("../../../plugins/codex-pet/", import.meta.url));
+  const { request, plugin } = makeHandler(root, { id: "local.codex-pet", main: "main.cjs", ui: { panel: "ui/index.html" }, contributes: { views: [{ id: "@panel" }] } });
+  plugin.permissions.add("ui.panel");
+  assert.equal((await request("open")).capabilities.embeddedWidget, true);
+  for (const path of ["shared/format.js", "shared/geometry.js"]) assert.ok((await request("asset", { path })).body);
+  await assert.rejects(request("asset", { path: "renderer/index.js" }));
+});
+
+test("远端画布绑定真实会话，不依赖浏览器插件，引用只交给发起端", async t => {
+  const { RemoteCanvas } = await import("../electron/main/remote-canvas.ts");
+  const root = fileURLToPath(new URL("../../../plugins/canvas-bridge/", import.meta.url));
+  const manifest = JSON.parse(await readFile(join(root, "manifest.json"), "utf8"));
+  const plugin = { path: root, manifest, permissions: new Set(manifest.permissions) };
+  const host = { call: async (_, { id }) => ({ session: { projectPath: root, remoteWorkspace: id === "ssh" } }) };
+  const windows = [];
+  const remoteCanvas = new RemoteCanvas(() => {
+    const guest = new EventEmitter();
+    const wc = guest.webContents = new EventEmitter();
+    wc.mainFrame = {};
+    wc.id = windows.length + 1;
+    wc.send = (channel, data) => { guest.event = { channel, data }; };
+    wc.ipc = { handle: (_, fn) => { guest.invoke = (channel, payload) => fn({ senderFrame: wc.mainFrame }, channel, payload); } };
+    wc.loadURL = async url => { guest.url = new URL(url); };
+    wc.setWindowOpenHandler = () => {};
+    wc.isDestroyed = guest.isDestroyed = () => !!guest.closed;
+    guest.destroy = () => { guest.closed = true; guest.emit("closed"); };
+    guest.setContentSize = (w, h) => { guest.size = [w, h]; };
+    wc.debugger = Object.assign(new EventEmitter(), {
+      attach() { this.live = true; }, detach() { this.live = false; }, isAttached() { return this.live; },
+      async sendCommand(method) {
+        if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { clientWidth: 600, clientHeight: 480 } };
+        if (method === "Page.captureScreenshot") return { data: "jpeg" };
+      },
+    });
+    windows.push(guest);
+    return guest;
+  });
+  t.after(() => remoteCanvas.dispose());
+  const invoke = createRemotePluginViewHandler({
+    pluginViews: { remoteCanvas }, plugins: { getLoaded: id => id === manifest.id ? plugin : undefined },
+    getHost: () => host, getUpdaterLocale: () => "zh-CN", getPluginPanelTheme: () => "dark",
+    pluginActiveInProject: (id, project) => id === manifest.id && project === root,
+    pluginPanels: { async invokeRemoteView(id, channel, input, scope) {
+      assert.equal(id, manifest.id);
+      assert.equal(input.sessionId, "s1");
+      assert.equal(scope.sessionId, "s1");
+      if (channel === "canvas.resolveReferences") return [{ label: "节点", data: { nodeId: "n1" }, viewId: "canvas", location: "n1" }];
+      return channel;
+    } },
+  });
+  const send = (streamId, payload, sessionId = "s1") => invoke({ op: "browser", streamId, sessionId, payload });
+  const start = { action: "start", surface: "canvas", width: 600, height: 480, clientId: "one" };
+  await assert.rejects(send("gone", start, "ssh"));
+  assert.equal((await send("a", start)).tabId, "canvas");
+  await send("b", { ...start, clientId: "two" });
+  const [first, second] = windows;
+  assert.equal(first.url.protocol, "file:");
+  assert.equal(first.url.searchParams.get("piSessionId"), "s1");
+  assert.equal(first.url.searchParams.get("piViewScope"), "session");
+  assert.equal(await first.invoke("canvas.connect", { sessionId: "other" }), "canvas.connect");
+  remoteCanvas.reveal("s1", first.webContents.id, "节点定位");
+  assert.equal(first.event.data.path, "节点定位");
+  assert.equal(second.event, undefined);
+  assert.throws(() => remoteCanvas.reveal("s2", first.webContents.id, "其他会话"));
+  await assert.rejects(send("a", { action: "navigate", url: "about:blank" }));
+  const result = first.invoke("canvas.reference", {});
+  const other = await send("b", { action: "next" });
+  assert.equal(other.state.canvasOffer, undefined);
+  const { state: { canvasOffer } } = await send("a", { action: "next" });
+  assert.equal(canvasOffer.references[0].label, "节点");
+  await send("a", { action: "canvasAnswer", answer: { requestId: canvasOffer.requestId, inserted: 1 } });
+  assert.deepEqual(await result, { inserted: 1 });
+  await send("a", { action: "stop" });
+  await send("c", { ...start, width: 480 });
+  assert.equal(windows.length, 2);
+  assert.deepEqual(first.size, [480, 480]);
+  remoteCanvas.closeContext({ sessionId: "s1" });
+  assert.ok(first.closed && second.closed);
 });

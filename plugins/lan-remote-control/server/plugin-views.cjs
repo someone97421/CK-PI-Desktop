@@ -11,7 +11,7 @@ const IDLE_TTL_MS = 6 * 60 * 60 * 1000;
 const VIEW_ID = /^[A-Za-z0-9_-]{43}$/;
 
 const VIEW_CSP = [
-  "sandbox allow-scripts allow-downloads",
+  "sandbox allow-scripts allow-downloads allow-forms",
   "default-src 'none'",
   "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
@@ -26,6 +26,28 @@ const VIEW_CSP = [
 
 function installBridge(invokeUrl, capabilities, panel) {
   const handlers = new Map();
+  if (capabilities?.embeddedWidget) document.documentElement.dataset.piPluginPanelShape = "view";
+  if (capabilities?.terminalLinks) {
+    // 终端既会直接打开链接，也会先创建空窗口再设置 location.href。
+    const openLink = url => {
+      if (typeof url === "string" && /^https?:\/\//i.test(url)) {
+        window.parent.postMessage({ type: "pi-plugin-view:terminal-link", url }, "*");
+      }
+    };
+    window.open = url => {
+      if (url) { openLink(url); return null; }
+      return { location: { set href(value) { openLink(value); } } };
+    };
+  }
+  // HTTP 局域网页中的文件拖动也需要 UUID；不依赖安全上下文。
+  if (capabilities?.remoteFiles && !crypto.randomUUID) {
+    crypto.randomUUID = () => {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      bytes[6] = (bytes[6] & 15) | 64;
+      bytes[8] = (bytes[8] & 63) | 128;
+      return Array.from(bytes, (n, i) => ([4, 6, 8, 10].includes(i) ? "-" : "") + n.toString(16).padStart(2, "0")).join("");
+    };
+  }
   let launcherPayload = panel?.launch ?? null;
   if (panel) {
     document.documentElement.style.setProperty("--pi-plugin-titlebar-height", "0px");
@@ -35,6 +57,19 @@ function installBridge(invokeUrl, capabilities, panel) {
     if (panel && (channel === "ui.closePanel" || channel === "ui.openPanel")) {
       window.parent.postMessage({ type: channel === "ui.closePanel" ? "pi-plugin-view:close" : "pi-plugin-view:open" }, "*");
       return { ok: true };
+    }
+    if (capabilities?.remoteFiles && (channel === "fm.composerFile" || channel === "fs.openInBrowser")) {
+      // 父页面用当前视图租约请求宿主解析路径，不接受 iframe 自报的绝对路径作为引用。
+      if (window.parent === window) throw new Error("请在远控工作面板中打开文件管理器");
+      const { port1, port2 } = new MessageChannel();
+      return new Promise((resolve, reject) => {
+        port1.onmessage = ({ data }) => {
+          port1.close();
+          if (data.error) reject(new Error(data.error));
+          else resolve({ ok: true });
+        };
+        window.parent.postMessage({ type: "pi-plugin-view:file-action", channel, payload }, "*", [port2]);
+      });
     }
     const response = await fetch(invokeUrl, {
       method: "POST",
@@ -216,7 +251,16 @@ function createPluginViews({ ipcInvoke, authenticate, deviceActive, currentGener
         view.panel = { launch: typeof triggerId === "string" && typeof payload === "string" ? { triggerId, payload } : null };
       }
       view.ready = true;
-      http.sendResult(res, { ...result.panel, id, url: `${PREFIX}${id}/asset/${entry}` });
+      const query = new URLSearchParams();
+      const context = result.context;
+      if (context?.scope === "session" || context?.scope === "project") {
+        query.set("piRemoteView", "1");
+        query.set("piViewScope", context.scope);
+        if (context.projectPath) query.set("piProjectPath", context.projectPath);
+        if (context.scope === "session") query.set("piSessionId", sessionId);
+      }
+      const url = `${PREFIX}${id}/asset/${entry}` + (query.size ? `?${query}` : "");
+      http.sendResult(res, { ...result.panel, id, url });
     } finally {
       if (!view.ready) views.delete(id);
     }
@@ -235,6 +279,8 @@ function createPluginViews({ ipcInvoke, authenticate, deviceActive, currentGener
     const authorized = () => view?.ready && views.get(id) === view && usable(view) &&
       (req.headers.authorization === undefined || authenticate(req)?.id === view.deviceId);
     if (!authorized()) return unauthorized(res);
+    // 文件管理器将 PDF 解析器打成 Blob Worker，脚本和页面仍使用原有沙箱。
+    if (view.capabilities?.remoteFiles) res.setHeader("Content-Security-Policy", `${VIEW_CSP}; worker-src blob:`);
     if (action === "invoke") {
       if (req.method === "OPTIONS" && req.headers.origin === "null" && req.headers["access-control-request-method"] === "POST") {
         res.writeHead(204, { "Access-Control-Allow-Methods": "POST", "Access-Control-Allow-Headers": "Content-Type" });

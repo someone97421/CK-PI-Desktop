@@ -7,7 +7,7 @@ import { shouldReopenPluginView } from "../../lib/plugin-view-open-request";
 import { IconPlug } from "../icons";
 import { Button } from "../ui";
 import { WorkTabEmpty } from "./WorkTabEmpty";
-import type { WorkPanelTab } from "../../lib/work-panel-tabs";
+import { browserPluginTab, type WorkPanelTab } from "../../lib/work-panel-tabs";
 import { useAppStore } from "../../stores/app-store";
 
 type Props = { pluginId: string; viewId: string; title: string; icon?: string; sessionId?: string; openTarget?: Pick<WorkPanelTab, "id" | "location" | "openRequest">; blocked?: boolean };
@@ -75,6 +75,32 @@ export function RemotePluginFrame(props: FrameProps) {
       if (message.data?.type === "pi-plugin-view:open") return latest.current.onActivate?.();
       if (message.data?.type === "pi-plugin-view:file-lines" && pluginId === "pi.file-manager" && viewId === "manager" && sessionId) {
         bridge?.addFileLines(sessionId, message.data.reference);
+        return;
+      }
+      if (message.data?.type === "pi-plugin-view:terminal-link" && pluginId === "cc.fee.pi-terminal" && viewId === "terminal" && sessionId) {
+        const { url } = message.data;
+        const state = useAppStore.getState();
+        if (state.activeSessionId === sessionId && typeof url === "string" && /^https?:\/\//i.test(url)) {
+          state.openWorkPanelTabForSession(sessionId, browserPluginTab(url));
+        }
+        return;
+      }
+      if (message.data?.type === "pi-plugin-view:file-action" && pluginId === "pi.file-manager" && viewId === "manager" && sessionId) {
+        const { channel, payload } = message.data;
+        const port = message.ports[0];
+        if (!port) return;
+        if (!bridge || !lease || (channel !== "fm.composerFile" && channel !== "fs.openInBrowser")) {
+          port.postMessage({ error: "文件管理器连接已失效，请重新打开" });
+          port.close();
+          return;
+        }
+        void bridge.fileAction(lease, sessionId, channel, payload).then(path => {
+          const state = useAppStore.getState();
+          if (!disposed && channel === "fs.openInBrowser" && state.activeSessionId === sessionId) {
+            state.openWorkPanelTabForSession(sessionId, browserPluginTab(path));
+          }
+          port.postMessage({ ok: true });
+        }).catch(error => port.postMessage({ error: error.message })).finally(() => port.close());
         return;
       }
       if (message.data?.type !== "pi-plugin-view:ready") return;

@@ -2,7 +2,7 @@
 document.addEventListener("contextmenu", (event) => {
   const row = event.target.closest('[role="treeitem"][data-path]:enabled:not([aria-expanded])');
   const bridge = window.pluginBridge;
-  if (!row || !bridge?.startComposerFileDrag) return;
+  if (!row || !(bridge?.startComposerFileDrag || bridge?.capabilities?.remoteFiles)) return;
   const path = row.dataset.path;
   // 会话目录不会写入项目根偏好，不能把相对路径交给上次选中的项目根解析。
   const rootName = document.querySelector("button.fm-rootchip .fm-rootchip-name")?.textContent;

@@ -305,6 +305,7 @@ async function updateContext(sessionId, payload) {
     void pi.ui.refreshInlineView?.({ sessionId });
   }
   if (project) connection.lastProject = project;
+  connection.remoteCanvasId = payload.remoteCanvasId;
   if (payload.context == null) {
     connection.context = null;
     connection.rect = null;
@@ -314,24 +315,25 @@ async function updateContext(sessionId, payload) {
   connection.rect = payload.rect ?? null;
   return { ok: true };
 }
-async function references(sessionId, payload) {
+function nodeReferences(sessionId, payload) {
   const connection = current(sessionId, payload.channel);
   const result = payload.result;
   if (!result?.projectId || !Array.isArray(result.nodes)) throw fail("INVALID_SELECTION", "未收到有效的画布节点");
   const projectName = result.projectName || (connection.context?.projectId === result.projectId ? connection.context.projectName : undefined) || result.projectId;
-  return pi.composer.insertReferences({ sessionId, references: result.nodes.map(node => ({
+  return result.nodes.map(node => ({
     label: String(node.label || node.id).slice(0, 64),
     description: `${projectName} · ${node.type || "节点"}`,
     data: { connectionId: connection.profile.id, address: connection.profile.address, projectId: result.projectId, nodeId: node.id, type: node.type },
     viewId: VIEW,
     location: JSON.stringify({ connectionId: connection.profile.id, projectId: result.projectId, nodeIds: [node.id] }),
-  })) });
+  }));
 }
 async function capture(sessionId, payload = {}) {
   const connection = current(sessionId, payload.channel);
   const rect = payload.rect ?? connection.rect;
   if (!connection.context?.projectId || !rect) throw fail("NO_VIEWPORT", "请先在右侧打开画布项目");
-  return pi.views.capture({ viewId: VIEW, sessionId, rect });
+  return pi.views.capture({ viewId: VIEW, sessionId, rect,
+    ...(connection.remoteCanvasId ? { remoteCanvasId: connection.remoteCanvasId } : {}) });
 }
 
 exports.onLoad = async () => {
@@ -452,11 +454,17 @@ exports.onPanelInvoke = async (channel, payload = {}) => {
   switch (channel) {
     case "canvas.claimApproval": return approvals.claim(current(sessionId, payload.channel), payload.approval);
     case "canvas.finishApproval": return approvals.finish(current(sessionId, payload.channel), payload);
-    case "canvas.state": return stateFor(sessionId);
-    case "canvas.connect": return connect(sessionId, payload);
+    case "canvas.state":
+    case "canvas.connect": {
+      const state = channel === "canvas.state" ? await stateFor(sessionId) : await connect(sessionId, payload);
+      const connection = record(sessionId).connection;
+      if (connection && state.channel === connection.channel && !connection.context) connection.remoteCanvasId = payload.remoteCanvasId;
+      return state;
+    }
     case "canvas.disconnect": return disconnect(sessionId);
     case "canvas.context": return updateContext(sessionId, payload);
-    case "canvas.reference": return references(sessionId, payload);
+    case "canvas.reference": return pi.composer.insertReferences({ sessionId, references: nodeReferences(sessionId, payload) });
+    case "canvas.resolveReferences": return nodeReferences(sessionId, payload);
     case "canvas.capture": return capture(sessionId, payload);
     default: throw fail("UNSUPPORTED", "未知画布面板操作");
   }
