@@ -8,6 +8,7 @@ import { usePluginViewSurface } from "./use-plugin-view-surface";
 import { WorkTabEmpty } from "./WorkTabEmpty";
 import { RemotePluginViewTab } from "./RemotePluginViewTab";
 import { RemoteBrowser } from "./RemoteBrowser";
+import { RemoteCanvas } from "./RemoteCanvas";
 import { detachRemoteWindow } from "../../lib/remote-window";
 
 /**
@@ -23,12 +24,12 @@ import { detachRemoteWindow } from "../../lib/remote-window";
 export function PluginViewTab(props: Parameters<typeof NativePluginViewTab>[0]) {
   if (document.documentElement.dataset.webRemote === "true") {
     const { pluginId, viewId, sessionId, openTarget, blocked } = props;
-    if (pluginId === "local.canvas-bridge" && viewId === "canvas" && sessionId) {
-      return <RemoteBrowser sessionId={sessionId} surface="canvas" openTarget={openTarget} blocked={blocked} />;
-    }
     if (pluginId === "pi.browser" && viewId === "browser" && sessionId) {
       return <RemoteBrowser sessionId={sessionId} tabId={openTarget?.id} location={openTarget?.location} blocked={blocked}
         onDetach={(mode, tabId) => detachRemoteWindow(mode, { kind: "browser", sessionId, tabId })} />;
+    }
+    if (pluginId === "local.canvas-bridge" && viewId === "canvas") {
+      return <RemoteCanvas key={JSON.stringify([sessionId, openTarget?.id])} {...props} />;
     }
     return <RemotePluginViewTab key={JSON.stringify([props.pluginId, props.viewId, props.sessionId, props.openTarget?.id])} {...props} />;
   }

@@ -65,7 +65,7 @@ try {
     sourcemap: false,
     legalComments: 'eof',
   });
-  for (const entry of ['settings/access.js', 'adapter/projection.js', 'adapter/file-actions.js', 'adapter/browser-grip.js']) {
+  for (const entry of ['settings/access.js', 'adapter/projection.js', 'adapter/file-actions.js', 'adapter/browser-grip.js', 'adapter/canvas-capture.js']) {
     await build({
       entryPoints: [join(root, entry)],
       outfile: join(staging, entry),

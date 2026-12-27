@@ -1,16 +1,12 @@
-import type { BrowserState, PluginReferenceOffer } from "@pi-desktop/shared";
+import type { BrowserState } from "@pi-desktop/shared";
 
-type Target = { sessionId: string; width: number; height: number } & (
-  | { surface: "canvas"; clientId: string; tabId?: never; location?: never }
-  | { surface?: never; tabId?: string; location?: string }
-);
-type StreamState = BrowserState & { canvasOffer?: PluginReferenceOffer; canvasDrag?: boolean };
+type Target = { sessionId: string; tabId?: string; location?: string; width: number; height: number };
 type BrowserEvents = {
-  onState: (state: StreamState | null, tabId: string) => void;
+  onState: (state: BrowserState | null, tabId: string) => void;
   onFrame: (jpeg: Blob, width: number, height: number) => Promise<void>;
   onError: (message: string) => void;
 };
-type Packet = { id: number; state: StreamState | null; tabId?: string; width: number; height: number; error?: string };
+type Packet = { id: number; state: BrowserState | null; tabId?: string; width: number; height: number; error?: string };
 let connection: WebSocket | undefined;
 let supported = false;
 let serial = 0;
@@ -41,9 +37,9 @@ export function connectRemoteBrowser({ sessionId, ...target }: Target, events: B
   const id = ++serial;
   let tabId = target.tabId;
   const send = (request: Record<string, unknown>) => {
-    if (!handlers.has(id) || ws.readyState !== WebSocket.OPEN) return false;
-    ws.send(JSON.stringify({ type: "browser-stream", id, sessionId, request }));
-    return true;
+    if (handlers.has(id) && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "browser-stream", id, sessionId, request }));
+    }
   };
   const close = () => {
     send({ action: "stop" });

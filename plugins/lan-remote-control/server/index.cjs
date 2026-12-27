@@ -192,6 +192,7 @@ function createRemoteServer(options = {}) {
   let lifecycle = Promise.resolve();
   let generation = 0;
   const pluginViews = createPluginViews({
+    adapterDir: projectionDir,
     ipcInvoke, authenticate, deviceActive: (id) => state.devices.get(id) !== null,
     currentGeneration: () => state.phase === "running" ? generation : null,
     inFlight: state.inFlight, statusForCode, maxBodyBytes: RPC_BODY_MAX_BYTES,
@@ -1047,6 +1048,7 @@ function createRemoteServer(options = {}) {
       if (state.address === bindAddress && (listenPort === 0 || listenPort === state.port)) {
         state.preferredAddress = address;
         if (state.remoteAccess && !remoteAccess) {
+          pluginViews.clear();
           for (const conn of state.connections) if (!isLocalAddress(conn.address)) closeWs(conn, 4001, "remote access disabled");
         }
         state.remoteAccess = remoteAccess;
@@ -1079,7 +1081,7 @@ function createRemoteServer(options = {}) {
       }
       if (projectionDir) {
         state.projectionRootReal = await fsp.realpath(projectionDir);
-        for (const name of ["projection.js", "file-actions.css", "file-actions.js", "browser-grip.js"]) {
+        for (const name of ["projection.js", "file-actions.css", "file-actions.js", "browser-grip.js", "canvas-capture.js"]) {
           await fsp.access(path.join(state.projectionRootReal, name), fs.constants.R_OK);
         }
       }

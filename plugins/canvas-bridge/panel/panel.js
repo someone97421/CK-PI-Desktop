@@ -1,17 +1,20 @@
 'use strict';
 const el = id => document.getElementById(id);
 const bridge = window.pluginBridge;
-const query = new URLSearchParams(location.search);
+const remote = Boolean(bridge?.remoteOrigin);
+const query = new URLSearchParams(remote ? bridge.query : location.search);
 const sessionId = query.get('piSessionId');
 const available = Boolean(bridge && sessionId);
 const form = el('connection');
 const frame = el('frame');
+if (remote) frame.setAttribute('sandbox', 'allow-same-origin allow-scripts allow-forms allow-downloads');
 const dock = el('dock');
 const aim = el('aim');
 const layer = el('pickLayer');
 let state = { status: 'disconnected', profiles: [] };
 let embed, context, ready = false, busy = false;
 let lastProjectId = null;
+const restoreKey = remote && `pi.canvas.project:${sessionId}`;
 let reportFrame = 0, point, pointerId;
 let hintTimer;
 let queue = Promise.resolve();
@@ -127,10 +130,19 @@ function scheduleReport() {
     const current = embed, rect = canvasRect();
     layoutDock(rect);
     if (!current || current.closed || !context) return;
+    // 拖动画布时只保留最新视口，避免网络延迟造成积压和旧状态反写。
+    if (remote && current.reporting) { current.dirty = true; return; }
+    current.reporting = true;
     host('canvas.context', { channel: current.channel, context, rect }).catch(error => {
       if (current !== embed || current.closed) return;
       if (panelTimeout(error)) console.warn('画布状态同步超时', error);
       else hint(error.message, true);
+    }).finally(() => {
+      current.reporting = false;
+      if (current.dirty && current === embed && !current.closed) {
+        current.dirty = false;
+        scheduleReport();
+      }
     });
   });
 }
@@ -139,7 +151,16 @@ window.addEventListener('resize', scheduleReport);
 function updateContext(value) {
   if (!value || typeof value !== 'object') throw new Error('无法读取画布上下文');
   // 深链加载时会先收到空上下文；只有已打开的项目退出时才清空恢复目标。
-  if (value.projectId || context?.projectId) lastProjectId = value.projectId || null;
+  if (value.projectId || context?.projectId) {
+    if (remote && context?.projectId !== value.projectId) {
+      if (value.projectId) sessionStorage.setItem(restoreKey, `${state.channel}:${value.projectId}`);
+      else sessionStorage.removeItem(restoreKey);
+    }
+    lastProjectId = value.projectId || null;
+  }
+  if (remote && (context?.projectId !== value.projectId || context?.pageId !== value.pageId)) {
+    embed?.cancelCaptures(new Error('画布页面已切换'));
+  }
   context = value;
   controls();
   frame.title = value.projectName || '项目画布';
@@ -161,8 +182,6 @@ async function apply(next, restoreProject = null) {
   el('profiles').replaceChildren(new Option('新连接', ''), ...next.profiles.map(item =>
     new Option([item.address, item.username].filter(Boolean).join(' · '), item.id)));
   el('historyRow').hidden = !next.profiles.length;
-  // 系统下拉弹窗不在页面投屏里，远控改用页内列表。
-  if (query.has('piRemoteCanvas')) el('profiles').size = Math.min(4, next.profiles.length + 1);
   const selected = profile(next.activeProfileId || previous);
   if (selected && (next.status === 'connected' || !el('address').value || selected.id === previous)) selectProfile(selected);
   closeEmbed();
@@ -178,6 +197,9 @@ async function apply(next, restoreProject = null) {
   frame.title = '项目画布';
   hint('正在打开画布…');
   const page = new URL(next.frameUrl);
+  if (remote && (page.protocol !== 'http:' || page.origin === bridge.remoteOrigin ||
+      page.hostname !== new URL(bridge.remoteOrigin).hostname || !next.channel ||
+      page.searchParams.get('embedChannel') !== next.channel)) throw new Error('远程画布地址或通道无效');
   if (restoreProject) page.pathname = `/canvas/${encodeURIComponent(restoreProject)}`;
   const current = new CanvasEmbed(frame, page.href, next.channel, updateContext, message => {
     if (current !== embed) return;
@@ -227,7 +249,7 @@ function recover(reconnect) {
       }
     } else {
       await host('canvas.context', { channel: state.channel, context: null, rect: null });
-      await apply(state, projectId);
+      await apply(remote ? await host('canvas.state') : state, projectId);
     }
   });
 }
@@ -309,7 +331,19 @@ layer.onkeydown = event => {
 window.addEventListener('keydown', event => { if (event.key === 'Escape') cancelPick(); });
 window.addEventListener('blur', cancelPick);
 
+async function captureRemote() {
+  const rect = canvasRect();
+  if (!ready || !rect) throw new Error('当前没有可截图的画布区域');
+  const box = frame.getBoundingClientRect();
+  return embed.capture({ ...rect, x: rect.x - box.x, y: rect.y - box.y });
+}
+
 el('capture').onclick = () => run(async () => {
+  if (remote) {
+    await bridge.insertScreenshot(await captureRemote());
+    hint('截图已加入当前对话');
+    return;
+  }
   const rect = canvasRect();
   if (!ready || !rect) throw new Error('当前没有可截图的画布区域');
   dock.hidden = true;
@@ -367,10 +401,17 @@ function openLocation(raw) {
   });
 }
 if (available) {
-  run(async () => { hint('正在读取连接…'); await apply(await host('canvas.state')); });
+  run(async () => {
+    hint('正在读取连接…');
+    const next = await host('canvas.state');
+    const saved = remote && sessionStorage.getItem(restoreKey);
+    const prefix = `${next.channel}:`;
+    await apply(next, saved && saved.startsWith(prefix) ? saved.slice(prefix.length) : null);
+  });
   const initial = query.get('piViewOpen');
   if (initial) openLocation(initial);
   bridge.on('view:open', payload => openLocation(payload.path));
+  if (remote) bridge.bindCanvas(captureRemote, closeEmbed);
 } else {
   hint(bridge ? '请从本地会话打开画布' : '预览模式 · 请在会话中连接画布');
 }

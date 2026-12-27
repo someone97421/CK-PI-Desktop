@@ -1,12 +1,12 @@
 import { readFile, realpath, stat } from "node:fs/promises";
 import { dirname, extname, isAbsolute, relative, resolve } from "node:path";
 import { ErrorCodes, FILE_LINES_ADD_CHANNEL, IPC, parseFileLineReference, normalizeProjectPath } from "@pi-desktop/shared";
-import { resolvePluginLocalizedString } from "@pi-desktop/plugin-sdk";
+import { resolvePluginLocalizedString, serializePluginReference, type PluginInsertReferencesInput } from "@pi-desktop/plugin-sdk";
 import type { BrowserHost } from "./browser-host";
 import { canUseFileLineView, fileLinePathInProject } from "./file-line-reference";
 import type { HostProcess } from "./host-process";
 import type { PluginPanelHost } from "./plugin-panel-host";
-import type { PluginViewHost } from "./plugin-view-host";
+import { receiveCanvasCapture } from "./remote-canvas";
 import { pluginViewScope, resolvePluginViewInstance } from "./plugin-view-scope";
 import type { PluginRuntime } from "./plugin-runtime";
 import { resolveSessionWorkspace } from "./runtime/session-workspace";
@@ -112,10 +112,7 @@ export async function remotePluginViewSession(host: HostProcess, sessionId: stri
   return session;
 }
 
-export function createRemotePluginViewHandler({ plugins, pluginPanels, getHost, pluginActiveInProject, getUpdaterLocale, browserHost, pluginViews, dataDir, getPluginPanelTheme }: {
-  dataDir: string;
-  pluginViews: PluginViewHost;
-  getPluginPanelTheme: () => "dark" | "light";
+export function createRemotePluginViewHandler({ plugins, pluginPanels, getHost, pluginActiveInProject, getUpdaterLocale, browserHost }: {
   getUpdaterLocale: () => string;
   browserHost: BrowserHost;
   plugins: PluginRuntime;
@@ -124,38 +121,15 @@ export function createRemotePluginViewHandler({ plugins, pluginPanels, getHost, 
   pluginActiveInProject: (pluginId: string, projectPath: string | null) => boolean;
 }) {
   return async (request: unknown) => {
-    const { op, pluginId, viewId, sessionId, path, channel, payload, streamId } = (request ?? {}) as Record<string, unknown>;
+    const { op, pluginId, viewId, sessionId, path, channel, payload, streamId, canvasId } = (request ?? {}) as Record<string, unknown>;
     if (op === "browser") {
       if (typeof sessionId !== "string" || !sessionId || typeof streamId !== "string" || !streamId) unavailable();
       const input = (payload ?? {}) as Record<string, unknown>;
       const { action } = input;
-      const canvasKey = JSON.stringify([sessionId, streamId]);
-      if (pluginViews.remoteCanvas.owns(canvasKey)) return pluginViews.remoteCanvas.control(canvasKey, input);
       if (action === "start") {
         const host = getHost();
         if (!host) unavailable();
         const session = await remotePluginViewSession(host, sessionId);
-        if (input.surface === "canvas") {
-          const id = "local.canvas-bridge";
-          const loaded = plugins.getLoaded(id);
-          const view = loaded?.manifest.contributes?.views?.find(item => item.id === "canvas");
-          if (!loaded || !view || view.scope !== "session") unavailable();
-          const projectPath = session.projectPath ?? null;
-          const check = () => {
-            if (getHost() !== host || plugins.getLoaded(id) !== loaded || loaded.disposing ||
-                !loaded.permissions.has("ui.view") || !pluginActiveInProject(id, projectPath)) unavailable();
-          };
-          check();
-          const entry = await viewAsset(loaded.path, view.entry, view.entry, loaded.manifest.main);
-          check();
-          return pluginViews.remoteCanvas.start(canvasKey, input, {
-            pluginId: id, viewId: view.id, htmlPath: entry.path, dataDir, check,
-            context: { scope: "session", sessionId, projectPath },
-            theme: getPluginPanelTheme(), locale: getUpdaterLocale(),
-            netDomains: loaded.manifest.net?.domains, netAnyHost: loaded.permissions.has("net.anyHost"),
-            invoke: (name, body) => pluginPanels.invokeRemoteView(id, name, body, { sessionId, projectPath, workspacePath: null }),
-          });
-        }
         if (host !== getHost() || !pluginActiveInProject("pi.browser", session.projectPath ?? null)) unavailable();
       }
       return browserHost.remoteBrowser(sessionId, streamId, payload);
@@ -185,12 +159,13 @@ export function createRemotePluginViewHandler({ plugins, pluginPanels, getHost, 
     const files = pluginId === "pi.file-manager" && viewId === "manager";
     const composerFileLines = files && !!(projectPath || session?.temporaryWorkspacePath) && canUseFileLineView(loaded);
     const pet = panel && pluginId === "local.codex-pet";
+    const canvasProxy = pluginId === "local.canvas-bridge" && viewId === "canvas" && view?.scope === "session";
     if (op === "open") {
       const instance = resolvePluginViewInstance(pluginViewScope(view), { projectPath, sessionId });
       if ("error" in instance) unavailable();
       return {
         entry: entryPath, context: instance.context,
-        capabilities: { composerFileLines, remoteFiles: files, terminalLinks: pluginId === "cc.fee.pi-terminal" && viewId === "terminal", embeddedWidget: pet },
+        capabilities: { composerFileLines, remoteFiles: files, terminalLinks: pluginId === "cc.fee.pi-terminal" && viewId === "terminal", embeddedWidget: pet, ...(canvasProxy ? { canvasProxy } : {}) },
         ...(ui ? { panel: { title: resolvePluginLocalizedString(ui.title, getUpdaterLocale(), loaded.manifest.name),
           width: pet ? 680 : ui.width ?? 480, height: pet ? 560 : ui.height ?? 360, resizable: pet || ui.resizable !== false } } : {}),
       };
@@ -204,6 +179,17 @@ export function createRemotePluginViewHandler({ plugins, pluginPanels, getHost, 
       return { contentType: asset.contentType, body };
     }
     if (typeof channel !== "string" || !channel || channel.length > 160) unavailable();
+    if (canvasProxy) {
+      if (typeof canvasId !== "string" || !canvasId || !channel.startsWith("canvas.")) unavailable();
+      if (channel === "canvas.captureResult") return receiveCanvasCapture(sessionId, canvasId, payload);
+      const input = { ...(payload as Record<string, unknown>), sessionId, canvasId };
+      const scope = { sessionId, projectPath, workspacePath: null };
+      if (channel === "canvas.reference") {
+        const refs = await pluginPanels.invokeRemoteView(pluginId, "canvas.resolveReferences", input, scope) as PluginInsertReferencesInput["references"];
+        return { references: refs.map(ref => ({ label: ref.label, send: serializePluginReference(pluginId, ref) })) };
+      }
+      return pluginPanels.invokeRemoteView(pluginId, channel, input, scope);
+    }
     if (!session) return pluginPanels.invokeRemoteView(pluginId, channel, payload, { sessionId: "", projectPath, workspacePath: null });
     const workspace = await resolveSessionWorkspace(host, sessionId, session);
     if (!isAbsolute(workspace.path)) unavailable();

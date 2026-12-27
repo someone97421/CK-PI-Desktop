@@ -294,18 +294,20 @@ async function executeCanvasTool(name, input, context) {
 }
 async function updateContext(sessionId, payload) {
   const connection = current(sessionId, payload.channel);
+  if (payload.context == null && connection.canvasId !== payload.canvasId) return { ok: true };
   const project = payload.context?.projectId;
   if (project && connection.lastProject && connection.lastProject !== project) {
     for (const stream of connection.streams?.values() ?? []) stream.controller.abort();
     connection.streams?.clear();
     await pi.agent.stopTasks?.(sessionId);
   }
+  if (payload.canvasId && !connection.canvasLeases.has(payload.canvasId)) return { ok: false };
   if ((connection.context?.projectId !== project || connection.context?.pageId !== payload.context?.pageId) &&
       store.value.cards?.some(card => card.sessionId === sessionId)) {
     void pi.ui.refreshInlineView?.({ sessionId });
   }
   if (project) connection.lastProject = project;
-  connection.remoteCanvasId = payload.remoteCanvasId;
+  connection.canvasId = payload.canvasId;
   if (payload.context == null) {
     connection.context = null;
     connection.rect = null;
@@ -333,7 +335,7 @@ async function capture(sessionId, payload = {}) {
   const rect = payload.rect ?? connection.rect;
   if (!connection.context?.projectId || !rect) throw fail("NO_VIEWPORT", "请先在右侧打开画布项目");
   return pi.views.capture({ viewId: VIEW, sessionId, rect,
-    ...(connection.remoteCanvasId ? { remoteCanvasId: connection.remoteCanvasId } : {}) });
+    ...(connection.canvasId ? { canvasId: connection.canvasId } : {}) });
 }
 
 exports.onLoad = async () => {
@@ -454,13 +456,8 @@ exports.onPanelInvoke = async (channel, payload = {}) => {
   switch (channel) {
     case "canvas.claimApproval": return approvals.claim(current(sessionId, payload.channel), payload.approval);
     case "canvas.finishApproval": return approvals.finish(current(sessionId, payload.channel), payload);
-    case "canvas.state":
-    case "canvas.connect": {
-      const state = channel === "canvas.state" ? await stateFor(sessionId) : await connect(sessionId, payload);
-      const connection = record(sessionId).connection;
-      if (connection && state.channel === connection.channel && !connection.context) connection.remoteCanvasId = payload.remoteCanvasId;
-      return state;
-    }
+    case "canvas.state": return stateFor(sessionId);
+    case "canvas.connect": return connect(sessionId, payload);
     case "canvas.disconnect": return disconnect(sessionId);
     case "canvas.context": return updateContext(sessionId, payload);
     case "canvas.reference": return pi.composer.insertReferences({ sessionId, references: nodeReferences(sessionId, payload) });

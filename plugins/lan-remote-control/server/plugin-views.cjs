@@ -2,6 +2,7 @@
 
 const { randomBytes } = require("node:crypto");
 const http = require("./http.cjs");
+const { openCanvasProxy } = require("./canvas-proxy.cjs");
 
 const PREFIX = "/api/plugin-view/";
 const HOST_CHANNEL = "pi-desktop/remotePluginView";
@@ -164,25 +165,31 @@ function decodeAssetPath(value) {
   }
 }
 
-function createPluginViews({ ipcInvoke, authenticate, deviceActive, currentGeneration, inFlight, statusForCode, maxBodyBytes }) {
+function createPluginViews({ ipcInvoke, authenticate, deviceActive, currentGeneration, inFlight, statusForCode, maxBodyBytes, adapterDir }) {
   const views = new Map();
+
+  function release(id, view) {
+    views.delete(id);
+    view.proxy?.close();
+  }
 
   function usable(view) {
     return view.generation === currentGeneration() && deviceActive(view.deviceId) && view.expiresAt > Date.now();
   }
 
   function sweep() {
-    for (const [id, view] of views) if (!usable(view)) views.delete(id);
+    for (const [id, view] of views) if (!usable(view)) release(id, view);
   }
 
   function revoke(deviceId) {
-    for (const [id, view] of views) if (view.deviceId === deviceId) views.delete(id);
+    for (const [id, view] of views) if (view.deviceId === deviceId) release(id, view);
   }
 
   function acceptsEvent(deviceId, event) {
     if (typeof event?.event !== "string") return false;
     return [...views.values()].some((view) => view.ready && view.deviceId === deviceId && usable(view) &&
       view.input.pluginId === event.pluginId && (!event.viewId || view.input.viewId === event.viewId) &&
+      (!view.canvasId || !event.payload?.canvasId || view.canvasId === event.payload.canvasId) &&
       (!event.sessionId || view.input.sessionId === event.sessionId));
   }
 
@@ -221,7 +228,10 @@ function createPluginViews({ ipcInvoke, authenticate, deviceActive, currentGener
       const { id } = body.value;
       if (typeof id !== "string" || !VIEW_ID.test(id)) return http.sendError(res, 400, "INVALID_PARAMS", "invalid plugin view id");
       const view = views.get(id);
-      if (view?.deviceId === device.id) views.delete(id);
+      if (view?.deviceId === device.id) {
+        if (view.proxy) res.setHeader("Set-Cookie", view.proxy.clearCookie);
+        release(id, view);
+      }
       return http.sendResult(res, { closed: view?.deviceId === device.id });
     }
     const { pluginId, viewId, sessionId = "", triggerId, payload } = body.value;
@@ -246,6 +256,12 @@ function createPluginViews({ ipcInvoke, authenticate, deviceActive, currentGener
       if (!relativePath(result?.entry)) throw new Error("invalid plugin view entry");
       const entry = result.entry.split("/").map(encodeURIComponent).join("/");
       view.capabilities = result.capabilities;
+      if (pluginId === "local.canvas-bridge" && viewId === "canvas") {
+        if (!result.capabilities?.canvasProxy) throw new Error("请更新主程序以使用画布代理");
+        view.canvasId = randomBytes(16).toString("hex");
+        view.sidepanel = body.value.sidepanel === true;
+        view.revision = 0;
+      }
       if (viewId === "@panel") {
         if (!result.panel) throw new Error("当前主程序不支持远端插件弹窗");
         view.panel = { launch: typeof triggerId === "string" && typeof payload === "string" ? { triggerId, payload } : null };
@@ -260,7 +276,7 @@ function createPluginViews({ ipcInvoke, authenticate, deviceActive, currentGener
         if (context.scope === "session") query.set("piSessionId", sessionId);
       }
       const url = `${PREFIX}${id}/asset/${entry}` + (query.size ? `?${query}` : "");
-      http.sendResult(res, { ...result.panel, id, url });
+      http.sendResult(res, { ...result.panel, id, url, canvasId: view.canvasId });
     } finally {
       if (!view.ready) views.delete(id);
     }
@@ -291,7 +307,7 @@ function createPluginViews({ ipcInvoke, authenticate, deviceActive, currentGener
       if (!/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] ?? "")) {
         return http.sendError(res, 400, "INVALID_PARAMS", "JSON body required");
       }
-      const body = await http.readJsonBody(req, { maxBytes: maxBodyBytes });
+      const body = await http.readJsonBody(req, { maxBytes: view.canvasId ? 16 * 1024 * 1024 : maxBodyBytes });
       if (!body.ok) return http.sendBodyError(req, res, body);
       const { channel, payload = {} } = body.value;
       if (typeof channel !== "string" || !channel.trim() || !payload || typeof payload !== "object" || Array.isArray(payload)) {
@@ -299,8 +315,28 @@ function createPluginViews({ ipcInvoke, authenticate, deviceActive, currentGener
       }
       if (!authorized()) return unauthorized(res);
       view.expiresAt = Date.now() + IDLE_TTL_MS;
-      const result = await invokeHost({ op: "invoke", ...view.input, channel, payload }, authorized);
+      const stateChange = view.canvasId && ["canvas.state", "canvas.connect", "canvas.disconnect"].includes(channel);
+      const revision = stateChange ? ++view.revision : undefined;
+      const result = await invokeHost({ op: "invoke", ...view.input, channel, payload, ...(view.canvasId ? { canvasId: view.canvasId } : {}) }, authorized);
       if (!authorized()) return unauthorized(res);
+      if (stateChange) {
+        if (view.revision !== revision) throw new Error("画布连接已切换");
+        if (view.proxy && (view.proxy.channel !== result.channel || view.proxy.closed || result.status !== "connected")) {
+          res.setHeader("Set-Cookie", view.proxy.clearCookie);
+          view.proxy.close();
+          view.proxy = undefined;
+        }
+        if (result.status === "connected") {
+          if (!view.proxy) {
+            if (!adapterDir) throw new Error("远控插件缺少画布资源目录");
+            const proxy = await openCanvasProxy({ frameUrl: result.frameUrl, channel: result.channel, request: req, adapterDir,
+              canvasId: view.canvasId, sidepanel: view.sidepanel, authorized: () => views.get(id) === view && usable(view) });
+            if (!authorized() || view.revision !== revision) { proxy.close(); return unauthorized(res); }
+            view.proxy = proxy;
+          }
+          return http.sendResult(res, { ...result, frameUrl: view.proxy.entry() });
+        }
+      }
       return http.sendResult(res, result);
     }
     if (req.method !== "GET" && req.method !== "HEAD") return http.sendError(res, 405, "METHOD_NOT_ALLOWED", "method not allowed");
@@ -327,7 +363,7 @@ function createPluginViews({ ipcInvoke, authenticate, deviceActive, currentGener
     }
   }
 
-  return { handle, sweep, revoke, acceptsEvent, clear: () => views.clear() };
+  return { handle, sweep, revoke, acceptsEvent, clear() { for (const [id, view] of views) release(id, view); } };
 }
 
 module.exports = { createPluginViews, PREFIX, HOST_CHANNEL, HOST_EVENT };

@@ -5,6 +5,8 @@ class CanvasEmbed {
     this.origin = new URL(url).origin;
     this.channel = channel;
     this.pending = new Map();
+    this.captures = new Set();
+    this.sequence = 0;
     this.onContext = onContext;
     this.onLost = onLost;
     this.onConnected = onConnected;
@@ -62,7 +64,7 @@ class CanvasEmbed {
 
   call(method, params = {}) {
     if (!this.port || this.closed) return Promise.reject(new Error('画布尚未连接'));
-    const id = crypto.randomUUID();
+    const id = crypto.randomUUID?.() ?? `rpc-${++this.sequence}`;
     return new Promise((resolve, reject) => {
       const timeout = method === 'project.open' || method === 'node.focus' ? 20000 : 12000;
       const timer = setTimeout(() => {
@@ -75,12 +77,40 @@ class CanvasEmbed {
     });
   }
 
+  capture(rect) {
+    if (!this.port || this.closed) return Promise.reject(new Error('画布尚未连接'));
+    const { port1, port2 } = new MessageChannel();
+    let cancel, timer;
+    return new Promise((resolve, reject) => {
+      cancel = reject;
+      this.captures.add(cancel);
+      timer = setTimeout(() => cancel(new Error('画布截图超时')), 12000);
+      port1.onmessage = ({ data }) => {
+        if (data?.mimeType !== 'image/png' || typeof data.data !== 'string' || !data.data ||
+            !(data.width > 0 && data.height > 0)) return cancel(new Error(data?.error || '画布截图无效'));
+        resolve({ mimeType: data.mimeType, data: data.data, width: data.width, height: data.height });
+      };
+      port1.onmessageerror = () => cancel(new Error('无法读取画布截图'));
+      this.frame.contentWindow.postMessage({ type: 'pi-canvas:capture', channel: this.channel, rect }, this.origin, [port2]);
+    }).finally(() => {
+      clearTimeout(timer);
+      this.captures.delete(cancel);
+      port1.close();
+    });
+  }
+
+  cancelCaptures(error) {
+    for (const cancel of this.captures) cancel(error);
+    this.captures.clear();
+  }
+
   releasePort(message) {
     clearTimeout(this.deadline);
     const port = this.port;
     this.port = null;
     if (port) { port.onmessage = null; port.onmessageerror = null; port.close(); }
     const error = new Error(message);
+    this.cancelCaptures(error);
     if (this.readyState === 'pending') this.rejectReady(error);
     for (const task of this.pending.values()) {
       clearTimeout(task.timer);

@@ -5,8 +5,8 @@ function modifiers(event: MouseEvent | KeyboardEvent) {
   return +event.altKey | (+event.ctrlKey << 1) | (+event.metaKey << 2) | (+event.shiftKey << 3);
 }
 
-export function bindBrowserPointer(canvas: HTMLCanvasElement, input: HTMLTextAreaElement, send: Send, dragTouch?: () => boolean) {
-  let gesture: { id: number; start: Point; last: Point; scrollTouch: boolean; scrolling: boolean; button: string; clickCount: number } | undefined;
+export function bindBrowserPointer(canvas: HTMLCanvasElement, input: HTMLTextAreaElement, send: Send) {
+  let gesture: { id: number; start: Point; last: Point; touch: boolean; scrolling: boolean; button: string; clickCount: number } | undefined;
   let previous: { time: number; button: string; x: number; y: number } | undefined;
   // 位图分辨率与远端 CSS 视口独立，点击和滚动都以视口为准。
   function map(event: MouseEvent) {
@@ -31,19 +31,17 @@ export function bindBrowserPointer(canvas: HTMLCanvasElement, input: HTMLTextAre
     const button = ["left", "middle", "right"][event.button];
     const clickCount = previous && event.timeStamp - previous.time < 450 && previous.button === button &&
       Math.hypot(event.clientX - previous.x, event.clientY - previous.y) < 5 ? 2 : 1;
-    // 表单和项目列表用单指滚动，进入画布后直接拖动。一次手势中途不切换模式。
-    const scrollTouch = touch && !dragTouch?.();
-    gesture = { id: event.pointerId, start: point, last: point, scrollTouch, scrolling: false, button, clickCount };
-    if (scrollTouch) return;
-    if (!touch) input.focus({ preventScroll: true });
+    gesture = { id: event.pointerId, start: point, last: point, touch, scrolling: false, button, clickCount };
+    if (touch) return;
+    input.focus({ preventScroll: true });
     send({ action: "mouse", type: "mousePressed", ...point, button, buttons: event.buttons, clickCount, modifiers: modifiers(event) });
   }
 
   function move(event: PointerEvent) {
     if (!event.isPrimary || (gesture && gesture.id !== event.pointerId)) return;
     const { point, scaleX, scaleY } = map(event);
-    if (event.pointerType === "touch" && !gesture) return;
-    if (gesture?.scrollTouch) {
+    if (event.pointerType === "touch") {
+      if (!gesture) return;
       const { start, last } = gesture;
       if (!gesture.scrolling && Math.hypot((start.x - point.x) / scaleX, (start.y - point.y) / scaleY) < 6) return;
       gesture.scrolling = true;
@@ -56,14 +54,14 @@ export function bindBrowserPointer(canvas: HTMLCanvasElement, input: HTMLTextAre
 
   function release(event?: PointerEvent) {
     if (!gesture || (event && gesture.id !== event.pointerId)) return;
-    const { scrollTouch, scrolling, button, clickCount, last } = gesture;
+    const { touch, scrolling, button, clickCount, last } = gesture;
     gesture = undefined;
     const up = event?.type === "pointerup" ? event : undefined;
     previous = up && !scrolling && clickCount === 1 ? { time: up.timeStamp, button, x: up.clientX, y: up.clientY } : undefined;
-    if (scrollTouch && (!up || scrolling)) return;
+    if (touch && (!up || scrolling)) return;
     const point = up ? map(up).point : last;
     const mouse = { action: "mouse", ...point, button, clickCount, modifiers: event ? modifiers(event) : 0 };
-    if (scrollTouch) send({ ...mouse, type: "mousePressed", buttons: 1 });
+    if (touch) send({ ...mouse, type: "mousePressed", buttons: 1 });
     send({ ...mouse, type: "mouseReleased", buttons: 0 });
   }
 

@@ -111,11 +111,6 @@
 .remote-browser-status small { max-width: 44ch; font-size: var(--text-sm); }
 .remote-browser-status[role="alert"] span { color: var(--ds-text-primary); }
 
-.remote-browser-bar[data-surface="canvas"] { display: none; }
-@media (any-pointer: coarse) {
-  .remote-browser-bar[data-surface="canvas"] { display: flex; justify-content: flex-end; }
-}
-
 @media (pointer: coarse) {
   .remote-browser-bar { --control: 36px; gap: 2px; padding: 4px; }
   .remote-browser-bar input { font-size: 16px; }

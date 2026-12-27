@@ -14,7 +14,8 @@ declare global {
     __piDesktopBrowseStatus?: BrowseStatus;
     __piDesktopPluginViews?: {
       open: (input: { pluginId: string; viewId: string; sessionId?: string; triggerId?: string; payload?: string }) =>
-        Promise<{ id: string; url: string; title?: string; width?: number; height?: number; resizable?: boolean }>;
+        Promise<{ id: string; url: string; canvasId?: string; title?: string; width?: number; height?: number; resizable?: boolean }>;
+      canvasInvoke: (id: string, channel: string, payload: unknown) => Promise<unknown>;
       close: (id: string) => Promise<void>;
       addFileLines: (sessionId: string, value: unknown) => void;
       fileAction: (id: string, sessionId: string, channel: "fm.composerFile" | "fs.openInBrowser", payload: unknown) => Promise<string>;
@@ -233,7 +234,7 @@ export async function initializeWebPreloadBridge(): Promise<void> {
   }, authenticated);
   window.__piDesktopPluginViews = {
     async open(input) {
-      const response = await jsonRequest("/api/plugin-view/open", input);
+      const response = await jsonRequest("/api/plugin-view/open", sidepanelOrigin ? { ...input, sidepanel: true } : input);
       const { id, url } = response.result ?? {};
       if (typeof id !== "string" || !id || typeof url !== "string" || !url.startsWith("/")) {
         throw bridgeError("INVALID_RESPONSE", response.error?.message || "插件面板地址无效");
@@ -241,6 +242,11 @@ export async function initializeWebPreloadBridge(): Promise<void> {
       const entry = new URL(url, origin);
       if (entry.origin !== origin) throw bridgeError("INVALID_RESPONSE", "插件面板地址无效");
       return { ...response.result, id, url: entry.href };
+    },
+    async canvasInvoke(id, channel, payload) {
+      const { result, error } = await jsonRequest(`/api/plugin-view/${id}/invoke`, { channel, payload }, false);
+      if (error) throw bridgeError(error.code, error.message);
+      return result;
     },
     async close(id) {
       await request("/api/plugin-view/close", {

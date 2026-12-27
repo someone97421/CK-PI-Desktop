@@ -595,8 +595,8 @@ export type PluginHostServices = PluginWorkspaceServices & {
   suggestComposer?: (offer: ComposerSuggestionOffer) => Promise<ComposerSuggestionOutcome>;
   /** `pi.composer.clearSuggestion`: drop this plugin's own line. */
   captureView?: (pluginId: string, input: PluginViewCaptureInput) => Promise<PluginViewCaptureResult>;
-  captureRemoteCanvas?: (input: PluginViewCaptureInput, remoteCanvasId: number) => Promise<PluginViewCaptureResult>;
-  revealRemoteCanvas?: (sessionId: string, id: number, location: string) => void;
+  captureRemoteCanvas?: (sessionId: string, canvasId: string) => Promise<PluginViewCaptureResult>;
+  revealRemoteCanvas?: (sessionId: string, canvasId: string, location: string) => void;
   insertComposerAttachments?: (pluginId: string, input: PluginInsertAttachmentsInput) => Promise<PluginInsertAttachmentsResult>;
   insertComposerReferences?: (input: Omit<import("@pi-desktop/shared").PluginReferenceOffer, "requestId" | "expiresAt">) => Promise<PluginInsertReferencesResult>;
   clearComposerSuggestion?: (pluginId: string, sessionId?: string) => void;
@@ -5285,7 +5285,7 @@ export class PluginRuntime {
    */
   private async revealWorkPanelView(
     loaded: LoadedPlugin,
-    input?: PluginRevealViewInput & { remoteCanvasId?: number },
+    input?: PluginRevealViewInput & { canvasId?: string },
   ): Promise<void> {
     this.assertPermission(loaded, "ui.view");
     // A sidebar page is a navigation destination the user opens; a plugin
@@ -5317,9 +5317,9 @@ export class PluginRuntime {
     }
     const named = typeof input?.sessionId === "string" ? input.sessionId.trim() : "";
     // 远控网页不接收桌面窗口的 reveal 事件。把确认与定位交还上报上下文的原页面。
-    if (loaded.manifest.id === "local.canvas-bridge" && view.id === "canvas" && named && location && input?.remoteCanvasId !== undefined) {
+    if (loaded.manifest.id === "local.canvas-bridge" && view.id === "canvas" && named && location && input?.canvasId) {
       if (!this.services.revealRemoteCanvas) throw apiError("UNSUPPORTED", "远端画布不可用");
-      return this.services.revealRemoteCanvas(named, input.remoteCanvasId, location);
+      return this.services.revealRemoteCanvas(named, input.canvasId, location);
     }
     if (!this.services.isPluginActiveInProject?.(loaded.manifest.id)) {
       throw apiError("PERMISSION_DENIED", "plugin is not active in this project");
@@ -6421,15 +6421,15 @@ export class PluginRuntime {
           this.revealWorkPanelView(loaded, input),
       },
       views: {
-        capture: async (input: PluginViewCaptureInput & { remoteCanvasId?: number }) => {
-          // 画布工具只能截取本次工具调用所属会话的活动投屏，不能借用桌面选中的其他会话。
-          if (pluginId === "local.canvas-bridge" && input?.viewId === "canvas" && input.remoteCanvasId !== undefined) {
+        capture: async (input: PluginViewCaptureInput & { canvasId?: string }) => {
+          // 截图只发给本次工具调用所属会话中上报视口的画布页面。
+          if (pluginId === "local.canvas-bridge" && input?.viewId === "canvas" && input.canvasId) {
             this.assertPermission(loaded, "ui.view");
             if (!input.sessionId || this.inFlightTool(pluginId)?.sessionId !== input.sessionId) {
               throw apiError("SESSION_CHANGED", "画布截图会话已切换");
             }
             if (!this.services.captureRemoteCanvas) throw apiError("UNSUPPORTED", "远端画布不可用");
-            return this.services.captureRemoteCanvas(input, input.remoteCanvasId);
+            return this.services.captureRemoteCanvas(input.sessionId, input.canvasId);
           }
           this.assertEmbeddingSession(loaded, input?.sessionId);
           if (typeof input.viewId !== "string" || !input.viewId.trim()) {

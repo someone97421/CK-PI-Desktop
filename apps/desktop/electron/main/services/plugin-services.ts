@@ -6,6 +6,7 @@ import { resolveRealOpenablePath } from "@pi-desktop/host-runtime";
 import { getActiveRemoteHostsBoot } from "../bootstrap/remote-hosts";
 import { createPluginWorkspaceReader } from "../remote/plugin-workspace-files";
 import { publishRemotePluginViewEvent } from "../remote-plugin-view";
+import { requestCanvasCapture } from "../remote-canvas";
 import {
   IPC,
   ErrorCodes,
@@ -949,8 +950,12 @@ export function createPluginServices({
         references: staged.map((file) => ({ file })),
       });
     },
-    captureRemoteCanvas: (input, id) => pluginViews.remoteCanvas.captureForTool(input, id),
-    revealRemoteCanvas: (sessionId, id, location) => pluginViews.remoteCanvas.reveal(sessionId, id, location),
+    captureRemoteCanvas: (sessionId, canvasId) => requestCanvasCapture(sessionId, canvasId, requestId => {
+      publishRemotePluginViewEvent(plugins, "local.canvas-bridge", "canvas:capture", { canvasId, requestId }, sessionId, "canvas");
+    }),
+    revealRemoteCanvas: (sessionId, canvasId, location) => {
+      publishRemotePluginViewEvent(plugins, "local.canvas-bridge", "view:open", { canvasId, path: location }, sessionId, "canvas");
+    },
     captureView: async (pluginId, input) => {
       const selection = pluginSession.getSelectionRevision();
       const captured = await pluginViews.capture(pluginId, input, pluginSession.snapshot()?.projectPath ?? null);

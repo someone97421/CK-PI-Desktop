@@ -2,8 +2,7 @@ import {
   session,
   shell,
   WebContentsView,
-  BrowserWindow,
-  type WebPreferences,
+  type BrowserWindow,
   type WebContents,
 } from "electron";
 import { join, resolve } from "node:path";
@@ -11,7 +10,6 @@ import { builtinWindowBackground } from "@pi-desktop/shared";
 import { PLUGIN_VIEW_ACTIVATE, PLUGIN_VIEW_STANDBY_QUERY } from "../shared/plugin-view-standby";
 import type { PluginViewCaptureInput, PluginViewCaptureResult, PluginViewSelection } from "@pi-desktop/plugin-sdk";
 import { getModuleDirectory } from "./module-path";
-import { RemoteCanvas } from "./remote-canvas";
 import { parseAllowedExternalUrl } from "./safe-open-external";
 import { PanelSenders, pageGoneWithin } from "./plugin-panel-senders";
 import {
@@ -147,10 +145,6 @@ function requestViewKey(request: PluginViewOpenRequest): string {
 }
 
 export class PluginViewHost {
-  readonly remoteCanvas = new RemoteCanvas((request, size) => new BrowserWindow({
-    ...size, useContentSize: true, frame: false, show: false, skipTaskbar: true,
-    webPreferences: { ...this.viewPreferences(request), backgroundThrottling: false },
-  }));
   private views = new Map<string, LiveView>();
   private selectedKeys = new Map<string, string>();
   private senderWorkspaces = new Map<number, string | null>();
@@ -618,7 +612,6 @@ export class PluginViewHost {
    * conversation's pages, or every page of a removed project.
    */
   closeContext(gone: { sessionId: string } | { projectPath: string }): void {
-    this.remoteCanvas.closeContext(gone);
     for (const [key, entry] of [...this.views]) {
       if (pluginViewContextGone(entry.context, gone)) this.destroy(key);
     }
@@ -626,7 +619,6 @@ export class PluginViewHost {
 
   /** Drop every view a plugin owns — disable, uninstall, reload, or crash. */
   closePlugin(pluginId: string): void {
-    if (pluginId === "local.canvas-bridge" || pluginId === "local.lan-remote-control") this.remoteCanvas.dispose();
     for (const [key, entry] of [...this.views]) {
       if (entry.pluginId === pluginId) this.destroy(key);
     }
@@ -638,7 +630,6 @@ export class PluginViewHost {
    * it. Shutdown sequences this before that stop.
    */
   async dispose(): Promise<void> {
-    this.remoteCanvas.dispose();
     await Promise.allSettled(
       [...this.views.values()].map(async (entry) => {
         // Captured while the view is alive; `destroy` closes the page below.
@@ -728,7 +719,7 @@ export class PluginViewHost {
     }
   }
 
-  private viewPreferences(request: PluginViewOpenRequest): WebPreferences {
+  private createView(request: PluginViewOpenRequest): WebContentsView {
     const ses = session.fromPartition(pluginSessionPartition(request.pluginId), {
       cache: true,
     });
@@ -739,24 +730,27 @@ export class PluginViewHost {
       onBlockedRequest: this.onBlockedRequest,
     });
 
-    return {
-      session: ses,
-      preload: join(getModuleDirectory(import.meta.url), "../preload/plugin-panel.js"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      webviewTag: false,
-      additionalArguments: [
-        `${PLUGIN_PANEL_LOCALE_ARGUMENT_PREFIX}${encodeURIComponent(request.locale)}`,
-        `--pi-plugin-panel-theme=${request.theme}`,
-        PLUGIN_PANEL_EMBEDDED_ARGUMENT,
-        ...(request.composerFileLines ? [PLUGIN_PANEL_COMPOSER_FILE_LINES_ARGUMENT] : []),
-      ],
-    };
-  }
-
-  private createView(request: PluginViewOpenRequest): WebContentsView {
-    const view = new WebContentsView({ webPreferences: this.viewPreferences(request) });
+    const view = new WebContentsView({
+      webPreferences: {
+        session: ses,
+        preload: join(
+          getModuleDirectory(import.meta.url),
+          "../preload/plugin-panel.js",
+        ),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webviewTag: false,
+        additionalArguments: [
+          `${PLUGIN_PANEL_LOCALE_ARGUMENT_PREFIX}${encodeURIComponent(request.locale)}`,
+          `--pi-plugin-panel-theme=${request.theme}`,
+          PLUGIN_PANEL_EMBEDDED_ARGUMENT,
+          ...(request.composerFileLines
+            ? [PLUGIN_PANEL_COMPOSER_FILE_LINES_ARGUMENT]
+            : []),
+        ],
+      },
+    });
     view.setBackgroundColor(builtinWindowBackground(request.theme));
     const wc = view.webContents;
     // A docked view gets exactly one web contents. `window.open` would mint a

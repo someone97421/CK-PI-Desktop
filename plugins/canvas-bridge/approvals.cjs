@@ -47,7 +47,7 @@ async function dispatch(connection, sessionId, key, selected, readWork) {
   request.expires = Date.now() + 30000;
   request.timer = setTimeout(() => release(connection, request, "保存超时，请重新打开原项目后确认"), 30000);
   try {
-    await pi.ui.revealView({ viewId: "canvas", sessionId, remoteCanvasId: connection.remoteCanvasId,
+    await pi.ui.revealView({ viewId: "canvas", sessionId, canvasId: connection.canvasId,
       location: JSON.stringify({ approval: request.approval, channel: request.channel }) });
   } catch (error) {
     if (!request.consumed) release(connection, request);
@@ -156,7 +156,7 @@ exports.render = async function render(connection, sessionId, cards, action, rea
       const error = connection.approvalErrors?.get(key);
       if (error) rows.push(text(error));
     }
-    if (focus) await pi.ui.revealView({ viewId: "canvas", sessionId, remoteCanvasId: connection.remoteCanvasId,
+    if (focus) await pi.ui.revealView({ viewId: "canvas", sessionId, canvasId: connection.canvasId,
       location: JSON.stringify({ connectionId, projectId, nodeIds: focus }) });
     if (selected && !busy) await dispatch(connection, sessionId, key, selected, readWork);
     children.push({ kind: "column", key: shortId(key), children: rows });

@@ -15,6 +15,7 @@ class CanvasConnection {
     this.channel = randomUUID();
     this.controller = new AbortController();
     this.sockets = new Set();
+    this.canvasLeases = new Map();
     this.requests = new Set();
     this.tools = [];
     this.server = null;
@@ -172,6 +173,24 @@ class CanvasConnection {
   proxy(req, res) {
     let url;
     try { url = this.target(req); } catch { res.writeHead(400).end(); return; }
+    // 远控代理在连接存活期间持有此响应。退出、换账号或插件卸载都会随本地套接字一起断开。
+    if (req.headers["x-pi-canvas-lease"] !== undefined) {
+      if (req.headers["x-pi-canvas-lease"] !== this.channel) return res.writeHead(409).end();
+      const id = req.headers["x-pi-canvas-id"];
+      if (!id) return res.writeHead(400).end();
+      this.canvasLeases.set(id, res);
+      res.once("close", () => {
+        if (this.canvasLeases.get(id) !== res) return;
+        this.canvasLeases.delete(id);
+        if (this.canvasId !== id) return;
+        this.canvasId = undefined;
+        this.context = null;
+        this.rect = null;
+      });
+      res.writeHead(200, { "x-pi-canvas-lease": this.channel, "cache-control": "no-store" });
+      res.flushHeaders();
+      return;
+    }
     const upstream = transport(url).request(url, { method: req.method, headers: this.proxyHeaders(req), signal: this.controller.signal }, remote => {
       this.remember(remote.headers);
       const headers = { ...remote.headers };

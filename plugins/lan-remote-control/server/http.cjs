@@ -32,7 +32,8 @@ const MIME_TYPES = Object.freeze({
 /** Upper bound for one static file; larger assets must be split or dropped. */
 const MAX_STATIC_BYTES = 8 * 1024 * 1024;
 
-function buildCsp() {
+function buildCsp(host) {
+  const canvas = host && URL.parse(`http://${host}`)?.hostname;
   return [
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline' blob:",
@@ -42,7 +43,7 @@ function buildCsp() {
     "connect-src 'self' ws: wss:",
     "media-src 'self' data: blob: https:",
     "worker-src 'self' blob:",
-    "frame-src 'self' blob:",
+    `frame-src 'self' blob:${canvas ? ` http://${canvas}:*` : ""}`,
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
@@ -54,12 +55,12 @@ function mimeForFile(filePath) {
   return MIME_TYPES[path.extname(filePath).toLowerCase()] ?? null;
 }
 
-function applySecurityHeaders(res, { html = false } = {}) {
+function applySecurityHeaders(res, { html = false, host } = {}) {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
-  if (html) res.setHeader("Content-Security-Policy", buildCsp());
+  if (html) res.setHeader("Content-Security-Policy", buildCsp(host));
 }
 
 function sendJson(res, status, payload, extraHeaders) {
@@ -313,7 +314,7 @@ async function serveStaticFile(req, res, { rootDir, rootRealDir, pathname, rende
     return { ok: false, status: 404, code: "NOT_FOUND", message: "not found" };
   }
   const html = mime.startsWith("text/html");
-  applySecurityHeaders(res, { html });
+  applySecurityHeaders(res, { html, host: renderer ? req.headers.host : undefined });
   if (html && renderer) {
     const source = await fsp.readFile(resolved.filePath, "utf8");
     let content = source.replace(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, (tag) =>
