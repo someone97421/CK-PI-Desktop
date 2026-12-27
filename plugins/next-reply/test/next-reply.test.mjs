@@ -14,8 +14,10 @@ test("normalizeSettings provides expected defaults and clamps bounds", () => {
     count: 3,
     preference: "",
     modelKey: "",
-    thinkingLevel: "off",
+    thinkingLevel: "omit",
   });
+  assert.equal(engine.normalizeSettings({ thinkingLevel: "unknown" }).thinkingLevel, "omit");
+  assert.equal(engine.normalizeSettings({ thinkingLevel: "off" }).thinkingLevel, "off");
   assert.deepEqual(
     engine.normalizeSettings({
       rounds: 99,
@@ -43,7 +45,10 @@ test("selectModel picks chosen model or falls back to current conversation model
   assert.equal(engine.selectModel(models, "", "p2/m2")?.key, "p2/m2");
   assert.equal(engine.selectModel(models, "missing/model", "p2/m2")?.key, "p2/m2");
   assert.equal(engine.selectModel(models, "missing/model", "also/missing")?.key, "p1/m1");
-  assert.equal(engine.resolveThinkingLevel("high", models[0]), "off");
+  assert.equal(engine.resolveThinkingLevel("omit", models[0]), "omit");
+  assert.equal(engine.resolveThinkingLevel("off", models[0]), "off");
+  assert.equal(engine.resolveThinkingLevel("off", { thinkingLevels: ["low"] }), "omit");
+  assert.equal(engine.resolveThinkingLevel("high", models[0]), "omit");
   assert.equal(engine.resolveThinkingLevel("high", models[1]), "high");
 });
 
@@ -173,6 +178,7 @@ test("plugin generates suggestions on turnEnded and clears them when user starts
   await listeners.get("session:turnEnded")({ sessionId: "s1", turnId: "t1", reason: "completed" });
   assert.equal(completeCalls.length, 1);
   assert.equal(completeCalls[0].modelKey, "p1/m-session");
+  assert.equal(completeCalls[0].thinkingLevel, "omit");
 
   const ready = await plugin.onRendererCall("suggestions.get", { sessionId: "s1" });
   assert.equal(ready.status, "ready");

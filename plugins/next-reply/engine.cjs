@@ -21,6 +21,7 @@ const DEFAULT_PREFERENCE = [
 ].join("\n");
 
 const THINKING_LEVELS = new Set([
+  "omit",
   "off",
   "minimal",
   "low",
@@ -41,7 +42,7 @@ function normalizeSettings(value) {
   const rawPreference = typeof source.preference === "string" ? source.preference : "";
   const preference = Array.from(rawPreference.trim()).slice(0, MAX_PREFERENCE_LENGTH).join("");
   const modelKey = typeof source.modelKey === "string" ? source.modelKey.trim().slice(0, 256) : "";
-  const thinkingLevel = THINKING_LEVELS.has(source.thinkingLevel) ? source.thinkingLevel : "off";
+  const thinkingLevel = THINKING_LEVELS.has(source.thinkingLevel) ? source.thinkingLevel : "omit";
   return {
     rounds: clampInt(source.rounds, DEFAULT_ROUNDS, MIN_ROUNDS, MAX_ROUNDS),
     count: clampInt(source.count, DEFAULT_COUNT, MIN_COUNT, MAX_COUNT),
@@ -68,8 +69,7 @@ function selectModel(models, preferredKey, sessionKey) {
 
 function resolveThinkingLevel(requested, model) {
   const available = Array.isArray(model?.thinkingLevels) ? model.thinkingLevels : [];
-  if (requested === "off" || available.includes(requested)) return requested;
-  return "off";
+  return available.includes(requested) ? requested : "omit";
 }
 
 function clipText(value, limit, keepEnd = false) {
