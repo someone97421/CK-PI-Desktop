@@ -154,6 +154,7 @@ import {
   themeAssetGroupWithinBudget,
 } from "./plugin-theme-assets.js";
 import { McpServerClient, type McpServerClientOptions } from "./plugin-mcp";
+import { BrowseMcpRoutes } from "./plugin-browse-mcp";
 import { PluginToolInvocations, type PluginToolInvocation } from "./plugin-tool-invocations";
 import { pluginWorkspaceForCall, pluginWorkspacePath, type PluginWorkspaceServices } from "./plugin-workspace-context";
 import { McpCallRegistry } from "./mcp-call-registry";
@@ -901,6 +902,7 @@ export type LoadedPlugin = {
   child?: PluginProcessHandle;
   /** MCP clients created for this generation, closed only with their owner. */
   mcpClients: McpServerClient[];
+  browseRoutes?: BrowseMcpRoutes;
   pending: Map<string, PendingCall>;
   nextCallId: number;
   disposing: boolean;
@@ -2476,6 +2478,8 @@ export class PluginRuntime {
       dropGrants: new Map(),
       child,
       mcpClients: [],
+      browseRoutes: manifest.id === "local.lan-remote-control"
+        ? new BrowseMcpRoutes(this.pluginDataDir(manifest.id)) : undefined,
       pending: new Map(),
       nextCallId: 1,
       disposing: false,
@@ -2583,6 +2587,7 @@ export class PluginRuntime {
     }
     if (loaded) {
       loaded.disposing = true;
+      loaded.browseRoutes?.close();
       this.toolInvocations.cancelOwner(loaded, "Plugin unloaded");
       if (ownsSlot) await this.stopServices(loaded);
     }
@@ -2704,6 +2709,7 @@ export class PluginRuntime {
     // stopping must already be covered by the guard in `handleChildExit`.
     for (const loaded of loadedPlugins) {
       loaded.disposing = true;
+      loaded.browseRoutes?.close();
       this.toolInvocations.cancelOwner(loaded, "Application shutting down");
     }
     this.disposeWatchers();
@@ -3203,6 +3209,14 @@ export class PluginRuntime {
       this.assertPermission(loaded, permission);
     });
     switch (api) {
+      case "desktop.browseRoute": {
+        if (pluginId !== "local.lan-remote-control" || !loaded.browseRoutes || remotePanelWorkspace.getStore() !== undefined ||
+            loaded.disposing || this.loaded.get(pluginId) !== loaded) {
+          throw apiError("UNSUPPORTED", "远程浏览器路由不可用");
+        }
+        this.assertPermission(loaded, "desktop.control");
+        return loaded.browseRoutes.handle(args[0]);
+      }
       case "desktop.sidepanelVoice": {
         if (pluginId !== "local.lan-remote-control" || remotePanelWorkspace.getStore() !== undefined ||
             loaded.disposing || this.loaded.get(pluginId) !== loaded || !this.services.voiceRecorder) {
@@ -3880,6 +3894,7 @@ export class PluginRuntime {
 
   private handleChildExit(loaded: LoadedPlugin, code: number): void {
     this.toolInvocations.cancelOwner(loaded, "Plugin host process exited");
+    loaded.browseRoutes?.close();
     if (loaded.disposing) return;
     if (this.loaded.get(loaded.manifest.id) !== loaded) return;
     const pluginId = loaded.manifest.id;
@@ -4596,7 +4611,7 @@ export class PluginRuntime {
         continue;
       }
 
-      const client = new McpServerClient({
+      const options: McpServerClientOptions = {
         pluginId,
         rootPath: loaded.path,
         server,
@@ -4605,7 +4620,9 @@ export class PluginRuntime {
         ...this.services.mcp,
         // Re-check every redirect, not only the manifest's initial endpoint.
         assertUrlAllowed: (url) => this.assertEgress(loaded, url, "plugin.mcp.redirect"),
-      });
+      };
+      const client = new McpServerClient(options);
+      const browseRoutes = server.id === "browse" && server.transport === "stdio" ? loaded.browseRoutes : undefined;
       clients.push(client);
       let tools: Awaited<ReturnType<McpServerClient["connect"]>> = [];
       try {
@@ -4635,9 +4652,14 @@ export class PluginRuntime {
             schema: tool.inputSchema,
             execute: async (toolArgs, ctx) => this.mcpCalls.run(
               ctx?.sessionId,
-              (signal) => pluginId === "local.blender-bridge" && process.platform === "win32"
-                ? client.callTool(tool.name, toolArgs, signal, undefined, ctx?.sessionId)
-                : client.callTool(tool.name, toolArgs, signal),
+              (signal) => {
+                if (browseRoutes && ctx?.sessionId) {
+                  return browseRoutes.call(ctx.sessionId, client, options, tool.name, toolArgs, signal);
+                }
+                return pluginId === "local.blender-bridge" && process.platform === "win32"
+                  ? client.callTool(tool.name, toolArgs, signal, undefined, ctx?.sessionId)
+                  : client.callTool(tool.name, toolArgs, signal);
+              },
               ctx?.signal,
             ),
           },

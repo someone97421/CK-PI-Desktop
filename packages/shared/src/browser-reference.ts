@@ -24,7 +24,7 @@ export interface BrowserReference {
   element?: BrowserElementInfo;
 }
 
-export type BrowserReferenceTab = BrowserReference & { kind: "page"; sourceId: string };
+export type BrowserReferenceTab = BrowserReference & { kind: "page"; sourceId: string; browserId?: string };
 export type BrowserReferenceClient = { clientId: string; draftKey: string; available: boolean; focused?: boolean; revision?: number };
 export type BrowserReferenceInsertion = { requestId: string; clientId: string; draftKey: string; reference: BrowserReference; expiresAt: number };
 export const BROWSER_REFERENCE_PLUGIN_ID = "local.lan-remote-control";

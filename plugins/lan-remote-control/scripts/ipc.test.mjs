@@ -54,6 +54,46 @@ async function fixture(context, options = {}, access = {}) {
   return { server, directory, rendererDir, endpoint, post, token, deviceId, connect };
 }
 
+test("远程 Browse 票据随页面失效，网页只能绑定设备，不能指定 Relay 或伪造上线", async context => {
+  const calls = [];
+  const { connect, endpoint } = await fixture(context, { browseRoute: async input => {
+    calls.push(input);
+    return { bound: input.action === "bind", browserId: input.browserId ?? null };
+  } });
+  const page = await connect();
+  const browserId = "remote-profile-0001";
+  async function request(message) {
+    const reply = once(page, "message");
+    page.send(JSON.stringify(message));
+    return JSON.parse((await reply)[0]);
+  }
+  const offer = { type: "browse-connect", browserId, label: "测试浏览器" };
+  const first = await request(offer);
+  const second = await request(offer);
+  assert.equal(first.type, "browse-ticket");
+  assert.notEqual(first.ticket, second.ticket);
+  const route = { type: "browse-route", requestId: 1, sessionId: "test", browserId, port: 19988 };
+  await request({ ...route, action: "online" });
+  assert.deepEqual(calls, [{ action: "get", sessionId: "test" }]);
+  const offline = await request({ ...route, action: "bind", automatic: true });
+  assert.match(offline.error, /未连接/);
+  const result = await request({ ...route, action: "bind", browserId: null });
+  assert.equal(result.result.browserId, null);
+  assert.deepEqual(calls[1], { action: "bind", sessionId: "test", browserId: null, automatic: false });
+  async function rejected(ticket) {
+    const ws = new WebSocket(`${endpoint.replace("http:", "ws:")}/browse/extension`, { origin: extension });
+    await once(ws, "open");
+    const closed = once(ws, "close");
+    ws.send(JSON.stringify({ ticket }));
+    assert.equal((await closed)[0], 4401);
+  }
+  await rejected(first.ticket);
+  const closed = once(page, "close");
+  page.close();
+  await closed;
+  await rejected(second.ticket);
+});
+
 test("无密码时仅监听回环，网页与扩展均无法取得令牌", async (context) => {
   const { server, endpoint, post, directory } = await fixture(context, {}, { password: null, remoteAccess: false });
   assert.equal(server.getStatus().remoteAccess, false);

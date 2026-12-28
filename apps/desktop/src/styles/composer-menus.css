@@ -98,6 +98,40 @@
   cursor: default;
 }
 
+.composer-browse-target {
+  display: flex;
+  flex: none;
+}
+
+.composer-browse-target .mode-chip {
+  max-width: 144px;
+}
+
+.composer-browse-target svg {
+  flex: none;
+}
+
+.composer-browse-target [data-offline] > span {
+  color: var(--ds-status-error, #d85858);
+}
+
+.composer-browse-name {
+  flex: 1;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@container composer-stack (max-width: 520px) {
+  .composer-browse-target .mode-chip:not([data-offline]) {
+    width: 28px;
+    padding: 0 !important;
+  }
+
+  .composer-browse-target .mode-chip:not([data-offline]) > span {
+    display: none;
+  }
+}
+
 .composer-plus-menu {
   width: min(232px, calc(100vw - 24px));
 }

@@ -21,6 +21,7 @@ import { ComposerExpertPicker } from "../../experts/ComposerExpertPicker";
 import { modeErrorMessage } from "../../modes/mode-run-model";
 import { ComposerPermissionPicker } from "./ComposerPermissionPicker";
 import { ComposerRemoteOptions } from "./ComposerRemoteOptions";
+import { ComposerBrowseTarget } from "./ComposerBrowseTarget";
 import { ContextUsageInspector } from "../../../components/ContextUsageInspector";
 import { composerContextUsage, resolveContextCapacity } from "../../../lib/context-usage";
 import { ComposerControlSlots } from "./ComposerControlSlots";
@@ -346,6 +347,14 @@ export function ComposerToolbar({
           controlsBlocked={controlsBlocked}
         />
           </>
+        )}
+        {webRemote && localToolsAllowed && !/^(remote|native-pi):/.test(workSessionId ?? "") && (
+          <ComposerBrowseTarget
+            key={workSessionId}
+            sessionId={workSessionId ?? null}
+            blocked={controlsBlocked || runActive}
+            showToast={showToast}
+          />
         )}
         {subagentToggle ? (
           <TooltipButton

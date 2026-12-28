@@ -66,7 +66,9 @@ export class BrowserReferenceBroker {
       const tabs = new Map<number, BrowserReferenceTab>();
       for (const value of input.tabs) {
         const reference = parseBrowserReference(value);
-        if (reference?.kind === "page") tabs.set(reference.tabId, { ...reference, kind: "page", sourceId: input.sourceId });
+        if (reference?.kind === "page") tabs.set(reference.tabId, {
+          ...reference, kind: "page", sourceId: input.sourceId, ...(input.browserId ? { browserId: input.browserId } : {}),
+        });
       }
       this.sources.delete(input.sourceId);
       this.sources.set(input.sourceId, {

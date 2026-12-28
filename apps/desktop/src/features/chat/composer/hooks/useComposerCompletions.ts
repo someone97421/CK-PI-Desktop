@@ -35,6 +35,7 @@ import { PLUGIN_COMPOSER_TRIGGERS } from "@pi-desktop/plugin-sdk";
 import { useAppStore } from "../../../../stores/app-store";
 import { useBrowserReferenceTabs } from "../../../../lib/browser-reference-client";
 import { checkedBrowserReferenceMark, filterBrowserReferenceTabs } from "../browser-references";
+import { suggestBrowseTarget } from "../../../../lib/remote-browse";
 import { createFileReference, isImageFilePath, nextChipToken } from "../editor";
 import type { ComposerFileReference } from "../model";
 import { placePluginMark } from "../plugins/plugin-marks";
@@ -281,6 +282,7 @@ export function useComposerCompletions({
         invalidateComposerTransforms();
         applyEditorDraft(text.slice(0, trigger.tokenStart) + token + text.slice(trigger.tokenStart),
           placed.references, trigger.tokenStart + token.length);
+        suggestBrowseTarget(useAppStore.getState().activeSessionId ?? null, item.tab);
       } catch (error) {
         useAppStore.getState().showToast(error instanceof Error ? error.message : String(error), { variant: "error" });
       }

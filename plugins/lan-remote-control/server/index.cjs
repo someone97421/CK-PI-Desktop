@@ -19,6 +19,7 @@ const { fileResponse, fileViewUrl, parseFileViewUrl } = require("./files.cjs");
 const { createPluginViews, PREFIX: PLUGIN_VIEW_PREFIX, HOST_CHANNEL: PLUGIN_VIEW_CHANNEL, HOST_EVENT: PLUGIN_VIEW_EVENT } = require("./plugin-views.cjs");
 const { isCanvasRequest } = require("./canvas-proxy.cjs");
 const { createBrowserStreams } = require("./browser-streams.cjs");
+const { createBrowseExtensions } = require("./browse-extension.cjs");
 
 const WS_PATH = "/ws";
 const AUTH_TIMEOUT_MS = 10_000;
@@ -149,6 +150,7 @@ function createRemoteServer(options = {}) {
     name = "lan-remote-control",
     log = () => {},
     ipcInvoke = null,
+    browseRoute = null,
     sidepanelVoice = null,
     localOperations = {},
     rendererUpload = null,
@@ -271,6 +273,9 @@ function createRemoteServer(options = {}) {
   // --- websocket plumbing ---------------------------------------------------
 
   const browserStreams = createBrowserStreams({ ipcInvoke, activeConnection, sendWs, inFlight: state.inFlight, log });
+  const browse = browseRoute && createBrowseExtensions({
+    dataDir, connections: state.connections, inFlight: state.inFlight, activeConnection, sendWs, route: browseRoute, log,
+  });
 
   function wsOpen(conn) {
     return conn.ws.readyState === 1;
@@ -317,6 +322,7 @@ function createRemoteServer(options = {}) {
     }
     const removed = state.connections.delete(conn);
     if (removed) browserStreams.close(conn);
+    if (removed) browse?.close(conn);
     if (removed && conn.voiceAttached) {
       const task = Promise.resolve().then(() => sidepanelVoice(conn.id, { action: "disconnect" }));
       state.inFlight.add(task);
@@ -335,6 +341,7 @@ function createRemoteServer(options = {}) {
 
   function sendReady(conn) {
     sendWs(conn, { type: "ready", protocolVersion: 2, connectionId: conn.id, browserStream: true,
+      ...(browse ? { browseDevices: browse.devices() } : {}),
       device: { id: conn.deviceId, name: conn.device.name }, voice: conn.voice });
   }
 
@@ -411,6 +418,10 @@ function createRemoteServer(options = {}) {
       return;
     }
     switch (message.type) {
+      case "browse-connect":
+      case "browse-disconnect":
+      case "browse-route":
+        return browse?.receive(conn, message);
       case "browser-stream":
         return browserStreams.receive(conn, message);
       case "voice": {
@@ -504,11 +515,12 @@ function createRemoteServer(options = {}) {
       return;
     }
     if (isCanvasRequest(url)) return pluginViews.upgradeCanvas(req, socket, head, url);
-    if (url.pathname !== WS_PATH) {
+    const extension = browse && url.pathname === "/browse/extension";
+    if (!extension && url.pathname !== WS_PATH) {
       rejectUpgrade(socket, 404, "NOT_FOUND");
       return;
     }
-    if (state.connections.size >= MAX_WS_CONNECTIONS) {
+    if (!extension && state.connections.size >= MAX_WS_CONNECTIONS) {
       rejectUpgrade(socket, 503, "RATE_LIMITED");
       return;
     }
@@ -516,6 +528,7 @@ function createRemoteServer(options = {}) {
       rejectUpgrade(socket, 429, "RATE_LIMITED");
       return;
     }
+    if (extension) return browse.upgrade(req, socket, head);
     state.wss.handleUpgrade(req, socket, head, attachConnection);
   }
 

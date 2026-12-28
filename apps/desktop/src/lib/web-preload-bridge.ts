@@ -4,6 +4,7 @@ import type { FileMenuContext } from "./file-menu-extension";
 import { executeWebNativeMenuAction } from "./web-native-menu";
 import { sidepanelVoice } from "./sidepanel-voice";
 import { bindBrowserTransport, receiveBrowserPacket } from "./remote-browser-transport";
+import { acceptBrowseSession, connectBrowse, prepareBrowsePrompt, receiveBrowse } from "./remote-browse";
 import { detachedTokenKey, setRemoteWindowLogin } from "./remote-window";
 
 declare global {
@@ -409,7 +410,9 @@ export async function initializeWebPreloadBridge(): Promise<void> {
           if (!status.online || !connectionId) throw bridgeError("OFFLINE", "浏览器连接尚未就绪");
           args = [{ ...args[0], connectionId }, ...args.slice(1)];
         }
+        await prepareBrowsePrompt(channel, args[0]);
         const result = await jsonRequest("/api/ipc", { channel, args }) as Result<T>;
+        if (channel === IPC.invoke.sessionCreate && result.ok) acceptBrowseSession(result.data);
         return result.ok ? { ...result, data: resourceData(result.data) } : result;
       } catch (error) {
         const failure = error as { code?: unknown; message?: unknown } | null;
@@ -524,6 +527,9 @@ export async function initializeWebPreloadBridge(): Promise<void> {
         clearTimeout(authTimeout); attempts = 0;
         connectionId = typeof frame.connectionId === "string" ? frame.connectionId : "";
         status.authenticated = true; status.online = true;
+        if (!detached && origin === location.origin && Array.isArray(frame.browseDevices)) {
+          connectBrowse(ws, connectionId, parentOrigin, frame.browseDevices);
+        }
         if (sidepanelOrigin && frame.voice && !voice) voice = sidepanelVoice(ws, frame.voice);
         if (window.piDesktop) window.piDesktop.voicePointing = voice?.bridge;
         if (mounted && sidepanelOrigin) window.dispatchEvent(new Event("pi-desktop:voice-settings"));
@@ -533,6 +539,7 @@ export async function initializeWebPreloadBridge(): Promise<void> {
         else window.dispatchEvent(new CustomEvent("pi-desktop:remote-reconnected"));
       } else if (frame.type === "voice-result" || frame.type === "voice-event") voice?.receive(frame);
       else if (frame.type === "browser-stream") receiveBrowserPacket(frame);
+      else if (typeof frame.type === "string" && frame.type.startsWith("browse-")) receiveBrowse(ws, frame);
       else if (frame.type === "ipc-event" && typeof frame.channel === "string" && Array.isArray(frame.args)) emit(frame.channel, frame.args);
       else if (frame.type === "ping") ws.send(JSON.stringify({ type: "pong", ts: frame.ts }));
       else if (frame.type === "error" && ["UNAUTHORIZED", "FORBIDDEN"].includes(frame.error?.code)) expire();

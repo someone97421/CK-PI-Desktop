@@ -121,6 +121,7 @@ async function ensureRemote() {
       version: pi.plugin.getManifest().version,
       name: "lan-remote-control",
       ipcInvoke: (channel, args) => pi.desktop.invokeIpc(channel, args),
+      browseRoute: pi.desktop.browseRoute,
       sidepanelVoice: typeof pi.desktop.sidepanelVoice === "function" ? pi.desktop.sidepanelVoice.bind(pi.desktop) : null,
       rendererUpload: (input) => pi.desktop.importUploadedFiles(input),
       rendererResource: (url) => pi.desktop.readRendererResource(url),
