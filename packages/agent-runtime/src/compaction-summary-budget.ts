@@ -1,4 +1,4 @@
-import type { Api, Model, StopReason } from "@earendil-works/pi-ai";
+import type { Api, Model, StopReason, Usage } from "@earendil-works/pi-ai";
 import { compactionSummaryOutputBudget, estimatePromptTextTokens } from "./compaction-summary-input.js";
 import type { RuntimeThinkingLevel } from "./pi-runtime-types.js";
 
@@ -148,8 +148,13 @@ export function rejectSummaryText(
   text: string,
   stopReason: StopReason,
   bodyCap: number,
+  usage?: Pick<Usage, "output" | "reasoning">,
 ): { kind: SummaryRejection; tokens: number } | undefined {
-  const tokens = estimateSummaryTokens(text);
+  // 只按当前这一次响应判定，不把前一次生成、思考或宿主追加的文件列表计入正文。
+  const { output, reasoning } = usage ?? {};
+  const tokens = output !== undefined && reasoning !== undefined && Number.isSafeInteger(output) &&
+    Number.isSafeInteger(reasoning) && reasoning >= 0 && output > reasoning
+    ? output - reasoning : estimateSummaryTokens(text);
   if (!text.trim()) return { kind: "empty", tokens };
   if (stopReason === "length") return { kind: "truncated", tokens };
   if (tokens > bodyCap) return { kind: "oversized", tokens };

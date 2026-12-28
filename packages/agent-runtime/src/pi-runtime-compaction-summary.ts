@@ -9,7 +9,6 @@ import type {
   RetryCallbacks,
   RetryPolicy,
   SimpleStreamOptions,
-  StopReason,
   Usage,
 } from "@earendil-works/pi-ai";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
@@ -41,43 +40,13 @@ const SUMMARY_SYSTEM_PROMPT = `You are a context summarization assistant. Your t
 
 Do NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.`;
 
-function summaryPrompt(update: boolean): string {
-  const task = update
-    ? "Update the existing structured summary in <previous-summary>. Merge relevant prior context with new progress and decisions."
-    : "Create a structured checkpoint summary of the conversation above for another LLM to continue the work.";
-  return `${task}
-Prioritize active goals, unresolved work, constraints and essential facts. Remove obsolete details, repetition and superseded decisions.
-
-Use this EXACT format:
-
-## Goal
-[What is the user trying to accomplish? Can be multiple items if the session covers different tasks.]
-
-## Constraints & Preferences
-- [Any constraints, preferences, or requirements mentioned by user]
-- [Or "(none)" if none were mentioned]
-
-## Progress
-### Done
-- [x] [Completed tasks/changes]
-
-### In Progress
-- [ ] [Current work]
-
-### Blocked
-- [Issues preventing progress, if any]
-
-## Key Decisions
-- **[Decision]**: [Brief rationale]
-
-## Next Steps
-1. [Ordered list of next steps]
-
-## Critical Context
-- [Any data, examples, or references needed to continue]
-- [Or "(none)" if not applicable]
-
-Keep each section concise. Preserve exact file paths, function names, and error messages.`;
+function summaryPrompt(target: number): string {
+  return `- Produce a live working-memory snapshot, not a session history. Output terse Markdown bullets only.
+- Overwrite superseded plans and resolved blockers; collapse completed work into final outcomes.
+- Explicitly retain user constraints, failed attempts/rejected approaches (with reasons), and \`[UNVERIFIED]\` assumptions.
+- Preserve verbatim file paths, symbols, commands, and active error messages needed to continue—never paraphrase them.
+- Structure into: Goal & Constraints, Done, Next, Decisions & Dead Ends, Exact Anchors (omit empty).
+- Stay under ~${target} tokens. Prune completed details and background first; never drop active constraints, dead ends, or unresolved errors.`;
 }
 
 type SummaryRequestOptions = {
@@ -92,7 +61,7 @@ type SummaryRequestOptions = {
 type SummaryResponse = {
   text: string;
   usage: Usage;
-  stopReason: StopReason;
+  rejection: ReturnType<typeof rejectSummaryText>;
 };
 
 async function sendSummaryRequest(
@@ -162,13 +131,16 @@ async function sendSummaryRequest(
       ),
     };
   }
-  // Thinking blocks are excluded, so a thinking-only reply extracts to "".
+  const text = textFromContent(response.content);
+  // 部分适配器在缺少思考计量时填 0；若确有思考块，不能把整笔输出算作正文。
+  const unmeteredThinking = response.usage.reasoning === 0 && response.content.some(block => block.type === "thinking");
   return {
     ok: true,
     value: {
-      text: textFromContent(response.content),
+      text,
       usage: response.usage,
-      stopReason: response.stopReason,
+      rejection: rejectSummaryText(text, response.stopReason, COMPACTION_SUMMARY_BODY_CAP_TOKENS,
+        unmeteredThinking ? undefined : response.usage),
     },
   };
 }
@@ -186,15 +158,15 @@ async function requestSummary(
     model, summaryThinkingLevel(model, options.thinkingLevel), bodyCap, budget.limits.legacyOutput,
   );
   const previousSummary = options.previousSummary;
-  const prompt = summaryPrompt(Boolean(previousSummary));
-  const instructions = options.customInstructions ? `${prompt}\n\nAdditional focus: ${options.customInstructions}` : prompt;
+  const focus = options.customInstructions ? `\n\nAdditional focus: ${options.customInstructions}` : "";
+  const instructions = summaryPrompt(target) + focus;
   const conversation = serializeConversation(convertToLlm(messages));
   let head = `<conversation>\n${conversation}\n</conversation>\n\n`;
   if (previousSummary) {
     head += `<previous-summary>\n${previousSummary}\n</previous-summary>\n\n`;
   }
   let usage: Usage | undefined;
-  const base = `${head}${instructions}\n\nAim for approximately ${target} tokens and finish all sections.`;
+  const base = `${head}${instructions}`;
   let promptText = base;
   // 超长仅触发一次精简；重写失败时仍可使用完整原稿，绝不拿空白或截断正文替代它。
   let complete: { text: string; tokens: number; usage: Usage } | undefined;
@@ -205,7 +177,7 @@ async function requestSummary(
       return { ok: true, value: { text: complete.text, usage: complete.usage } };
     }
     usage = addSummaryUsage(usage, sent.value.usage);
-    const rejection = rejectSummaryText(sent.value.text, sent.value.stopReason, COMPACTION_SUMMARY_BODY_CAP_TOKENS);
+    const { rejection } = sent.value;
     if (!rejection) return { ok: true, value: { text: sent.value.text, usage: usage ?? sent.value.usage } };
     if (options.signal?.aborted) {
       return { ok: false, error: new CompactionError("aborted", "Summarization aborted") };
@@ -224,13 +196,14 @@ async function requestSummary(
         ),
       };
     }
+    budget.onCorrection?.(rejection.kind, rejection.tokens);
     if (rejection.kind === "oversized") {
       complete = { text: sent.value.text, tokens: rejection.tokens, usage: sent.value.usage };
-    }
-    budget.onCorrection?.(rejection.kind, rejection.tokens);
-    promptText = `${base}\nPrevious attempt: ${reason}. Rewrite the complete checkpoint concisely, keeping only what is needed to continue.`;
-    // 截断或空回复可能用尽了推理额度。重写时取消显式推理，不再缩减可用输出。
-    if (rejection.kind !== "oversized") {
+      // 仅精简完整初稿，不再发送历史对话或上一个检查点。
+      promptText = `<draft-summary>\n${complete.text}\n</draft-summary>\n\nPrevious attempt: ${reason}. Condense this draft without adding new facts.\n${instructions}`;
+    } else {
+      // 空白或截断没有可用的初稿，保留原输入并取消显式推理。
+      promptText = `${base}\nPrevious attempt: ${reason}. Rewrite the complete checkpoint concisely, keeping only what is needed to continue.`;
       plan = summaryRequestPlan(model, undefined, plan.bodyCap, budget.limits.legacyOutput);
     }
   }

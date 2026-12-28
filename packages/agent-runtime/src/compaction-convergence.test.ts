@@ -45,7 +45,8 @@ function write(response: ServerResponse, reply: Reply, serial: number): void {
     return;
   }
   if (reply.kind === "hold") throw new Error("hold is resolved by the server");
-  const usage = { prompt_tokens: reply.usage ?? 100, completion_tokens: 10, total_tokens: (reply.usage ?? 100) + 10 };
+  const output = reply.kind === "text" ? Math.max(1, estimateSummaryTokens(reply.text)) : 10;
+  const usage = { prompt_tokens: reply.usage ?? 100, completion_tokens: output, total_tokens: (reply.usage ?? 100) + output };
   const delta = reply.kind === "tool"
     ? { role: "assistant", tool_calls: [{ index: 0, id: `call-${serial}`, type: "function",
         function: { name: "Read", arguments: JSON.stringify({ path: reply.path }) } }] }
@@ -180,7 +181,7 @@ describe("compaction convergence across generations (#3099)", () => {
       const limit = Number(body.max_completion_tokens ?? body.max_tokens);
       expect(limit).toBeGreaterThan(0);
       expect(limit).toBeLessThanOrEqual(SUMMARY_CAP);
-      expect(summaryPrompt(body)).toContain("approximately 2048 tokens");
+      expect(summaryPrompt(body)).toContain("Stay under ~2048 tokens");
     }
     for (const checkpoint of f.checkpoints) {
       expect(estimateSummaryTokens(checkpoint.summary)).toBeLessThanOrEqual(SUMMARY_CAP);
@@ -191,7 +192,7 @@ describe("compaction convergence across generations (#3099)", () => {
     for (const body of f.summaryBodies.slice(1)) {
       const prompt = summaryPrompt(body);
       expect(prompt).toContain("<previous-summary>");
-      expect(prompt).toContain("Update the existing structured summary");
+      expect(prompt).toContain("Overwrite superseded plans and resolved blockers");
       expect(prompt).not.toContain("PRESERVE all existing information");
       const previous = prompt.slice(prompt.indexOf("<previous-summary>"), prompt.indexOf("</previous-summary>"));
       expect(previous).not.toContain("<read-files>");

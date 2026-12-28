@@ -94,6 +94,20 @@ describe("rejectSummaryText", () => {
     expect(rejectSummaryText("## Goal\nShip.", "stop", 100)).toBeUndefined();
   });
 
+  it("有可靠拆分时按当次输出减思考计量，不因中文估算偏大而重写", () => {
+    const text = "压".repeat(4_300);
+    expect(rejectSummaryText(text, "stop", 4_096, { output: 4_060, reasoning: 95 })).toBeUndefined();
+    expect(rejectSummaryText(text, "stop", 4_096, { output: 4_680, reasoning: 354 })).toEqual({ kind: "oversized", tokens: 4_326 });
+    expect(rejectSummaryText(text, "length", 4_096, { output: 4_060, reasoning: 95 })?.kind).toBe("truncated");
+    expect(rejectSummaryText(" ", "stop", 4_096, { output: 100, reasoning: 10 })?.kind).toBe("empty");
+  });
+
+  it("用量缺失、占位或矛盾时按原文估算", () => {
+    for (const usage of [{ output: 10 }, { output: 0, reasoning: 0 }, { output: 60, reasoning: 70 }, { output: NaN, reasoning: 1 }]) {
+      expect(rejectSummaryText("压".repeat(1_000), "stop", 800, usage)?.kind).toBe("oversized");
+    }
+  });
+
   it("rejects empty, length-truncated, and oversized summaries", () => {
     expect(rejectSummaryText("  ", "stop", 100)?.kind).toBe("empty");
     expect(rejectSummaryText("", "length", 100)?.kind).toBe("empty");

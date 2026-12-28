@@ -148,13 +148,27 @@ describe("chunked summaries share one correction (#3099)", () => {
     input.isSplitTurn = true;
     input.turnPrefixMessages = [{ role: "user", content: "prefix item", timestamp: 2 }];
     input.fileOps.read.add("src/entry.ts");
-    const result = await compact(input, models, model, budget, undefined, undefined, undefined, undefined, undefined);
+    const result = await compact(input, models, model, budget, "keep active issue", undefined, undefined, undefined, undefined);
     expect(result.ok).toBe(true);
-    expect(prompts[0]).toContain("approximately 2048 tokens");
+    for (const prompt of prompts) {
+      expect(prompt).toContain("Produce a live working-memory snapshot, not a session history.");
+      expect(prompt).toContain("`[UNVERIFIED]` assumptions");
+      expect(prompt).toContain("Goal & Constraints, Done, Next, Decisions & Dead Ends, Exact Anchors (omit empty)");
+      expect(prompt).toContain("Stay under ~2048 tokens");
+      expect(prompt).toContain("Additional focus: keep active issue");
+      expect(prompt).not.toContain("Use this EXACT format");
+    }
     expect(prompts[0]).toMatch(/history item[\s\S]*prefix item[\s\S]*previous item/);
     expect(prompts).toHaveLength(tokens > 0 && tokens <= 4_096 ? 1 : 2);
-    if (tokens === 0) expect(prompts[1]).toContain("Previous attempt: empty summary text");
-    if (tokens > 4_096) expect(prompts[1]).toContain("exceeds the 4096-token limit");
+    if (tokens === 0) {
+      expect(prompts[1]).toContain("Previous attempt: empty summary text");
+      expect(prompts[1]).toContain(prompts[0]);
+    }
+    if (tokens > 4_096) {
+      expect(prompts[1]).toContain(`<draft-summary>\n${text(tokens)}\n</draft-summary>`);
+      expect(prompts[1]).not.toMatch(/<conversation>|<previous-summary>|history item|prefix item|previous item/);
+      if (result.ok) expect(result.value.usage?.totalTokens).toBe(4);
+    }
     if (result.ok) expect(result.value.summary).toContain("src/entry.ts");
   });
 
