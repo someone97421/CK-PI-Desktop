@@ -234,7 +234,7 @@ export async function initializeWebPreloadBridge(): Promise<void> {
   }, authenticated);
   window.__piDesktopPluginViews = {
     async open(input) {
-      const response = await jsonRequest("/api/plugin-view/open", sidepanelOrigin ? { ...input, sidepanel: true } : input);
+      const response = await jsonRequest("/api/plugin-view/open", input);
       const { id, url } = response.result ?? {};
       if (typeof id !== "string" || !id || typeof url !== "string" || !url.startsWith("/")) {
         throw bridgeError("INVALID_RESPONSE", response.error?.message || "插件面板地址无效");

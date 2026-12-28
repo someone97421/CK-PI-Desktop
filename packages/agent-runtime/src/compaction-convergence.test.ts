@@ -287,34 +287,22 @@ describe("compaction convergence across generations (#3099)", () => {
 });
 
 describe("checkpoint admission through the runtime (#3099)", () => {
-  it("rejects a checkpoint that would not shrink the context, persisting nothing", async () => {
+  it("手动压缩即使摘要比原历史更长也能保存并继续", async () => {
     const f = await fixture({
       turn: () => ({ kind: "text", text: "Short answer." }),
       separateSummaryModel: true,
       summary: () => ({ kind: "text", text: summaryText("bigger than the history", 60) }),
     });
     await f.prompt("Hi.");
-    await expect(f.runtime.compactManually()).rejects.toThrow(/would not make the context smaller/);
+    await f.runtime.compactManually();
     expect(f.summaryBodies).toHaveLength(1);
-    expect(f.checkpoints).toHaveLength(0);
-    expect(f.events.find(({ event }) => event.type === "compaction_end")?.event).toMatchObject({
-      ok: false, error: { details: { providerId: "summarizer", modelId: "summary-model" } },
-    });
-    expect(f.diagnostics).toContainEqual(expect.objectContaining({
-      kind: "compaction_failure", data: expect.objectContaining({
-        reason: "admission", admission: "not_smaller", provider: "summarizer", model: "summary-model",
-      }),
-    }));
-    // The boundary did not move: the next request still carries the whole history.
+    expect(f.checkpoints).toHaveLength(1);
+    expect(f.failures()).toEqual([]);
     await f.prompt("Again.");
-    expect(JSON.stringify(f.turnBodies.at(-1)!.messages)).toContain("Hi.");
+    expect(JSON.stringify(f.turnBodies.at(-1)!.messages)).toContain("bigger than the history");
   });
 
-  it("shrinks only the retained Codex user tail when it alone keeps the context over the threshold", async () => {
-    // 16K window (Codex): hardLimit 14 720, threshold 14 400, retained users up to 7 360 tokens.
-    // Three ~3 400-token user turns put the restored history over 14 400, so the next prompt
-    // compacts first; the full 7 360-token retained user tail + ~1 800-token summary + system
-    // prompt + tools (~5 500 tokens) crosses 14 400 until admission shrinks older retained users.
+  it("Codex 仅在触及安全上限时缩减原文，保留最新请求", async () => {
     const big = (label: string) => `${label}: ${"please keep these detailed requirements in mind. ".repeat(240)}`;
     const createdAt = "2026-01-01T00:00:00.000Z";
     const history = ["first", "second", "third"].flatMap((label, index) => [
@@ -324,8 +312,7 @@ describe("checkpoint admission through the runtime (#3099)", () => {
     const f = await fixture({
       history, contextWindow: 16_000, maxTokens: 4_096, contextStrategy: "codex",
       turn: () => ({ kind: "text", text: "Done." }),
-      // A near-cap handoff: with the full retained user tail it lands just over 14 400.
-      summary: () => ({ kind: "text", text: summaryText("handoff", 195) }),
+      summary: () => ({ kind: "text", text: summaryText("handoff", 270) }),
     });
     await f.prompt("Current request: finish the release notes.");
 
@@ -336,7 +323,7 @@ describe("checkpoint admission through the runtime (#3099)", () => {
     expect(details.retainedTailShrunk).toBe(true);
     const limits = contextBudgetLimitsFor({ contextWindow: 16_000, maxTokens: 4_096 }, "codex");
     expect(automaticCompactionThresholdFor(limits)).toBe(14_400);
-    expect(details.contextTokens).toBeLessThan(14_400);
+    expect(details.contextTokens).toBeLessThan(limits.hardLimit);
     expect(checkpoint.summary).toContain("handoff");
     const tail = checkpoint.retainedTail as Array<{ content: string }>;
     // The newest retained request is kept whole; older ones gave way.

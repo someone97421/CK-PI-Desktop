@@ -3,64 +3,6 @@ import type { ContextCompactionReason } from "@pi-desktop/shared";
 import { retainedTailTokens, shrinkRetainedTail } from "./checkpoint-users.js";
 
 /**
- * Whether a finished checkpoint may replace the live context, and whether an
- * automatic compaction may start at all (issue #3099).
- *
- * Both decisions are made before anything is persisted, so a rejected
- * checkpoint never moves the compaction boundary.
- */
-
-export type CheckpointAdmissionFailure =
-  | "over_hard_limit"
-  | "not_smaller"
-  | "over_auto_threshold";
-
-export type CheckpointAdmission =
-  | { ok: true }
-  | { ok: false; code: CheckpointAdmissionFailure; message: string };
-
-export const CHECKPOINT_ADMISSION_MESSAGES: Record<CheckpointAdmissionFailure, string> = {
-  over_hard_limit: "The checkpoint did not reduce context below the safe request budget",
-  not_smaller: "The checkpoint would not make the context smaller",
-  over_auto_threshold: "The checkpoint left the context above the automatic compaction threshold",
-};
-
-/**
- * `before` and `after` must come from the same estimator — the same model,
- * tool declarations, system messages, and reasoning replay — or the
- * comparison is meaningless. Every compaction must shrink the context and end
- * below the hard limit. Only threshold-triggered compaction must also end
- * below its trigger. Provider overflow retries the request directly.
- *
- * Overflow recovery runs because the provider rejected a context the
- * estimator thought would fit, so the estimate of `before` is known to be
- * low: the provider's verdict puts the real size at or above the hard limit.
- *
- * `shrinkRequired: false` is for plugin strategies: their model context is the
- * strategy's own projection, not the checkpoint, so only the hard limit
- * applies to the checkpoint they persist.
- */
-export function admitCheckpoint(input: {
-  reason: ContextCompactionReason;
-  before: number;
-  after: number;
-  hardLimit: number;
-  autoThreshold: number;
-  shrinkRequired?: boolean;
-}): CheckpointAdmission {
-  const fail = (code: CheckpointAdmissionFailure): CheckpointAdmission =>
-    ({ ok: false, code, message: CHECKPOINT_ADMISSION_MESSAGES[code] });
-  const before = input.reason === "overflow" ? Math.max(input.before, input.hardLimit) : input.before;
-  if (input.after >= input.hardLimit) return fail("over_hard_limit");
-  if (input.shrinkRequired === false) return { ok: true };
-  if (input.after >= before) return fail("not_smaller");
-  if (input.reason === "threshold" && input.after >= input.autoThreshold) {
-    return fail("over_auto_threshold");
-  }
-  return { ok: true };
-}
-
-/**
  * Smaller budgets for the optional retained user-message tail, tried in order
  * when a checkpoint fails admission. The last rung keeps only the newest
  * message — the request being worked on — and is never dropped.
@@ -70,29 +12,16 @@ export function retainedTailBudgetLadder(initial: number): number[] {
   return rungs.filter((rung, index) => rung < initial && rungs.indexOf(rung) === index);
 }
 
-/**
- * Admit a checkpoint, shrinking only its optional retained user-message tail
- * when the full checkpoint fails. The summary is never regenerated for this,
- * and the newest retained message is always kept. `measure` must use the
- * same estimator that produced `before`.
- */
+/** 只在触及安全上限时缩减可选原文，不重新生成摘要。 */
 export function admitWithRetainedTailLadder<C extends { retainedTail?: unknown[] }>(input: {
   checkpoint: C;
   measure: (checkpoint: C) => number;
-  reason: ContextCompactionReason;
-  before: number;
   hardLimit: number;
-  autoThreshold: number;
-  shrinkRequired?: boolean;
 }): { ok: true; checkpoint: C; after: number; tailShrunk: boolean }
-  | { ok: false; code: CheckpointAdmissionFailure; message: string; after: number } {
-  const judge = (checkpoint: C) => {
-    const after = input.measure(checkpoint);
-    return { after, admission: admitCheckpoint({ ...input, after }) };
-  };
-  let attempt = judge(input.checkpoint);
-  if (attempt.admission.ok) {
-    return { ok: true, checkpoint: input.checkpoint, after: attempt.after, tailShrunk: false };
+  | { ok: false; code: "over_hard_limit"; message: string; after: number } {
+  let after = input.measure(input.checkpoint);
+  if (after < input.hardLimit) {
+    return { ok: true, checkpoint: input.checkpoint, after, tailShrunk: false };
   }
   const tail = input.checkpoint.retainedTail ?? [];
   const retained = tail.filter((message): message is UserMessage | AssistantMessage =>
@@ -100,12 +29,12 @@ export function admitWithRetainedTailLadder<C extends { retainedTail?: unknown[]
   if (retained.length === tail.length && retained.length > 1) {
     for (const rung of retainedTailBudgetLadder(retainedTailTokens(retained))) {
       const checkpoint = { ...input.checkpoint, retainedTail: shrinkRetainedTail(retained, rung) };
-      attempt = judge(checkpoint);
-      if (attempt.admission.ok) return { ok: true, checkpoint, after: attempt.after, tailShrunk: true };
+      after = input.measure(checkpoint);
+      if (after < input.hardLimit) return { ok: true, checkpoint, after, tailShrunk: true };
     }
   }
-  const failure = attempt.admission as Extract<CheckpointAdmission, { ok: false }>;
-  return { ok: false, code: failure.code, message: failure.message, after: attempt.after };
+  return { ok: false, code: "over_hard_limit", after,
+    message: "The checkpoint did not reduce context below the safe request budget" };
 }
 
 /** Model rounds after a checkpoint at or below which the context "refilled". */

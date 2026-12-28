@@ -25,13 +25,15 @@ const compiled = ts.transpileModule(source, {
 // 只记录绘制结果，不依赖真实屏幕、麦克风或系统授权。
 function recording() {
   const labels = [], pages = [];
+  const curves = [], clips = [], arcs = [];
   let cursor = pointer;
   class Canvas {
     constructor(width, height) { this.width = width; this.height = height; }
     getContext() {
       return {
         canvas: this, getImageData: () => ({ data: new Uint8ClampedArray(400) }),
-        beginPath() {}, moveTo() {}, lineTo() {}, arc() {}, stroke() {}, drawImage() {},
+        beginPath() {}, moveTo() {}, stroke() {}, drawImage() {}, save() {}, restore() {},
+        quadraticCurveTo: (...args) => curves.push(args), clip: rule => clips.push(rule), arc: (...args) => arcs.push(args),
         fillRect() {}, strokeRect() {}, translate() {}, rect() {}, measureText: () => ({ width: 16 }),
         fillText: text => labels.push(text),
       };
@@ -56,8 +58,24 @@ function recording() {
     recorder.tick(ms);
     await new Promise(setImmediate);
   };
-  return { recorder, tick, labels, pages };
+  return { recorder, tick, labels, pages, curves, clips, arcs };
 }
+
+test("指引轨迹使用平滑曲线，定位中心避让且四段圆弧对准实际落点", async () => {
+  const { recorder, tick, curves, clips, arcs } = recording();
+  await tick(20);
+  await tick(40, 640);
+  await tick(60, 680);
+  await recorder.finish();
+  assert.ok(curves.length > 0);
+  assert.ok(clips.includes("evenodd"));
+  const ring = arcs.slice(-4);
+  assert.equal(ring.length, 4);
+  for (const [x, y, radius, start, end] of ring) {
+    assert.deepEqual([x, y, radius], [200, 160, 12]);
+    assert.ok(end - start < Math.PI / 2);
+  }
+});
 
 test("静止、轻微抖动或单次跳点不截屏、不编码，也不误报失败", async () => {
   const { recorder, tick, pages } = recording();

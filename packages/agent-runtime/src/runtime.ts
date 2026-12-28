@@ -7,7 +7,7 @@ import { compact } from "./pi-runtime-compaction-summary.js";
 import { withCompactionRequestHeaders } from "./compaction-request.js";
 import type { CompactionRequestShape } from "./compaction-diagnostics.js";
 import { COMPACTION_SUMMARY_RETRY_POLICY } from "./compaction-summary-input.js";
-import { checkModelRequestBudget, LocalContextLimitError, prepareModelRequestContext, validateModelRequestContext, withModelToolDeclarations } from "./model-request-context.js";
+import { checkModelRequestBudget, LocalContextLimitError, nextAutoCompactAt, prepareModelRequestContext, validateModelRequestContext, withModelToolDeclarations } from "./model-request-context.js";
 import { ModelSwitchLifecycle, requestModelBinding, type RequestModelBinding } from "./model-switch.js";
 import { activationInstructions, optionalToolsPrompt, ptcControls } from "./codemode/tool-surface.js";
 import { ContextCoordinator, STRATEGY_FAILURE_MESSAGE } from "./context-coordinator.js";
@@ -164,6 +164,7 @@ import {
   AUTOMATIC_SUBAGENT_COMPLETION_TOOL_NAME,
   automaticCompletionHeader,
   checkpointGeneration,
+  checkpointContextTokens,
   contextCompactionMark,
   cumulativeDelta,
   DEFAULT_SUBAGENT_PERMISSION,
@@ -3065,6 +3066,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     this.pendingModelCompaction = false;
     await prepareModelRequestContext({
       enabled: this.compactionEnabled, requested, signal,
+      checkpointTokens: checkpointContextTokens(this.activeCompaction?.details),
       budget: () => { const context = this.prospectiveModelContext(binding, additional);
         return this.contextBudget(context.messages, binding.model, context.tools); },
       compact: async () => {
@@ -3689,7 +3691,9 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
           tokens: budget.tokens,
           contextWindow: budget.hardLimit,
           percent: budget.hardLimit > 0 ? Math.round((budget.tokens / budget.hardLimit) * 100) : null,
-          autoCompactAt: runtime.compactionEnabled ? runtime.coordinator.autoCompactThreshold(budget) : null,
+          autoCompactAt: !runtime.compactionEnabled ? null : runtime.coordinator.usesCheckpoints
+            ? nextAutoCompactAt(budget, checkpointContextTokens(runtime.activeCompaction?.details))
+            : runtime.coordinator.autoCompactThreshold(budget),
         };
       },
       compact: () => {
@@ -8743,8 +8747,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       measure: candidate => this.contextBudget(
         this.liveSessionContext(candidate, binding.model).messages, binding.model, this.prospectiveModelContext(binding).tools,
       ).tokens,
-      reason, before: tokensBefore, hardLimit: limits.hardLimit, autoThreshold: this.coordinator.autoCompactThreshold(limits),
-      shrinkRequired: this.coordinator.usesCheckpoints,
+      hardLimit: limits.hardLimit,
     });
     if (!admitted.ok) {
       this.emitCompactionFailureDiagnostic(randomUUID(), "admission", checkpoint.tokensBefore, admitted.message, {

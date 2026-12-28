@@ -49,10 +49,19 @@ export function checkModelRequestBudget(budget: ContextBudget, enabled: boolean)
   throw new Error("CONTEXT_COMPACTION_FAILED: checkpoint remained above the safe model context budget");
 }
 
+/** 基线固定在已保存的检查点，不能按每轮实时占用不断向后移动。 */
+export function nextAutoCompactAt(budget: ContextBudget, checkpointTokens?: number): number {
+  const threshold = automaticCompactionThresholdFor(budget);
+  if (checkpointTokens === undefined || checkpointTokens < threshold || checkpointTokens >= budget.hardLimit) return threshold;
+  // 最多再增长 8K，空间紧张时只用剩余预算的一半。
+  return checkpointTokens + Math.min(8_192, Math.ceil((budget.hardLimit - checkpointTokens) / 2));
+}
+
 /** Await before Pi's steering poll. Each call prepares one upcoming request. */
 export async function prepareModelRequestContext(input: {
   enabled: boolean;
   requested: boolean;
+  checkpointTokens?: number;
   signal?: AbortSignal;
   budget: () => ContextBudget;
   compact: () => Promise<{ ok: boolean; message?: string }>;
@@ -60,7 +69,7 @@ export async function prepareModelRequestContext(input: {
   input.signal?.throwIfAborted();
   if (!input.enabled) return;
   const budget = input.budget();
-  if (!input.requested && budget.tokens < automaticCompactionThresholdFor(budget)) return;
+  if (!input.requested && budget.tokens < nextAutoCompactAt(budget, input.checkpointTokens)) return;
   let outcome: { ok: boolean; message?: string };
   let cause: unknown;
   try {

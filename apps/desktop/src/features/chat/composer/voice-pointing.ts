@@ -49,23 +49,58 @@ async function locator(bytes: Uint8Array<ArrayBuffer>, region: Region, ms: numbe
 function drawTrail(ctx: Context, region: Region, points: Sample[]) {
   const sx = tileSize / Math.min(region.width, regionSize);
   const sy = tileSize / Math.min(region.height, regionSize);
-  const current = points[points.length - 1];
+  const path = points.map(p => ({ x: (p.x - region.x) * sx, y: (p.y - region.y) * sy, ms: p.ms }));
+  const { x, y, ms } = path[path.length - 1];
+  const radius = 12;
   ctx.lineCap = "round";
-  for (let i = 1; i < points.length; i++) {
-    const a = points[i - 1], b = points[i];
-    if (a.x === b.x && a.y === b.y) continue;
+  ctx.lineJoin = "round";
+  if (path.length > 1) {
+    // 挖空定位区域，折返时经过目标的旧轨迹也不会盖住原图。
+    ctx.save();
     ctx.beginPath();
-    ctx.moveTo((a.x - region.x) * sx, (a.y - region.y) * sy);
-    ctx.lineTo((b.x - region.x) * sx, (b.y - region.y) * sy);
-    const age = (current.ms - b.ms) / 1000;
-    ctx.globalAlpha = 1 - age * 0.8;
-    outline(ctx, `rgb(255, ${Math.round(50 + age * 150)}, 0)`, 3);
+    ctx.rect(0, 0, tileSize, tileSize);
+    ctx.moveTo(x + radius + 2, y);
+    ctx.arc(x, y, radius + 2, 0, Math.PI * 2);
+    ctx.clip("evenodd");
+
+    // 相邻中点连接二次曲线，先画整条底边，再按时间上色，避免每段接头出现白点。
+    for (const border of [true, false]) {
+      ctx.beginPath();
+      let start = path[0];
+      ctx.moveTo(start.x, start.y);
+      for (let i = 1; i < path.length; i++) {
+        const p = path[i], next = path[i + 1];
+        const end = next ? { x: (p.x + next.x) / 2, y: (p.y + next.y) / 2, ms: p.ms } : p;
+        if (!border) {
+          ctx.beginPath();
+          ctx.moveTo(start.x, start.y);
+        }
+        ctx.quadraticCurveTo(p.x, p.y, end.x, end.y);
+        if (!border) {
+          const age = (ms - p.ms) / 1000;
+          ctx.globalAlpha = 0.9 - age * 0.65;
+          ctx.strokeStyle = `rgb(250, ${Math.round(65 + age * 115)}, 35)`;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+        start = end;
+      }
+      if (border) {
+        ctx.globalAlpha = 0.45;
+        ctx.strokeStyle = "white";
+        ctx.lineWidth = 3.5;
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
   }
-  ctx.globalAlpha = 1;
-  const x = (current.x - region.x) * sx, y = (current.y - region.y) * sy;
   ctx.beginPath();
-  ctx.arc(x, y, 9, 0, Math.PI * 2);
-  outline(ctx, "#ed1526", 4);
+  for (let i = 0; i < 4; i++) {
+    const angle = i * Math.PI / 2 + 0.32;
+    ctx.moveTo(x + radius * Math.cos(angle), y + radius * Math.sin(angle));
+    ctx.arc(x, y, radius, angle, (i + 1) * Math.PI / 2 - 0.32);
+  }
+  outline(ctx, "#ed2945", 1.75);
   return y < 48 ? tileSize - 32 : 4;
 }
 

@@ -1,8 +1,11 @@
 // 每个实例只服务于一个 iframe 和一个宿主分配的通道。
 class CanvasEmbed {
-  constructor(frame, url, channel, onContext, onLost, onConnected) {
+  constructor(frame, url, channel, onContext, onLost, onConnected, onProgress) {
     this.frame = frame;
-    this.origin = new URL(url).origin;
+    this.onProgress = onProgress;
+    // 远端 iframe 是不透明源，只能向已核对窗口和通道的子帧发送端口。
+    this.origin = onProgress ? 'null' : new URL(url).origin;
+    this.targetOrigin = onProgress ? '*' : this.origin;
     this.channel = channel;
     this.pending = new Map();
     this.captures = new Set();
@@ -13,7 +16,8 @@ class CanvasEmbed {
     this.newReady();
     this.listener = event => this.handshake(event);
     window.addEventListener('message', this.listener);
-    this.deadline = setTimeout(() => this.lose('画布没有响应，请检查连接'), 20000);
+    this.timeoutMessage = onProgress ? '远控未收到画布页面响应，请检查网络或反向代理' : '画布没有响应，请检查连接';
+    this.deadline = setTimeout(() => this.lose(this.timeoutMessage), 20000);
     frame.src = url;
   }
 
@@ -28,8 +32,24 @@ class CanvasEmbed {
 
   async handshake(event) {
     const { data } = event;
-    if (this.closed || event.source !== this.frame.contentWindow || event.origin !== this.origin ||
-        data?.type !== 'canvas-embed-ready' || data.version !== 1 || data.channel !== this.channel) return;
+    if (this.closed || event.source !== this.frame.contentWindow || event.origin !== this.origin || data?.channel !== this.channel) return;
+    if (this.onProgress && data.type === 'pi-canvas:load') {
+      if (this.readyState !== 'pending') return;
+      switch (data.stage) {
+        case 'expired': return this.lose('画布入口已失效');
+        case 'auth': return this.lose('画布登录已失效，请重新连接账号');
+        case 'proxy': return this.lose('主机未能从画布服务获取页面');
+        case 'page':
+          this.timeoutMessage = '画布页面已打开，但初始化握手超时';
+          this.onProgress('正在加载画布资源…');
+          break;
+        case 'resource': this.timeoutMessage = '画布脚本或样式加载失败'; break;
+        case 'script': this.timeoutMessage = '画布页面初始化出错'; break;
+      }
+      return;
+    }
+    if (data.type !== 'canvas-embed-ready' || data.version !== 1) return;
+    this.onProgress?.('正在连接画布…');
     if (this.port) this.lose('画布页面已刷新，正在重新连接…');
     if (this.readyState !== 'pending') this.newReady();
     const { port1, port2 } = new MessageChannel();
@@ -50,7 +70,7 @@ class CanvasEmbed {
     port1.onmessageerror = () => { if (this.port === port1) this.lose('画布通信中断'); };
     port1.addEventListener('close', () => { if (this.port === port1) this.lose('画布连接已断开，等待页面重新连接'); });
     try {
-      event.source.postMessage({ type: 'canvas-embed-connect', version: 1, channel: this.channel }, this.origin, [port2]);
+      event.source.postMessage({ type: 'canvas-embed-connect', version: 1, channel: this.channel }, this.targetOrigin, [port2]);
       const context = await this.call('context.get');
       if (this.port !== port1 || this.closed) return;
       this.onContext(context);
@@ -91,7 +111,7 @@ class CanvasEmbed {
         resolve({ mimeType: data.mimeType, data: data.data, width: data.width, height: data.height });
       };
       port1.onmessageerror = () => cancel(new Error('无法读取画布截图'));
-      this.frame.contentWindow.postMessage({ type: 'pi-canvas:capture', channel: this.channel, rect }, this.origin, [port2]);
+      this.frame.contentWindow.postMessage({ type: 'pi-canvas:capture', channel: this.channel, rect }, this.targetOrigin, [port2]);
     }).finally(() => {
       clearTimeout(timer);
       this.captures.delete(cancel);

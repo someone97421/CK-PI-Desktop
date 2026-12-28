@@ -17,6 +17,7 @@ const { OPERATION_META: BROWSE_OPERATIONS } = require("../browse-bridge.cjs");
 const { RESOURCE_SCHEMES, rewriteResourceCsp, rewriteResourceText } = require("./resources.cjs");
 const { fileResponse, fileViewUrl, parseFileViewUrl } = require("./files.cjs");
 const { createPluginViews, PREFIX: PLUGIN_VIEW_PREFIX, HOST_CHANNEL: PLUGIN_VIEW_CHANNEL, HOST_EVENT: PLUGIN_VIEW_EVENT } = require("./plugin-views.cjs");
+const { isCanvasRequest } = require("./canvas-proxy.cjs");
 const { createBrowserStreams } = require("./browser-streams.cjs");
 
 const WS_PATH = "/ws";
@@ -225,11 +226,12 @@ function createRemoteServer(options = {}) {
 
   function getStatus() {
     const running = state.phase === "running";
-    const addresses = state.remoteAccess ? network.listenerAddresses()
+    const ipv6Listening = running && state.listeners.some(({ address }) => address === "::");
+    const addresses = state.remoteAccess ? network.listenerAddresses(ipv6Listening)
       : [{ address: "127.0.0.1", label: "本机", recommended: true }];
     const primary = addresses.find((entry) => entry.address === state.preferredAddress) ?? addresses[0];
     const links = running ? [primary, ...addresses.filter((entry) => entry !== primary)].map(({ address, label }) => ({
-      address, label, url: `http://${address}:${state.port}/`,
+      address, label, url: `http://${address.includes(":") ? `[${address}]` : address}:${state.port}/`,
     })) : [];
     return {
       phase: state.phase,
@@ -237,6 +239,7 @@ function createRemoteServer(options = {}) {
       remoteAccess: state.remoteAccess,
       address: running ? primary.address : null,
       bindAddress: state.address,
+      ipv6Listening,
       port: state.port,
       url: links[0]?.url ?? null,
       links,
@@ -500,6 +503,7 @@ function createRemoteServer(options = {}) {
       rejectUpgrade(socket, 400, "INVALID_PARAMS");
       return;
     }
+    if (isCanvasRequest(url)) return pluginViews.upgradeCanvas(req, socket, head, url);
     if (url.pathname !== WS_PATH) {
       rejectUpgrade(socket, 404, "NOT_FOUND");
       return;
@@ -852,11 +856,13 @@ function createRemoteServer(options = {}) {
         httpHelpers.sendError(res, 503, "NOT_READY", "server is not running");
         return;
       }
-      if (mcp && await mcp.handle(req, res, url)) return;
+      // IPv6 监听仅供网页远控，不扩展共享端口上的 MCP 入口。
+      if (mcp && req.socket.localFamily === "IPv4" && await mcp.handle(req, res, url)) return;
       if (!state.remoteAccess && !isLocalAddress(clientAddress(req))) {
         httpHelpers.sendError(res, 403, "REMOTE_DISABLED", "网页远控未开启");
         return;
       }
+      if (isCanvasRequest(url)) return pluginViews.serveCanvas(req, res, url);
       if (pathname === "/api/health") {
         if (!isGet) {
           httpHelpers.sendError(res, 405, "METHOD_NOT_ALLOWED", "method not allowed");
@@ -1021,18 +1027,22 @@ function createRemoteServer(options = {}) {
   // --- lifecycle ------------------------------------------------------------
 
   async function listen(server, address, port) {
-    await new Promise((resolve, reject) => {
+    return new Promise((resolve, reject) => {
       const onError = (error) => {
         server.off("listening", onListening);
-        reject(mapListenError(error));
+        if (address === "::" && ["EAFNOSUPPORT", "EPROTONOSUPPORT", "EADDRNOTAVAIL"].includes(error.code)) {
+          resolve(false);
+        } else {
+          reject(mapListenError(error));
+        }
       };
       const onListening = () => {
         server.off("error", onError);
-        resolve();
+        resolve(true);
       };
       server.once("error", onError);
       server.once("listening", onListening);
-      server.listen(port, address);
+      server.listen({ port, host: address, ipv6Only: address === "::" });
     });
   }
 
@@ -1045,13 +1055,8 @@ function createRemoteServer(options = {}) {
     if (remoteAccess && !state.devices.passwordConfigured) throw fail("PASSWORD_REQUIRED", "请先在电脑端设置访问账号和密码");
     const bindAddress = remoteAccess || mcp?.wantsLan() ? "0.0.0.0" : "127.0.0.1";
     if (state.phase === "running") {
-      if (state.address === bindAddress && (listenPort === 0 || listenPort === state.port)) {
+      if (state.address === bindAddress && state.remoteAccess === remoteAccess && (listenPort === 0 || listenPort === state.port)) {
         state.preferredAddress = address;
-        if (state.remoteAccess && !remoteAccess) {
-          pluginViews.clear();
-          for (const conn of state.connections) if (!isLocalAddress(conn.address)) closeWs(conn, 4001, "remote access disabled");
-        }
-        state.remoteAccess = remoteAccess;
         return getStatus();
       }
       generation += 1;
@@ -1087,6 +1092,38 @@ function createRemoteServer(options = {}) {
       }
 
       if (expectedGeneration !== generation) throw fail("NOT_READY", "start was cancelled");
+      await bind(bindAddress);
+      if (remoteAccess) await bind("::");
+      state.wss = new WebSocketServer({
+        noServer: true,
+        clientTracking: false,
+        perMessageDeflate: false,
+        maxPayload: WS_MAX_PAYLOAD_BYTES,
+      });
+      state.address = bindAddress;
+      state.restartRequired = false;
+      state.startedAt = Date.now();
+      state.phase = "running";
+      startTimers();
+      log(`listening on ${getStatus().links.map((entry) => entry.url).join(", ")}`);
+      return getStatus();
+    } catch (error) {
+      const coded = error?.code ? error : fail("INTERNAL", String(error?.message ?? error));
+      state.lastError = { code: String(coded.code), message: String(coded.message ?? coded) };
+      state.phase = "stopped";
+      clearTimers();
+      await closeHttpServers();
+      try { state.wss?.close(); } catch {}
+      state.wss = null;
+      state.address = null;
+      state.port = null;
+      state.startedAt = null;
+      await state.attachments.dispose().catch(() => undefined);
+      log(`start failed: ${state.lastError.code} ${state.lastError.message}`);
+      throw coded;
+    }
+
+    async function bind(host) {
       const server = http.createServer((req, res) => { void handleRequest(req, res); });
       server.requestTimeout = REQUEST_TIMEOUT_MS;
       server.headersTimeout = HEADERS_TIMEOUT_MS;
@@ -1114,58 +1151,25 @@ function createRemoteServer(options = {}) {
           noteUnexpectedStop("LISTENER_CLOSED", "listener closed unexpectedly");
         }
       });
-      state.listeners.push({ address: bindAddress, server });
-      await listen(server, bindAddress, listenPort);
+      const listening = await listen(server, host, listenPort);
+      if (listening) state.listeners.push({ address: host, server });
       if (expectedGeneration !== generation) throw fail("NOT_READY", "start was cancelled");
+      if (!listening) return;
       const addressInfo = server.address();
-      if (!addressInfo || addressInfo.address !== bindAddress) {
+      if (!addressInfo || addressInfo.address !== host) {
         throw fail("ADDRESS_UNAVAILABLE", "listener did not bind the requested address");
       }
-      state.port = addressInfo.port;
-      state.wss = new WebSocketServer({
-        noServer: true,
-        clientTracking: false,
-        perMessageDeflate: false,
-        maxPayload: WS_MAX_PAYLOAD_BYTES,
-      });
-      state.address = bindAddress;
-      state.restartRequired = false;
-      state.startedAt = Date.now();
-      state.phase = "running";
-      startTimers();
-      log(`listening on ${getStatus().links.map((entry) => entry.url).join(", ")}`);
-      return getStatus();
-    } catch (error) {
-      const coded = error?.code ? error : fail("INTERNAL", String(error?.message ?? error));
-      state.lastError = { code: String(coded.code), message: String(coded.message ?? coded) };
-      state.phase = "stopped";
-      clearTimers();
-      const listeners = state.listeners.splice(0);
-      await Promise.all(listeners.map(({ server }) => closeHttpServer(server)));
-      try { state.wss?.close(); } catch {}
-      state.wss = null;
-      state.address = null;
-      state.port = null;
-      state.startedAt = null;
-      for (const socket of [...state.sockets]) {
-        try {
-          socket.destroy();
-        } catch {
-          /* already gone */
-        }
-      }
-      state.sockets.clear();
-      await state.attachments.dispose().catch(() => undefined);
-      log(`start failed: ${state.lastError.code} ${state.lastError.message}`);
-      throw coded;
+      listenPort = addressInfo.port;
+      state.port = listenPort;
     }
   }
 
-  async function closeHttpServer(server) {
-    const closed = new Promise((resolve) => {
+  async function closeHttpServers() {
+    // 双栈共用连接池，等两边都结束或超出宽限期后再统一清理。
+    const closed = Promise.all(state.listeners.splice(0).map(({ server }) => new Promise(resolve => {
       server.close(() => resolve());
-    });
-    if (typeof server.closeIdleConnections === "function") server.closeIdleConnections();
+      server.closeIdleConnections?.();
+    })));
     const forceTimer = setTimeout(() => {
       for (const socket of [...state.sockets]) {
         try {
@@ -1246,7 +1250,6 @@ function createRemoteServer(options = {}) {
       await delay(50);
     }
 
-    const listeners = state.listeners.splice(0);
     const wss = state.wss;
     state.wss = null;
     for (const conn of [...state.connections]) {
@@ -1254,7 +1257,7 @@ function createRemoteServer(options = {}) {
       try { conn.ws.terminate(); } catch {}
     }
     wss?.close();
-    await Promise.all(listeners.map(({ server }) => closeHttpServer(server)));
+    await closeHttpServers();
 
     await state.attachments.dispose();
     state.connections.clear();

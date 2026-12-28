@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { createServer, request as httpRequest } from "node:http";
+import { runInNewContext } from "node:vm";
 import WebSocket, { WebSocketServer } from "ws";
 
 const require = createRequire(import.meta.url);
@@ -457,13 +458,41 @@ test("公网 Host、HTTPS Origin 和任意扩展 ID 共用登录，WS 仍校验�
   }
 });
 
-test("开启远控实际监听 0.0.0.0，关闭远控恢复 127.0.0.1", async (context) => {
-  const { server } = await fixture(context, {}, { remoteAccess: false });
+test("网页远控同端口监听 IPv4 和可用的 IPv6，关闭后只保留本机或 MCP 的 IPv4 监听", async (context) => {
+  let lan = false;
+  let mcpCalls = 0;
+  const mcp = { wantsLan: () => lan, handle: () => { mcpCalls++; return false; } };
+  const { server } = await fixture(context, { mcp }, { remoteAccess: false });
+  const os = require("node:os");
+  const hasLoopback6 = Object.values(os.networkInterfaces()).flat().some(info => info.address === "::1");
+  context.mock.method(os, "networkInterfaces", () => ({ en0: [
+    { family: "IPv6", address: "2001:db8::1" },
+    { family: 6, address: "fe80::1" },
+    { family: 6, address: "::ffff:127.0.0.1" },
+  ] }));
   const listenerAddresses = () => server._internals.listeners.map(({ server: listener }) => listener.address().address);
   const remote = await server.start({ port: server.getStatus().port, address: "127.0.0.1", remoteAccess: true });
   assert.equal(remote.bindAddress, "0.0.0.0");
-  assert.deepEqual(listenerAddresses(), ["0.0.0.0"]);
+  if (hasLoopback6) assert.equal(remote.ipv6Listening, true);
+  assert.deepEqual(listenerAddresses(), remote.ipv6Listening ? ["0.0.0.0", "::"] : ["0.0.0.0"]);
+  assert.equal((await fetch(`${remote.url}api/health`)).status, 200);
+  if (remote.ipv6Listening) {
+    assert.deepEqual(remote.links.slice(1).map(link => link.url), [`http://[2001:db8::1]:${remote.port}/`]);
+    if (hasLoopback6) {
+      const before = mcpCalls;
+      const endpoint = `http://[::1]:${remote.port}`;
+      assert.equal((await fetch(`${endpoint}/api/health`)).status, 200);
+      await fetch(`${endpoint}/mcp`);
+      assert.equal(mcpCalls, before);
+    }
+  } else assert.equal(remote.links.length, 1);
   assert.equal(new URL(remote.url).hostname, "127.0.0.1");
+  lan = true;
+  const mcpOnly = await server.start({ port: remote.port, remoteAccess: false });
+  assert.deepEqual(listenerAddresses(), ["0.0.0.0"]);
+  assert.equal(mcpOnly.ipv6Listening, false);
+  assert.deepEqual(mcpOnly.links.map(link => link.address), ["127.0.0.1"]);
+  lan = false;
 
   const local = await server.start({ port: remote.port, remoteAccess: false });
   assert.equal(local.port, remote.port);
@@ -752,8 +781,62 @@ test("远端插件弹窗无活动会话时使用隔离实例，启动参数不�
   assert.ok(!html.includes(input.payload) && !html.includes(token));
 });
 
-async function canvasFixture(context, handler) {
-  const upstream = createServer(handler);
+function assertCanvasSandbox(response) {
+  const policy = response.headers.get("content-security-policy");
+  assert.match(policy, /(?:^|;)\s*sandbox\b/i);
+  assert.doesNotMatch(policy, /allow-same-origin/i);
+}
+
+test("画布注入脚本在无存储权限的 HTTPS 和 IPv6 页面转发动态资源、请求与实时连接", async () => {
+  const { injectCanvas } = require("../server/canvas-page.cjs");
+  const base = "/__pi_canvas/test";
+  const html = injectCanvas('<head></head><video poster="/p.jpg" src="/v.mp4"></video>', base);
+  assert.ok(html.includes(`poster="${base}/p.jpg" src="${base}/v.mp4"`));
+  const code = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  for (const origin of [publicOrigin, "http://[2001:db8::1]:7878"]) {
+    class Element { setAttribute(name, value) { this[name] = value; } }
+    class Connection { constructor(url) { this.url = url; } }
+    const env = {
+      location: new URL(`${origin}/canvas/1?embedChannel=c`), URL, Request, crypto: {},
+      parent: { postMessage() {} }, addEventListener() {}, WebSocket: Connection, EventSource: Connection,
+      XMLHttpRequest: class { open(method, url) { this.url = url; } },
+      fetch: async (url, init) => ({ url, init, headers: new Headers() }), Element,
+    };
+    for (const type of ["Image", "Media", "Video", "Link", "Script", "Source", "Anchor"]) env[`HTML${type}Element`] = class extends Element {};
+    env.HTMLMediaElement.prototype.appendChild = function(child) { child.parentElement = this; };
+    env.window = env;
+    runInNewContext(code, env);
+    env.localStorage.setItem("key", "test");
+    assert.equal(env.localStorage.getItem("key"), "test");
+    assert.equal((await env.fetch("/api/status")).url, origin + base + "/api/status");
+    assert.equal((await env.fetch(origin + base + "/api/status")).url, origin + base + "/api/status");
+    assert.equal(new env.WebSocket("/ws").url, origin.replace("http", "ws") + base + "/ws");
+    assert.equal(new env.EventSource("/events").url, origin + base + "/events");
+    const xhr = new env.XMLHttpRequest();
+    xhr.open("POST", "/upload");
+    assert.equal(xhr.url, origin + base + "/upload");
+    const media = new env.HTMLMediaElement(), source = new env.HTMLSourceElement();
+    source.setAttribute("src", "/v.mp4");
+    media.appendChild(source);
+    assert.equal(source.src, origin + base + "/v.mp4");
+    assert.equal(media.crossOrigin, "anonymous");
+  }
+});
+
+async function canvasFixture(context) {
+  const requests = [];
+  const upstream = createServer((req, res) => {
+    requests.push(req);
+    if (req.url.startsWith("/video")) {
+      return res.writeHead(206, { "Content-Range": "bytes 1-2/4", "Set-Cookie": "internal=1" }).end(Buffer.from([0, 255]));
+    }
+    if (req.url.startsWith("/assets/app.css")) {
+      return res.writeHead(200, { "Content-Type": "text/css" }).end('a{background:url("/assets/bg.png")}b{src:url(//cdn.example/font)}');
+    }
+    if (req.url.startsWith("/canvas/expired?")) return res.writeHead(401, { "X-Nas-Login-Required": "1" }).end();
+    res.writeHead(200, { "Content-Type": "text/html", ETag: "old" }).end(
+      '<head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head>');
+  });
   upstream.listen(0, "127.0.0.1");
   await once(upstream, "listening");
   context.after(() => { upstream.close(); upstream.closeAllConnections(); });
@@ -762,7 +845,8 @@ async function canvasFixture(context, handler) {
   const bridge = new CanvasConnection({ address: target });
   await bridge.listen();
   context.after(() => bridge.close());
-  const path = new URL(bridge.frameUrl).pathname + new URL(bridge.frameUrl).search;
+  const ws = new WebSocketServer({ server: upstream });
+  context.after(() => { for (const peer of ws.clients) peer.terminate(); ws.close(); });
   const calls = [];
   const remote = await fixture(context, {
     projectionDir: fileURLToPath(new URL("../adapter/", import.meta.url)),
@@ -776,70 +860,113 @@ async function canvasFixture(context, handler) {
     const reply = await remote.post(`/api/plugin-view/${view.id}/invoke`, { channel: "canvas.state" }, undefined, "null");
     assert.equal(reply.status, 200);
     assert.equal(calls.at(-1).canvasId, view.canvasId);
-    return new URL((await reply.json()).result.frameUrl);
+    const { frameUrl } = (await reply.json()).result;
+    assert.match(frameUrl, /^\/\?canvasEmbed=1&embedChannel=[^&]+&__piCanvasTicket=[^&]+$/);
+    const url = new URL(frameUrl, remote.endpoint);
+    assert.equal(url.searchParams.get("embedChannel"), bridge.channel);
+    return url;
   }
-  async function open() {
+  async function open(projectId) {
     const input = { pluginId: "local.canvas-bridge", viewId: "canvas", sessionId: "s" };
     const { result: view } = await (await remote.post("/api/plugin-view/open", input, remote.token)).json();
     assert.ok(view.canvasId);
     const url = await entry(view);
-    assert.notEqual(url.origin, bridge.localOrigin);
-    assert.notEqual(url.origin, target);
-    assert.ok(url.searchParams.get("__piCanvasTicket"));
-    const response = await fetch(url, { redirect: "manual" });
-    assert.equal(response.status, 303);
-    assert.equal(response.headers.get("location"), path);
-    const cookie = response.headers.get("set-cookie").split(";")[0];
-    return { ...view, url, cookie, origin: url.origin };
+    if (projectId) url.pathname = `/canvas/${encodeURIComponent(projectId)}`;
+    assert.equal((await fetch(url, { method: "HEAD" })).status, 403);
+    const response = await fetch(url, { redirect: "manual", headers: projectId ? { origin: "null" } : {} });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("set-cookie"), null);
+    assert.equal(response.headers.get("etag"), null);
+    assertCanvasSandbox(response);
+    const html = await response.text();
+    const capture = html.match(/src="(\/__pi_canvas\/[\w-]{43})\/__pi_canvas_capture\.js"/);
+    assert.ok(capture, html);
+    const prefix = capture[1];
+    assert.ok(html.includes(`href="${prefix}/assets/app.css"`));
+    assert.ok(html.includes(`src="${prefix}/assets/app.js"`));
+    const request = requests.at(-1);
+    assert.equal(request.url, url.pathname + new URL(bridge.frameUrl).search);
+    assert.equal(request.headers["accept-encoding"], "identity");
+    const base = remote.endpoint + prefix;
+    return { ...view, url, base, events: base.replace("http:", "ws:") + "/events?v=1" };
   }
-  return { ...remote, upstream, bridge, target, path, entry, open };
+  async function connectCanvas(view) {
+    const connected = once(ws, "connection");
+    const client = new WebSocket(view.events, { origin: "null", headers: { cookie: "browser=1", authorization: "Bearer test" } });
+    context.after(() => client.terminate());
+    await once(client, "open");
+    const [peer, request] = await connected;
+    assert.equal(request.url, "/events?v=1");
+    assert.equal(request.headers.origin, target);
+    assert.equal(request.headers.authorization, undefined);
+    return { client, peer, request };
+  }
+  return { ...remote, requests, bridge, target, entry, open, connectCanvas };
 }
 
-test("同会话画布按视图隔离，一次性票据换取 Cookie，关闭仅释放对应代理", async context => {
-  const { open, bridge, entry, post, token } = await canvasFixture(context, (_, res) => res.end("ok"));
-  const a = await open(), b = await open();
+test("画布入口和恢复页使用一次性票据，同会话关闭仅释放对应视图的资源、连接及租约", { timeout: 10000 }, async context => {
+  const { open, bridge, entry, post, token, connectCanvas } = await canvasFixture(context);
+  const a = await open(), b = await open("项目 2");
   assert.notEqual(a.canvasId, b.canvasId);
-  assert.notEqual(a.origin, b.origin);
+  assert.notEqual(a.base, b.base);
+  for (const view of [a, b]) assert.equal((await fetch(view.url, { redirect: "manual" })).status, 403);
+  const invalid = new URL(a.url);
+  invalid.searchParams.set("__piCanvasTicket", "invalid");
+  assert.equal((await fetch(invalid)).status, 403);
+  const login = await entry(a);
+  login.pathname = "/canvas/expired";
+  const denied = await fetch(login);
+  assert.equal(denied.status, 401);
+  assert.match(await denied.text(), /stage:'auth'/);
   const next = await entry(a);
-  assert.equal(next.origin, a.origin);
   assert.notEqual(next.href, a.url.href);
-  assert.equal((await fetch(a.url, { redirect: "manual" })).status, 403);
-  assert.equal((await fetch(new URL(next.search, b.origin), { redirect: "manual" })).status, 403);
-  for (const headers of [{}, { cookie: b.cookie }, { cookie: a.cookie, origin: b.origin }]) {
-    assert.equal((await fetch(a.origin, { headers })).status, 403);
-  }
+  const { client, peer } = await connectCanvas(a);
+  const disconnected = Promise.all([once(client, "close"), once(peer, "close")]);
   bridge.canvasId = a.canvasId;
   bridge.context = { projectId: "p" };
   const released = once(bridge.canvasLeases.get(a.canvasId), "close");
   const closed = await post("/api/plugin-view/close", { id: a.id }, token);
   assert.equal((await closed.json()).result.closed, true);
-  assert.match(closed.headers.get("set-cookie"), /Max-Age=0/);
-  await released;
+  assert.equal(closed.headers.get("set-cookie"), null);
+  await Promise.all([released, disconnected]);
   assert.equal(bridge.context, null);
-  await assert.rejects(fetch(next), /fetch failed/);
-  assert.equal(await (await fetch(b.origin, { headers: { cookie: b.cookie } })).text(), "ok");
+  assert.ok(bridge.canvasLeases.has(b.canvasId));
+  assert.equal((await fetch(next, { redirect: "manual" })).status, 403);
+  assert.equal((await fetch(a.base + "/__pi_canvas_capture.js")).status, 403);
+  assert.equal((await fetch(b.base + "/__pi_canvas_capture.js")).status, 200);
 });
 
-test("画布仅在入口注入截图模块，透传二进制 Range，撤销设备断开 WebSocket", { timeout: 10000 }, async context => {
-  let asset;
-  const { upstream, target, open, path, server, deviceId } = await canvasFixture(context, (req, res) => {
-    if (req.url.startsWith("/video")) {
-      asset = req;
-      return res.writeHead(206, { "Content-Range": "bytes 1-2/4", "Set-Cookie": "internal=1" }).end(Buffer.from([0, 255]));
-    }
-    if (req.url.includes("embedChannel=")) assert.equal(req.headers["accept-encoding"], "identity");
-    res.writeHead(200, { "Content-Type": "text/html", ETag: "old" }).end("<head></head>");
-  });
-  const { origin, cookie } = await open();
-  const headers = { cookie };
-  const page = await fetch(origin + path, { headers });
-  assert.equal(page.headers.get("etag"), null);
-  const script = "/__pi_canvas_capture.js";
-  assert.equal(await page.text(), `<head><script type="module" src="${script}"></script></head>`);
-  assert.equal(await (await fetch(origin, { headers })).text(), "<head></head>");
-  const module = await fetch(origin + script, { headers });
+test("画布私有路径限制来源，透传二进制 Range，撤销设备断开 WebSocket", { timeout: 10000 }, async context => {
+  const { requests, target, endpoint, open, entry, connectCanvas, server, deviceId } = await canvasFixture(context);
+  const view = await open();
+  const script = view.base + "/__pi_canvas_capture.js";
+  const headers = { origin: "null" };
+  const page = await fetch(view.base + "/");
+  assert.equal(page.status, 200);
+  assertCanvasSandbox(page);
+  assert.doesNotMatch(await page.text(), /__pi_canvas_capture\.js/);
+  for (const origin of [endpoint, target]) {
+    assert.equal((await fetch(script, { headers: { origin } })).status, 403);
+  }
+  const module = await fetch(script, { headers });
+  assertCanvasSandbox(module);
+  assert.equal(module.headers.get("access-control-allow-origin"), "null");
   assert.equal(await module.text(), await readFile(new URL("../adapter/canvas-capture.js", import.meta.url), "utf8"));
-  const video = await fetch(`${origin}/video?v=1`, { headers: { cookie, origin, range: "bytes=1-2", authorization: "Bearer test" } });
+  const css = await fetch(view.base + "/assets/app.css", { headers });
+  const basePath = new URL(view.base).pathname;
+  assert.equal(await css.text(), `a{background:url("${basePath}/assets/bg.png")}b{src:url(//cdn.example/font)}`);
+  const resource = `${view.base}/video?v=1`;
+  const preflight = await fetch(resource, { method: "OPTIONS", headers: {
+    ...headers, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "range",
+  } });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get("access-control-allow-origin"), "null");
+  assert.match(preflight.headers.get("access-control-allow-methods"), /\bGET\b/);
+  assert.match(preflight.headers.get("access-control-allow-headers"), /\brange\b/i);
+  const video = await fetch(resource, { headers: { ...headers, cookie: "browser=1", range: "bytes=1-2", authorization: "Bearer test" } });
+  assertCanvasSandbox(video);
+  assert.equal(video.headers.get("access-control-allow-origin"), "null");
+  const asset = requests.at(-1);
   assert.equal(video.status, 206);
   assert.equal(video.headers.get("content-range"), "bytes 1-2/4");
   assert.equal(video.headers.get("set-cookie"), null);
@@ -850,26 +977,22 @@ test("画布仅在入口注入截图模块，透传二进制 Range，撤销设�
   assert.equal(asset.headers.cookie, undefined);
   assert.equal(asset.headers.authorization, undefined);
 
-  const ws = new WebSocketServer({ server: upstream });
-  context.after(() => { for (const peer of ws.clients) peer.terminate(); ws.close(); });
-  const url = origin.replace("http:", "ws:") + "/events";
-  const denied = new WebSocket(url, { origin: target, headers });
-  await assert.rejects(once(denied, "open"), { code: "ECONNRESET" });
-  const connected = once(ws, "connection");
-  const client = new WebSocket(url, { origin, headers });
-  context.after(() => client.terminate());
-  await once(client, "open");
-  const [peer, request] = await connected;
-  assert.equal(request.headers.origin, target);
+  for (const origin of [undefined, endpoint, target]) {
+    const denied = new WebSocket(view.events, { origin });
+    await assert.rejects(once(denied, "open"), error => error.code === "ECONNRESET" || error.message === "Unexpected server response: 403");
+  }
+  const { client, peer, request } = await connectCanvas(view);
   assert.equal(request.headers.cookie, "internal=1");
   const message = once(client, "message");
   peer.once("message", bytes => peer.send(bytes));
   client.send("hello");
   assert.equal((await message)[0].toString(), "hello");
+  const pending = await entry(view);
   const closed = Promise.all([once(client, "close"), once(peer, "close")]);
   await server.revokeDevice(deviceId);
   await closed;
-  await assert.rejects(fetch(origin, { headers }), /fetch failed/);
+  assert.equal((await fetch(resource, { headers })).status, 403);
+  assert.equal((await fetch(pending, { redirect: "manual" })).status, 403);
 });
 
 test("投屏客户端同序号不共享租约，二进制帧只发回请求方，断开释放各自订阅", async () => {

@@ -110,8 +110,8 @@ function render(state) {
   const stateError = unavailable ? state.error.message : state.settingsError || state.error?.message;
   serviceHint.dataset.tone = stateError ? "error" : "neutral";
   serviceHint.textContent = stateError || (!state.passwordConfigured ? "请先设置访问账号和密码，再开启服务。"
-    : state.running ? "正在监听所有 IPv4 网卡。外网访问可使用 HTTPS 反向代理。"
-    : state.autoStart?.enabled ? "应用会自动恢复远程访问。" : "关闭时仅监听本机回环地址。");
+    : state.running ? `正在监听所有 ${state.ipv6Listening ? "IPv4 和 IPv6" : "IPv4"} 网卡。公网访问建议使用 HTTPS 反向代理。`
+    : state.autoStart?.enabled ? "应用会自动恢复远程访问。" : "关闭时网页仅限本机访问。");
   if (!portEdited) port.value = String(state.settings.port);
   if (!usernameEdited) username.value = unavailable ? "" : state.username || "admin";
   renderLists(state);

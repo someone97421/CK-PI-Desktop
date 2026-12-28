@@ -1,6 +1,6 @@
 "use strict";
 
-/** 枚举设置面板可展示的局域网直连地址。 */
+/** 枚举设置面板可展示的直连地址。 */
 
 const os = require("node:os");
 
@@ -34,23 +34,23 @@ function isPrivateIPv4(value) {
  * Candidate addresses for the panel, best first. `recommended` favours a real
  * private range on a physical-looking adapter over link-local or virtual ones.
  */
-function listLanAddresses() {
+function listLanAddresses(includeIPv6) {
   const interfaces = os.networkInterfaces();
   const seen = new Set();
   const entries = [];
   for (const [name, addresses] of Object.entries(interfaces ?? {})) {
     for (const info of addresses ?? []) {
       if (!info || info.internal) continue;
-      const family = typeof info.family === "string" ? info.family : String(info.family);
-      if (family !== "IPv4" && family !== "4") continue;
-      const address = String(info.address ?? "");
-      if (!isPrivateIPv4(address)) continue;
+      const family = String(info.family);
+      const address = info.address;
+      // 仅网页远控展示全球单播 IPv6（2000::/3），不改变 MCP 的局域网地址范围。
+      const globalIPv6 = includeIPv6 && (family === "IPv6" || family === "6") && /^[23][\da-f]{3}:/i.test(address);
+      if (!globalIPv6 && !((family === "IPv4" || family === "4") && isPrivateIPv4(address))) continue;
       if (seen.has(address)) continue;
       seen.add(address);
-      const parts = parseIPv4(address);
-      const linkLocal = Boolean(parts && parts[0] === 169 && parts[1] === 254);
+      const linkLocal = address.startsWith("169.254.");
       const virtual = VIRTUAL_NAME_PATTERN.test(name);
-      const score = (linkLocal ? 0 : 2) + (virtual ? 0 : 1);
+      const score = (linkLocal ? 0 : globalIPv6 ? 2 : 4) + (virtual ? 0 : 1);
       entries.push({
         address,
         label: String(name),
@@ -72,8 +72,8 @@ function listLanAddresses() {
   }));
 }
 
-function listenerAddresses() {
-  const addresses = listLanAddresses();
+function listenerAddresses(includeIPv6 = false) {
+  const addresses = listLanAddresses(includeIPv6);
   return [...addresses, { address: "127.0.0.1", label: "本机", recommended: addresses.length === 0 }];
 }
 

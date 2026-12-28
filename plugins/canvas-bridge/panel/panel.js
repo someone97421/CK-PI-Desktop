@@ -7,7 +7,7 @@ const sessionId = query.get('piSessionId');
 const available = Boolean(bridge && sessionId);
 const form = el('connection');
 const frame = el('frame');
-if (remote) frame.setAttribute('sandbox', 'allow-same-origin allow-scripts allow-forms allow-downloads');
+if (remote) frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-downloads');
 const dock = el('dock');
 const aim = el('aim');
 const layer = el('pickLayer');
@@ -196,10 +196,9 @@ async function apply(next, restoreProject = null) {
   }
   frame.title = '项目画布';
   hint('正在打开画布…');
-  const page = new URL(next.frameUrl);
-  if (remote && (page.protocol !== 'http:' || page.origin === bridge.remoteOrigin ||
-      page.hostname !== new URL(bridge.remoteOrigin).hostname || !next.channel ||
-      page.searchParams.get('embedChannel') !== next.channel)) throw new Error('远程画布地址或通道无效');
+  const page = new URL(next.frameUrl, bridge.remoteOrigin);
+  if (remote && (page.origin !== bridge.remoteOrigin || page.pathname !== '/' || !page.searchParams.has('__piCanvasTicket') ||
+      !next.channel || page.searchParams.get('embedChannel') !== next.channel)) throw new Error('远程画布地址或通道无效，请同步更新远控插件和主程序');
   if (restoreProject) page.pathname = `/canvas/${encodeURIComponent(restoreProject)}`;
   const current = new CanvasEmbed(frame, page.href, next.channel, updateContext, message => {
     if (current !== embed) return;
@@ -215,7 +214,7 @@ async function apply(next, restoreProject = null) {
     ready = true;
     hint(context?.projectId && !context.nodes?.length ? '当前画布暂无节点' : '');
     controls();
-  });
+  }, remote ? message => { if (current === embed) hint(message); } : null);
   embed = current;
 }
 form.onsubmit = event => {

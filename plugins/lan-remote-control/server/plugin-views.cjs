@@ -2,7 +2,7 @@
 
 const { randomBytes } = require("node:crypto");
 const http = require("./http.cjs");
-const { openCanvasProxy } = require("./canvas-proxy.cjs");
+const { openCanvasProxy, serveCanvas, upgradeCanvas } = require("./canvas-proxy.cjs");
 
 const PREFIX = "/api/plugin-view/";
 const HOST_CHANNEL = "pi-desktop/remotePluginView";
@@ -229,7 +229,6 @@ function createPluginViews({ ipcInvoke, authenticate, deviceActive, currentGener
       if (typeof id !== "string" || !VIEW_ID.test(id)) return http.sendError(res, 400, "INVALID_PARAMS", "invalid plugin view id");
       const view = views.get(id);
       if (view?.deviceId === device.id) {
-        if (view.proxy) res.setHeader("Set-Cookie", view.proxy.clearCookie);
         release(id, view);
       }
       return http.sendResult(res, { closed: view?.deviceId === device.id });
@@ -259,7 +258,6 @@ function createPluginViews({ ipcInvoke, authenticate, deviceActive, currentGener
       if (pluginId === "local.canvas-bridge" && viewId === "canvas") {
         if (!result.capabilities?.canvasProxy) throw new Error("请更新主程序以使用画布代理");
         view.canvasId = randomBytes(16).toString("hex");
-        view.sidepanel = body.value.sidepanel === true;
         view.revision = 0;
       }
       if (viewId === "@panel") {
@@ -322,15 +320,14 @@ function createPluginViews({ ipcInvoke, authenticate, deviceActive, currentGener
       if (stateChange) {
         if (view.revision !== revision) throw new Error("画布连接已切换");
         if (view.proxy && (view.proxy.channel !== result.channel || view.proxy.closed || result.status !== "connected")) {
-          res.setHeader("Set-Cookie", view.proxy.clearCookie);
           view.proxy.close();
           view.proxy = undefined;
         }
         if (result.status === "connected") {
           if (!view.proxy) {
             if (!adapterDir) throw new Error("远控插件缺少画布资源目录");
-            const proxy = await openCanvasProxy({ frameUrl: result.frameUrl, channel: result.channel, request: req, adapterDir,
-              canvasId: view.canvasId, sidepanel: view.sidepanel, authorized: () => views.get(id) === view && usable(view) });
+            const proxy = await openCanvasProxy({ frameUrl: result.frameUrl, channel: result.channel, adapterDir,
+              canvasId: view.canvasId, authorized: () => views.get(id) === view && usable(view) });
             if (!authorized() || view.revision !== revision) { proxy.close(); return unauthorized(res); }
             view.proxy = proxy;
           }
@@ -363,7 +360,12 @@ function createPluginViews({ ipcInvoke, authenticate, deviceActive, currentGener
     }
   }
 
-  return { handle, sweep, revoke, acceptsEvent, clear() { for (const [id, view] of views) release(id, view); } };
+  return {
+    handle, sweep, revoke, acceptsEvent,
+    serveCanvas: (req, res, url) => serveCanvas(views.values(), req, res, url),
+    upgradeCanvas: (req, socket, head, url) => upgradeCanvas(views.values(), req, socket, head, url),
+    clear() { for (const [id, view] of views) release(id, view); },
+  };
 }
 
 module.exports = { createPluginViews, PREFIX, HOST_CHANNEL, HOST_EVENT };

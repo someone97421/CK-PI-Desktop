@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  admitCheckpoint,
   admitWithRetainedTailLadder,
   checkpointRapidRefillStreak,
   CompactionCircuitBreaker,
@@ -8,40 +7,6 @@ import {
   nextRapidRefillStreak,
   retainedTailBudgetLadder,
 } from "./compaction-admission.js";
-
-const limits = { hardLimit: 100_000, autoThreshold: 90_000 };
-
-describe("admitCheckpoint (#3099)", () => {
-  it("requires every checkpoint to shrink the context and stay under the hard limit", () => {
-    expect(admitCheckpoint({ ...limits, reason: "manual", before: 50_000, after: 49_999 })).toEqual({ ok: true });
-    expect(admitCheckpoint({ ...limits, reason: "manual", before: 50_000, after: 50_000 }))
-      .toMatchObject({ ok: false, code: "not_smaller" });
-    expect(admitCheckpoint({ ...limits, reason: "manual", before: 120_000, after: 100_000 }))
-      .toMatchObject({ ok: false, code: "over_hard_limit" });
-  });
-
-  it("requires an automatic checkpoint to end below the threshold that started it", () => {
-    expect(admitCheckpoint({ ...limits, reason: "threshold", before: 95_000, after: 90_000 }))
-      .toMatchObject({ ok: false, code: "over_auto_threshold" });
-    expect(admitCheckpoint({ ...limits, reason: "threshold", before: 95_000, after: 89_999 })).toEqual({ ok: true });
-    expect(admitCheckpoint({ ...limits, reason: "manual", before: 95_000, after: 92_000 })).toEqual({ ok: true });
-  });
-
-  it("holds a plugin strategy's checkpoint to the hard limit only", () => {
-    expect(admitCheckpoint({ ...limits, reason: "manual", before: 5_000, after: 9_000, shrinkRequired: false })).toEqual({ ok: true });
-    expect(admitCheckpoint({ ...limits, reason: "threshold", before: 95_000, after: 100_000, shrinkRequired: false }))
-      .toMatchObject({ ok: false, code: "over_hard_limit" });
-  });
-
-  it("trusts the provider's overflow verdict over a low estimate of the context before", () => {
-    expect(admitCheckpoint({ ...limits, reason: "overflow", before: 2_000, after: 3_000 })).toEqual({ ok: true });
-    for (const after of [90_000, 95_000, 99_999]) {
-      expect(admitCheckpoint({ ...limits, reason: "overflow", before: 2_000, after })).toEqual({ ok: true });
-    }
-    expect(admitCheckpoint({ ...limits, reason: "overflow", before: 2_000, after: 100_000 }))
-      .toMatchObject({ ok: false, code: "over_hard_limit" });
-  });
-});
 
 describe("admitWithRetainedTailLadder", () => {
   const user = (text: string) => ({ role: "user" as const, content: text, timestamp: 1 });
@@ -51,16 +16,16 @@ describe("admitWithRetainedTailLadder", () => {
 
   it("admits the full checkpoint untouched when it passes", () => {
     const result = admitWithRetainedTailLadder({
-      checkpoint: { retainedTail: tail }, measure: () => 50_000, reason: "threshold", before: 95_000, ...limits,
+      checkpoint: { retainedTail: tail }, measure: () => 99_999, hardLimit: 100_000,
     });
-    expect(result).toMatchObject({ ok: true, tailShrunk: false, after: 50_000 });
+    expect(result).toMatchObject({ ok: true, tailShrunk: false, after: 99_999 });
     if (result.ok) expect(result.checkpoint.retainedTail).toBe(tail);
   });
 
   it("shrinks only the optional tail, newest message first and kept whole", () => {
     const result = admitWithRetainedTailLadder({
       checkpoint: { retainedTail: tail, summary: "unchanged" },
-      measure: size, reason: "threshold", before: 95_000, hardLimit: 100_000, autoThreshold: 88_000,
+      measure: size, hardLimit: 88_000,
     });
     expect(result).toMatchObject({ ok: true, tailShrunk: true, checkpoint: { summary: "unchanged" } });
     if (!result.ok) return;
@@ -72,9 +37,9 @@ describe("admitWithRetainedTailLadder", () => {
 
   it("fails without dropping the current request when even that cannot pass", () => {
     const result = admitWithRetainedTailLadder({
-      checkpoint: { retainedTail: tail }, measure: () => 99_000, reason: "threshold", before: 95_000, ...limits,
+      checkpoint: { retainedTail: tail }, measure: () => 100_000, hardLimit: 100_000,
     });
-    expect(result).toMatchObject({ ok: false, code: "not_smaller", after: 99_000 });
+    expect(result).toMatchObject({ ok: false, code: "over_hard_limit", after: 100_000 });
   });
 
   it("builds a strictly smaller ladder that ends at the current request alone", () => {

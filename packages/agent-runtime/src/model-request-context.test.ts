@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentContext } from "@earendil-works/pi-agent-core";
-import { prepareModelRequestContext, validateModelRequestContext, LocalContextLimitError } from "./model-request-context.js";
+import { nextAutoCompactAt, prepareModelRequestContext, validateModelRequestContext, LocalContextLimitError } from "./model-request-context.js";
 import { contextBudgetFor } from "./context-budget.js";
 import { classifyAgentError } from "./agent-errors.js";
 
@@ -24,6 +24,27 @@ describe("final selected-model context", () => {
     await prepareModelRequestContext(f.preparation);
     expect(validateModelRequestContext(f.validation)).toBe(context);
     expect(f.compactions()).toBe(1);
+  });
+  it("超过软阈值的检查点在多轮请求间保持固定增长线，达到时再压一次", async () => {
+    const f = fixture();
+    const input = { ...f.preparation, checkpointTokens: 95 };
+    for (const tokens of [95, 95, 96, 97]) {
+      f.setTokens(tokens);
+      await prepareModelRequestContext(input);
+    }
+    expect(f.compactions()).toBe(0);
+    f.setTokens(98);
+    await prepareModelRequestContext(input);
+    expect(f.compactions()).toBe(1);
+    await prepareModelRequestContext({ ...input, requested: true });
+    expect(f.compactions()).toBe(2);
+  });
+  it("低水位恢复默认线，增长量封顶 8192，换小窗口不越过硬上限", () => {
+    const budget = { ...fixture().preparation.budget(), hardLimit: 190_000, autoCompactAt: 160_000 };
+    expect(nextAutoCompactAt(budget, 159_999)).toBe(160_000);
+    expect(nextAutoCompactAt(budget, 160_000)).toBe(168_192);
+    expect(nextAutoCompactAt(budget, 189_999)).toBe(190_000);
+    expect(nextAutoCompactAt(budget, 200_000)).toBe(160_000);
   });
   it("counts declarations, steering and the request-only reminder before the guard", () => {
     const f = fixture(); f.setTokens(80);
