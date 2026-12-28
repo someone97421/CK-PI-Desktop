@@ -285,7 +285,7 @@ export const ActivityGroup = memo(function ActivityGroup({
   const first = items[0];
   const receiptsOnly = items.every(item => isCompletedSubagentReceipt(item.message));
   const disclosure = useAutomaticDisclosure(
-    !receiptsOnly,
+    !receiptsOnly && (hasSubagentTopology || displayMode !== "fully-folded"),
     revealRequest,
     disclosureKey("activity", first?.message.id ?? "", first?.kind ?? "", first?.kind === "hostedSearch" ? first.round.id : ""),
   );
