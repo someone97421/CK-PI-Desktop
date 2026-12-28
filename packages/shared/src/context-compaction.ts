@@ -2,6 +2,7 @@ import type {
   ContextCompactionFallback,
   ContextCompactionMark,
   ContextCompactionRecord,
+  MessageUsage,
 } from "./types.js";
 
 /**
@@ -77,11 +78,17 @@ export function contextCompactionMark(
 ): ContextCompactionMark {
   const fallback = checkpointFallback(record.details);
   const contextTokens = checkpointContextTokens(record.details);
+  // 老检查点的顶层 modelId 是主对话模型，只有请求账本能证明当时的摘要模型。
+  const usage = (record.usage as { desktopUsage?: MessageUsage } | undefined)?.desktopUsage;
+  const request = Array.isArray(usage?.operations) ? usage.operations.at(-1) : usage;
+  const summaryModelId = (record.details as { summaryModelId?: string } | undefined)?.summaryModelId ?? request?.modelId;
   return {
     id: record.id,
     createdAt: record.createdAt,
     ...(record.providerId ? { providerId: record.providerId } : {}),
     ...(record.modelId ? { modelId: record.modelId } : {}),
+    ...(typeof summaryModelId === "string" && summaryModelId ? { summaryModelId } : {}),
+    ...(typeof request?.thinkingLevel === "string" ? { summaryThinkingLevel: request.thinkingLevel } : {}),
     throughMessageId: record.throughMessageId,
     generation: checkpointGeneration(record.details),
     summaryTokens: estimateSummaryTokens(record.summary ?? ""),

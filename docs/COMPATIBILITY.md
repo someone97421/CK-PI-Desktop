@@ -82,6 +82,9 @@
 
 旧 `TaskWait` 只用于历史展示；新任务按会话调度，续跑按执行区分投递回执。旧子代理快照无 `writeScope` 时沿用角色权限；显式指定的写入范围随快照恢复。旧 `scheduledTasksEnabled` 不再暂停调度，仍启用的任务将恢复运行，需按任务暂停。最近会话改用设备本地高度和折叠状态，不沿用旧分页设置。保留迁移链和旧转录读取，直至不再支持相关数据库与历史记录。核查入口：[迁移调度](../crates/host-core/src/db/repositories.rs)、[任务调度](../packages/agent-runtime/src/subagent-scheduler.ts)。
 
+用量账本可选记录请求的 `thinkingLevel`，分模型小计可选汇总 `thinkingLevels`。旧 MCP 记录仍按完整委派标识匹配 `Task` 回执；普通模型不从委派或当前设置反推历史档位，无需迁移。
+压缩检查点的顶层模型继续用于计算主会话容量，`details.summaryModelId` 标识摘要模型。缺少该字段的旧记录只从自身 `usage.desktopUsage` 恢复摘要模型，无凭据时不显示。
+
 旧 `session-message-outbox.json` 可能含子代理摘要截断留下的孤立 UTF-16 代理项。[Host 发送端](../packages/host-runtime/src/host-process.ts) 在回放时仅将残缺字符替换为 `U+FFFD`，保留完整字符与字面转义。无需删队列或迁移数据库；等待超时不是写入回执，未确认项保留供后续回放。核查入口：[队列恢复](../apps/desktop/test/persistence-outbox.test.mjs)。
 
 待写文件仍为同一数组，按会话独立回放，保留同会话顺序、失败退避与让行。桌面和局域网远控打开最新对话时可随 `sessionGet` 请求 `includePending`；可选 `pendingMessages` 仅用于按消息 ID 合并显示，不计入 Host 分页坐标或持久化凭证。任务完成通知可另带 `taskFinalMessage`，只补同一任务缺失的回复，不改变任务根或重复写入。旧客户端忽略新增字段，旧主程序仍只返回正式历史。

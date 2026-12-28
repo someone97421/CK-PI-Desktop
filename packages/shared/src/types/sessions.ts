@@ -174,6 +174,9 @@ export type ContextCompactionMark = ContextCompactionStatus & {
   /** Model that rebuilt the compacted context, when recorded by the runtime. */
   providerId?: string;
   modelId?: string;
+  /** 摘要请求独立于上方计算上下文容量的会话模型。 */
+  summaryModelId?: string;
+  summaryThinkingLevel?: ThinkingLevel;
   /** Last message the checkpoint covers; the row renders right after it. */
   throughMessageId: string;
   /** False when the window rolled over without asking for a summary. */

@@ -1,6 +1,6 @@
 import {
   summarizeMessageUsage, summarizeStreamRate, summarizeUsageByModel, summarizeUsageRows, withUsageIdentity,
-  type MessageUsage, type StreamRate, type TaskModelUsage, type UiMessage,
+  type MessageUsage, type StreamRate, type TaskModelUsage, type ThinkingLevel, type UiMessage,
 } from "@pi-desktop/shared";
 import {
   assistantTurnModelMessages,
@@ -25,12 +25,10 @@ export function messageContentFacts(message: UiMessage) {
   return facts;
 }
 
-export type DisplayModelUsage = TaskModelUsage & { thinkingLevels?: string[] };
-
-// 按完整 MCP 标识匹配同一请求的委派结果，不从当前设置反推历史档位。
-function withDelegateLevels(rows: TaskModelUsage[] | undefined, segments: readonly AssistantTurnSummary[]): DisplayModelUsage[] | undefined {
-  if (!rows?.some(row => row.modelId.startsWith("mcp:"))) return rows;
-  const levels = new Map<string, Set<string>>();
+// 仅旧 MCP 小计用完整委派标识补档；普通模型可能由主、子代理共用，不能据此反推。
+function withDelegateLevels(rows: TaskModelUsage[] | undefined, segments: readonly AssistantTurnSummary[]) {
+  if (!rows?.some(row => row.modelId.startsWith("mcp:") && !row.thinkingLevels?.length)) return rows;
+  const levels = new Map<string, Set<ThinkingLevel>>();
   for (const { tools } of segments) {
     for (const tool of tools) {
       if (tool.toolName !== "Task") continue;
@@ -38,14 +36,15 @@ function withDelegateLevels(rows: TaskModelUsage[] | undefined, segments: readon
       if (!id.startsWith("mcp:")) continue;
       const level = delegateThinkingLevel(tool);
       if (!level) continue;
-      const seen = levels.get(id) ?? new Set<string>();
+      const seen = levels.get(id) ?? new Set<ThinkingLevel>();
       seen.add(level);
       levels.set(id, seen);
     }
   }
+  if (!levels.size) return rows;
   return rows.map(row => {
     const seen = levels.get(row.modelId);
-    return seen ? { ...row, thinkingLevels: [...seen] } : row;
+    return seen && !row.thinkingLevels?.length ? { ...row, thinkingLevels: [...seen] } : row;
   });
 }
 
@@ -62,7 +61,7 @@ export type AssistantTurnSummary = {
   usage?: MessageUsage;
   mainUsage?: MessageUsage;
   incomplete?: boolean;
-  usageByModel?: DisplayModelUsage[];
+  usageByModel?: TaskModelUsage[];
   legacyUsage?: MessageUsage[];
   responseDurationMs?: number;
   streamRate?: StreamRate;
@@ -94,7 +93,10 @@ function requestModels(segments: readonly AssistantTurnSummary[], usage?: Messag
     }
   }
   if (!groups.size) return undefined;
-  return Array.from(groups, ([modelId, rows]) => ({ ...summarizeUsageRows(rows)!, modelId }))
+  return Array.from(groups, ([modelId, rows]) => {
+    const thinkingLevels = [...new Set(rows.flatMap(row => row.thinkingLevels ?? []))];
+    return { ...summarizeUsageRows(rows)!, modelId, ...(thinkingLevels.length ? { thinkingLevels } : {}) };
+  })
     .sort((a, b) => b.totalTokens - a.totalTokens || a.modelId.localeCompare(b.modelId));
 }
 

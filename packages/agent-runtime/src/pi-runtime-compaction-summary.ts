@@ -215,6 +215,7 @@ async function requestSummary(
         ),
       };
     }
+    budget.onCorrection?.(rejection.kind, rejection.tokens);
     promptText = `${base}\nPrevious attempt: ${reason}. Rewrite the complete checkpoint concisely, keeping only what is needed to continue.`;
     // 截断或空回复可能用尽了推理额度。重写时取消显式推理，不再缩减可用输出。
     if (rejection.kind !== "oversized") {

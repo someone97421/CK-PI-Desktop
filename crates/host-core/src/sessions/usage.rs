@@ -119,21 +119,30 @@ fn sum_counts(records: &[Value], key: &str) -> i64 {
 fn merge_operation(previous: &mut Value, candidate: &Value) {
     let next_total = count(candidate, "totalTokens");
     let previous_total = count(previous, "totalTokens");
-    if next_total != previous_total {
-        if next_total > previous_total {
-            *previous = candidate.clone();
+    let equal = next_total == previous_total;
+    let replace = next_total > previous_total
+        || (equal
+            && known_cost(candidate)
+            && (!known_cost(previous) || candidate["costStatus"] == "reported"));
+    let old;
+    let other = if replace {
+        old = std::mem::replace(previous, candidate.clone());
+        &old
+    } else {
+        candidate
+    };
+    // 档位属于同一次请求；缓存和推理计数只能在总量一致的快照之间补齐。
+    if previous.get("thinkingLevel").is_none() {
+        if let Some(level) = other.get("thinkingLevel") {
+            previous["thinkingLevel"] = level.clone();
         }
-        return;
     }
-
-    // Equal-total snapshots may report cost and cache counts independently.
-    let mut newer = candidate.clone();
-    if known_cost(candidate) && (!known_cost(previous) || candidate["costStatus"] == "reported") {
-        std::mem::swap(previous, &mut newer);
+    if !equal {
+        return;
     }
     for key in ["cacheReadTokens", "cacheWriteTokens", "reasoningTokens"] {
         if previous.get(key).is_none() {
-            if let Some(value) = newer.get(key) {
+            if let Some(value) = other.get(key) {
                 previous[key] = value.clone();
             }
         }
@@ -402,6 +411,22 @@ mod tests {
         assert_eq!(total["operations"][0]["cost"]["total"], 0.15);
         assert_eq!(merge_usage(Some(&total), &child), total);
         assert_eq!(merge_usage(Some(&total), &total), total);
+    }
+
+    #[test]
+    fn replay_preserves_request_thinking_level() {
+        let mut initial = operation("request", false);
+        initial["thinkingLevel"] = json!("high");
+        let mut larger = operation("request", false);
+        larger["outputTokens"] = json!(4);
+        larger["totalTokens"] = json!(16);
+        for replay in [operation("request", true), larger] {
+            for (left, right) in [(&initial, &replay), (&replay, &initial)] {
+                let total = merge_usage(Some(left), right);
+                assert_eq!(total["operations"][0]["thinkingLevel"], "high");
+                assert_eq!(total["totalTokens"], replay["totalTokens"]);
+            }
+        }
     }
 
     #[test]

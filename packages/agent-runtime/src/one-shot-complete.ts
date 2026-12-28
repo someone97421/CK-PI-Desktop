@@ -13,7 +13,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import { addUsage, type MessageUsage, type SessionThinkingLevel } from "@pi-desktop/shared";
 import { accountModelStream } from "./request-usage.js";
-import { simpleRequestThinking } from "./thinking-level.js";
+import { isThinkingOmitted, simpleRequestThinking } from "./thinking-level.js";
 import { classifyAgentError } from "./agent-errors.js";
 import { clampOutputToContext } from "./output-cap.js";
 import { assistantContent, usageFromPi } from "./agent-messages.js";
@@ -154,6 +154,7 @@ export async function completeOneShot(
     sessionOptions,
     (retryOptions) => accountModelStream(model, () => streamSimple(model, context, retryOptions), {
       providerId: provider.id, nativeCost: provider.modelConfig?.nativeCost,
+      thinkingLevel: isThinkingOmitted(model) ? "omit" : retryOptions.reasoning ?? "off",
       onUsage: attemptUsage => {
         usage = addUsage(usage, attemptUsage);
         options.onUsage?.(attemptUsage);

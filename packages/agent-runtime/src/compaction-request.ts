@@ -12,7 +12,7 @@
  */
 
 import { accountModelResult, nativeCostStatus, requestUsageIdentity, type UsageObserver } from "./request-usage.js";
-import { requestThinkingLevel } from "./thinking-level.js";
+import { isThinkingOmitted, requestThinkingLevel } from "./thinking-level.js";
 import type {
   Api,
   Context,
@@ -128,8 +128,9 @@ export function withCompactionRequestHeaders(
   onRequestShape?: (shape: CompactionRequestShape) => void,
 ): Models {
   const completeSimple: Models["completeSimple"] = async (model, context, options) => {
-    const identity = { ...requestUsageIdentity(model, provider.id), costStatus: nativeCostStatus(provider.modelConfig?.nativeCost) };
     const requestOptions = compactionRequestOptions({ provider, sessionId, model, context, options });
+    const level = isThinkingOmitted(model) ? "omit" : requestOptions.reasoning ?? "off";
+    const identity = { ...requestUsageIdentity(model, provider.id, level), costStatus: nativeCostStatus(provider.modelConfig?.nativeCost) };
     const previousOnPayload = requestOptions.onPayload;
     if (
       SUMMARY_CONVERSATION_APIS.has(model.api) ||

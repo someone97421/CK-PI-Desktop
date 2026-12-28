@@ -8,7 +8,7 @@ const {
   assistantTurnResponseOutputIsEstimated, assistantTurnTools,
   buildTranscriptEntries,
 } = await import("../src/lib/assistant-turns.ts");
-const { getAssistantTurnSummary, getAssistantTurnContent, messageContentFacts, reuseReferences } = await import("../src/lib/transcript-summary.ts");
+const { getAssistantTurnSummary, getRequestSummary, getAssistantTurnContent, messageContentFacts, reuseReferences } = await import("../src/lib/transcript-summary.ts");
 const { summarizeModelCalls } = await import("@pi-desktop/shared");
 const { processContainsMessage, projectTurnProcess } = await import("../src/lib/turn-process.ts");
 const { activitySummary } = await import("../src/lib/activity-summary.ts");
@@ -163,6 +163,24 @@ test("任务优先使用已保存的分模型用量和总量，不用当前窗�
     ...task, usageByModel: undefined, usage: { ...usage, aggregation: "aggregate", operations },
   } });
   assert.deepEqual(ledgerOnly.usageByModel, usageByModel);
+});
+
+test("同模型按实际调用去重档位，历史分段合并不丢失档位或重复计量", () => {
+  const unit = { inputTokens: 4, outputTokens: 1, totalTokens: 5 };
+  const operations = ["high", "medium", "high", "off"].map((thinkingLevel, i) => ({
+    ...unit, operationId: String(i), modelId: i === 3 ? "summary" : "main", thinkingLevel,
+  }));
+  const first = { ...entry([]), task: { id: "a", status: "completed", usage: {
+    inputTokens: 16, outputTokens: 4, totalTokens: 20, aggregation: "aggregate", operations,
+  } } };
+  const rows = getAssistantTurnSummary(first).usageByModel;
+  assert.deepEqual(rows.map(row => [row.modelId, row.thinkingLevels]), [["main", ["high", "medium"]], ["summary", ["off"]]]);
+  const resumed = getRequestSummary({ ...entry([]), earlierSegments: [first], task: {
+    id: "b", status: "completed", usageByModel: [{ ...unit, modelId: "main", thinkingLevels: ["medium", "low"] }],
+  } });
+  assert.deepEqual(resumed.usageByModel[0].thinkingLevels, ["high", "medium", "low"]);
+  assert.equal(resumed.usageByModel[0].totalTokens, 20);
+  assert.equal(resumed.usage.totalTokens, 25);
 });
 
 test("MCP 用量根据同一请求的完整委派标识显示思考级别，不改变模型小计", () => {

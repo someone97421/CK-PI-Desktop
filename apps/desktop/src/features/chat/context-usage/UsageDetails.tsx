@@ -1,7 +1,6 @@
 import { memo, useId, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { formatCompactTokenCount, summarizeModelCalls, type MessageUsage } from "@pi-desktop/shared";
-import type { DisplayModelUsage } from "../../../lib/transcript-summary";
+import { formatCompactTokenCount, summarizeModelCalls, type MessageUsage, type TaskModelUsage } from "@pi-desktop/shared";
 import { IconChevronRight, IconZap } from "../../../components/icons";
 import { Button } from "../../../components/ui";
 import { calculateCacheRate, turnUsageBreakdown } from "../../../lib/context-usage";
@@ -102,7 +101,7 @@ function TokenMetrics({ usage }: { usage: MessageUsage }) {
   );
 }
 
-function ModelUsageDetails({ models, total }: { models: readonly DisplayModelUsage[]; total: number }) {
+function ModelUsageDetails({ models, total }: { models: readonly TaskModelUsage[]; total: number }) {
   const { t, i18n } = useTranslation();
   const id = useId();
   const [expanded, setExpanded] = useState<string>();
@@ -130,7 +129,7 @@ function ModelUsageDetails({ models, total }: { models: readonly DisplayModelUsa
               onClick={() => setExpanded(open ? undefined : usage.modelId)}
             >
               <span className="usage-model-name" title={usage.modelId}>
-                {modelName}{usage.thinkingLevels && ` ${usage.thinkingLevels.join(" / ")}`}
+                {modelName}{usage.thinkingLevels?.length ? <> <small>{usage.thinkingLevels.join("/")}</small></> : null}
               </span>
               <span title={exact}>{open ? exact : formatCompactTokenCount(tokens)}<IconChevronRight size={13} /></span>
               {attributed <= total && <span className="usage-model-share">
@@ -154,7 +153,7 @@ export const UsageDetails = memo(function UsageDetails({ usage, mainUsage, cost,
   usage: MessageUsage;
   mainUsage?: MessageUsage;
   cost?: UsageCostText;
-  usageByModel?: readonly DisplayModelUsage[];
+  usageByModel?: readonly TaskModelUsage[];
   replyStreamTps?: number;
 }) {
   const { t, i18n } = useTranslation();

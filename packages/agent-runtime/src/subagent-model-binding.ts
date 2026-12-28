@@ -126,6 +126,7 @@ export function subagentModelBinding(opts: {
             ? models.stream(omitThinkingModel, requestContext, retryOptions)
             : models.streamSimple(m, requestContext, retryOptions), {
               providerId: opts.provider.id,
+              thinkingLevel: level,
               nativeCost: opts.provider.modelConfig?.nativeCost,
               onUsage: opts.onUsage,
             }),

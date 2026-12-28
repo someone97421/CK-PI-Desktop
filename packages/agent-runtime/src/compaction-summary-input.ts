@@ -1,8 +1,9 @@
 import {
   type AgentMessage,
 } from "@earendil-works/pi-agent-core";
-import type { RetryPolicy, Usage } from "@earendil-works/pi-ai";
-import { truncateMessageText } from "./agent-messages.js";
+import type { RetryPolicy } from "@earendil-works/pi-ai";
+import { addUsage } from "@pi-desktop/shared";
+import { truncateMessageText, type AccountedPiUsage } from "./agent-messages.js";
 import {
   ESTIMATED_TEXT_CHARS_PER_TOKEN,
   estimateTokens,
@@ -393,14 +394,16 @@ export function planSummaryChunks(
  * the requests the summary actually took.
  */
 export function addSummaryUsage(
-  total: Usage | undefined,
-  next: Usage | undefined,
-): Usage | undefined {
+  total: AccountedPiUsage | undefined,
+  next: AccountedPiUsage | undefined,
+): AccountedPiUsage | undefined {
   if (!next) return total;
   if (!total) return next;
   const cacheWrite1h = total.cacheWrite1h ?? next.cacheWrite1h;
   const reasoning = total.reasoning ?? next.reasoning;
+  const desktopUsage = addUsage(total.desktopUsage, next.desktopUsage);
   return {
+    ...(desktopUsage ? { desktopUsage } : {}),
     input: total.input + next.input,
     output: total.output + next.output,
     cacheRead: total.cacheRead + next.cacheRead,

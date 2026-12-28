@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Api, AssistantMessage, AssistantMessageEventStream, Model } from "@earendil-works/pi-ai";
-import type { MessageUsage, UsageProvenance } from "@pi-desktop/shared";
+import type { MessageUsage, SessionThinkingLevel, UsageProvenance } from "@pi-desktop/shared";
 import { usageFromPi, usageToPi } from "./agent-messages.js";
 
 /** Native rates must be present and finite before a zero cost can mean free use. */
@@ -13,8 +13,13 @@ export function nativeCostStatus(cost: Model<Api>["cost"] | undefined): UsagePro
 export type UsageObserver = (usage: MessageUsage) => void;
 
 /** Create before dispatch. Each physical retry gets its own identity. */
-export function requestUsageIdentity(model: Pick<Model<Api>, "id" | "provider">, providerId?: string): UsageProvenance {
-  return { operationId: randomUUID(), usageOrigin: "pi", providerId: providerId ?? model.provider, modelId: model.id };
+export function requestUsageIdentity(
+  model: Pick<Model<Api>, "id" | "provider">, providerId?: string, thinkingLevel?: SessionThinkingLevel,
+): UsageProvenance {
+  return {
+    operationId: randomUUID(), usageOrigin: "pi", providerId: providerId ?? model.provider, modelId: model.id,
+    ...(thinkingLevel && thinkingLevel !== "omit" ? { thinkingLevel } : {}),
+  };
 }
 
 export function accountModelResult(
@@ -38,11 +43,17 @@ export function accountModelResult(
 export function accountModelStream(
   model: Pick<Model<Api>, "id" | "provider">,
   createStream: () => AssistantMessageEventStream,
-  options: { providerId?: string; costStatus?: UsageProvenance["costStatus"]; nativeCost?: Model<Api>["cost"]; onUsage?: UsageObserver } = {},
+  options: {
+    providerId?: string;
+    thinkingLevel?: SessionThinkingLevel;
+    costStatus?: UsageProvenance["costStatus"];
+    nativeCost?: Model<Api>["cost"];
+    onUsage?: UsageObserver;
+  } = {},
 ): AssistantMessageEventStream {
   const costStatus = options.costStatus === "reported" ? "reported"
     : nativeCostStatus(options.nativeCost) ?? options.costStatus;
-  const identity = { ...requestUsageIdentity(model, options.providerId),
+  const identity = { ...requestUsageIdentity(model, options.providerId, options.thinkingLevel),
     ...(costStatus ? { costStatus } : {}) };
   const startedAt = performance.now();
   const elapsed = () => Math.max(0, Math.round(performance.now() - startedAt));

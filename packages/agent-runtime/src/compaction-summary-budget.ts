@@ -180,6 +180,7 @@ export class SummaryCorrectionAllowance {
 export type SummaryRequestBudget = {
   limits: CompactionSummaryLimits;
   correction: SummaryCorrectionAllowance;
+  onCorrection?: (reason: SummaryRejection, tokens: number) => void;
 };
 
 export function createSummaryRequestBudget(input: {

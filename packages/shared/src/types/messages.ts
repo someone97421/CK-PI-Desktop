@@ -1,6 +1,7 @@
 import type { AppError } from "../errors.js";
 /** Shared public types grouped by the owning application domain. */
 import type { SessionMessageOrigin } from "../session-collaboration.js";
+import type { ThinkingLevel } from "./models.js";
 import type { PlanHistoryEntry } from "./plans.js";
 
 export type UiMessageRole = "user" | "assistant" | "system" | "tool";
@@ -34,6 +35,8 @@ export type UsageProvenance = {
   /** Physical billing binding, not a virtual model alias. */
   providerId?: string;
   modelId?: string;
+  /** 本次物理请求的有效档位，未指定时不记录。 */
+  thinkingLevel?: ThinkingLevel;
 };
 
 export type MessageUsage = UsageProvenance & {
@@ -138,6 +141,7 @@ export type TaskStatus = "running" | "completed" | "aborted" | "failed";
 
 export interface TaskModelUsage {
   modelId: string;
+  thinkingLevels?: ThinkingLevel[];
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens?: number;

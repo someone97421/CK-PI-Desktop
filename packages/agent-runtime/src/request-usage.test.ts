@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
-import { accountModelStream } from "./request-usage.js";
+import { accountModelStream, requestUsageIdentity } from "./request-usage.js";
 import { usageFromPi } from "./agent-messages.js";
 import { addUsage, type MessageUsage } from "@pi-desktop/shared";
 
@@ -11,6 +11,12 @@ function response(): AssistantMessage {
 }
 
 describe("physical request accounting", () => {
+  it("仅显式关闭记为 off，省略思考参数不补档位", () => {
+    const model = { id: "physical", provider: "openai" };
+    expect(requestUsageIdentity(model, "account", "omit")).not.toHaveProperty("thinkingLevel");
+    expect(requestUsageIdentity(model, "account", "off").thinkingLevel).toBe("off");
+  });
+
   it.each(["thinking_delta", "text_delta", "toolcall_delta"] as const)("measures the first nonempty %s, not stream start", async (type) => {
     const clock = vi.spyOn(performance, "now").mockReturnValue(100);
     try {
@@ -90,12 +96,14 @@ describe("physical request accounting", () => {
       inner.push({ type: "done", reason: "stop", message: response() });
       inner.end();
       return inner;
-    }, { providerId: "account-1", onUsage: (usage) => reports.push(usage) });
+    }, { providerId: "account-1", thinkingLevel: "high", onUsage: (usage) => reports.push(usage) });
     for await (const _event of stream) { /* Consume the actual Pi stream. */ }
     const result = await stream.result();
     expect(reports).toHaveLength(1);
     expect(reports[0]).toMatchObject({ providerId: "account-1", modelId: "physical", usageOrigin: "pi", costStatus: "unknown" });
     expect(reports[0]?.cost).toBeUndefined();
+    expect(reports[0]?.thinkingLevel).toBe("high");
+    expect(usageFromPi(result.usage)?.thinkingLevel).toBe("high");
     expect(usageFromPi(result.usage)?.operationId).toBe(reports[0]?.operationId);
     expect(addUsage(reports[0], usageFromPi(result.usage))?.totalTokens).toBe(15);
   });

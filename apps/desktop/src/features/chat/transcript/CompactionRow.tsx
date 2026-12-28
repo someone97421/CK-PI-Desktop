@@ -10,13 +10,13 @@ import { formatMessageTime } from "./shared";
 function CheckpointMetadata({ mark, tokens }: { mark: TranscriptCompactionMark; tokens?: string }) {
   const { i18n } = useTranslation();
   const time = mark.createdAt && formatMessageTime(mark.createdAt, i18n.language);
-  const model = [mark.providerId?.trim(), mark.modelId?.trim()].filter(Boolean).join(" / ");
+  const model = mark.summaryModelId?.trim();
   if (!tokens && !time && !model) return null;
   return (
     <div className="transcript-compaction-meta">
       {tokens && <span>{tokens}</span>}
       {time && <time dateTime={mark.createdAt}>{time}</time>}
-      {model && <span>{model}</span>}
+      {model && <span>{model}{mark.summaryThinkingLevel && <small> {mark.summaryThinkingLevel}</small>}</span>}
     </div>
   );
 }

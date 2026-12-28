@@ -160,6 +160,7 @@ export class ExternalSubagentRun {
           const { modelKey, binding, delegationId } = this.options;
           const usage = terminalUsage(polled.usage, binding.modelId, modelKey.slice(0, modelKey.indexOf("/")),
             `mcp:${JSON.stringify([delegationId, modelKey, this.runId])}`);
+          if (usage && thinkingLevel !== "omit") usage.thinkingLevel = thinkingLevel;
           if (usage) this.emit({ type: "usage", usage });
           const outcome = this.finish(status, typeof result === "string" ? result : undefined,
             status === "failed" ? { code: typeof errorCode === "string" ? errorCode : "MCP_SUBAGENT_FAILED",

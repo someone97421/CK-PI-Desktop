@@ -1033,6 +1033,7 @@ export class SubagentRun {
     );
 
     let summary: string | undefined;
+    let summaryThinkingLevel: MessageUsage["thinkingLevel"];
     // Do not send a summary request that cannot fit its model's window.
     // Failure retains the original transcript rather than omitting work.
     if (!compactionSummaryWouldExceedBudget(preparation, binding.model)) {
@@ -1044,7 +1045,10 @@ export class SubagentRun {
         sessionId: this.opts.sessionId,
         ...(binding.thinkingLevel ? { thinkingLevel: binding.thinkingLevel } : {}),
         signal,
-        onUsage: usage => this.recordUsage(usage),
+        onUsage: usage => {
+          summaryThinkingLevel = usage.thinkingLevel;
+          this.recordUsage(usage);
+        },
       });
       if (signal.aborted) return "aborted";
       if (result.ok) {
@@ -1062,6 +1066,7 @@ export class SubagentRun {
     const details = {
       generation: this.contextCompactions + 1,
       ...(summarized ? { summary, modelId: binding.provider.modelId, providerId: binding.provider.id } : {}),
+      ...(summarized && summaryThinkingLevel ? { summaryThinkingLevel } : {}),
     };
     if (summarized) this.contextCompactions += 1;
     this.emit({ type: "message_end", message: {

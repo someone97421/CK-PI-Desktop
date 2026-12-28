@@ -31,6 +31,21 @@ function inspect(messages, compactions) {
   return latestTurnContextInspector(messages, {}, providers, compactions);
 }
 
+test("压缩摘要按生成模型展示，窗口仍按主模型计算，旧记录不猜测摘要模型", () => {
+  const record = { id: "cp", throughMessageId: "a1", summary: "摘要", providerId: "p", modelId: "m" };
+  assert.equal(contextCompactionMark(record).summaryModelId, undefined);
+  assert.equal(contextCompactionMark({ ...record, usage: { desktopUsage: { modelId: "old" } } }).summaryModelId, "old");
+  const checkpoint = contextCompactionMark({
+    ...record, details: { summaryModelId: "ember", contextTokens: 12_000 },
+    usage: { desktopUsage: { operations: [{ modelId: "ember", thinkingLevel: "low" }, { modelId: "ember", thinkingLevel: "medium" }] } },
+  });
+  assert.equal(checkpoint.summaryModelId, "ember");
+  assert.equal(checkpoint.summaryThinkingLevel, "medium");
+  assert.equal(checkpoint.modelId, "m");
+  const messages = [message("a1", "assistant", { providerId: "p", modelId: "m", usage })];
+  assert.equal(composerContextUsage(inspect(messages, [checkpoint])).usedPercent, 12);
+});
+
 test("the composer reflects a finished compaction before the next request (#2015)", () => {
   const messages = [
     message("u1", "user"),

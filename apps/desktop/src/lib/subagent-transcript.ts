@@ -109,7 +109,10 @@ export function buildSubagentTranscript(messages: readonly UiMessage[], delegati
       compactions.set(message.id, {
         id: message.id, throughMessageId: message.id, createdAt: message.createdAt, generation,
         summarized: Boolean(summary), summaryTokens: estimateSummaryTokens(summary),
-        ...(summary ? { summary, modelId: details?.modelId, providerId: details?.providerId } : { fallback: "retained_tail" }),
+        ...(summary ? {
+          summary, modelId: details?.modelId, providerId: details?.providerId,
+          summaryModelId: details?.modelId, summaryThinkingLevel: details?.summaryThinkingLevel,
+        } : { fallback: "retained_tail" }),
       });
       continue;
     }

@@ -103,8 +103,12 @@ export function aggregateUsage(rows: readonly MessageUsage[]): MessageUsage | un
           !hasKnownCost(previous) || (hasKnownCost(record) && record.costStatus === "reported")
         ));
       const preferred = replace ? record : previous;
-      const modelCall = preferred.modelCall ?? previous.modelCall ?? record.modelCall;
-      operations.set(record.operationId, modelCall && !preferred.modelCall ? { ...preferred, modelCall } : preferred);
+      const alternate = replace ? previous : record;
+      operations.set(record.operationId, {
+        ...preferred,
+        ...(!preferred.modelCall && alternate.modelCall && { modelCall: alternate.modelCall }),
+        ...(!preferred.thinkingLevel && alternate.thinkingLevel && { thinkingLevel: alternate.thinkingLevel }),
+      });
     }
   }
   const values = [...legacy, ...operations.values()];
@@ -127,6 +131,9 @@ export function summarizeUsageByModel(usage: MessageUsage | undefined): TaskMode
     const key = modelId && item.providerId?.startsWith("mcp:") ? `${item.providerId}/${modelId}` : modelId;
     if (!key) return;
     const current = buckets.get(key) ?? { modelId: key, inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+    if (item.thinkingLevel && !current.thinkingLevels?.includes(item.thinkingLevel)) {
+      (current.thinkingLevels ??= []).push(item.thinkingLevel);
+    }
     current.inputTokens += positiveTokenCount(item.inputTokens);
     current.outputTokens += positiveTokenCount(item.outputTokens);
     current.totalTokens += positiveTokenCount(item.totalTokens);

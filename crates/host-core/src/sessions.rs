@@ -295,6 +295,8 @@ pub struct RunTiming {
 #[serde(rename_all = "camelCase")]
 pub struct TaskModelUsage {
     pub model_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thinking_levels: Vec<String>,
     pub input_tokens: i64,
     pub output_tokens: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1985,6 +1987,7 @@ fn load_task_projection(
             std::collections::BTreeMap::new();
         let mut push_entry = |model_id: Option<&str>,
                               provider_id: Option<&str>,
+                              thinking_level: Option<&str>,
                               input: i64,
                               output: i64,
                               cache_read: Option<i64>,
@@ -2003,6 +2006,7 @@ fn load_task_projection(
                 .entry(model.clone())
                 .or_insert_with(|| TaskModelUsage {
                     model_id: model,
+                    thinking_levels: Vec::new(),
                     input_tokens: 0,
                     output_tokens: 0,
                     cache_read_tokens: None,
@@ -2010,6 +2014,11 @@ fn load_task_projection(
                     reasoning_tokens: None,
                     total_tokens: 0,
                 });
+            if let Some(level) = thinking_level {
+                if !entry.thinking_levels.iter().any(|seen| seen == level) {
+                    entry.thinking_levels.push(level.to_owned());
+                }
+            }
             entry.input_tokens = entry.input_tokens.saturating_add(input.max(0));
             entry.output_tokens = entry.output_tokens.saturating_add(output.max(0));
             entry.total_tokens = entry.total_tokens.saturating_add(total.max(0));
@@ -2043,6 +2052,7 @@ fn load_task_projection(
                 push_entry(
                     op.get("modelId").and_then(Value::as_str),
                     op.get("providerId").and_then(Value::as_str),
+                    op.get("thinkingLevel").and_then(Value::as_str),
                     op.get("inputTokens").and_then(Value::as_i64).unwrap_or(0),
                     op.get("outputTokens").and_then(Value::as_i64).unwrap_or(0),
                     op.get("cacheReadTokens").and_then(Value::as_i64),
@@ -2055,6 +2065,7 @@ fn load_task_projection(
             push_entry(
                 usage.accounting.get("modelId").and_then(Value::as_str),
                 usage.accounting.get("providerId").and_then(Value::as_str),
+                usage.accounting.get("thinkingLevel").and_then(Value::as_str),
                 usage.input_tokens,
                 usage.output_tokens,
                 usage.cache_read_tokens,
@@ -11876,6 +11887,7 @@ mod tests {
                 {
                     "operationId": "op-main",
                     "modelId": "claude-opus-4",
+                    "thinkingLevel": "high",
                     "inputTokens": 200,
                     "outputTokens": 40,
                     "cacheReadTokens": 80,
@@ -11886,6 +11898,7 @@ mod tests {
                     "operationId": "op-child-1",
                     "providerId": "mcp:example",
                     "modelId": "claude-haiku-4",
+                    "thinkingLevel": "medium",
                     "inputTokens": 60,
                     "outputTokens": 20,
                     "cacheReadTokens": 20,
@@ -11895,6 +11908,7 @@ mod tests {
                     "operationId": "op-child-2",
                     "providerId": "mcp:example",
                     "modelId": "claude-haiku-4",
+                    "thinkingLevel": "high",
                     "inputTokens": 40,
                     "outputTokens": 10,
                     "cacheReadTokens": 20,
@@ -11919,9 +11933,11 @@ mod tests {
         let models = task.usage_by_model.as_ref().unwrap();
         assert_eq!(models.len(), 2);
         assert_eq!(models[0].model_id, "claude-opus-4");
+        assert_eq!(models[0].thinking_levels, ["high"]);
         assert_eq!(models[0].total_tokens, 320);
         assert_eq!(models[0].reasoning_tokens, Some(15));
         assert_eq!(models[1].model_id, "mcp:example/claude-haiku-4");
+        assert_eq!(models[1].thinking_levels, ["medium", "high"]);
         assert_eq!(models[1].input_tokens, 100);
         assert_eq!(models[1].output_tokens, 30);
         assert_eq!(models[1].cache_read_tokens, Some(40));

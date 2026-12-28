@@ -1142,7 +1142,7 @@ export function registerAgentIpc({
       }
       logger.app("session", "info", "context compacted manually", {
         sessionId: req.sessionId,
-        data: { providerId: launch.providerId, modelId: launch.modelId },
+        data: { sessionProviderId: launch.providerId, sessionModelId: launch.modelId },
       });
       return result;
     } finally {

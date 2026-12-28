@@ -175,6 +175,7 @@
 
 .usage-models > .usage-metric { font-weight: var(--font-weight-strong); }
 .usage-models > .usage-metric > span:last-child,
+.usage-model-name small,
 .usage-model-share {
   color: var(--ds-text-muted);
   font-size: var(--text-xs-plus);

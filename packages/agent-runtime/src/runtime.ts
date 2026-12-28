@@ -2531,6 +2531,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
               ? models.stream(omitThinkingModel(m), input, timedOptions)
               : models.streamSimple(m, input, timedOptions), {
               providerId: provider.id,
+              thinkingLevel,
               nativeCost: provider.modelConfig?.nativeCost,
               onUsage: (usage) => {
                 // 只统计主代理的请求用量，压缩等内部请求使用独立回调。
@@ -2610,6 +2611,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
                     ? models.stream(model, input, refreshOptions)
                     : models.streamSimple(model, input, refreshOptions), {
                     providerId: provider.id,
+                    thinkingLevel: omitThinking ? "omit" : refreshOptions.reasoning ?? "off",
                     nativeCost: provider.modelConfig?.nativeCost,
                     onUsage: (usage) => this.emit({ type: "usage", usage }, usageTurnId),
                   }).result();
@@ -8867,6 +8869,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     this.compactionShapeLogged = false;
     const { model, provider } = binding;
     const thinkingLevel = compactionThinkingLevel(provider);
+    let correction: { correctionReason: string; rejectedTokens: number } | undefined;
     const models = withCompactionRequestHeaders(
       binding.models,
       provider,
@@ -8877,6 +8880,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         this.compactionShapeLogged = true;
         this.emitCompactionDiagnostic("compaction_shape", requestId, {
           requestShape: "observed",
+          modelId: model.id,
+          ...correction,
           ...shape,
         });
       },
@@ -8889,7 +8894,9 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         // `streamFn`, so headers have to ride on the collection.
         models,
         model,
-        budget,
+        { ...budget, onCorrection: (correctionReason, rejectedTokens) => {
+          correction = { correctionReason, rejectedTokens };
+        } },
         undefined,
         thinkingLevel,
         // Without a policy pi-ai returns the first failed response as-is, which
@@ -9066,6 +9073,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
           ...(isRecord(result.value.details) ? result.value.details : {}),
           strategy: "summary" satisfies CompactionStrategy,
           ...this.coordinator.checkpointDetails,
+          summaryModelId: summaryBinding.model.id,
           retainedTailMode: retentionMode,
           ...this.retainedReasoningForCheckpoint(preparation.value, binding.model),
         },
