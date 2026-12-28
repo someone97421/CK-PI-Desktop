@@ -308,13 +308,7 @@ async function compactDelegateContext(
 
   // One summary budget for every request of this compaction, the same
   // bounded limits and single content correction the session uses (#3099).
-  const summaryBudget = createSummaryRequestBudget({
-    contextWindow: budget.contextWindow,
-    inputLimit: budget.inputLimit,
-    hardLimit: budget.hardLimit,
-    requestHeadroom: budget.requestHeadroom,
-    modelMaxTokens: input.model.maxTokens,
-  });
+  const summaryBudget = createSummaryRequestBudget(budget, { ...budget, modelMaxTokens: input.model.maxTokens });
   const plan = planCompactionSummary({
     ...prepared.value,
     messagesToSummarize,

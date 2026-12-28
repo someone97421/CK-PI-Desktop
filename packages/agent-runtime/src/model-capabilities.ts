@@ -1,6 +1,7 @@
 import { getSupportedThinkingLevels, type Api, type Model } from "@earendil-works/pi-ai";
 import {
   applyContextWindowPercent,
+  configuredMaxOutput,
   effectiveContextWindow,
   THINKING_LEVELS,
   type ModelBinding,
@@ -113,6 +114,7 @@ export function modelConfigWithBinding(
         | "contextWindow"
         | "contextWindowSource"
         | "maxTokens"
+        | "maxTokensSource"
         | "thinkingLevels"
         | "thinkingProtocol"
         | "supportsReasoningEffort"
@@ -207,6 +209,7 @@ export function modelConfigWithBinding(
         : {}),
     },
     maxTokens: binding.maxTokens,
+    configuredMaxOutput: configuredMaxOutput(binding),
     reasoning: model.source === "pi"
       ? model.reasoning || enabledThinkingLevels.some((level) => level !== "off")
       : enabledThinkingLevels.some((level) => level !== "off"),

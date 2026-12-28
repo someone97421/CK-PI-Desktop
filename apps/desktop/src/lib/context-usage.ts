@@ -1,6 +1,7 @@
 import {
   applyContextWindowPercent,
   builtinAutoCompactionThresholdFor,
+  configuredMaxOutput,
   resolveEffectiveInputLimit,
   contextOccupancyTokens,
   effectiveContextWindow,
@@ -108,12 +109,12 @@ export function modelContextCapacity(
   const ceiling = !reported && published && published > 0 ? Math.min(window, published) : window;
   const cap = applyContextWindowPercent(ceiling, binding?.contextWindowPercent);
   const inputLimit = resolveEffectiveInputLimit({ limit: metadata?.limit }, cap.effectiveWindow);
-  return { ...cap, ceiling, inputLimit };
+  return { ...cap, ceiling, inputLimit, maxOutput: configuredMaxOutput(binding) };
 }
 
-export function autoCompactLine(inputLimit: number, strategy?: string, enabled = true) {
+export function autoCompactLine(inputLimit: number, strategy?: string, enabled = true, maxOutput?: number) {
   return enabled && (!strategy || strategy === "pi-desktop" || strategy === "codex")
-    ? builtinAutoCompactionThresholdFor(inputLimit, strategy) : undefined;
+    ? builtinAutoCompactionThresholdFor(inputLimit, strategy, maxOutput) : undefined;
 }
 
 export function resolveContextCapacity(

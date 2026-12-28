@@ -168,6 +168,11 @@ describe("binding context-window provenance", () => {
     expect(resolved.catalogConfig.maxTokens).toBe(131_072);
   });
 
+  it("没有手填输出长度时，补入的目录值仍属于目录", () => {
+    const result = resolveBindingLimits({ source: "models.dev", maxTokens: 128_000 }, { contextWindow: 500_000 });
+    expect(result.binding).toMatchObject({ maxTokens: 128_000, maxTokensSource: "catalog" });
+  });
+
   it("preserves both limits on an unmarked legacy binding", () => {
     const published = { source: "models.dev", contextWindow: 1_048_576, maxTokens: 131_072 };
     const legacy = resolveBindingLimits(published, {

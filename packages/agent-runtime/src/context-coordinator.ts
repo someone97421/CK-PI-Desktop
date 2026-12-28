@@ -7,8 +7,6 @@ import {
 } from "@pi-desktop/shared";
 import {
   automaticCompactionThresholdFor,
-  codexAutoCompactionThreshold,
-  piDesktopAutoCompactionThreshold,
   type ContextBudget,
   type ContextBudgetLimits,
 } from "./context-budget.js";
@@ -31,7 +29,6 @@ type Projection = { messages: AgentMessage[]; summary?: string; strategyState?: 
 type BudgetFor = (messages: AgentMessage[], basis: "history" | "projection") => ContextBudget;
 type Policy = {
   checkpointDetails?: { retainedTailShape?: typeof COMPACTION_RETAINED_TAIL_SHAPE; retainedTailBeforeSummary?: true };
-  autoCompactAt?: (limits: Pick<ContextBudgetLimits, "inputLimit" | "hardLimit">) => number;
   project(input: Input, signal?: AbortSignal): Promise<Projection>;
   retain: typeof selectRetainedTurns;
 };
@@ -39,15 +36,11 @@ type Policy = {
 const builtinPolicies = new Map<string, Policy>([
   [DEFAULT_CONTEXT_STRATEGY, {
     checkpointDetails: {},
-    autoCompactAt: (limits) =>
-      Math.max(1, Math.min(piDesktopAutoCompactionThreshold(limits.inputLimit), limits.hardLimit)),
     project: async ({ messages }) => ({ messages }),
     retain: (messages, active, _turns, budget) => selectRetainedTurns(messages, active, 0, budget),
   }],
   [CODEX_CONTEXT_STRATEGY, {
     checkpointDetails: { retainedTailShape: COMPACTION_RETAINED_TAIL_SHAPE, retainedTailBeforeSummary: true },
-    autoCompactAt: (limits) =>
-      Math.max(1, Math.min(codexAutoCompactionThreshold(limits.inputLimit), limits.hardLimit)),
     project: async ({ messages }) => ({ messages }),
     retain: selectRetainedTurns,
   }],
@@ -100,13 +93,7 @@ export class ContextCoordinator {
     return this.id === (id ?? DEFAULT_CONTEXT_STRATEGY) && this.turns === turns;
   }
 
-  autoCompactThreshold(
-    budget: Pick<ContextBudget, "hardLimit"> &
-      Partial<Pick<ContextBudget, "inputLimit" | "autoCompactAt" | "contextWindow" | "requestHeadroom">>,
-  ): number {
-    if (this.policy.autoCompactAt && typeof budget.inputLimit === "number" && Number.isFinite(budget.inputLimit) && budget.inputLimit > 0) {
-      return this.policy.autoCompactAt({ inputLimit: budget.inputLimit, hardLimit: budget.hardLimit });
-    }
+  autoCompactThreshold(budget: Pick<ContextBudget, "hardLimit"> & Partial<ContextBudgetLimits>): number {
     return automaticCompactionThresholdFor(budget, this.usesCheckpoints ? this.id : undefined);
   }
 

@@ -15,9 +15,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { effectiveThinkingLevel, omitThinkingModel } from "./thinking-level.js";
 import { addSummaryUsage, summaryMessages } from "./compaction-summary-input.js";
 import {
-  COMPACTION_SUMMARY_BODY_CAP_TOKENS,
   rejectSummaryText,
-  summaryBodyBudget,
   summaryRequestPlan,
   summaryThinkingLevel,
   type SummaryRejection,
@@ -68,6 +66,7 @@ async function sendSummaryRequest(
   promptText: string,
   model: Model<Api>,
   maxTokens: number,
+  softLimit: number,
   reasoning: Exclude<RuntimeThinkingLevel, "off"> | undefined,
   options: SummaryRequestOptions,
   models: Models,
@@ -139,7 +138,7 @@ async function sendSummaryRequest(
     value: {
       text,
       usage: response.usage,
-      rejection: rejectSummaryText(text, response.stopReason, COMPACTION_SUMMARY_BODY_CAP_TOKENS,
+      rejection: rejectSummaryText(text, response.stopReason, softLimit,
         unmeteredThinking ? undefined : response.usage),
     },
   };
@@ -153,9 +152,9 @@ async function requestSummary(
   options: SummaryRequestOptions,
   models: Models,
 ): Promise<Result<{ text: string; usage: Usage }>> {
-  const { bodyCap, target } = summaryBodyBudget(budget.limits);
+  const { target, softLimit, retryTarget } = budget.body;
   let plan = summaryRequestPlan(
-    model, summaryThinkingLevel(model, options.thinkingLevel), bodyCap, budget.limits.legacyOutput,
+    model, summaryThinkingLevel(model, options.thinkingLevel), budget.bodyCap, budget.limits.legacyOutput,
   );
   const previousSummary = options.previousSummary;
   const focus = options.customInstructions ? `\n\nAdditional focus: ${options.customInstructions}` : "";
@@ -171,7 +170,7 @@ async function requestSummary(
   // 超长仅触发一次精简；重写失败时仍可使用完整原稿，绝不拿空白或截断正文替代它。
   let complete: { text: string; tokens: number; usage: Usage } | undefined;
   for (;;) {
-    const sent = await sendSummaryRequest(promptText, model, plan.maxTokens, plan.thinking, options, models);
+    const sent = await sendSummaryRequest(promptText, model, plan.maxTokens, softLimit, plan.thinking, options, models);
     if (!sent.ok) {
       if (!complete || sent.error.code === "aborted" || options.signal?.aborted) return sent;
       return { ok: true, value: { text: complete.text, usage: complete.usage } };
@@ -182,7 +181,7 @@ async function requestSummary(
     if (options.signal?.aborted) {
       return { ok: false, error: new CompactionError("aborted", "Summarization aborted") };
     }
-    const reason = rejectionMessage(rejection.kind, rejection.tokens, COMPACTION_SUMMARY_BODY_CAP_TOKENS);
+    const reason = rejectionMessage(rejection.kind, rejection.tokens, softLimit);
     if (!budget.correction.take()) {
       if (rejection.kind === "oversized" && (!complete || rejection.tokens < complete.tokens)) {
         return { ok: true, value: { text: sent.value.text, usage: usage ?? sent.value.usage } };
@@ -200,7 +199,7 @@ async function requestSummary(
     if (rejection.kind === "oversized") {
       complete = { text: sent.value.text, tokens: rejection.tokens, usage: sent.value.usage };
       // 仅精简完整初稿，不再发送历史对话或上一个检查点。
-      promptText = `<draft-summary>\n${complete.text}\n</draft-summary>\n\nPrevious attempt: ${reason}. Condense this draft without adding new facts.\n${instructions}`;
+      promptText = `<draft-summary>\n${complete.text}\n</draft-summary>\n\nPrevious attempt: ${reason}. Condense this draft without adding new facts.\n${summaryPrompt(retryTarget)}${focus}`;
     } else {
       // 空白或截断没有可用的初稿，保留原输入并取消显式推理。
       promptText = `${base}\nPrevious attempt: ${reason}. Rewrite the complete checkpoint concisely, keeping only what is needed to continue.`;

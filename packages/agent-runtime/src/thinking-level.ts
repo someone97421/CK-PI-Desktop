@@ -26,6 +26,8 @@ export type ThinkingCapabilitySet = {
  */
 export type ModelConfig = {
   source: "pi" | "models.dev" | "generic";
+  /** 仅手动配置的输出上限，不包括目录或适配器默认值。 */
+  configuredMaxOutput?: number;
   /** Published identity before account endpoint or wire-model overrides. */
   transcriptBinding?: { modelId: string; api: string; baseUrl: string };
   inputLimits?: Model<Api>["inputLimits"];

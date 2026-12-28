@@ -367,7 +367,7 @@ import {
 import { withCodexCacheableInstructions } from "./codex-cacheable-instructions.js";
 import { withFastModeOptions } from "./fast-mode.js";
 import { withSessionAffinityOptions } from "./session-affinity.js";
-import { createSummaryRequestBudget, estimateSummaryTokens, summaryBodyBudget, type SummaryRequestBudget } from "./compaction-summary-budget.js";
+import { createSummaryRequestBudget, estimateSummaryTokens, type SummaryRequestBudget } from "./compaction-summary-budget.js";
 import { generateChunkedSummary, planCompactionSummary, summaryPromptLimit } from "./compaction-summary-plan.js";
 import { joinSummariesWithinCap } from "./compaction-summary-text.js";
 import {
@@ -8856,8 +8856,12 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
   }
 
   /** 模型正文独立验收；自定义上下文策略仍按原有总预算拼接历史。 */
-  private summaryRequestBudget(binding: RequestModelBinding): SummaryRequestBudget {
-    const budget = createSummaryRequestBudget({ ...contextBudgetLimitsFor(binding.model, this.coordinator.id), modelMaxTokens: binding.model.maxTokens });
+  private summaryRequestBudget(
+    working: Pick<ContextBudget, "inputLimit" | "configuredMaxOutput">,
+    binding: RequestModelBinding,
+    window = contextBudgetLimitsFor(binding.model, this.coordinator.id),
+  ): SummaryRequestBudget {
+    const budget = createSummaryRequestBudget(working, { ...window, modelMaxTokens: binding.model.maxTokens });
     if (this.coordinator.usesCheckpoints) return budget;
     const reminder = estimateSummaryTokens(this.expertFinishGate?.compactionReminderNotice() ?? "")
       + estimateSummaryTokens(this.subagentCoordinationSnapshot() ?? "");
@@ -8868,7 +8872,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     preparation: ShapedPreparation,
     signal: AbortSignal,
     binding: RequestModelBinding = this.currentModelBinding(),
-    budget: SummaryRequestBudget = this.summaryRequestBudget(binding),
+    budget: SummaryRequestBudget = this.summaryRequestBudget(contextBudgetLimitsFor(this.model), binding),
   ): Promise<Awaited<ReturnType<typeof compact>>> {
     const usageTurnId = this.turnId;
     const requestId = randomUUID();
@@ -8939,10 +8943,10 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     const context = buildSessionContext(entries, this.reasoningReplayIdentity(binding.model));
     const budget = this.contextBudget(context.messages, binding.model, this.prospectiveModelContext(binding).tools);
     const summaryWindow = contextBudgetLimitsFor(summaryBinding.model, this.coordinator.id);
-    const summaryBudget = this.summaryRequestBudget(summaryBinding);
+    const summaryBudget = this.summaryRequestBudget(budget, summaryBinding, summaryWindow);
     const diagnosticBudget = {
       hardLimit: summaryWindow.hardLimit,
-      outputBudget: this.coordinator.usesCheckpoints ? summaryBodyBudget(summaryBudget.limits).bodyCap : summaryBudget.limits.summaryCap,
+      outputBudget: this.coordinator.usesCheckpoints ? summaryBudget.bodyCap : summaryBudget.limits.summaryCap,
       legacyOutputBudget: summaryBudget.limits.legacyOutput, fileCap: summaryBudget.limits.fileCap,
     };
     const preparation = this.prepareCompactionInput(

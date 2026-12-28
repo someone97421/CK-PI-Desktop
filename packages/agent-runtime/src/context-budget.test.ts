@@ -24,36 +24,34 @@ describe("contextBudgetFor", () => {
         contextWindow: 256_000,
         inputLimit: 256_000,
         hardLimit: 243_200,
-        autoCompactAt: 217_600,
+        autoCompactAt: 230_400,
         requestHeadroom: 12_800,
         keepRecentTokens: 48_640,
       });
   });
 
-  it("derives distinct PI-Desktop and Codex automatic compaction thresholds across windows", () => {
-    const cases: Array<{ window: number; piDesktop: number; codex: number }> = [
-      { window: 32_000, piDesktop: 24_000, codex: 28_800 },
-      { window: 64_000, piDesktop: 48_000, codex: 57_600 },
-      { window: 128_000, piDesktop: 108_800, codex: 115_200 },
-      { window: 200_000, piDesktop: 170_000, codex: 180_000 },
-      { window: 272_000, piDesktop: 231_200, codex: 244_800 },
-      { window: 400_000, piDesktop: 340_000, codex: 360_000 },
-      { window: 1_000_000, piDesktop: 850_000, codex: 900_000 },
-    ];
-    for (const { window, piDesktop, codex } of cases) {
-      const defaultLimits = contextBudgetLimitsFor({ contextWindow: window, maxTokens: 105_000 });
-      const piLimits = contextBudgetLimitsFor({ contextWindow: window, maxTokens: 105_000 }, "pi-desktop");
-      const codexLimits = contextBudgetLimitsFor({ contextWindow: window, maxTokens: 105_000 }, "codex");
-
-      expect(defaultLimits).toEqual(piLimits);
-      expect(automaticCompactionThresholdFor(piLimits)).toBe(piDesktop);
-      expect(automaticCompactionThresholdFor(codexLimits)).toBe(codex);
-      expect(automaticCompactionThresholdFor(piLimits, "codex")).toBe(codex);
-      expect(piLimits.autoCompactAt).toBeLessThan(piLimits.hardLimit);
-      expect(codexLimits.autoCompactAt).toBeLessThan(codexLimits.hardLimit);
-      // Host hard limit is strategy-independent.
-      expect(piLimits.hardLimit).toBe(codexLimits.hardLimit);
+  it.each([
+    [32_000, 1_000, 28_800],
+    [64_000, 16_000, 51_200],
+    [131_072, 32_768, 104_858],
+    [272_000, 32_768, 239_232],
+    [272_000, 105_000, 217_600],
+    [1_000_000, 105_000, 895_000],
+  ])("两种内置策略按窗口 %i 和显式输出 %i 计算触发线 %i", (contextWindow, configuredMaxOutput, autoCompactAt) => {
+    const model = { contextWindow, maxTokens: 8_192 };
+    const expected = { ...contextBudgetLimitsFor(model), configuredMaxOutput, autoCompactAt };
+    for (const strategy of [undefined, "pi-desktop", "codex"]) {
+      const limits = contextBudgetLimitsFor({ ...model, configuredMaxOutput }, strategy);
+      expect(limits).toEqual(expected);
+      expect(automaticCompactionThresholdFor(limits, strategy)).toBe(autoCompactAt);
+      expect(limits.autoCompactAt).toBeLessThan(limits.hardLimit);
     }
+  });
+
+  it("指定策略时仍优先采用预算中的触发线，仅有硬上限时保留兜底", () => {
+    const limits = contextBudgetLimitsFor({ contextWindow: 272_000 });
+    expect(automaticCompactionThresholdFor({ ...limits, autoCompactAt: 220_000 }, "codex")).toBe(220_000);
+    expect(automaticCompactionThresholdFor({ hardLimit: 101 })).toBe(90);
     expect(AUTO_COMPACTION_TRIGGER_RATIO).toBe(0.9);
     expect(automaticCompactionThresholdFor({ hardLimit: 1 })).toBe(1);
   });
@@ -63,7 +61,7 @@ describe("contextBudgetFor", () => {
     (maxTokens) => {
       const piLimits = contextBudgetLimitsFor({ contextWindow: 272_000, maxTokens }, "pi-desktop");
       const codexLimits = contextBudgetLimitsFor({ contextWindow: 272_000, maxTokens }, "codex");
-      expect(piLimits.autoCompactAt).toBe(231_200);
+      expect(piLimits.autoCompactAt).toBe(244_800);
       expect(codexLimits.autoCompactAt).toBe(244_800);
       expect(piLimits.hardLimit).toBe(258_400);
       expect(codexLimits.hardLimit).toBe(258_400);
@@ -76,12 +74,12 @@ describe("contextBudgetFor", () => {
     const nonRoundPi = contextBudgetLimitsFor({ contextWindow: 131_072, maxTokens: 32_768 }, "pi-desktop");
     const nonRoundCodex = contextBudgetLimitsFor({ contextWindow: 131_072, maxTokens: 32_768 }, "codex");
     expect(Number.isInteger(nonRoundPi.autoCompactAt)).toBe(true);
-    expect(nonRoundPi.autoCompactAt).toBe(131_072 - Math.floor(131_072 * 0.15));
+    expect(nonRoundPi.autoCompactAt).toBe(117_964);
     expect(nonRoundCodex.autoCompactAt).toBe(Math.floor(131_072 * 0.9));
 
     // Independent input limit (e.g. models.dev limit.input < contextWindow)
     const inputCappedPi = contextBudgetLimitsFor(
-      { contextWindow: 272_000, limit: { input: 200_000 }, maxTokens: 105_000 },
+      { contextWindow: 272_000, limit: { input: 200_000 }, maxTokens: 105_000, configuredMaxOutput: 32_000 },
       "pi-desktop",
     );
     const inputCappedCodex = contextBudgetLimitsFor(
@@ -91,7 +89,7 @@ describe("contextBudgetFor", () => {
     expect(inputCappedPi.contextWindow).toBe(272_000);
     expect(inputCappedPi.inputLimit).toBe(200_000);
     expect(inputCappedPi.hardLimit).toBe(190_000);
-    expect(inputCappedPi.autoCompactAt).toBe(170_000);
+    expect(inputCappedPi.autoCompactAt).toBe(168_000);
     expect(inputCappedCodex.hardLimit).toBe(190_000);
     expect(inputCappedCodex.autoCompactAt).toBe(180_000);
 
@@ -109,19 +107,19 @@ describe("contextBudgetFor", () => {
         contextWindow: 32_000,
         inputLimit: 32_000,
         hardLimit: 29_440,
-        autoCompactAt: 24_000,
+        autoCompactAt: 28_800,
         requestHeadroom: 2_560,
         keepRecentTokens: 8_000,
       });
   });
 
-  it("keeps 75% usable on a 64K window under PI-Desktop and 90% under Codex", () => {
+  it("未显式配置输出时两种策略均使用 64K 窗口的 90%", () => {
     expect(contextBudgetLimitsFor({ contextWindow: 64_000, maxTokens: 16_000 }))
       .toEqual({
         contextWindow: 64_000,
         inputLimit: 64_000,
         hardLimit: 59_904,
-        autoCompactAt: 48_000,
+        autoCompactAt: 57_600,
         requestHeadroom: 4_096,
         keepRecentTokens: 11_980,
       });
@@ -139,7 +137,7 @@ describe("contextBudgetFor", () => {
     expect(budget).toEqual(fallback);
     expect(budget.contextWindow).toBe(128_000);
     expect(budget.hardLimit).toBe(121_600);
-    expect(budget.autoCompactAt).toBe(108_800);
+    expect(budget.autoCompactAt).toBe(115_200);
     expect(budget.requestHeadroom).toBe(6_400);
     expect(budget.keepRecentTokens).toBe(24_320);
   });
@@ -151,7 +149,7 @@ describe("contextBudgetFor", () => {
     });
 
     expect(budget.hardLimit).toBe(996_147);
-    expect(budget.autoCompactAt).toBe(891_290);
+    expect(budget.autoCompactAt).toBe(943_718);
     // Without the cap a 1M window would carry ~199K tokens forward.
     expect(budget.keepRecentTokens).toBe(COMPACTION_MAX_KEEP_RECENT_TOKENS);
   });

@@ -20,29 +20,27 @@ const createExactBudgetRuntime = (options: Parameters<typeof createExactBudgetRu
 
 describe("272K / 105K exact threshold boundary matrix (#3114 AC §1, §2, §3)", () => {
   const nextPrompt = "Proceed with next step.";
-  const matrix: Array<{ tokens: number; piDesktop: boolean; codex: boolean }> = [
-    { tokens: 175_000, piDesktop: false, codex: false },
-    { tokens: 183_600, piDesktop: false, codex: false },
-    { tokens: 204_000, piDesktop: false, codex: false },
-    { tokens: 231_199, piDesktop: false, codex: false },
-    { tokens: 231_200, piDesktop: true, codex: false },
-    { tokens: 231_201, piDesktop: true, codex: false },
-    { tokens: 240_000, piDesktop: true, codex: false },
-    { tokens: 244_799, piDesktop: true, codex: false },
-    { tokens: 244_800, piDesktop: true, codex: true },
-    { tokens: 244_801, piDesktop: true, codex: true },
+  const matrix = [
+    { tokens: 231_200, configuredMaxOutput: undefined, shouldCompact: false },
+    { tokens: 244_799, configuredMaxOutput: undefined, shouldCompact: false },
+    { tokens: 244_800, configuredMaxOutput: undefined, shouldCompact: true },
+    { tokens: 244_801, configuredMaxOutput: undefined, shouldCompact: true },
+    { tokens: 239_231, configuredMaxOutput: 32_768, shouldCompact: false },
+    { tokens: 239_232, configuredMaxOutput: 32_768, shouldCompact: true },
+    { tokens: 217_599, configuredMaxOutput: 105_000, shouldCompact: false },
+    { tokens: 217_600, configuredMaxOutput: 105_000, shouldCompact: true },
   ];
 
   for (const strategy of ["pi-desktop", "codex"] as const) {
     it.each(matrix)(
-      `${strategy} at exact runtime budget $tokens tokens`,
-      async ({ tokens, piDesktop, codex }) => {
-        const shouldCompact = strategy === "pi-desktop" ? piDesktop : codex;
+      `${strategy} 在预算 $tokens、显式输出 $configuredMaxOutput 时判断压缩边界`,
+      async ({ tokens, configuredMaxOutput, shouldCompact }) => {
         const f = await createExactBudgetRuntime({
           targetTokens: tokens,
           nextPrompt,
           contextWindow: 272_000,
           maxTokens: 105_000,
+          configuredMaxOutput,
           contextStrategy: strategy,
           turn: () => ({ kind: "text", text: "Continued cleanly." }),
         });
@@ -68,11 +66,11 @@ describe("272K / 105K exact threshold boundary matrix (#3114 AC §1, §2, §3)",
 
 describe("maxTokens invariance and dynamic output budget (#3114 AC §4)", () => {
   it.each([8_192, 16_384, 32_768, 65_536, 105_000])(
-    "triggers PI-Desktop at 231,200 (not 231,199) regardless of maxTokens=%d and preserves user config",
+    "未显式绑定输出时 PI-Desktop 从 244,800 开始压缩，不受 maxTokens=%d 影响",
     async (maxTokens) => {
       const nextPrompt = "Check boundary.";
       const below = await createExactBudgetRuntime({
-        targetTokens: 231_199,
+        targetTokens: 244_799,
         nextPrompt,
         contextWindow: 272_000,
         maxTokens,
@@ -93,7 +91,7 @@ describe("maxTokens invariance and dynamic output budget (#3114 AC §4)", () => 
       expect(wireMaxTokens).toBeGreaterThan(0);
 
       const at = await createExactBudgetRuntime({
-        targetTokens: 231_200,
+        targetTokens: 244_800,
         nextPrompt,
         contextWindow: 272_000,
         maxTokens,
@@ -107,7 +105,7 @@ describe("maxTokens invariance and dynamic output budget (#3114 AC §4)", () => 
   );
 
   it("shrinks wire max_tokens dynamically when remaining context is tight, including on tool follow-up and retry", async () => {
-    // 64K window, 32K maxTokens: send ~38K tokens of real text (+ ~5K system/tools = ~43K < 48K PI-Desktop trigger).
+    // 64K 窗口中约 43K 输入尚未达到 57.6K 触发线。
     // Remaining context is ~21K, so wire max_tokens must dynamically shrink below 32K and
     // keep input + output safely under 64K across retry and tool continuation.
     const largeUserPrompt = "module specification details ".repeat(4_500);
@@ -152,6 +150,7 @@ describe("tool bursts, hard-limit safety, and pairing integrity (#3114 AC §6)",
     const f = await createRuntimeFixture({
       contextWindow: 64_000,
       maxTokens: 16_384,
+      configuredMaxOutput: 16_384,
       contextStrategy: "pi-desktop",
       turn: (index) => {
         if (index === 1) {
@@ -161,12 +160,12 @@ describe("tool bursts, hard-limit safety, and pairing integrity (#3114 AC §6)",
               { id: "call-read", name: "Read", args: { path: "big-file.ts" } },
               { id: "call-bash", name: "Bash", args: { command: "grep -rn budget src" } },
             ],
-            usage: 30_000,
+            usage: 34_000,
           };
         }
         return { kind: "text", text: "Analyzed both tool outputs." };
       },
-      // Two tool outputs together add ~22K tokens -> ~52K >= 48K PI-Desktop threshold.
+      // 两个工具结果合计约 22K，使预算越过 51.2K 触发线但不触及硬上限。
       toolResult: (name) => `${name} output: ${"token payload data ".repeat(2_000)}`,
     });
 
@@ -275,10 +274,10 @@ describe("strategy retention, switching, recovery, model switch, and disabled au
   });
 
   it("enforces hardLimit with terminal CONTEXT_TOO_LARGE when auto-compaction is disabled, without blocking below hardLimit", async () => {
-    // At 240,000 tokens on 272K window (above PI-Desktop 231,200, below 258,400 hardLimit):
+    // 250K 在 244,800 触发线与 258,400 硬上限之间。
     // disabled auto-compaction must NOT compact and must ALLOW the safe request.
     const belowHard = await createExactBudgetRuntime({
-      targetTokens: 240_000,
+      targetTokens: 250_000,
       nextPrompt: "Safe request.",
       contextWindow: 272_000,
       maxTokens: 105_000,
@@ -361,7 +360,7 @@ describe("strategy retention, switching, recovery, model switch, and disabled au
     const historyAfterPrior: UiMessage[] = [
       { id: "hist-u-0", role: "user", content: "Old task.", createdAt, status: "complete" },
       { id: "hist-a-0", role: "assistant", content: "Old answer.", createdAt, status: "complete" },
-      ...historyWithAnchor(235_000),
+      ...historyWithAnchor(250_000),
     ];
 
     const failedSummary = await createRuntimeFixture({
@@ -374,6 +373,7 @@ describe("strategy retention, switching, recovery, model switch, and disabled au
       summary: () => ({ kind: "text", text: "   " }), // empty summary rejected
     });
     await failedSummary.prompt("Trigger compaction.");
+    expect(failedSummary.summaryBodies.length).toBeGreaterThan(0);
     expect(failedSummary.checkpoints).toHaveLength(0);
     expect(failedSummary.turnBodies).toHaveLength(1);
     expect(failedSummary.errors()).toEqual([]);
@@ -385,7 +385,7 @@ describe("strategy retention, switching, recovery, model switch, and disabled au
       contextWindow: 272_000,
       maxTokens: 105_000,
       contextStrategy: "pi-desktop",
-      history: historyWithAnchor(235_000),
+      history: historyWithAnchor(250_000),
       turn: () => ({ kind: "text", text: "Should not run." }),
       summary: () => ({ kind: "hold", until: summaryGate }),
     });

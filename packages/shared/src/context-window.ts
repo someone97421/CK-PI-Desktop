@@ -1,4 +1,5 @@
 import { CODEX_CONTEXT_STRATEGY, DEFAULT_CONTEXT_STRATEGY } from "./trusted-extensions.js";
+import type { ModelBinding } from "./types/models.js";
 
 export const MIN_ADJUSTABLE_CONTEXT_WINDOW = 128_000;
 
@@ -19,15 +20,11 @@ export function applyContextWindowPercent(ceiling: number, preference?: number |
   return { adjustable, minPercent, percent, effectiveWindow, capped: percent < 100 };
 }
 
-/**
- * PI-Desktop style automatic compaction reserve (issue #3114, inspired by
- * OpenCode): reserve 15% of the effective window, at least 16,000 tokens on
- * regular windows, capped at 25% so small windows (32K / 64K) keep 75% usable.
- */
+/** 旧版导出，仅供已有调用方兼容；内置策略共用动态触发线。 */
 export const PI_DESKTOP_COMPACTION_RESERVE_FLOOR_TOKENS = 16_000;
 export const PI_DESKTOP_COMPACTION_RESERVE_RATIO = 0.15;
 export const PI_DESKTOP_COMPACTION_MAX_RESERVE_RATIO = 0.25;
-/** Codex style automatic compaction triggers at 90% of the effective window. */
+/** 未手动设置输出长度时的触发比例，也是动态触发上界。 */
 export const CODEX_AUTO_COMPACTION_TRIGGER_RATIO = 0.9;
 
 export type BuiltinContextStrategyId =
@@ -43,33 +40,26 @@ export function resolveBuiltinContextStrategy(
     : DEFAULT_CONTEXT_STRATEGY;
 }
 
-/** PI-Desktop style automatic compaction threshold on an effective window. */
-export function piDesktopAutoCompactionThreshold(effectiveWindow: number): number {
-  const window = Math.max(1, Math.round(effectiveWindow));
-  const reserve = Math.min(
-    Math.max(
-      PI_DESKTOP_COMPACTION_RESERVE_FLOOR_TOKENS,
-      Math.floor(window * PI_DESKTOP_COMPACTION_RESERVE_RATIO),
-    ),
-    Math.floor(window * PI_DESKTOP_COMPACTION_MAX_RESERVE_RATIO),
-  );
-  return Math.max(1, window - reserve);
+/** 旧绑定未标来源时沿用手填语义；目录值和运行时兜底不参与压缩策略。 */
+export function configuredMaxOutput(binding?: Pick<ModelBinding, "maxTokens" | "maxTokensSource"> | null) {
+  return binding?.maxTokensSource === "catalog" ? undefined : positiveTokenCount(binding?.maxTokens);
 }
 
-/** Codex style automatic compaction threshold (90% of the effective window). */
-export function codexAutoCompactionThreshold(effectiveWindow: number): number {
-  const window = Math.max(1, Math.round(effectiveWindow));
-  return Math.max(1, Math.floor(window * CODEX_AUTO_COMPACTION_TRIGGER_RATIO));
-}
-
-/** Strategy-specific built-in automatic compaction threshold on an effective window. */
+/** 两种内置策略只在保留原文等方面有差异，自动触发统一按工作模型计算。 */
 export function builtinAutoCompactionThresholdFor(
-  effectiveWindow: number,
-  strategy?: string,
+  effectiveWindow: number, _strategy?: string, maxOutput?: number,
 ): number {
-  return resolveBuiltinContextStrategy(strategy) === CODEX_CONTEXT_STRATEGY
-    ? codexAutoCompactionThreshold(effectiveWindow)
-    : piDesktopAutoCompactionThreshold(effectiveWindow);
+  const window = Math.max(1, Math.round(effectiveWindow));
+  const reserve = positiveTokenCount(maxOutput) ?? 0;
+  return Math.max(Math.ceil(window * 0.8), Math.min(window - reserve, Math.floor(window * CODEX_AUTO_COMPACTION_TRIGGER_RATIO)));
+}
+
+export function piDesktopAutoCompactionThreshold(effectiveWindow: number, maxOutput?: number): number {
+  return builtinAutoCompactionThresholdFor(effectiveWindow, DEFAULT_CONTEXT_STRATEGY, maxOutput);
+}
+
+export function codexAutoCompactionThreshold(effectiveWindow: number, maxOutput?: number): number {
+  return builtinAutoCompactionThresholdFor(effectiveWindow, CODEX_CONTEXT_STRATEGY, maxOutput);
 }
 
 function positiveTokenCount(value: number | undefined): number | undefined {

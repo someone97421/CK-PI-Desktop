@@ -34,7 +34,7 @@ export function ModelContextScrub({ t, capacity, options, providerId, modelId }:
   const windowValue = formatContextBudget(effectiveWindow);
   const ceilingValue = formatContextBudget(ceiling);
   const label = `${percent}% · ${windowValue}`;
-  const threshold = autoCompactLine(inputLimit, options.strategy, options.enabled);
+  const threshold = autoCompactLine(inputLimit, options.strategy, options.enabled, capacity.maxOutput);
   const due = threshold !== undefined && options.used >= threshold;
   const critical = options.used >= inputLimit;
   const slider = useRef<HTMLSpanElement>(null);

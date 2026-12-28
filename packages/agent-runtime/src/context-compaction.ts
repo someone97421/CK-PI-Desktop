@@ -11,7 +11,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { compact } from "./pi-runtime-compaction-summary.js";
 import { ESTIMATED_TEXT_CHARS_PER_TOKEN, estimateTokens } from "./pi-runtime-estimates.js";
 import { contextBudgetLimitsFor, type ContextBudget } from "./context-budget.js";
-import { createSummaryRequestBudget } from "./compaction-summary-budget.js";
+import { createSummaryRequestBudget, type SummaryRequestBudget } from "./compaction-summary-budget.js";
 import type { CompactionPreparation, FileOperations } from "./pi-runtime-types.js";
 import { collectMessageFileOperations } from "./pi-runtime-compaction-plan.js";
 import { PI_FILE_OP_TOOL_NAMES } from "./pi-file-ops.js";
@@ -287,14 +287,16 @@ export function prepareLinearCheckpointPreparation(input: {
   };
 }
 
-/** 子代理与主轮按同一个摘要模型窗口和输出预算检查输入。 */
-export function compactionSummaryWouldExceedBudget(
+/** 子代理预检和发送共用一份预算，辅助模型只决定请求是否装得下。 */
+export function prepareDelegateSummaryBudget(
   preparation: CompactionPreparation,
+  working: ContextBudget,
   summaryModel: Model<Api>,
-): boolean {
+): SummaryRequestBudget | undefined {
   const window = contextBudgetLimitsFor(summaryModel);
-  const budget = createSummaryRequestBudget({ ...window, modelMaxTokens: summaryModel.maxTokens });
-  return estimateSummaryPromptTokens(preparation) >= summaryPromptLimit(window, summaryModel.maxTokens, budget);
+  const budget = createSummaryRequestBudget(working, { ...window, modelMaxTokens: summaryModel.maxTokens });
+  return estimateSummaryPromptTokens(preparation) < summaryPromptLimit(window, summaryModel.maxTokens, budget)
+    ? budget : undefined;
 }
 
 /**
@@ -353,6 +355,7 @@ export function createFallbackCheckpointPlan(input: {
  */
 export async function generateCompactionSummary(input: {
   preparation: CompactionPreparation;
+  budget: SummaryRequestBudget;
   /** Provider issuing the request. */
   provider: RuntimeProviderConfig;
   /** Registry built for that provider. */
@@ -375,7 +378,7 @@ export async function generateCompactionSummary(input: {
     input.preparation,
     models,
     input.model,
-    createSummaryRequestBudget({ ...contextBudgetLimitsFor(input.model), modelMaxTokens: input.model.maxTokens }),
+    input.budget,
     undefined,
     input.thinkingLevel,
     COMPACTION_SUMMARY_RETRY_POLICY,

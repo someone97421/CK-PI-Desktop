@@ -10,8 +10,7 @@ import { automaticCompactionThresholdFor, contextBudgetLimitsFor } from "./conte
  * Issue #3099 user path: a real runtime and agent loop against a loopback
  * Chat Completions server. Only the network and Host I/O are faked.
  *
- * Window 100 000 / max output 8 192 → hardLimit 95 000, PI-Desktop automatic
- * threshold 84 000, summary cap 4 750 tokens, file appendix cap 593 tokens.
+ * 默认工作窗口 100K，未手填最大输出，自动触发线 90K、摘要目标 1024。
  */
 
 type Body = Record<string, unknown>;
@@ -21,8 +20,8 @@ type Reply =
   | { kind: "status"; status: number; message: string }
   | { kind: "hold"; until: Promise<void> };
 
-const HIGH_USAGE = 86_000;
-const AUTO_THRESHOLD = 84_000;
+const HIGH_USAGE = 91_000;
+const AUTO_THRESHOLD = 90_000;
 const SUMMARY_CAP = 4_750;
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -126,7 +125,10 @@ async function fixture(options: {
   const runtimeOptions: ConstructorParameters<typeof DesktopAgentRuntime>[0] = {
     sessionId: "convergence", mode: "agent", provider, history: options.history ?? [],
     thinkingLevel: options.thinkingLevel ?? "off",
-    ...(options.separateSummaryModel ? { compactionProvider: { ...provider, id: "summarizer", modelId: "summary-model" } } : {}),
+    ...(options.separateSummaryModel ? { compactionProvider: {
+      ...provider, id: "summarizer", modelId: "summary-model",
+      modelConfig: { ...provider.modelConfig!, contextWindow: 1_000_000, maxTokens: 128_000, configuredMaxOutput: 128_000 },
+    } } : {}),
     ...(options.compaction ? { compaction: options.compaction } : {}),
     ...(options.contextStrategy ? { contextStrategy: options.contextStrategy } : {}),
     commandShell: { id: "bash", label: "Bash", dialect: "posix", available: true, isDefault: true },
@@ -181,7 +183,7 @@ describe("compaction convergence across generations (#3099)", () => {
       const limit = Number(body.max_completion_tokens ?? body.max_tokens);
       expect(limit).toBeGreaterThan(0);
       expect(limit).toBeLessThanOrEqual(SUMMARY_CAP);
-      expect(summaryPrompt(body)).toContain("Stay under ~2048 tokens");
+      expect(summaryPrompt(body)).toContain("Stay under ~1024 tokens");
     }
     for (const checkpoint of f.checkpoints) {
       expect(estimateSummaryTokens(checkpoint.summary)).toBeLessThanOrEqual(SUMMARY_CAP);
@@ -230,16 +232,18 @@ describe("compaction convergence across generations (#3099)", () => {
     const f = await fixture({
       turn: toolLoop(1), separateSummaryModel: true,
       summary: index => {
-        if (index === 1) return { kind: "text", text: summaryText("original", 600) };
+        if (index === 1) return { kind: "text", text: summaryText("original", 195) };
         if (kind === "error") return { kind: "status", status: 400, message: "rewrite failed" };
         if (kind === "empty") return { kind: "text", text: " " };
         if (kind === "truncated") return { kind: "text", text: "broken", finish: "length" };
-        return { kind: "text", text: summaryText("shorter", 450) };
+        return { kind: "text", text: summaryText("shorter", 170) };
       },
     });
     await f.prompt("Go.");
     expect(f.summaryBodies).toHaveLength(2);
-    expect(summaryPrompt(f.summaryBodies[1]!)).toContain("exceeds the 4096-token limit");
+    expect(summaryPrompt(f.summaryBodies[0]!)).toContain("Stay under ~1024 tokens");
+    expect(summaryPrompt(f.summaryBodies[1]!)).toContain("exceeds the 1536-token limit");
+    expect(summaryPrompt(f.summaryBodies[1]!)).toContain("Stay under ~614 tokens");
     expect(f.checkpoints).toHaveLength(1);
     expect(f.checkpoints[0]!.summary).toContain(kind === "oversized" ? "shorter" : "original");
     expect(f.errors()).toEqual([]);
@@ -295,7 +299,7 @@ describe("compaction convergence across generations (#3099)", () => {
     expect(f.checkpoints).toHaveLength(1);
     const body = f.summaryBodies[0]!;
     expect(body.reasoning_effort).toBe("high");
-    expect(Number(body.max_completion_tokens ?? body.max_tokens)).toBe(8_192);
+    expect(Number(body.max_completion_tokens ?? body.max_tokens)).toBe(2_048 + 4_096);
   });
 });
 
@@ -323,14 +327,15 @@ describe("checkpoint admission through the runtime (#3099)", () => {
       { id: `a-${index}`, role: "assistant", content: `Answered ${label}.`, createdAt, status: "complete" },
     ]) as UiMessage[];
     const f = await fixture({
-      history, contextWindow: 16_000, maxTokens: 4_096, contextStrategy: "codex",
+      history, contextWindow: 16_000, maxTokens: 4_096, reasoning: true, contextStrategy: "codex",
       turn: () => ({ kind: "text", text: "Done." }),
       summary: () => ({ kind: "text", text: summaryText("handoff", 270) }),
     });
     await f.prompt("Current request: finish the release notes.");
 
-    expect(f.timeline.slice(0, 3)).toEqual(["summary", "checkpoint", "turn"]);
-    expect(f.summaryBodies).toHaveLength(1);
+    expect(f.timeline.slice(0, 4)).toEqual(["summary", "summary", "checkpoint", "turn"]);
+    expect(f.summaryBodies).toHaveLength(2);
+    expect(summaryPrompt(f.summaryBodies[1]!)).toContain("<draft-summary>");
     const checkpoint = f.checkpoints[0]!;
     const details = checkpoint.details as { retainedTailShrunk?: boolean; contextTokens: number };
     expect(details.retainedTailShrunk).toBe(true);

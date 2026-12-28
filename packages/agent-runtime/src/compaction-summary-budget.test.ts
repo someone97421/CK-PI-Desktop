@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   compactionSummaryLimits,
+  createSummaryRequestBudget,
   rejectSummaryText,
   SummaryCorrectionAllowance,
   summaryBodyBudget,
@@ -8,20 +9,40 @@ import {
   summaryThinkingLevel,
 } from "./compaction-summary-budget.js";
 
+describe("工作模型摘要预算", () => {
+  it.each([
+    [32_000, 8_192, 1_024, 1_536, 614],
+    [500_000, undefined, 5_000, 7_500, 3_000],
+    [500_000, 16_000, 5_000, 7_500, 3_000],
+    [500_000, 128_000, 6_400, 9_600, 3_840],
+    [1_000_000, undefined, 8_192, 12_288, 4_915],
+    [500_000, 256_000, 8_192, 12_288, 4_915],
+  ] as const)("窗口 %i，手动输出 %s", (inputLimit, configuredMaxOutput, target, softLimit, retryTarget) => {
+    expect(summaryBodyBudget({ inputLimit, configuredMaxOutput })).toEqual({ target, softLimit, retryTarget });
+  });
+
+  it("切换摘要服务只改变实际请求额度", () => {
+    for (const modelMaxTokens of [1_500, 128_000]) {
+      const budget = createSummaryRequestBudget({ inputLimit: 500_000 }, {
+        hardLimit: 950_000, requestHeadroom: 50_000, modelMaxTokens,
+      });
+      expect(budget.body).toEqual({ target: 5_000, softLimit: 7_500, retryTarget: 3_000 });
+      expect(budget.limits.legacyOutput).toBe(modelMaxTokens);
+    }
+  });
+});
+
 describe("compactionSummaryLimits (#3099)", () => {
   it("caps the reported 265K session at 8 192 tokens instead of 53 000", () => {
     // contextWindow 265 000, maxTokens 128 000 → headroom 66 250, hardLimit 198 750.
     const limits = compactionSummaryLimits({ hardLimit: 198_750, requestHeadroom: 66_250, modelMaxTokens: 128_000 });
     expect(limits).toEqual({ summaryCap: 8_192, fileCap: 1_024, legacyOutput: 53_000 });
-    expect(summaryBodyBudget(limits)).toEqual({ bodyCap: 4_096, target: 2_048 });
   });
 
   it("scales with the window between the floor and the ceiling", () => {
     // 100K window: 5% of 83 616 is 4 180.
     expect(compactionSummaryLimits({ hardLimit: 83_616, requestHeadroom: 16_384, modelMaxTokens: 8_192 }))
       .toEqual({ summaryCap: 4_180, fileCap: 522, legacyOutput: 8_192 });
-    expect(summaryBodyBudget({ summaryCap: 4_180, fileCap: 522, legacyOutput: 8_192 }))
-      .toEqual({ bodyCap: 4_096, target: 2_048 });
   });
 
   it("keeps a usable floor on a small window, but never exceeds the model's own output", () => {
@@ -30,8 +51,6 @@ describe("compactionSummaryLimits (#3099)", () => {
       .toBe(2_048);
     expect(compactionSummaryLimits({ hardLimit: 15_616, requestHeadroom: 16_384, modelMaxTokens: 1_500 }))
       .toEqual({ summaryCap: 1_500, fileCap: 187, legacyOutput: 1_500 });
-    expect(summaryBodyBudget({ summaryCap: 1_500, fileCap: 187, legacyOutput: 1_500 }))
-      .toEqual({ bodyCap: 1_500, target: 900 });
   });
 
   it("does not truncate summary output when normal request headroom is narrowed (#3114)", () => {

@@ -169,7 +169,7 @@ export function createProviderCatalogRuntime({
         ...binding,
         contextWindow: limits.binding.contextWindow ?? limits.catalogConfig.contextWindow,
         maxTokens: limits.binding.maxTokens ?? limits.catalogConfig.maxTokens,
-        maxTokensSource: binding.maxTokensSource ?? "user" as const,
+        maxTokensSource: limits.binding.maxTokens == null ? "catalog" as const : limits.binding.maxTokensSource,
       };
     });
     return {

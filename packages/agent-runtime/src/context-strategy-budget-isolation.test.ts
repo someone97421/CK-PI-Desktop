@@ -38,7 +38,7 @@ describe("model switching, subagent isolation, plugins, input limits, and abort/
       ...model, limit: { ...model.limit, context: model.contextWindow, input: 64_000 },
     }, binding);
     expect(contextBudgetLimitsFor(limited, "pi-desktop")).toMatchObject({
-      inputLimit: 64_000, hardLimit: 59_904, autoCompactAt: 48_000,
+      inputLimit: 64_000, hardLimit: 59_904, autoCompactAt: 51_200,
     });
   });
 
@@ -93,7 +93,9 @@ describe("model switching, subagent isolation, plugins, input limits, and abort/
           provider: {
             ...liveSwitch.provider,
             modelId: "fixture-small-64k",
-            modelConfig: { ...liveSwitch.provider.modelConfig!, contextWindow: 64_000, maxTokens: 16_384 },
+            modelConfig: modelConfigWithBinding(liveSwitch.provider.modelConfig!, {
+              contextWindow: 64_000, contextWindowSource: "user", maxTokens: 16_384, thinkingLevels: [],
+            }),
           },
           thinkingLevel: "off",
           fastMode: false,
@@ -109,7 +111,7 @@ describe("model switching, subagent isolation, plugins, input limits, and abort/
     expect(smallCap).toBeLessThanOrEqual(16_384);
 
     const sameWindow = await createExactRuntime({
-      targetTokens: 231_199,
+      targetTokens: 244_799,
       nextPrompt: "Same window switch.",
       contextWindow: 272_000,
       maxTokens: 8_192,
@@ -142,11 +144,7 @@ describe("model switching, subagent isolation, plugins, input limits, and abort/
 
     const makeSubagent = (contextWindow: number, maxTokens: number, contextStrategy: string) => {
       const limits = contextBudgetLimitsFor({ contextWindow, maxTokens }, contextStrategy);
-      expect(automaticCompactionThresholdFor(limits)).toBe(
-        contextStrategy === "codex"
-          ? Math.floor(contextWindow * 0.9)
-          : contextWindow - Math.min(Math.max(16_000, Math.floor(contextWindow * 0.15)), Math.floor(contextWindow * 0.25)),
-      );
+      expect(automaticCompactionThresholdFor(limits)).toBe(Math.floor(contextWindow * 0.9));
       return new SubagentRun({
         definition: { name: `worker-${contextWindow}`, description: "Worker", tools: [], prompt: "Be concise.", source: "builtin" },
         sessionId: "parent-272k",
@@ -189,7 +187,7 @@ describe("model switching, subagent isolation, plugins, input limits, and abort/
     expect(r400Codex.contextCompactions ?? 0).toBe(0);
   });
 
-  it("compacts multi-turn subagents on their own 64K window under PI-Desktop (48K) while keeping Codex (57.6K) uncompacted without system/tool double-counting (#3114 AC §10)", async () => {
+  it("两种策略下未绑定输出的 64K 子代理都不重复计入系统和工具开销，低于 57.6K 不压缩", async () => {
     const turnCounts = new Map<string, number>();
     const server = createServer(async (request, response) => {
       let raw = "";
@@ -270,7 +268,7 @@ describe("model switching, subagent isolation, plugins, input limits, and abort/
       runMultiTurn("codex"),
     ]);
     expect(piResult.status).toBe("completed");
-    expect(piResult.contextCompactions).toBe(1);
+    expect(piResult.contextCompactions ?? 0).toBe(0);
     expect(codexResult.status).toBe("completed");
     expect(codexResult.contextCompactions ?? 0).toBe(0);
   });
@@ -282,7 +280,7 @@ describe("model switching, subagent isolation, plugins, input limits, and abort/
       contextWindow: 272_000,
       maxTokens: 105_000,
       contextStrategy: "pi-desktop",
-      history: historyWithAnchor(225_000),
+      history: historyWithAnchor(239_000),
       subagents: [{
         name: "analyst",
         description: "Runs on 64K model.",
@@ -321,7 +319,7 @@ describe("model switching, subagent isolation, plugins, input limits, and abort/
           return {
             kind: "tools",
             calls: [{ id: "call-task-1", name: "Task", args: { agent: "analyst", task: "Produce full analysis." } }],
-            usage: 225_500,
+            usage: 239_500,
           };
         }
         return { kind: "text", text: "Parent synthesized report after compaction.", usage: 1_500 };
@@ -335,7 +333,7 @@ describe("model switching, subagent isolation, plugins, input limits, and abort/
     expect(parentBodies).toHaveLength(2);
   });
 
-  it("does not preempt third-party plugin strategies between 85%/90% and hardLimit, and still enforces host hardLimit (#3114 AC §11)", async () => {
+  it("第三方插件超过自动触发线时不被抢占，但仍受宿主硬上限约束", async () => {
     const root = mkdtempSync(join(tmpdir(), "pi-3114-plugin-"));
     cleanups.push(async () => {
       clearTrustedExtensionCache();
@@ -379,9 +377,9 @@ describe("model switching, subagent isolation, plugins, input limits, and abort/
       contextWindow: 272_000,
       maxTokens: 105_000,
       contextStrategy: pluginStrategyKey("demo-plugin", "custom-window"),
-      history: historyWithAnchor(240_000),
+      history: historyWithAnchor(250_000),
       trustedExtensions: [spec],
-      turn: () => ({ kind: "text", text: "Plugin handled 240K cleanly." }),
+      turn: () => ({ kind: "text", text: "Plugin handled 250K cleanly." }),
     });
     await fx.runtime.loadTrustedExtensions();
     await fx.prompt("Proceed via plugin.");
@@ -391,7 +389,7 @@ describe("model switching, subagent isolation, plugins, input limits, and abort/
     expect(fx.errors()).toEqual([]);
     expect(capturedBudgets).toHaveLength(1);
     expect(capturedBudgets[0]!.hardLimit).toBe(258_400);
-    expect(capturedBudgets[0]!.compactAt).toBe(231_200);
+    expect(capturedBudgets[0]!.compactAt).toBe(244_800);
 
     (globalThis as Record<string, unknown>).__pi3114OversizeProjection = true;
     await fx.prompt("Trigger oversized plugin projection.");
@@ -405,7 +403,7 @@ describe("model switching, subagent isolation, plugins, input limits, and abort/
       maxTokens: 128_000,
       limit: { context: 400_000, input: 272_000, output: 128_000 },
       contextStrategy: "pi-desktop",
-      history: historyWithAnchor(232_000),
+      history: historyWithAnchor(250_000),
       turn: () => ({ kind: "text", text: "Input-limited PI-Desktop reply." }),
     });
     await piFx.prompt("Check input limit.");
@@ -430,7 +428,7 @@ describe("model switching, subagent isolation, plugins, input limits, and abort/
       contextWindow: 272_000,
       maxTokens: 105_000,
       contextStrategy: "pi-desktop",
-      history: historyWithAnchor(235_000),
+      history: historyWithAnchor(250_000),
       summary: () => ({ kind: "hold", until: disposeGate }),
       turn: () => ({ kind: "text", text: "Never reached." }),
     });
@@ -446,7 +444,7 @@ describe("model switching, subagent isolation, plugins, input limits, and abort/
     const persistGate = new Promise<void>((resolve) => { releasePersist = resolve; });
     let persistStarted!: () => void;
     const persistStartedPromise = new Promise<void>((resolve) => { persistStarted = resolve; });
-    const history = historyWithAnchor(235_000);
+    const history = historyWithAnchor(250_000);
     const abortPersistFx = await createRuntime({
       contextWindow: 272_000,
       maxTokens: 105_000,

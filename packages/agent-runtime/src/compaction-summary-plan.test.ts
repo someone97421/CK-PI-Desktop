@@ -34,7 +34,8 @@ function toolResultOf(text: string, index: number) {
 }
 
 function plan(input: CompactionPreparation, window: { hardLimit: number; requestHeadroom: number }, maxTokens = 8_192) {
-  return planCompactionSummary(input, window, maxTokens, createSummaryRequestBudget({ ...window, modelMaxTokens: maxTokens }));
+  const working = { inputLimit: window.hardLimit + window.requestHeadroom };
+  return planCompactionSummary(input, window, maxTokens, createSummaryRequestBudget(working, { ...window, modelMaxTokens: maxTokens }));
 }
 
 describe("planCompactionSummary (ADR 0282, ADR 0302, #3099)", () => {
@@ -82,7 +83,7 @@ describe("planCompactionSummary (ADR 0282, ADR 0302, #3099)", () => {
   });
 
   it("reserves the bounded summary, not the legacy output allowance, for its output", () => {
-    // 预留正文 4096、推理 4096 和提示词余量；不会按模型的 128K 上限提前分块。
+    // 1M 工作窗口的精简线为 12,288，不会按模型的 128K 上限提前分块。
     const window = { hardLimit: 950_000, requestHeadroom: 50_000 };
     const input = preparation([{ role: "user", content: "w".repeat(3_395_000), timestamp: 1 }]);
     expect(plan(input, window, 128_000).kind).toBe("single");
@@ -134,16 +135,16 @@ describe("chunked summaries share one correction (#3099)", () => {
     timestamp: 1,
   }) as AssistantMessage;
 
-  it.each([0, 2_048, 2_049, 4_096, 4_097])("目标 2048，正文 %i tokens 只对空白或超 4096 纠错", async (tokens) => {
+  it.each([0, 5_000, 5_001, 7_500, 7_501])("工作窗口 500K，正文 %i tokens 只对空白或超 7500 纠错", async (tokens) => {
     const prompts: string[] = [];
     const text = (count: number) => "x".repeat(Math.floor(count * 3.5));
     const models = {
       completeSimple: async (_model: unknown, context: { messages: Array<{ content: Array<{ text: string }> }> }) => {
         prompts.push(context.messages[0]!.content[0]!.text);
-        return reply(text(prompts.length === 1 ? tokens : 4_096));
+        return reply(text(prompts.length === 1 ? tokens : 7_500));
       },
     } as unknown as Models;
-    const budget = createSummaryRequestBudget({ hardLimit: 198_750, requestHeadroom: 66_250, modelMaxTokens: 8_192 });
+    const budget = createSummaryRequestBudget({ inputLimit: 500_000 }, { hardLimit: 95_000, requestHeadroom: 5_000, modelMaxTokens: 8_192 });
     const input = preparation([{ role: "user", content: "history item", timestamp: 1 }], "previous item");
     input.isSplitTurn = true;
     input.turnPrefixMessages = [{ role: "user", content: "prefix item", timestamp: 2 }];
@@ -154,17 +155,19 @@ describe("chunked summaries share one correction (#3099)", () => {
       expect(prompt).toContain("Produce a live working-memory snapshot, not a session history.");
       expect(prompt).toContain("`[UNVERIFIED]` assumptions");
       expect(prompt).toContain("Goal & Constraints, Done, Next, Decisions & Dead Ends, Exact Anchors (omit empty)");
-      expect(prompt).toContain("Stay under ~2048 tokens");
       expect(prompt).toContain("Additional focus: keep active issue");
       expect(prompt).not.toContain("Use this EXACT format");
     }
     expect(prompts[0]).toMatch(/history item[\s\S]*prefix item[\s\S]*previous item/);
-    expect(prompts).toHaveLength(tokens > 0 && tokens <= 4_096 ? 1 : 2);
+    expect(prompts[0]).toContain("Stay under ~5000 tokens");
+    expect(prompts).toHaveLength(tokens > 0 && tokens <= 7_500 ? 1 : 2);
     if (tokens === 0) {
       expect(prompts[1]).toContain("Previous attempt: empty summary text");
       expect(prompts[1]).toContain(prompts[0]);
     }
-    if (tokens > 4_096) {
+    if (tokens > 7_500) {
+      expect(prompts[1]).toContain("Stay under ~3000 tokens");
+      expect(prompts[1]).not.toContain("Stay under ~5000 tokens");
       expect(prompts[1]).toContain(`<draft-summary>\n${text(tokens)}\n</draft-summary>`);
       expect(prompts[1]).not.toMatch(/<conversation>|<previous-summary>|history item|prefix item|previous item/);
       if (result.ok) expect(result.value.usage?.totalTokens).toBe(4);
@@ -181,12 +184,13 @@ describe("chunked summaries share one correction (#3099)", () => {
         return replies.shift()!;
       },
     } as unknown as Models;
-    const budget = createSummaryRequestBudget({ hardLimit: 83_616, requestHeadroom: 16_384, modelMaxTokens: 8_192 });
+    const budget = createSummaryRequestBudget({ inputLimit: 500_000, configuredMaxOutput: 128_000 }, { hardLimit: 83_616, requestHeadroom: 16_384, modelMaxTokens: 8_192 });
     const chunks = [[{ role: "user", content: "a", timestamp: 1 }], [{ role: "user", content: "b", timestamp: 2 }]] as AgentMessage[][];
     const result = await generateChunkedSummary(preparation([]), chunks, (chunk) =>
       compact(chunk, models, model, budget, undefined, undefined, undefined, undefined, undefined));
 
     expect(prompts).toHaveLength(3);
+    for (const prompt of prompts) expect(prompt).toContain("Stay under ~6400 tokens");
     expect(prompts[1]).toContain("Previous attempt: summary was cut off");
     expect(prompts[2]).not.toContain("Previous attempt:");
     expect(prompts[2]).toContain("<previous-summary>\n## Goal\nchunk one");
@@ -218,7 +222,7 @@ describe("previous summary in the outgoing summary request (#3099)", () => {
         } as AssistantMessage;
       },
     } as unknown as Models;
-    const budget = createSummaryRequestBudget({ hardLimit: 83_616, requestHeadroom: 16_384, modelMaxTokens: 8_192 });
+    const budget = createSummaryRequestBudget({ inputLimit: 100_000 }, { hardLimit: 83_616, requestHeadroom: 16_384, modelMaxTokens: 8_192 });
     const prepared = prepareCompaction([
       { type: "compaction", id: "c", parentId: null, seq: 1, timestamp: 1, tokensBefore: 50_000,
         retainedTail: [], summary: previousSummary + (withReminder ? appendedReminder : ""),

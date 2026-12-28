@@ -429,7 +429,13 @@ export function createSessionLaunchRuntime({
       ...resolved,
       contextWindow: reportedWindow,
       catalogContextWindow: reportedWindow,
-      limit: { ...resolved.limit, context: reportedWindow },
+      limit: {
+        ...resolved.limit,
+        context: reportedWindow,
+        // 随目录窗口同步的输入值不是独立上限，实时窗口扩大时也要一同更新。
+        ...(resolved.limit?.input !== undefined && resolved.limit.input === resolved.limit.context
+          ? { input: reportedWindow } : {}),
+      },
     }, storedModel?.contextWindowPercent);
     if (isImageOnlyChatModel(
       imageGenerationBindings(settings.imageGenerationModels, settings.imageGeneration),

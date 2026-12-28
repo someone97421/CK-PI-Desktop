@@ -57,6 +57,19 @@ async function fixtureRuntime() {
   return { catalog, runtime };
 }
 
+test("目录和通用兜底补入的最大输出不参与工作模型的压缩预算", async () => {
+  const { runtime } = await fixtureRuntime();
+  for (const vendorKey of ["example", "custom"]) {
+    const provider = {
+      id: vendorKey, name: "Limits", vendorKey, baseUrl: "https://models.example/v1",
+      models: [{ id: "catalog-model", contextWindow: 500_000, thinkingLevels: ["high"] }],
+    };
+    const projected = runtime.enrichProvider(provider);
+    assert.equal(projected.models[0].maxTokensSource, "catalog");
+    assert.equal(runtime.effectiveSubagentModelConfig(projected, "catalog-model").modelConfig.configuredMaxOutput, undefined);
+  }
+});
+
 test("provider and subagent projections agree on refreshed output caps and explicit limits", async () => {
   const { runtime } = await fixtureRuntime();
   for (const vendorKey of ["example", "custom"]) {
@@ -74,6 +87,7 @@ test("provider and subagent projections agree on refreshed output caps and expli
       const subagent = runtime.effectiveSubagentModelConfig(provider, "catalog-model");
       assert.equal(projected.models[0].maxTokens, expectedOutput);
       assert.equal(subagent.modelConfig.maxTokens, expectedOutput);
+      assert.equal(subagent.modelConfig.configuredMaxOutput, source === "catalog" ? undefined : 1_024);
       assert.equal(subagent.modelConfig.contextWindow, expectedContext);
       if (vendorKey !== "custom") assert.equal(projected.maxOutputTokens, expectedOutput);
       assert.deepEqual(subagent.capabilities.supportedThinkingLevels, ["high"]);

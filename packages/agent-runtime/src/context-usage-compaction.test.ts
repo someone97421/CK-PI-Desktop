@@ -75,7 +75,7 @@ async function fixture(history: UiMessage[] = [], usage: WireUsage = highUsage, 
     modelConfig: {
       source: "generic", name: "Fixture model", baseUrl, reasoning: false, input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 100_000, maxTokens: 8_192,
+      contextWindow: 94_000, maxTokens: 8_192,
     },
   };
   const runtime = new DesktopAgentRuntime({

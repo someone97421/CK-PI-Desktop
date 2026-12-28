@@ -76,6 +76,7 @@ export async function createRuntimeFixture(
   options: {
     contextWindow?: number;
     maxTokens?: number;
+    configuredMaxOutput?: number;
     limit?: { context?: number; input?: number; output?: number };
     contextStrategy?: string;
     compactionEnabled?: boolean;
@@ -141,6 +142,7 @@ export async function createRuntimeFixture(
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow,
       maxTokens,
+      ...(options.configuredMaxOutput !== undefined ? { configuredMaxOutput: options.configuredMaxOutput } : {}),
       ...(options.limit ? { limit: options.limit } : {}),
     },
   };
@@ -238,6 +240,7 @@ export async function createExactBudgetRuntime(
     nextPrompt: string;
     contextWindow?: number;
     maxTokens?: number;
+    configuredMaxOutput?: number;
     contextStrategy?: string;
     compactionEnabled?: boolean;
     turn: (index: number, body: Body) => Reply;
@@ -247,6 +250,7 @@ export async function createExactBudgetRuntime(
   const probe = await createRuntimeFixture(cleanups, {
     contextWindow: options.contextWindow,
     maxTokens: options.maxTokens,
+    configuredMaxOutput: options.configuredMaxOutput,
     contextStrategy: options.contextStrategy,
     compactionEnabled: options.compactionEnabled,
     history: historyWithAnchor(probeAnchor),
@@ -268,6 +272,7 @@ export async function createExactBudgetRuntime(
   const fixture = await createRuntimeFixture(cleanups, {
     contextWindow: options.contextWindow,
     maxTokens: options.maxTokens,
+    configuredMaxOutput: options.configuredMaxOutput,
     contextStrategy: options.contextStrategy,
     compactionEnabled: options.compactionEnabled,
     history: historyWithAnchor(exactAnchor),

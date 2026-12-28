@@ -20,6 +20,7 @@ export type LatestTurnContextInspector = {
   ceilingContextWindow?: number;
   contextWindowPercent?: number;
   inputLimit?: number;
+  maxOutput?: number;
   contextWindowEstimated?: boolean;
   tools: UiMessage[];
   responseDurationMs?: number;
@@ -111,6 +112,7 @@ export function latestTurnContextInspector(
     legacyUsage: latestTurn?.legacyUsage,
     contextWindow: effectiveContextWindow ?? DEFAULT_CONTEXT_WINDOW,
     inputLimit: capacity?.inputLimit,
+    maxOutput: capacity?.maxOutput,
     ...(capacity?.capped ? { ceilingContextWindow: capacity.ceiling, contextWindowPercent: capacity.percent } : {}),
     ...(effectiveContextWindow === undefined ? { contextWindowEstimated: true } : {}),
     tools: latestTurn?.tools ?? [],
@@ -126,6 +128,7 @@ export function latestTurnContextInspector(
     previous.legacyUsage?.length === result.legacyUsage?.length &&
     (!previous.legacyUsage || previous.legacyUsage.every((record, index) => record === result.legacyUsage?.[index])) &&
     previous.contextWindow === result.contextWindow &&
+    previous.maxOutput === result.maxOutput &&
     previous.inputLimit === result.inputLimit && previous.ceilingContextWindow === result.ceilingContextWindow &&
     previous.contextWindowPercent === result.contextWindowPercent &&
     previous.contextWindowEstimated === result.contextWindowEstimated &&

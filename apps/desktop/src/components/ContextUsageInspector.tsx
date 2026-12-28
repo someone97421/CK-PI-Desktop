@@ -50,6 +50,7 @@ export function ContextUsageInspector({
   ceilingContextWindow,
   contextWindowPercent,
   inputLimit,
+  maxOutput,
   tools,
   streamRate,
 }: {
@@ -62,6 +63,7 @@ export function ContextUsageInspector({
   ceilingContextWindow?: number;
   contextWindowPercent?: number;
   inputLimit?: number;
+  maxOutput?: number;
   tools: UiMessage[];
   streamRate?: StreamRate;
 }) {
@@ -167,7 +169,7 @@ export function ContextUsageInspector({
   );
   const display = contextUsageView(context, usageDisplay);
   const threshold = useAppStore(state => ceilingContextWindow ? autoCompactLine(inputLimit ?? contextWindow,
-    state.settings?.contextStrategy) : undefined);
+    state.settings?.contextStrategy, true, maxOutput) : undefined);
   const turnTotal = contextOccupancyTokens(turnUsage);
   const throughput = streamRate?.tps;
   const formatTimingValue = (durationMs?: number, percent?: number) => {

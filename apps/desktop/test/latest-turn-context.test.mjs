@@ -38,12 +38,32 @@ test("the same transcript follows the selected cap, reset, threshold and checkpo
   assert.equal(composerContextUsage(narrowed).remainingPercent, 16);
   const tight = inspect(15);
   assert.equal(contextUsageLevel(composerContextUsage(tight).remainingPercent), "critical");
-  assert.equal(autoCompactLine(tight.inputLimit), 127_500);
+  assert.equal(autoCompactLine(tight.inputLimit), 135_000);
   assert.equal(autoCompactLine(tight.inputLimit, "codex"), 135_000);
   assert.equal(autoCompactLine(tight.inputLimit, "codex", false), undefined);
   assert.equal(composerContextUsage(inspect(15, [{ throughMessageId: "a", contextTokens: 30_000 }])).remainingPercent, 80);
   assert.equal(inspect(100).contextWindow, 1_000_000);
   assert.equal(inspect(100).ceilingContextWindow, undefined);
+});
+
+test("两种内置策略按有效输入上限和手动设置的输出上限计算自动压缩线", async () => {
+  const { autoCompactLine } = await import("../src/lib/context-usage.ts");
+  const current = { providerId: "provider", modelId: "catalog-model" };
+  const messages = [message("a", "assistant", "done", { ...current, usage: { inputTokens: 1000 } })];
+  const catalog = { provider: [{ ...providerModels.provider[0], limit: { context: 256_000, input: 160_000 } }] };
+  const inspect = (maxTokens, maxTokensSource) => latestTurnContextInspector(messages, catalog, [{
+    id: "provider", models: [{ id: current.modelId, contextWindowPercent: 75, maxTokens, maxTokensSource }],
+  }], [], current);
+  for (const [tokens, source, expected] of [
+    [24_000, "catalog", 144_000], [24_000, "user", 136_000], [40_000, undefined, 128_000],
+  ]) {
+    const { contextWindow, inputLimit, maxOutput } = inspect(tokens, source);
+    assert.equal(contextWindow, 192_000);
+    assert.equal(inputLimit, 160_000);
+    for (const strategy of ["pi-desktop", "codex"]) {
+      assert.equal(autoCompactLine(inputLimit, strategy, true, maxOutput), expected);
+    }
+  }
 });
 
 test("a prior model's cap does not follow a switch to an uncapped model", () => {

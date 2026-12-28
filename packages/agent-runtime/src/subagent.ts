@@ -90,7 +90,7 @@ import {
 } from "./provider-binding.js";
 import { resolveCompactionProvider } from "./compaction-model.js";
 import {
-  compactionSummaryWouldExceedBudget,
+  prepareDelegateSummaryBudget,
   compactionThinkingLevel,
   fileOpsFromMessages,
   generateCompactionSummary,
@@ -1036,9 +1036,11 @@ export class SubagentRun {
     let summaryThinkingLevel: MessageUsage["thinkingLevel"];
     // Do not send a summary request that cannot fit its model's window.
     // Failure retains the original transcript rather than omitting work.
-    if (!compactionSummaryWouldExceedBudget(preparation, binding.model)) {
+    const summaryBudget = prepareDelegateSummaryBudget(preparation, budget, binding.model);
+    if (summaryBudget) {
       const result = await generateCompactionSummary({
         preparation,
+        budget: summaryBudget,
         provider: binding.provider,
         models: binding.models,
         model: binding.model,

@@ -9182,7 +9182,7 @@ describe("DesktopAgentRuntime per-turn context protection", () => {
     expect((runtime as any).contextBudget([])).toMatchObject({
       tokens: expect.any(Number),
       hardLimit: 243_200,
-      autoCompactAt: 217_600,
+      autoCompactAt: 230_400,
       requestHeadroom: 12_800,
       keepRecentTokens: 48_640,
     });
@@ -9204,7 +9204,7 @@ describe("DesktopAgentRuntime per-turn context protection", () => {
 
     expect((runtime as any).contextBudget([])).toMatchObject({
       hardLimit: 29_440,
-      autoCompactAt: 24_000,
+      autoCompactAt: 28_800,
       requestHeadroom: 2_560,
       keepRecentTokens: 8_000,
     });
@@ -9546,7 +9546,7 @@ describe("DesktopAgentRuntime per-turn context protection", () => {
         requests.push([...context.messages]);
         timeline.push("provider request");
         const reason = firstRequest ? "toolUse" : "stop";
-        const input = firstRequest ? 85_000 : 1_000;
+        const input = firstRequest ? 91_000 : 1_000;
         const reply: AssistantMessage = {
           ...assistant,
           api: model.api,

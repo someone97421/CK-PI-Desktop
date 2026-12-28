@@ -264,7 +264,8 @@ export function resolveBindingLimits(
   // rather than guessing whether the generic seed was a deliberate user choice.
   const maxTokensSource = binding.maxTokensSource ?? "user";
   const resolvedMax = effectiveMaxTokens(publishedMax, binding.maxTokens, maxTokensSource);
-  const resolvedMaxSource = maxTokensSource;
+  // 仅由目录补出的上限不代表用户设置过输出长度。
+  const resolvedMaxSource = positiveTokenCount(binding.maxTokens) === undefined ? "catalog" : maxTokensSource;
   if (resolved === undefined && resolvedMax === undefined) {
     return { catalogConfig, binding };
   }
@@ -287,7 +288,7 @@ export function resolveBindingLimits(
       ...(resolvedMax !== undefined
         ? {
             maxTokens: resolvedMax,
-            ...(resolvedMaxSource ? { maxTokensSource: resolvedMaxSource } : {}),
+            maxTokensSource: resolvedMaxSource,
           }
         : {}),
     },

@@ -2,20 +2,7 @@ import type { Api, Model, StopReason, Usage } from "@earendil-works/pi-ai";
 import { compactionSummaryOutputBudget, estimatePromptTextTokens } from "./compaction-summary-input.js";
 import type { RuntimeThinkingLevel } from "./pi-runtime-types.js";
 
-/**
- * Size limits for a compaction summary (issue #3099).
- *
- * The summary used to inherit the request's output reserve — 80% of the
- * headroom, 53,000 tokens on a 265K window — and the update prompt told the
- * model to keep everything. Each checkpoint therefore grew from the last one,
- * the context left after compaction rose with it, and compaction came sooner
- * and took longer every generation. These limits are computed once per
- * logical compaction and shared by the single-pass, chunked, and delegate
- * paths, so every request, every intermediate running summary, and the final
- * summary with its file appendix stay inside the same budget.
- */
-
-/** Largest visible summary, including the file appendix. */
+/** 自定义策略的历史拼接和文件附录沿用原预算，不限制模型生成的正文。 */
 export const COMPACTION_SUMMARY_CAP_TOKENS = 8_192;
 /** Smallest visible summary a small window still gets, so a handoff fits. */
 export const COMPACTION_SUMMARY_CAP_FLOOR_TOKENS = 2_048;
@@ -25,10 +12,6 @@ export const COMPACTION_SUMMARY_CAP_RATIO = 0.05;
 export const COMPACTION_FILE_APPENDIX_CAP_TOKENS = 1_024;
 /** Share of the summary cap the file appendix may take. */
 export const COMPACTION_FILE_APPENDIX_CAP_RATIO = 0.125;
-/** 正文精简触发线，不作为丢弃完整摘要的硬上限。 */
-export const COMPACTION_SUMMARY_BODY_CAP_TOKENS = 4_096;
-export const COMPACTION_SUMMARY_TARGET_MAX_TOKENS = 2_048;
-export const COMPACTION_SUMMARY_TARGET_RATIO = 0.6;
 
 /** 思考与正文共享输出上限时，minimal 单独预留，其余等级共用预算。 */
 export const COMPACTION_SUMMARY_REASONING_RESERVE_TOKENS = {
@@ -47,7 +30,7 @@ const ADDITIVE_THINKING_APIS: ReadonlySet<string> = new Set([
 ]);
 
 export type CompactionSummaryLimits = {
-  /** Largest visible summary, file appendix included. */
+  /** 自定义策略拼接历史的上限。 */
   summaryCap: number;
   /** Largest file appendix. */
   fileCap: number;
@@ -76,23 +59,12 @@ export function compactionSummaryLimits(input: {
   return { summaryCap, fileCap, legacyOutput };
 }
 
-export type SummaryBodyBudget = {
-  /** 模型可用于输出正文的预算；宿主附加内容由保存前的上下文检查统一计入。 */
-  bodyCap: number;
-  /** Length the prompt asks for. */
-  target: number;
-};
+type WorkingBudget = { inputLimit: number; configuredMaxOutput?: number };
 
-export function summaryBodyBudget(limits: CompactionSummaryLimits): SummaryBodyBudget {
-  const bodyCap = Math.min(COMPACTION_SUMMARY_BODY_CAP_TOKENS, limits.legacyOutput);
-  const target = Math.max(
-    1,
-    Math.min(
-      COMPACTION_SUMMARY_TARGET_MAX_TOKENS,
-      Math.floor(bodyCap * COMPACTION_SUMMARY_TARGET_RATIO),
-    ),
-  );
-  return { bodyCap, target };
+/** 只读当前工作模型的有效窗口和手动输出上限，不随摘要服务或回退模型改变。 */
+export function summaryBodyBudget({ inputLimit, configuredMaxOutput = 0 }: WorkingBudget) {
+  const target = Math.min(8_192, Math.max(1_024, Math.floor(inputLimit / 100), Math.floor(configuredMaxOutput / 20)));
+  return { target, softLimit: Math.floor(target * 1.5), retryTarget: Math.floor(target * 0.6) };
 }
 
 type SummaryThinking = Exclude<RuntimeThinkingLevel, "off">;
@@ -183,20 +155,24 @@ export class SummaryCorrectionAllowance {
 
 /** Everything one summary request needs to stay inside the budget. */
 export type SummaryRequestBudget = {
+  body: ReturnType<typeof summaryBodyBudget>;
+  /** 物理请求额度独立于验收线，让偏长的正文有机会正常结束再精简。 */
+  bodyCap: number;
   limits: CompactionSummaryLimits;
   correction: SummaryCorrectionAllowance;
   onCorrection?: (reason: SummaryRejection, tokens: number) => void;
 };
 
-export function createSummaryRequestBudget(input: {
-  contextWindow?: number;
-  inputLimit?: number;
-  hardLimit: number;
-  requestHeadroom: number;
-  modelMaxTokens?: number;
-}): SummaryRequestBudget {
+export function createSummaryRequestBudget(
+  working: WorkingBudget,
+  input: Parameters<typeof compactionSummaryLimits>[0],
+): SummaryRequestBudget {
+  const body = summaryBodyBudget(working);
+  const limits = compactionSummaryLimits(input);
   return {
-    limits: compactionSummaryLimits(input),
+    body,
+    bodyCap: Math.min(limits.legacyOutput, body.target * 2),
+    limits,
     correction: new SummaryCorrectionAllowance(),
   };
 }
