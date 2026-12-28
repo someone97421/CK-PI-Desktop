@@ -60,7 +60,7 @@ export const AssistantTurnBody = memo(function AssistantTurnBody({
   if (sourceTail?.kind === "message") {
     const processTail = process.at(-1);
     const responseTail = responses.at(-1);
-    if (responseTail?.message.id === sourceTail.message.id) activePart = responseTail;
+    if (responseTail?.kind === "message" && responseTail.message.id === sourceTail.message.id) activePart = responseTail;
     else if (processTail?.kind === "message" &&
       (processTail.message.id === sourceTail.message.id || processTail.sourceMessageId === sourceTail.message.id)) {
       activePart = processTail;

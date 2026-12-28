@@ -6,7 +6,7 @@ register(new URL("./helpers/ts-import-hooks.mjs", import.meta.url));
 const { createTranscriptReadingRuntime } = await import(
   "../src/stores/runtime/transcript-reading-runtime.ts"
 );
-const { extendTranscriptView, isTranscriptAtLiveTail, transcriptViewMessages, transcriptViewFromSession } = await import("../src/lib/transcript-reading.ts");
+const { extendTranscriptView, isTranscriptAtLiveTail, mergeTranscriptCompactions, transcriptViewMessages, transcriptViewFromSession } = await import("../src/lib/transcript-reading.ts");
 const { getSessionMessageSnapshot } = await import("../src/lib/session-transcript-updates.ts");
 const { mergeLiveSessionMessages, upsertLiveSessionMessage, projectMessageEnd, removeLiveSessionMessage } = await import("../src/lib/session-transcript.ts");
 const { buildTranscriptEntries } = await import("../src/lib/assistant-turns.ts");
@@ -48,6 +48,7 @@ function reader(read, overrides = {}) {
     activeSessionId: "s",
     messages: [message("tail")],
     sessionHistory: { s: { messageStart: 120, hasMoreBefore: true } },
+    sessionCompactions: {},
     transcriptViews: {},
     retainedSessionIds: ["s"],
     retainedTranscripts: {},
@@ -643,6 +644,36 @@ test("ordinary parent context stays authoritative over tracked live changes", ()
 });
 
 const bookmark = { pinned: false, messageId: "old", offset: -35, scrollTop: 650, windowSize: 100 };
+
+test("历史翻页、搜索和书签保留各页压缩记录，不覆盖实时预算", async () => {
+  const record = (id, throughMessageId = id) => ({
+    id, throughMessageId, summary: `摘要 ${id}`, tokensBefore: 100, createdAt: message(id).createdAt,
+  });
+  for (const mode of ["history", "search", "bookmark"]) {
+    const live = [{ id: "tail", throughMessageId: "tail", contextTokens: 42 }];
+    const r = reader(async (_, options) => {
+      if (options.messageAround) return page([message("old")], { compactions: [record("old")] });
+      if (options.messageBefore === 20 || mode === "history") return page([message("first")], {
+        messageStart: 0, messageEnd: 20, compactions: [record("first"), record("missing")],
+      });
+      return page([message("tail")], {
+        messageStart: 80, messageEnd: 140, hasMoreAfter: false, compactions: [record("old"), record("tail")],
+      });
+    }, { sessionCompactions: { s: live } });
+    if (mode === "search") await r.navigateTranscript(target("old"));
+    if (mode === "bookmark") await r.restoreTranscriptReading("s", bookmark, new AbortController().signal);
+    if (mode !== "history") assert.equal(r.view().compactions[0].summary, "摘要 old");
+    await r.loadTranscriptPage("s", "before");
+    if (mode !== "history") await r.loadTranscriptPage("s", "after");
+    const marks = mergeTranscriptCompactions(r.view().compactions, live);
+    const rows = buildTranscriptEntries(r.visible(), marks).entries.filter((entry) => entry.kind === "compaction");
+    assert.deepEqual(rows.map(({ mark }) => mark.id), mode === "history" ? ["first", "tail"] : ["first", "old", "tail"]);
+    assert.equal(rows.at(-1).mark.contextTokens, 42);
+    if (mode !== "history") assert.equal(rows.at(-1).mark.summary, "摘要 tail");
+    assert.equal(r.get().sessionCompactions.s, live);
+    assert.deepEqual(r.errors, []);
+  }
+});
 test("an evicted reading position loads its message without search focus or live-cache writes", async () => {
   const calls = [];
   const r = reader(async (...args) => { calls.push(args); return page([message("old")]); });

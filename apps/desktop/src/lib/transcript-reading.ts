@@ -1,4 +1,5 @@
-import type { SessionDetail, UiMessage } from "@pi-desktop/shared";
+import { contextCompactionMark, type SessionDetail, type UiMessage } from "@pi-desktop/shared";
+import type { TranscriptCompactionMark } from "./transcript-compaction";
 import { dedupeSessionMessages, upsertLiveSessionMessage } from "./session-transcript";
 import {
   getSessionMessageSnapshot,
@@ -17,6 +18,7 @@ export type TranscriptSearchTarget = {
 /** One renderer reading range, shared by ordinary history and search navigation. */
 export type TranscriptView = {
   messages: UiMessage[];
+  compactions?: TranscriptCompactionMark[];
   messageStart: number;
   messageEnd?: number;
   hasMoreBefore: boolean;
@@ -46,12 +48,40 @@ export function isTranscriptAtLiveTail(
   return Boolean(tailId) && messages.at(-1)?.id === tailId;
 }
 
+export function pageCompactions(session?: Pick<SessionDetail, "compaction" | "compactions"> | null): TranscriptCompactionMark[] {
+  const records = session?.compactions ?? (session?.compaction ? [session.compaction] : []);
+  return records.map((record) => ({ ...contextCompactionMark(record), summary: record.summary }));
+}
+
+/** 同一锚点可有多次压缩。按记录 ID 合并，实时估算优先，历史页补齐摘要。 */
+export function mergeTranscriptCompactions(
+  first?: TranscriptCompactionMark[],
+  second?: TranscriptCompactionMark[],
+): TranscriptCompactionMark[] | undefined {
+  if (!first?.length || first === second) return second;
+  if (!second?.length) return first;
+  const marks = new Map(first.map((mark) => [mark.id, mark]));
+  for (const mark of second) {
+    const previous = marks.get(mark.id);
+    marks.set(mark.id, previous
+      ? {
+          ...previous, ...mark,
+          summary: mark.summary ?? previous.summary,
+          contextTokens: mark.contextTokens ?? previous.contextTokens,
+          contextUsageMessageId: mark.contextUsageMessageId ?? previous.contextUsageMessageId,
+        }
+      : mark);
+  }
+  return [...marks.values()];
+}
+
 export function transcriptViewFromSession(
   session: SessionDetail,
   focus: TranscriptSearchTarget | null = null,
 ): TranscriptView {
   return {
     messages: session.messages,
+    compactions: pageCompactions(session),
     messageStart: session.messageStart ?? 0,
     messageEnd: session.messageEnd,
     hasMoreBefore: session.hasMoreBefore === true,
@@ -210,9 +240,13 @@ export function extendTranscriptView(
       : mergeReadingMessages(view.messages, session.messages);
   const focused = view.messages.find((message) => message.id === view.focus?.messageId);
   const messages = focused ? upsertLiveSessionMessage(merged, focused) : merged;
+  const pageMarks = pageCompactions(session);
   return {
     ...view,
     messages,
+    compactions: direction === "before"
+      ? mergeTranscriptCompactions(pageMarks, view.compactions)
+      : mergeTranscriptCompactions(view.compactions, pageMarks),
     messageStart: Math.min(view.messageStart, session.messageStart ?? 0),
     messageEnd: Math.max(view.messageEnd ?? 0, session.messageEnd ?? 0),
     hasMoreBefore: direction === "before" ? session.hasMoreBefore === true : view.hasMoreBefore,

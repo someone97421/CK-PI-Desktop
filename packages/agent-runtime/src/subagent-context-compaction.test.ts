@@ -218,18 +218,27 @@ async function fixture(options: {
   };
 }
 
+function compactionReceipts(events: AgentEventEnvelope[]) {
+  return events.flatMap(({ event }) => event.type === "message_end" && event.message.toolName === "TaskCompaction"
+    ? [event.message] : []);
+}
+
 describe("subagent context checkpoints", () => {
   it("checkpoints its own context before the request, keeping the brief and the newest instruction", async () => {
     // ~20k tokens of history against a 16k hard limit, under the summary input
     // limit so the summary request itself is still allowed.
     const f = await fixture({ contextWindow: 32_000, maxTokens: 4_096, history: historyWithToolOutput(80_000) });
-    const { run } = f.createRun();
+    const { run, events } = f.createRun();
 
     const result = await run.run();
 
     expect(result.status).toBe("completed");
     expect(result.report).toContain(WORK_TEXT);
     expect(result.contextCompactions).toBe(1);
+    expect(compactionReceipts(events)).toMatchObject([{
+      parentToolCallId: "task-1", toolResult: { details: { generation: 1, summary: SUMMARY_TEXT } },
+    }]);
+    expect(events.some(({ event }) => event.type === "compaction_end")).toBe(false);
     expect(result.report).toContain("checkpointed 1 time");
     // One summary request, then the work request that benefited from it.
     expect(f.summaries).toHaveLength(1);
@@ -249,12 +258,13 @@ describe("subagent context checkpoints", () => {
     // Small enough to stay under the threshold: the provider's own rejection is
     // the only reason to compact.
     const f = await fixture({ contextWindow: 32_000, maxTokens: 4_096, overflowOnce: true });
-    const { run } = f.createRun();
+    const { run, events } = f.createRun();
 
     const result = await run.run();
 
     expect(result.status).toBe("completed");
     expect(result.contextCompactions).toBe(1);
+    expect(compactionReceipts(events)).toHaveLength(1);
     expect(f.works).toHaveLength(2);
     expect(f.summaries).toHaveLength(1);
     expect(f.works[1].model).toBe(f.works[0].model);
@@ -270,7 +280,7 @@ describe("subagent context checkpoints", () => {
       maxTokens: 1_024,
       history: historyWithToolOutput(24_000),
     });
-    const { run, agent } = f.createRun();
+    const { run, agent, events } = f.createRun();
 
     const result = await run.run();
 
@@ -281,6 +291,7 @@ describe("subagent context checkpoints", () => {
     expect(f.works).toHaveLength(1);
     expect(JSON.stringify(agent.state.messages)).not.toContain("x".repeat(24_000));
     expect(result.contextCompactions).toBeUndefined();
+    expect(compactionReceipts(events).map(row => row.toolResult)).toEqual([{ details: { generation: 1 } }]);
   });
 
   it("rejects an oversized system prompt before sending any request", async () => {

@@ -6963,7 +6963,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
             id: this.sessionId, messageLimit: around ? 1 : 20, contentLimit: around ? 256 * 1024 : 2000,
             ...(around ? { messageAround: around } : typeof params.beforeMessage === "number" ? { messageBefore: params.beforeMessage } : {}),
           });
-          const rows = (response.session?.messages ?? []).filter((message) => typeof message.parentToolCallId === "string" && (record.parentToolCallIds ?? [record.parentToolCallId]).includes(message.parentToolCallId) &&
+          const rows = (response.session?.messages ?? []).filter((message) => message.toolName !== "TaskCompaction" &&
+            typeof message.parentToolCallId === "string" && (record.parentToolCallIds ?? [record.parentToolCallId]).includes(message.parentToolCallId) &&
             (!around || message.id === around || message.toolCallId === around));
           const offset = typeof params.offset === "number" ? params.offset : 0;
           details.history = rows.map((message) => {

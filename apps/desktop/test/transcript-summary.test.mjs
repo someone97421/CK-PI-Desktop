@@ -24,6 +24,29 @@ const entry = (messages) => ({ kind: "assistant-turn", id: "turn", parts: messag
 const commentarySignature = JSON.stringify({ v: 1, id: "msg_progress", phase: "commentary" });
 const textBlock = (text, signature) => ({ type: "text", length: text.length, signature });
 
+test("压缩记录跟随任务状态展示，隐藏锚点与同一条消息上的多次压缩都不丢失", () => {
+  const marks = ["hidden", "reply", "reply"].map((throughMessageId, index) => ({
+    id: `cp-${index}`, throughMessageId, generation: index + 1, summarized: true, summary: `摘要${index}`,
+  }));
+  for (const status of ["running", "completed", "aborted", "failed"]) {
+    const task = { id: "task", status, finalMessageId: "reply" };
+    const { entries } = buildTranscriptEntries([
+      message("user", "问题", { role: "user", task }),
+      message("hidden", "", { role: "system", modelSystem: {}, taskId: task.id }),
+      message("reply", "回答", { status: "complete", taskId: task.id }),
+    ], marks);
+    const turn = entries.find(item => item.kind === "assistant-turn");
+    const { process, responses } = projectTurnProcess(turn);
+    const [shown, hidden] = status === "running" ? [process, responses] : [responses, process];
+    assert.deepEqual(shown.filter(part => part.kind === "compaction").map(part => part.mark), marks);
+    assert.ok(!hidden.some(part => part.kind === "compaction"));
+    if (status === "completed") {
+      assert.deepEqual(responses.map(part => part.mark?.id ?? part.message.id), ["cp-0", "reply", "cp-1", "cp-2"]);
+      assert.equal(getAssistantTurnContent(turn), "回答");
+    }
+  }
+});
+
 test("Responses commentary alone is progress, not thinking, an answer or an action target", () => {
   const content = "Checking the files 🔍.";
   const providerReplay = { version: 1, blocks: [textBlock(content, commentarySignature)] };

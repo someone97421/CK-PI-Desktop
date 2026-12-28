@@ -73,7 +73,7 @@ export type AssistantTurnSummary = {
   streaming: boolean;
   hasContent: boolean;
   process: AssistantTurnPart[];
-  responses: Extract<AssistantTurnPart, { kind: "message" }>[];
+  responses: Extract<AssistantTurnPart, { kind: "message" | "compaction" }>[];
   lastActivityPart?: AssistantTurnPart;
 };
 
@@ -243,7 +243,9 @@ export function getAssistantTurnSummary(entry: AssistantTurnEntry): AssistantTur
     ? last : undefined;
   for (const part of entry.parts) {
     if (part.kind === "compaction") {
-      result.process.push(part);
+      // 任务结束后过程默认收起，压缩分隔行仍按原顺序与最终答复一起显示。
+      if (entry.task && entry.task.status !== "running") result.responses.push(part);
+      else result.process.push(part);
       continue;
     }
     if (part.kind === "activity") {
@@ -336,7 +338,8 @@ export function getAssistantTurnSummary(entry: AssistantTurnEntry): AssistantTur
 /** Do not retain duplicated reply text in the session-wide projection cache. */
 export function getAssistantTurnContent(entry: AssistantTurnEntry): string {
   const summary = getAssistantTurnSummary(entry);
-  if (entry.task) return summary.responses.map((part) => part.message.content).join("\n\n");
+  if (entry.task) return summary.responses.filter(part => part.kind === "message")
+    .map(part => part.message.content).join("\n\n");
   return summary.messages
     .map((message) => messageContentFacts(projectAssistantCommentary(message)?.reply.message ?? message).trimmedContent)
     .filter(Boolean)

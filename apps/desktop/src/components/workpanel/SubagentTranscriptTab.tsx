@@ -3,6 +3,8 @@ import { liveSubagentOutcome } from "../../lib/subagent-live";
 import { SubagentIssueNotice } from "../../features/chat/transcript/SubagentIssueNotice";
 import { useTranslation } from "react-i18next";
 import { AssistantTurnBody } from "../../features/chat/transcript/AssistantTurnBody";
+import { CompactionRow } from "../../features/chat/transcript/CompactionRow";
+import { CompactionDisclosureProvider } from "../../features/chat/transcript/compaction-disclosure";
 import { CollapsibleUserText } from "../../features/chat/transcript/CollapsibleUserText";
 import { TranscriptDisclosureProvider } from "../../features/chat/transcript/disclosure";
 import { delegateAgentName } from "../../features/chat/transcript/model";
@@ -33,7 +35,9 @@ export function SubagentTranscriptTab({ delegationId, selection }: Props) {
   return (
     <SlotSessionProvider sessionId={sessionId}>
       <TranscriptDisclosureProvider key={JSON.stringify([sessionId, delegationId])} sessionId={sessionId} delegationId={delegationId}>
-        <SubagentTranscriptSurface sessionId={sessionId} delegationId={delegationId} selection={selection} />
+        <CompactionDisclosureProvider visibleSessionId={sessionId}>
+          <SubagentTranscriptSurface sessionId={sessionId} delegationId={delegationId} selection={selection} />
+        </CompactionDisclosureProvider>
       </TranscriptDisclosureProvider>
     </SlotSessionProvider>
   );
@@ -160,7 +164,9 @@ function SubagentTranscriptSurface({ sessionId, delegationId, selection }: Props
                           </div>
                         </div>
                       </div>
-                      {turn.timeline.map((item) => item.kind === "guidance" ? (
+                      {turn.timeline.map((item) => item.kind === "compaction" ? (
+                        <CompactionRow key={item.mark.id} mark={item.mark} />
+                      ) : item.kind === "guidance" ? (
                         <SubagentGuidanceMessage key={item.id} guide={item.guide} messageId={item.id} />
                       ) : (
                         <div className="message-row assistant assistant-turn" key={`reply-${item.entry.id}`}>

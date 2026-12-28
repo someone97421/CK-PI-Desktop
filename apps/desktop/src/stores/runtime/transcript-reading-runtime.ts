@@ -41,6 +41,7 @@ export function createTranscriptReadingRuntime({ get, set }: StoreAccess, read: 
           state.activeSessionId === sessionId
             ? state.messages
             : (state.retainedTranscripts[sessionId] ?? EMPTY_TRANSCRIPT),
+        compactions: state.sessionCompactions?.[sessionId],
         messageStart: state.sessionHistory[sessionId]?.messageStart ?? 0,
         hasMoreBefore: state.sessionHistory[sessionId]?.hasMoreBefore === true,
         hasMoreAfter: false,

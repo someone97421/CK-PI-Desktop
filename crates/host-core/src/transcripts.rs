@@ -1315,21 +1315,18 @@ pub(crate) fn read_transcript_snapshot_window(
             {
                 picked.push(active);
             }
-            let window_end = if end == total && end > start {
-                snapshot_end.map_or(layout.file_len, |end| end.saturating_sub(1))
+            // 页尾消息之后、下一条消息之前可能连续压缩多次，均属于本页。
+            let window_end = if end == total {
+                snapshot_end.unwrap_or(layout.file_len)
             } else {
-                layout
-                    .message_offsets
-                    .get(end.saturating_sub(1))
-                    .copied()
-                    .unwrap_or(window_start)
+                layout.message_offsets[end]
             };
             picked.extend(
                 layout
                     .compaction_offsets
                     .iter()
                     .copied()
-                    .filter(|offset| *offset >= window_start && *offset <= window_end),
+                    .filter(|offset| *offset >= window_start && *offset < window_end),
             );
         }
         picked
@@ -2314,7 +2311,9 @@ mod tests {
     fn layout_tail_window_keeps_trailing_compactions_after_restart() {
         let dir = tempdir().unwrap();
         append_message(dir.path(), "s1", "now", &record("m1", "one")).unwrap();
-        append_compaction(dir.path(), "s1", "now", &compaction()).unwrap();
+        let mut first = compaction();
+        first.through_message_id = "m1".into();
+        append_compaction(dir.path(), "s1", "now", &first).unwrap();
         append_message(dir.path(), "s1", "now", &record("m2", "two")).unwrap();
         let mut latest = compaction();
         latest.id = "cp2".into();
@@ -2330,7 +2329,7 @@ mod tests {
             let layout = refresh_layout(dir.path(), "s1", TranscriptLayout::default()).unwrap();
             for start in [0, 1] {
                 let read =
-                    read_transcript_window_with_layout(dir.path(), "s1", &layout, start, Some(100))
+                    read_transcript_window_with_layout(dir.path(), "s1", &layout, start, Some(2 - start))
                         .unwrap();
                 assert_eq!(read.compactions.len(), 3);
                 assert_eq!(read.compactions.last().unwrap().id, "cp3");
@@ -2341,7 +2340,8 @@ mod tests {
             }
             let middle =
                 read_transcript_window_with_layout(dir.path(), "s1", &layout, 0, Some(1)).unwrap();
-            assert!(middle.compactions.is_empty());
+            assert_eq!(middle.compactions.len(), 1);
+            assert_eq!(middle.compactions[0].id, first.id);
             let empty =
                 read_transcript_window_with_layout(dir.path(), "s1", &layout, 1, Some(0)).unwrap();
             assert!(empty.messages.is_empty());
@@ -2349,6 +2349,10 @@ mod tests {
                 .compactions
                 .iter()
                 .all(|checkpoint| checkpoint.id != "cp2" && checkpoint.id != "cp3"));
+            if layout.message_count() == 2 {
+                // 第二次读取时，原来的尾页变成中间页，仍应保留 m2 后的两次压缩。
+                append_message(dir.path(), "s1", "now", &record("m3", "three")).unwrap();
+            }
         }
     }
 

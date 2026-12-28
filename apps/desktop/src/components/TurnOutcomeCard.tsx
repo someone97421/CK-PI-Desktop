@@ -29,7 +29,7 @@ export function TurnOutcomeCard({
 
   if (!result || result.status === "completed") return null;
 
-  const tail = latestTurnMessages(messages);
+  const tail = latestTurnMessages(messages).filter(message => message.toolName !== "TaskCompaction");
   const hasInlineError = tail.some((message) => Boolean(message.error));
   if (hasInlineError) return null;
 

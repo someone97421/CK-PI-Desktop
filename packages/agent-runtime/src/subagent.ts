@@ -1052,18 +1052,24 @@ export class SubagentRun {
       }
     }
 
-    if (summary === undefined) {
-      if (this.installDegradedContext(source, budget)) return "compacted";
+    const summarized = summary !== undefined && this.installCheckpoint(summary, preparation.retainedTail, budget);
+    if (!summarized && !this.installDegradedContext(source, budget)) {
       this.contextFailure = subagentContextOverflowError(this.provider.modelId);
       return "failed";
     }
-
-    if (!this.installCheckpoint(summary, preparation.retainedTail, budget)) {
-      if (this.installDegradedContext(source, budget)) return "compacted";
-      this.contextFailure = subagentContextOverflowError(this.provider.modelId);
-      return "failed";
-    }
-    this.contextCompactions += 1;
+    // 只写子任务时间线，不触发主会话的压缩事件，也不把回执加入模型上下文。
+    const id = `subagent-compaction:${randomUUID()}`;
+    const details = {
+      generation: this.contextCompactions + 1,
+      ...(summarized ? { summary, modelId: binding.provider.modelId, providerId: binding.provider.id } : {}),
+    };
+    if (summarized) this.contextCompactions += 1;
+    this.emit({ type: "message_end", message: {
+      id, role: "tool", toolName: "TaskCompaction", toolCallId: id,
+      parentToolCallId: this.opts.parentToolCallId, agentName: this.opts.definition.name,
+      createdAt: nowIso(), status: "complete", toolStatus: "success", content: "",
+      toolResult: { details },
+    } });
     return "compacted";
   }
 

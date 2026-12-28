@@ -161,7 +161,8 @@ function collectSubagentRuns(
   const runs = new Map<string, SubagentRun>();
   for (const message of messages) {
     const parent = message.parentToolCallId;
-    if (!parent) continue;
+    // 压缩回执只展示在子代理自己的时间线，不当作主任务下的工具操作。
+    if (!parent || message.toolName === "TaskCompaction") continue;
     let run = runs.get(parent);
     if (!run) {
       run = { items: [] };
@@ -386,14 +387,28 @@ export function buildTranscriptEntries(
     appendAssistantTurnMessage(current, message, delegate, scripts.children.get(message));
   };
 
+  const appendCompactions = (message: UiMessage) => {
+    const marks = anchored.get(message.id);
+    if (!marks) return;
+    const currentTask = taskTurns.get(message.taskId ?? message.task?.id ?? "");
+    if (!currentTask) closeTurn();
+    for (const mark of marks) {
+      (currentTask?.parts ?? entries).push({ kind: "compaction", mark });
+    }
+  };
+
   let previousRootTurnId: string | undefined;
   const requests = new Map<string, AssistantTurnEntry[]>();
   const delivered = new Set<string>();
   for (const message of messages) {
-    if (message.parentToolCallId || scripts.attached.has(message)) continue;
+    if (message.parentToolCallId) continue;
     const isVisible = isVisibleMessage(message);
     const isHiddenMetrics = !isVisible && isHiddenMetricsAssistantMessage(message);
-    if (!isVisible && !isHiddenMetrics) continue;
+    // 隐藏的是消息本身，不是已写入的压缩记录。
+    if (scripts.attached.has(message) || (!isVisible && !isHiddenMetrics)) {
+      appendCompactions(message);
+      continue;
+    }
 
     const rootTurnId = typeof message.turnId === "string" ? message.turnId.trim() : undefined;
     const source = continuationSource(message);
@@ -425,17 +440,7 @@ export function buildTranscriptEntries(
       appendMessage(message);
     }
     if (turn && segments && segments.at(-1) !== turn) segments.push(turn);
-    const marks = anchored.get(message.id);
-    if (!marks) continue;
-    const currentTask = taskTurns.get(message.taskId ?? message.task?.id ?? "");
-    if (currentTask) {
-      for (const mark of marks) currentTask.parts.push({ kind: "compaction", mark });
-      continue;
-    }
-    // The row is a divider, so whatever turn it lands inside ends there and the
-    // next assistant fragment opens a new one.
-    closeTurn();
-    for (const mark of marks) entries.push({ kind: "compaction", mark });
+    appendCompactions(message);
   }
   closeTurn();
 

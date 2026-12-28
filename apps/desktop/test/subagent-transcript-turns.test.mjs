@@ -24,6 +24,36 @@ function taskCall(id, task, extra = {}) {
   });
 }
 
+test("并行子代理的压缩各自计次，续跑保留顺序，不出现在主聊天和工具列表", async () => {
+  const { buildTranscriptEntries } = await import("../src/lib/assistant-turns.ts");
+  const compact = (id, parentToolCallId, summary) => message(id, "", {
+    role: "tool", toolName: "TaskCompaction", toolCallId: id, parentToolCallId,
+    toolResult: { details: { generation: 1, summary } },
+  });
+  const messages = [
+    taskCall("task-a", "任务 A", { toolResult: { delegationId: "a" } }),
+    taskCall("task-b", "任务 B", { toolResult: { delegationId: "b" } }),
+    message("before", "之前", { role: "assistant", parentToolCallId: "task-a" }),
+    compact("cp-a", "task-a"), compact("cp-b", "task-b", "摘要 B"),
+    message("after", "之后", { role: "assistant", parentToolCallId: "task-a" }),
+    taskCall("resume", "继续", { toolArgs: { resume: "task-a" }, toolResult: { delegationId: "a" } }),
+    compact("cp-resume", "resume", "摘要 A"),
+  ];
+  const [start, resumed] = buildSubagentTranscript(messages, "a").turns;
+  assert.deepEqual(start.timeline.map(item => item.kind), ["reply", "compaction", "reply"]);
+  assert.equal(start.timeline[1].mark.fallback, "retained_tail");
+  assert.equal(resumed.timeline[0].mark.generation, 2);
+  assert.equal(resumed.timeline[0].mark.summary, "摘要 A");
+  const [other] = buildSubagentTranscript(messages, "b").turns;
+  assert.equal(other.timeline[0].mark.generation, 1);
+  assert.equal(other.timeline[0].mark.summary, "摘要 B");
+  assert.equal(other.timeline[0].mark.summaryTokens, 1);
+  const { entries, visible } = buildTranscriptEntries(messages);
+  assert.ok(!visible.some(row => row.toolName === "TaskCompaction"));
+  assert.ok(!entries.some(entry => entry.kind === "compaction"));
+  assert.ok(!entries[0].parts[0].items.some(item => item.delegate?.items.some(row => row.message.toolName === "TaskCompaction")));
+});
+
 test("one Task call becomes one user turn followed by the delegate's rows", () => {
   const messages = [
     taskCall("call-1", "Find all call sites of resize()", {

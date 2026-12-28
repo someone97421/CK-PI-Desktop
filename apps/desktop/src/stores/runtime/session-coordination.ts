@@ -5,13 +5,13 @@ import type {
   UiMessage,
 } from "@pi-desktop/shared";
 import {
-  contextCompactionMark,
   appDefaultThinkingLevel,
   normalizeBaseMode,
 } from "@pi-desktop/shared";
 import { thinkingLevelForProvider, thinkingProviderForModel } from "../../features/chat/composer/model";
 import { useExpertsStore } from "../../features/experts/experts-store";
 import { api } from "../../lib/api";
+import { pageCompactions } from "../../lib/transcript-reading";
 import { sameComposerModelId } from "../../lib/composer-models";
 import { scheduleHomeDraftAdopt } from "../../lib/composer-draft-cache";
 import { activeComposerDraftKey } from "../../lib/temporary-drafts";
@@ -176,10 +176,7 @@ export function createSessionCoordination({
       | null
       | undefined,
   ): void {
-    const records =
-      session?.compactions ??
-      (session?.compaction ? [session.compaction] : []);
-    const marks = records.map((record) => ({ ...contextCompactionMark(record), summary: record.summary }));
+    const marks = pageCompactions(session);
     set((state) => ({
       sessionCompactions:
         marks.length > 0

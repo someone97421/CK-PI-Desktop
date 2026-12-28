@@ -27,7 +27,7 @@ import { reuseReadonlyMap } from "../../../lib/assistant-turns";
 import { activeRequestEntries, liveHistoryTurnId } from "../../../lib/turn-process";
 import { useTranscriptScroll } from "./hooks/useTranscriptScroll";
 import { useTranscriptContinuation } from "../../../hooks/use-transcript-continuation";
-import type { TranscriptSearchTarget } from "../../../lib/transcript-reading";
+import { mergeTranscriptCompactions, type TranscriptSearchTarget } from "../../../lib/transcript-reading";
 import type { RestoreTranscriptReading } from "../../../hooks/use-transcript-reading-position";
 import { TranscriptSearchContext } from "../../../lib/transcript-search-context";
 import { DisclosureAnchorContext } from "../../../lib/disclosure-anchor-context";
@@ -165,8 +165,15 @@ function TranscriptBody({
   const agentActivity = useAppStore((state) =>
     sessionId ? state.agentStatuses[sessionId]?.activity : undefined,
   );
-  const compactions = useAppStore((state) =>
+  const readingCompactions = useAppStore((state) =>
+    sessionId ? state.transcriptViews[sessionId]?.compactions : undefined,
+  );
+  const liveCompactions = useAppStore((state) =>
     sessionId ? state.sessionCompactions[sessionId] : undefined,
+  );
+  const compactions = useMemo(
+    () => mergeTranscriptCompactions(readingCompactions, liveCompactions),
+    [readingCompactions, liveCompactions],
   );
   const {
     scrollRef,

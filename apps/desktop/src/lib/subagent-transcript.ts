@@ -1,4 +1,4 @@
-import type { UiMessage } from "@pi-desktop/shared";
+import { checkpointGeneration, estimateSummaryTokens, type ContextCompactionMark, type UiMessage } from "@pi-desktop/shared";
 import { subagentGuidance } from "./subagent-guidance";
 import { buildDelegationReply, messageThinking, type SubagentRunItem } from "./assistant-turns";
 import { delegationIdForMessage } from "./subagent-panel";
@@ -58,9 +58,10 @@ export function hasSubagentHistoryStart(messages: readonly UiMessage[], delegati
   return Boolean(first && !resumeTarget(first));
 }
 
-function buildSubagentTimeline(callId: string, messages: readonly UiMessage[]) {
+function buildSubagentTimeline(callId: string, messages: readonly UiMessage[], compactions: ReadonlyMap<string, ContextCompactionMark>) {
   type Item =
     | { kind: "reply"; entry: ReturnType<typeof buildDelegationReply> }
+    | { kind: "compaction"; mark: ContextCompactionMark }
     | { kind: "guidance"; id: string; guide: NonNullable<ReturnType<typeof subagentGuidance>> };
   const timeline: Item[] = [];
   let start = 0;
@@ -71,9 +72,11 @@ function buildSubagentTimeline(callId: string, messages: readonly UiMessage[]) {
   };
   for (const [index, message] of messages.entries()) {
     const guide = subagentGuidance(message);
-    if (!guide) continue;
+    const mark = compactions.get(message.id);
+    if (!guide && !mark) continue;
     appendReply(index);
-    timeline.push({ kind: "guidance", id: message.id, guide });
+    if (mark) timeline.push({ kind: "compaction", mark });
+    else if (guide) timeline.push({ kind: "guidance", id: message.id, guide });
     start = index + 1;
     replyId = message.id;
   }
@@ -90,12 +93,26 @@ export function buildSubagentTranscript(messages: readonly UiMessage[], delegati
   }));
   const turnsByCallId = new Map(turns.map((turn) => [turn.call.toolCallId || turn.call.id, turn]));
   let agentName: string | undefined;
+  const compactions = new Map<string, ContextCompactionMark>();
+  let generation = 0;
   for (const message of messages) {
     if (!message.parentToolCallId) continue;
     const turn = turnsByCallId.get(message.parentToolCallId);
     if (!turn) continue;
     agentName ||= message.agentName;
     turn.messages.push(message);
+    if (message.toolName === "TaskCompaction") {
+      const details = toolResultPayload(message) as Partial<ContextCompactionMark> | undefined;
+      const summary = typeof details?.summary === "string" ? details.summary : "";
+      // 快照只统计成功摘要；时间线还包括无摘要的降级换窗，续跑时接着编号。
+      generation = Math.max(generation + 1, checkpointGeneration(details));
+      compactions.set(message.id, {
+        id: message.id, throughMessageId: message.id, createdAt: message.createdAt, generation,
+        summarized: Boolean(summary), summaryTokens: estimateSummaryTokens(summary),
+        ...(summary ? { summary, modelId: details?.modelId, providerId: details?.providerId } : { fallback: "retained_tail" }),
+      });
+      continue;
+    }
     if (message.role === "tool") {
       turn.rows.push({ kind: "tool", message });
       continue;
@@ -112,6 +129,6 @@ export function buildSubagentTranscript(messages: readonly UiMessage[], delegati
       }
     }
   }
-  const projected = turns.map((turn) => ({ ...turn, timeline: buildSubagentTimeline(turn.call.id, turn.messages) }));
+  const projected = turns.map((turn) => ({ ...turn, timeline: buildSubagentTimeline(turn.call.id, turn.messages, compactions) }));
   return { agentName, turns: projected, selectedTurn: projected.find(({ call }) => call === selected) };
 }
