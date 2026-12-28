@@ -18,24 +18,29 @@ test("首页媒体播放、插件动画切换、指针坐标及异常回退", {
   t.after(() => rm(temp, { recursive: true, force: true }));
   const src = join(root, "apps/desktop/src");
   await copyFile(join(src, "styles/chat-shell.css"), join(temp, "home.css"));
+  await copyFile(join(src, "styles/chrome.css"), join(temp, "chrome.css"));
   await build({
     stdin: { resolveDir: src, loader: "tsx", contents: `
       import { createRoot } from "react-dom/client";
       import { flushSync } from "react-dom";
       import { HomeMascotLogo } from "./components/HomeMascotLogo";
       import { slotRegistry } from "./plugins/renderer-slots/registry";
+      const motion = Object.assign(new EventTarget(), { matches: false });
+      window.matchMedia = () => motion;
       let focused = false, hidden = false, playing = false;
       document.hasFocus = () => focused;
       Object.defineProperty(document, "hidden", { get: () => hidden });
       HTMLVideoElement.prototype.play = async () => { playing = true; };
       HTMLVideoElement.prototype.pause = () => { playing = false; };
-      HTMLCanvasElement.prototype.getContext = () => null;
       const root = createRoot(document.querySelector("main"));
       const render = (home) => {
         window.home = home;
         flushSync(() => root.render(<HomeMascotLogo />));
       };
+      const hasOrb = () => !!document.querySelector(".home-mascot-logo .startup-orb-light") && !document.querySelector("#orbit");
       window.probe = () => {
+        render(null);
+        const defaultOrb = hasOrb();
         render({ mimeType: "video/webm", url: "demo.webm" });
         const video = document.querySelector("video");
         const states = [playing];
@@ -53,19 +58,22 @@ test("首页媒体播放、插件动画切换、指针坐标及异常回退", {
         const sameVideo = video === document.querySelector("video");
         const fail = (node) => {
           flushSync(() => node.dispatchEvent(new Event("error")));
-          return [document.images[0].src.split("/").pop(), document.querySelector(".home-liquid-ring").disabled];
+          return hasOrb();
         };
         const videoFallback = fail(video);
         document.documentElement.dataset.theme = "light";
         render({ mimeType: "image/png", url: "demo.png" });
         const image = document.images[0].getAttribute("src");
         const imageFallback = fail(document.images[0]);
-        return { states, size, sameVideo, autoplay: video.autoplay, videoFallback, image, imageFallback };
+        const field = document.querySelector(".startup-orb-field");
+        const rect = field.getBoundingClientRect();
+        window.dispatchEvent(new PointerEvent("pointermove", { clientX: rect.right + 50, clientY: rect.top + rect.height / 2 }));
+        const gaze = field.style.getPropertyValue("--gaze-x");
+        const orbWidth = Math.round(field.querySelector(".startup-orb-body").getBoundingClientRect().width);
+        return { defaultOrb, gaze, orbWidth, states, size, sameVideo, autoplay: video.autoplay, videoFallback, image, imageFallback };
       };
       window.pluginProbe = async () => {
         let props, renders = 0, unusedLoads = 0;
-        const motion = Object.assign(new EventTarget(), { matches: false });
-        window.matchMedia = () => motion;
         const register = (component) => slotRegistry.register("demo", { slot: "homeMascot", id: "orbit", component }, []);
         const unused = slotRegistry.register("other", { slot: "homeMascot", id: "orbit", load: async () => {
           unusedLoads++;
@@ -102,16 +110,15 @@ test("首页媒体播放、插件动画切换、指针坐标及异常回退", {
         motion.matches = true;
         flushSync(() => motion.dispatchEvent(new Event("change")));
         const reduced = [props.reducedMotion, props.active];
-        const ring = () => !!document.querySelector(".home-liquid-ring") && !document.querySelector("#orbit");
         flushSync(() => dispose());
-        const unloaded = ring();
+        const unloaded = hasOrb();
         let broken;
         flushSync(() => { broken = register(() => { throw new Error("demo"); }); });
-        const fallback = ring();
+        const fallback = hasOrb();
         flushSync(() => { broken(); register(() => <canvas id="orbit" />); });
         const recovered = !!document.querySelector("#orbit");
         select("builtin");
-        const builtin = ring();
+        const builtin = hasOrb() && document.querySelector(".startup-orb-field").dataset.paused === "true";
         select("media");
         const restored = document.images[0].getAttribute("src");
         await Promise.resolve();
@@ -121,7 +128,6 @@ test("首页媒体播放、插件动画切换、指针坐标及异常回退", {
     ` },
     bundle: true, jsx: "automatic", outfile: join(temp, "probe.js"),
     alias: { "@pi-desktop/plugin-sdk": join(root, "packages/plugin-sdk/src/index.ts") },
-    loader: { ".webp": "file" }, assetNames: "[name]",
     define: { "process.env.NODE_ENV": '"production"' },
     plugins: [{
       name: "home-fixture",
@@ -136,7 +142,7 @@ test("首页媒体播放、插件动画切换、指针坐标及异常回退", {
     }],
   });
   await writeFile(join(temp, "index.html"),
-    '<!doctype html><link rel="stylesheet" href="home.css"><main></main><script src="probe.js"></script>');
+    '<!doctype html><link rel="stylesheet" href="chrome.css"><link rel="stylesheet" href="home.css"><main></main><script src="probe.js"></script>');
   await writeFile(join(temp, "main.cjs"), `
     const { app, BrowserWindow } = require("electron");
     const assert = require("node:assert/strict");
@@ -148,7 +154,8 @@ test("首页媒体播放、插件动画切换、指针坐标及异常回退", {
       assert.deepEqual(await win.webContents.executeJavaScript("window.probe()"), {
         states: [false, true, false, false, false, true, false, false, false, true],
         size: [192, 192], sameVideo: true, autoplay: false,
-        videoFallback: ["home-mascot.webp", true], image: "demo.png", imageFallback: ["home-mascot-light.webp", true],
+        defaultOrb: true, gaze: "11px", orbWidth: 146,
+        videoFallback: true, image: "demo.png", imageFallback: true,
       });
       assert.deepEqual(await win.webContents.executeJavaScript("window.pluginProbe()"), {
         saved: "saved.png", initial: [192, "light", true, 192, 192, null],

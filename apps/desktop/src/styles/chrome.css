@@ -76,20 +76,26 @@
 }
 
 .startup-orb {
-  position: relative;
-  z-index: 1;
+  display: grid;
+  place-content: center;
   width: 80px;
   height: 80px;
   animation: startup-mark-in var(--motion-duration-slow) var(--motion-ease-out) both;
 }
 
-/* 只在光团周围接收指针，外侧仍留给原生窗口拖动。 */
 .startup-orb-field {
-  position: absolute;
-  inset: -160px;
   display: grid;
-  place-items: center;
-  -webkit-app-region: no-drag;
+  place-content: center;
+  pointer-events: none;
+}
+
+.startup-orb-field[data-paused="true"] .startup-orb-body,
+.startup-orb-field[data-paused="true"] .startup-orb-body::after,
+.startup-orb-field[data-paused="true"] .startup-orb-light::before,
+.startup-orb-field[data-paused="true"] .startup-orb-light > span,
+.startup-orb-field[data-paused="true"] .startup-orb-light > i,
+.startup-orb-field[data-paused="true"] .startup-orb-light::after {
+  animation-play-state: paused;
 }
 
 .startup-orb-body {
@@ -141,13 +147,22 @@
     startup-orb-sway 17.9s ease-in-out -2.1s infinite alternate;
 }
 
-/* 稳住脸部底色，只让轮廓透出分离的色光。 */
-.startup-orb-body::before {
-  content: "";
+/* 内芯和三层色光一起虚化，不在滤镜外叠固定的圆形色块。 */
+.startup-orb-light > i {
   position: absolute;
   inset: 0;
   z-index: 1;
-  background: radial-gradient(circle, #ffdcfa 0%, #fbd4ff 46%, transparent 72%);
+  clip-path: var(--orb-outline);
+  background: radial-gradient(ellipse 46% 41%, #ffdef6 5%, #ffdcfbda 38%, transparent 94%);
+  animation:
+    startup-orb-flow 13.1s ease-in-out -4s infinite reverse,
+    startup-orb-core 8.7s ease-in-out infinite alternate;
+}
+
+@keyframes startup-orb-core {
+  0% { transform: translate(-3px, 2px) rotate(-24deg) scale(0.95, 1.12); }
+  54% { transform: translate(2px, -3px) rotate(32deg) scale(1.13, 0.94); }
+  100% { transform: translate(3px, 3px) rotate(75deg) scale(0.98, 1.08); }
 }
 
 .startup-orb-body::after {
@@ -383,6 +398,7 @@
   .startup-orb-body,
   .startup-orb-light::before,
   .startup-orb-light > span,
+  .startup-orb-light > i,
   .startup-orb-light::after,
   .startup-orb-body::after {
     animation: none;

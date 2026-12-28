@@ -8,8 +8,7 @@ import { IconSparkles } from "../icons";
 import { Button, HelpIcon, Select } from "../ui";
 import { SettingsCard, SettingsRange, SettingsRow } from "../../features/settings/primitives";
 import defaultIcon from "../../assets/brand/logo-dark.png";
-import { useThemeMode } from "../../hooks/use-theme-mode";
-import { homeRingPosters } from "../HomeMascotLogo";
+import { GlowOrb } from "../GlowOrb";
 
 type Action = `${AppearanceMediaKind}:choose` | `${AppearanceMediaKind}:reset` | "icon:apply";
 
@@ -19,7 +18,6 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
 }) {
   const { t } = useTranslation();
   const media = useAppearanceMedia();
-  const defaultHome = homeRingPosters[useThemeMode()];
   const mascots = useSlotEntries("homeMascot");
   const preferred = settings.homeMascotSource ?? "media";
   const source = preferred === "media" && !media.home ? "builtin" : preferred;
@@ -88,7 +86,6 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
       {(["icon", "home"] as const).map((kind) => {
         const asset = kind === "home" && source !== "media" ? null : media[kind];
         const previewFailed = !!asset && failedPreviews[kind] === asset.url;
-        const previewUrl = asset && !previewFailed ? asset.url : kind === "home" ? defaultHome : defaultIcon;
         const onPreviewError = () => {
           if (asset) setFailedPreviews((current) => ({ ...current, [kind]: asset.url }));
         };
@@ -101,10 +98,12 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
             <div className="appearance-media-preview" aria-hidden="true">
               {kind === "home" && plugin ? (
                 <IconSparkles size={22} />
+              ) : kind === "home" && (!asset || previewFailed) ? (
+                <GlowOrb size={40} active={false} />
               ) : asset?.mimeType.startsWith("video/") && !previewFailed ? (
                 <video key={asset.url} src={asset.url} autoPlay muted loop playsInline disablePictureInPicture onError={onPreviewError} />
               ) : (
-                <img src={previewUrl} alt="" onError={onPreviewError} />
+                <img src={asset && !previewFailed ? asset.url : defaultIcon} alt="" onError={onPreviewError} />
               )}
             </div>
             <div className="appearance-media-copy">
@@ -112,7 +111,7 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
               {kind === "home" ? (
                 <Select className="appearance-mascot-source" aria-label={title} disabled={!!busy}
                   value={source} onChange={(event) => selectSource(event.target.value)}>
-                  <option value="builtin">{t("settings.homeRing")}</option>
+                  <option value="builtin">{t("settings.homeOrb")}</option>
                   <option value="media">{media.home?.originalName ?? t("settings.homePickMedia")}</option>
                   {source !== "builtin" && source !== "media" && !plugin && (
                     <option disabled value={source}>{t("settings.homePluginUnavailable", { id: source })}</option>

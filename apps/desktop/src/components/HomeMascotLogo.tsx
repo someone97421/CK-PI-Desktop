@@ -1,16 +1,13 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { PluginHomeMascotSlotProps } from "@pi-desktop/plugin-sdk";
 import type { SlotEntry } from "../plugins/renderer-slots/registry";
 import { SlotBoundary, slotElement, useSlotEntries } from "../plugins/renderer-slots/use-slots";
-import { useTranslation } from "react-i18next";
 import { useAppStore } from "../stores/app-store";
 import { useAppearanceMedia } from "../lib/appearance-media";
 import { useThemeMode } from "../hooks/use-theme-mode";
-import darkPoster from "../assets/brand/home-mascot.webp";
-import lightPoster from "../assets/brand/home-mascot-light.webp";
-import { createLiquidRing } from "./liquid-ring";
-
-export const homeRingPosters = { dark: darkPoster, light: lightPoster };
+import { GlowOrb } from "./GlowOrb";
+import { splitOrb } from "./orb-split";
 
 function watchPlayback(update: () => void) {
   update();
@@ -24,95 +21,13 @@ function watchPlayback(update: () => void) {
   };
 }
 
-function LiquidRing({ size, visible }: { size: number; visible: boolean }) {
-  const { t } = useTranslation();
-  const theme = useThemeMode();
-  const mascotUrl = homeRingPosters[theme];
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const tap = useRef({ angle: 0, at: -2000 });
-  const [ready, setReady] = useState(false);
-  // 小尺寸保留细高光，大尺寸和高分屏限制实际绘制面积。
-  const pixels = Math.min(448, Math.round(size * Math.max(1.5, window.devicePixelRatio)));
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
-    let ring: ReturnType<typeof createLiquidRing> = null;
-    let frame = 0;
-    let elapsed = 0;
-    let last = 0;
-    const draw = (now: number) => {
-      if (!ring) return;
-      frame = requestAnimationFrame(draw);
-      if (last && now - last < 1000 / 30 - 1) return;
-      if (last) elapsed += now - last;
-      last = now;
-      ring.draw(elapsed / 1000, tap.current.angle, (now - tap.current.at) / 1000);
-    };
-    const onLoss = () => {
-      cancelAnimationFrame(frame);
-      ring = null;
-      setReady(false);
-    };
-    const update = () => {
-      cancelAnimationFrame(frame);
-      if (reduced.matches || !visible) return setReady(false);
-      if (document.hidden || !document.hasFocus()) {
-        if (!ring) setReady(false);
-        return;
-      }
-      ring ??= createLiquidRing(canvas, theme === "light");
-      if (!ring) return setReady(false);
-      last = 0;
-      draw(performance.now());
-      setReady(true);
-    };
-    const unsubscribe = watchPlayback(update);
-    reduced.addEventListener("change", update);
-    canvas.addEventListener("webglcontextlost", onLoss);
-    return () => {
-      unsubscribe();
-      cancelAnimationFrame(frame);
-      reduced.removeEventListener("change", update);
-      canvas.removeEventListener("webglcontextlost", onLoss);
-      ring?.dispose();
-    };
-  }, [pixels, visible, theme]);
-
-  return (
-    <>
-      {!ready && <img src={mascotUrl} alt="" width={size} height={size} draggable={false} />}
-      <button
-        type="button"
-        className="home-liquid-ring"
-        disabled={!ready}
-        aria-label={t("chat.rippleRing")}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect();
-          const x = event.clientX - rect.left - rect.width / 2;
-          const y = rect.top + rect.height / 2 - event.clientY;
-          tap.current = { angle: event.detail ? Math.atan2(y, x) : Math.PI / 2, at: performance.now() };
-        }}
-      >
-        <canvas ref={canvasRef} width={pixels} height={pixels} />
-      </button>
-    </>
-  );
-}
-
 function playbackState(motion: MediaQueryList) {
   return { hidden: document.hidden, focused: document.hasFocus(), reducedMotion: motion.matches };
 }
 
-function PluginMascot({ entry, size, visible }: { entry: SlotEntry; size: number; visible: boolean }) {
-  const theme = useThemeMode();
+function useMascotPlayback() {
   const [motion] = useState(() => window.matchMedia("(prefers-reduced-motion: reduce)"));
   const [{ hidden, focused, reducedMotion }, setPlayback] = useState(() => playbackState(motion));
-  const stage = useRef<HTMLDivElement>(null);
-  const pointer = useRef<{ clientX: number; clientY: number } | null>(null);
-  const interactive = visible && !hidden && focused;
 
   useEffect(() => {
     const update = () => setPlayback(playbackState(motion));
@@ -123,6 +38,50 @@ function PluginMascot({ entry, size, visible }: { entry: SlotEntry; size: number
       motion.removeEventListener("change", update);
     };
   }, [motion]);
+  return { hidden, focused, reducedMotion };
+}
+
+function HomeOrb({ size, visible }: { size: number; visible: boolean }) {
+  const { t } = useTranslation();
+  const { hidden, focused, reducedMotion } = useMascotPlayback();
+  const active = visible && !hidden && focused && !reducedMotion;
+  const round = useRef(0);
+  const animations = useRef<Animation[]>([]);
+
+  useEffect(() => {
+    if (!active) return;
+    return () => {
+      animations.current.forEach((animation) => animation.cancel());
+      animations.current = [];
+    };
+  }, [active]);
+
+  return (
+    <button
+      type="button"
+      className="home-orb"
+      aria-label={t("chat.splitOrb")}
+      disabled={reducedMotion}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={({ currentTarget }) => {
+        if (!active || animations.current.some((animation) => animation.playState === "running")) return;
+        animations.current = splitOrb(currentTarget, round.current++);
+      }}
+    >
+      <GlowOrb size={size} active={active} />
+      <span className="orb-agent pink" aria-hidden />
+      <span className="orb-agent purple" aria-hidden />
+      <span className="orb-agent blue" aria-hidden />
+    </button>
+  );
+}
+
+function PluginMascot({ entry, size, visible }: { entry: SlotEntry; size: number; visible: boolean }) {
+  const theme = useThemeMode();
+  const { hidden, focused, reducedMotion } = useMascotPlayback();
+  const stage = useRef<HTMLDivElement>(null);
+  const pointer = useRef<{ clientX: number; clientY: number } | null>(null);
+  const interactive = visible && !hidden && focused;
 
   useEffect(() => {
     if (!interactive) return;
@@ -158,7 +117,7 @@ function PluginMascot({ entry, size, visible }: { entry: SlotEntry; size: number
   };
   return (
     <div className="home-mascot-stage" ref={stage}>
-      <Suspense fallback={<img className="home-mascot-poster" src={homeRingPosters[theme]} alt="" draggable={false} />}>
+      <Suspense fallback={<GlowOrb size={size} active={false} />}>
         {slotElement(entry, props)}
       </Suspense>
     </div>
@@ -174,7 +133,7 @@ export function HomeMascotLogo({ visible = true }: { visible?: boolean }) {
   const size = useAppStore((state) => state.settings?.homeMediaSize ?? 256);
   const videoRef = useRef<HTMLVideoElement>(null);
   const videoUrl = home?.mimeType.startsWith("video/") ? home.url : undefined;
-  const ring = <LiquidRing size={size} visible={visible} />;
+  const orb = <HomeOrb size={size} visible={visible} />;
 
   useEffect(() => {
     const video = videoRef.current;
@@ -205,10 +164,10 @@ export function HomeMascotLogo({ visible = true }: { visible?: boolean }) {
         <img className="home-mascot-media" src={home.url} alt="" width={size} height={size} draggable={false}
           onError={() => setFailedUrl(home.url)} />
       ) : plugin ? (
-        <SlotBoundary key={plugin.sequence} entry={plugin} fallback={ring}>
+        <SlotBoundary key={plugin.sequence} entry={plugin} fallback={orb}>
           <PluginMascot entry={plugin} size={size} visible={visible} />
         </SlotBoundary>
-      ) : ring}
+      ) : orb}
     </div>
   );
 }
