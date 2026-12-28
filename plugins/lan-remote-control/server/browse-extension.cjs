@@ -57,7 +57,10 @@ function createBrowseExtensions({ dataDir, connections, inFlight, activeConnecti
     try {
       if (typeof sessionId !== "string" || !sessionId.trim()) throw new Error("会话无效");
       const bind = message.action === "bind";
-      if (bind && browserId !== null && !leases.get(browserId)?.online) throw new Error("所选浏览器未连接");
+      // 首条消息可先记住本连接的浏览器；只有握手完成的租约才能执行工具。
+      const ownSource = message.automatic === true && validId(browserId) &&
+        (browserId === conn.browseId || browserId === conn.referenceBrowserId);
+      if (bind && browserId !== null && !ownSource && !leases.get(browserId)?.online) throw new Error("所选浏览器未连接");
       // 网页只提交设备标识。端口、私有目录与上下线通知只由下方的连接生命周期决定。
       const result = await route(bind ? { action: "bind", sessionId, browserId, automatic: message.automatic === true }
         : { action: "get", sessionId });

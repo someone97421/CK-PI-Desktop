@@ -86,12 +86,8 @@ export type CompactResult = {
   details?: unknown;
 };
 
-/**
- * `summary_rejected`: the provider answered, but the summary was empty, cut
- * off at the output limit, or larger than its budget, even after the one
- * correction a logical compaction may ask for (issue #3099).
- */
-export type CompactionErrorCode = "aborted" | "summarization_failed" | "summary_rejected";
+/** summary_rejected 表示没有完整正文；summary_budget 表示无法安全发送摘要请求。 */
+export type CompactionErrorCode = "aborted" | "summarization_failed" | "summary_rejected" | "summary_budget";
 
 export class CompactionError extends Error {
   constructor(

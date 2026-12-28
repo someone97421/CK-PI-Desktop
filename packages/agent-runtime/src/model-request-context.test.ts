@@ -79,11 +79,15 @@ describe("final selected-model context", () => {
       code: "CONTEXT_COMPACTION_FAILED", retriable: false, details: { origin: "local" },
     });
   });
-  it("stops below the hard limit before steering is polled when compaction fails", async () => {
+  it("软阈值压缩失败保留原文，本回合不反复尝试，触及硬上限不能跳过", async () => {
     const f = fixture();
-    await expect(prepareModelRequestContext({ ...f.preparation,
-      compact: async () => ({ ok: false, message: "summary unavailable" }),
-    })).rejects.toThrow("summary unavailable");
+    const fail = async () => ({ ok: false, message: "summary unavailable" });
+    await expect(prepareModelRequestContext({ ...f.preparation, compact: fail })).resolves.toBeUndefined();
+    expect(validateModelRequestContext(f.validation)).toBe(context);
+    await prepareModelRequestContext({ ...f.preparation, deferred: true });
+    expect(f.compactions()).toBe(0);
+    f.setTokens(100);
+    await expect(prepareModelRequestContext({ ...f.preparation, deferred: true, compact: fail })).rejects.toThrow("summary unavailable");
   });
   it("preserves Stop while compaction is pending", async () => {
     const f = fixture(); const controller = new AbortController();

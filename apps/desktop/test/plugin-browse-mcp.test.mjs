@@ -52,6 +52,44 @@ function setup(t) {
   return { dir, routes, children, call: (id, router = routes) => router.call(id, local, options, "click", {}) };
 }
 
+test("跨机侧栏先收到引用来源时首条消息预绑定，握手前绝不调用本机", async t => {
+  const { routes, call, children } = setup(t);
+  const { IPC } = await import("@pi-desktop/shared");
+  const { connectBrowse, noteBrowseSource, prepareBrowsePrompt, receiveBrowse } = await import("../src/lib/remote-browse.ts");
+  const ws = Object.assign(new EventTarget(), {
+    readyState: WebSocket.OPEN,
+    send(raw) {
+      const frame = JSON.parse(raw);
+      if (frame.type === "browse-disconnect") return;
+      const result = routes.handle(frame);
+      queueMicrotask(() => receiveBrowse(ws, { ...frame, result }));
+    },
+  });
+  globalThis.window = new EventTarget();
+  globalThis.parent = { postMessage() {} };
+  t.after(() => {
+    ws.dispatchEvent(new Event("close"));
+    delete globalThis.window;
+    delete globalThis.parent;
+  });
+  connectBrowse(ws, "connection", "chrome-extension://example", []);
+  noteBrowseSource(ws, a);
+  await prepareBrowsePrompt(IPC.invoke.agentPrompt, { sessionId: "remote" });
+  await assert.rejects(call("remote"), /离线/);
+  assert.equal(children.length, 0);
+  window.dispatchEvent(Object.assign(new Event("message"), {
+    source: parent, origin: "chrome-extension://example",
+    data: { type: "pi-desktop:browse-disconnect", connectionId: "connection", browserId: a },
+  }));
+  await prepareBrowsePrompt(IPC.invoke.agentPrompt, { sessionId: "disconnected" });
+  await assert.rejects(call("disconnected"), /离线/);
+  routes.handle(online(a, 40101));
+  assert.deepEqual(await call("remote"), { port: "40101" });
+  routes.handle(bind("local", null));
+  await prepareBrowsePrompt(IPC.invoke.agentPrompt, { sessionId: "local" });
+  assert.deepEqual(await call("local"), { port: "19988" });
+});
+
 test("自动绑定不覆盖手动选择；离线和重启保留绑定，不误用本机", async t => {
   const { routes, call, dir, children } = setup(t);
   assert.deepEqual(routes.handle({ action: "get", sessionId: "s" }), { browserId: null, bound: false });

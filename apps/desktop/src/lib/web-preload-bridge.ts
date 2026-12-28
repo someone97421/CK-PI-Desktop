@@ -4,7 +4,7 @@ import type { FileMenuContext } from "./file-menu-extension";
 import { executeWebNativeMenuAction } from "./web-native-menu";
 import { sidepanelVoice } from "./sidepanel-voice";
 import { bindBrowserTransport, receiveBrowserPacket } from "./remote-browser-transport";
-import { acceptBrowseSession, connectBrowse, prepareBrowsePrompt, receiveBrowse } from "./remote-browse";
+import { acceptBrowseSession, connectBrowse, noteBrowseSource, prepareBrowsePrompt, receiveBrowse } from "./remote-browse";
 import { detachedTokenKey, setRemoteWindowLogin } from "./remote-window";
 
 declare global {
@@ -67,6 +67,7 @@ export async function initializeWebPreloadBridge(): Promise<void> {
   const sidepanelOrigin = parentOrigin && origin === location.origin && location.ancestorOrigins?.[0] === parentOrigin
     ? parentOrigin : undefined;
   const detached = params.get("surface") === "remote-window";
+  const crossMachineSidebar = sidepanelOrigin && !/^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/.test(server.hostname);
   const storageKey = detached ? `${detachedTokenKey}:${origin}` : parentOrigin ? `${TOKEN_KEY}:sidepanel:${parentOrigin}:${origin}`
     : origin === location.origin ? TOKEN_KEY : `${TOKEN_KEY}:${origin}`;
   const tokenStorages = detached ? [() => sessionStorage] : [() => localStorage, () => sessionStorage];
@@ -178,6 +179,7 @@ export async function initializeWebPreloadBridge(): Promise<void> {
   const publishBrowserTabs = () => {
     if (parentOrigin && status.online && socket?.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify({ type: "browser-context", ...browserTabs }));
+      if (crossMachineSidebar) noteBrowseSource(socket, browserTabs.browserId);
     }
   };
   let retry: ReturnType<typeof setTimeout> | undefined;

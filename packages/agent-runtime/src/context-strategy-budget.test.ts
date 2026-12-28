@@ -370,15 +370,13 @@ describe("strategy retention, switching, recovery, model switch, and disabled au
       contextStrategy: "pi-desktop",
       compaction: prior,
       history: historyAfterPrior,
-      turn: () => ({ kind: "text", text: "Should not run." }),
+      turn: () => ({ kind: "text", text: "Continued with prior context." }),
       summary: () => ({ kind: "text", text: "   " }), // empty summary rejected
     });
     await failedSummary.prompt("Trigger compaction.");
     expect(failedSummary.checkpoints).toHaveLength(0);
-    expect(failedSummary.turnBodies).toHaveLength(0);
-    expect(failedSummary.errors()).toEqual([
-      expect.objectContaining({ code: "CONTEXT_COMPACTION_FAILED", retriable: false }),
-    ]);
+    expect(failedSummary.turnBodies).toHaveLength(1);
+    expect(failedSummary.errors()).toEqual([]);
 
     // User Stop during in-flight compaction commits no checkpoint.
     let releaseSummary!: () => void;

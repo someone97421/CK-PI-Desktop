@@ -445,6 +445,7 @@ function createRemoteServer(options = {}) {
           wsError(conn, "INVALID_PARAMS", "browser context is unavailable");
           return;
         }
+        if (typeof message.browserId === "string") conn.referenceBrowserId = message.browserId;
         const result = await ipcInvoke("pi-desktop/browserReferences/update", [{
           sourceId: conn.id, active: message.active === true, tabs: message.tabs ?? [],
           ...(typeof message.browserId === "string" ? { browserId: message.browserId } : {}),

@@ -9462,7 +9462,7 @@ describe("DesktopAgentRuntime per-turn context protection", () => {
     await runtime.dispose();
   });
 
-  it("stops before sending when a model-requested compaction fails", async () => {
+  it("模型主动压缩未生效且原上下文可发送时继续", async () => {
     const runtime = createRuntime();
     (runtime as any).pendingModelCompaction = true;
     vi.spyOn(runtime as any, "contextBudget").mockReturnValue({
@@ -9473,9 +9473,8 @@ describe("DesktopAgentRuntime per-turn context protection", () => {
     });
     vi.spyOn(runtime as any, "runCompaction").mockResolvedValue(false);
 
-    await expect(
-      prepareRuntimeModelRequest(runtime, nextTurn),
-    ).rejects.toThrow("CONTEXT_COMPACTION_FAILED");
+    await prepareRuntimeModelRequest(runtime, nextTurn);
+    expect((runtime as any).pendingModelCompaction).toBe(false);
     await runtime.dispose();
   });
 

@@ -13,7 +13,7 @@ const listeners = new Map<Listener, string | null>();
 const bindings = new Map<string, Binding>();
 const pending = new Map<number, Reply>();
 let sequence = 0;
-let connection: { ws: WebSocket; id: string; peer: Window; origin: string } | undefined;
+let connection: { ws: WebSocket; id: string; peer: Window; origin: string; referenceBrowserId?: string } | undefined;
 let devices: BrowseTargets["devices"] = [];
 let current: string | null = null;
 let draft: Binding | undefined;
@@ -22,7 +22,7 @@ function notify() {
   for (const [listener, session] of listeners) {
     const route = session ? newSessions.get(session) ?? bindings.get(session) : draft;
     if (session && !route) continue;
-    listener({ devices, current, selected: route?.bound ? route.browserId : onlineCurrent(), bound: !!route?.bound });
+    listener({ devices, current, selected: route?.bound ? route.browserId : current, bound: !!route?.bound });
   }
 }
 
@@ -68,13 +68,19 @@ export async function selectBrowseTarget(sessionId: string | null, browserId: st
 
 // 草稿建会话和首条消息是两次 IPC，按返回的会话 ID 交接选择，不跟随之后的焦点变化。
 const newSessions = new Map<string, Binding>();
-function onlineCurrent() {
-  return devices.some(device => device.browserId === current) ? current : null;
+// 跨机侧栏先推送标签页、后完成控制握手。这里只记录来源，不能据此宣告设备在线。
+export function noteBrowseSource(ws: WebSocket, browserId: string | undefined) {
+  if (!connection || connection.ws !== ws || connection.peer === window || !browserId) return;
+  if (!/^[a-zA-Z0-9_-]{16,80}$/.test(browserId)) return;
+  connection.referenceBrowserId = browserId;
+  if (current === browserId) return;
+  current = browserId;
+  notify();
 }
 
 // 只信任用户从标签页列表中实际点选的来源，不从对话文本解析设备 ID。
 export function suggestBrowseTarget(sessionId: string | null, { browserId }: { sourceId: string; browserId?: string }) {
-  if (typeof browserId !== "string" || !devices.some(device => device.browserId === browserId)) return;
+  if (!browserId || (browserId !== current && !devices.some(device => device.browserId === browserId))) return;
   if (sessionId) {
     if (bindings.get(sessionId)?.bound !== false || newSessions.has(sessionId)) return;
     newSessions.set(sessionId, { bound: true, browserId });
@@ -98,7 +104,7 @@ export async function prepareBrowsePrompt(channel: string, input: unknown) {
     await request(id, initial.browserId, true);
     newSessions.delete(id);
     notify();
-  } else if (onlineCurrent() && !bindings.get(id)?.bound) {
+  } else if (current && !bindings.get(id)?.bound) {
     await request(id, current, true);
   }
 }
@@ -120,13 +126,14 @@ function onPageMessage(event: MessageEvent) {
     current = browserId;
     connection.ws.send(JSON.stringify({ type: "browse-connect", browserId, label }));
   } else if (message.type === "pi-desktop:browse-disconnect" && current === browserId) {
-    current = null;
+    current = connection.referenceBrowserId ?? null;
     connection.ws.send(JSON.stringify({ type: "browse-disconnect", browserId }));
   } else return;
   notify();
 }
 
 export function connectBrowse(ws: WebSocket, id: string, extensionOrigin: string | null, initial: BrowseTargets["devices"]) {
+  current = null;
   connection = { ws, id, peer: extensionOrigin ? parent : window, origin: extensionOrigin ?? location.origin };
   devices = initial;
   bindings.clear();

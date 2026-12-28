@@ -225,24 +225,36 @@ describe("compaction convergence across generations (#3099)", () => {
     expect(f.errors()).toEqual([]);
   });
 
-  it("fails without moving the boundary when the corrected summary is still unusable", async () => {
+  it.each(["oversized", "truncated", "empty", "error"])("精简后仍为 %s 时选较短的完整摘要继续", async kind => {
     const f = await fixture({
-      turn: toolLoop(1),
-      separateSummaryModel: true,
-      summary: (index) => index === 1
-        ? { kind: "text", text: summaryText("too long", 2_000) }
-        : { kind: "text", text: "## Goal\nStill trunc", finish: "length" },
+      turn: toolLoop(1), separateSummaryModel: true,
+      summary: index => {
+        if (index === 1) return { kind: "text", text: summaryText("original", 600) };
+        if (kind === "error") return { kind: "status", status: 400, message: "rewrite failed" };
+        if (kind === "empty") return { kind: "text", text: " " };
+        if (kind === "truncated") return { kind: "text", text: "broken", finish: "length" };
+        return { kind: "text", text: summaryText("shorter", 450) };
+      },
     });
     await f.prompt("Go.");
-
     expect(f.summaryBodies).toHaveLength(2);
     expect(summaryPrompt(f.summaryBodies[1]!)).toContain("exceeds the 4096-token limit");
+    expect(f.checkpoints).toHaveLength(1);
+    expect(f.checkpoints[0]!.summary).toContain(kind === "oversized" ? "shorter" : "original");
+    expect(f.errors()).toEqual([]);
+    expect(f.turnBodies).toHaveLength(2);
+  });
+
+  it("连续截断不安装残缺检查点，仍能发送原文时跳过本轮后续自动压缩", async () => {
+    const f = await fixture({
+      turn: toolLoop(2), separateSummaryModel: true,
+      summary: () => ({ kind: "text", text: "broken", finish: "length" }),
+    });
+    await f.prompt("Go.");
+    expect(f.summaryBodies).toHaveLength(2);
     expect(f.checkpoints).toHaveLength(0);
-    const details = { providerId: "summarizer", modelId: "summary-model" };
-    expect(f.errors()).toMatchObject([{ code: "CONTEXT_COMPACTION_FAILED", details }]);
-    expect(f.events.some(({ event }) => event.type === "message_end" &&
-      event.message.error?.code === "CONTEXT_COMPACTION_FAILED" &&
-      expect.objectContaining(details).asymmetricMatch(event.message.error.details))).toBe(true);
+    expect(f.turnBodies).toHaveLength(3);
+    expect(f.errors()).toEqual([]);
     expect(f.diagnostics).toContainEqual(expect.objectContaining({
       kind: "compaction_failure", data: expect.objectContaining({ reason: "summary_rejected", correctionUsed: true }),
     }));
@@ -335,7 +347,7 @@ describe("checkpoint admission through the runtime (#3099)", () => {
 
 describe("compaction circuit breakers (#3099)", () => {
   it("pauses after three rapid refills in one turn, then allows one attempt per new prompt", async () => {
-    const f = await fixture({ turn: toolLoop(5) });
+    const f = await fixture({ turn: index => index === 6 ? { kind: "text", text: "Done.", usage: HIGH_USAGE } : toolLoop(5)(index) });
     await f.prompt("Keep reading.");
 
     // Compactions 1-4 run (the first has no predecessor, 2-4 refill within a round);
@@ -344,7 +356,7 @@ describe("compaction circuit breakers (#3099)", () => {
     expect(f.summaryBodies).toHaveLength(4);
     expect((f.checkpoints.at(-1)!.details as { rapidRefillStreak: number }).rapidRefillStreak).toBe(3);
     expect(f.failures().at(-1)).toContain("Automatic context compaction is paused");
-    expect(f.errors()).toEqual([expect.objectContaining({ code: "CONTEXT_COMPACTION_FAILED" })]);
+    expect(f.errors()).toEqual([]);
     expect(f.diagnostics).toContainEqual(expect.objectContaining({
       kind: "compaction_failure", data: expect.objectContaining({ reason: "paused", pause: "rapid_refill" }),
     }));
@@ -380,7 +392,8 @@ describe("compaction circuit breakers (#3099)", () => {
     expect(f.summaryBodies).toHaveLength(3);
     expect(f.failures()).toHaveLength(3);
     expect(f.checkpoints).toHaveLength(0);
-    expect(f.turnBodies).toHaveLength(1);
+    expect(f.turnBodies).toHaveLength(4);
+    expect(f.errors()).toEqual([]);
 
     failing = false;
     const errorsBefore = f.errors().length;
@@ -389,6 +402,6 @@ describe("compaction circuit breakers (#3099)", () => {
     expect(f.summaryBodies).toHaveLength(4);
     expect(f.checkpoints).toHaveLength(1);
     expect(f.errors()).toHaveLength(errorsBefore);
-    expect(f.turnBodies).toHaveLength(2);
+    expect(f.turnBodies).toHaveLength(5);
   });
 });

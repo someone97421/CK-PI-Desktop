@@ -54,6 +54,25 @@ async function fixture(context, options = {}, access = {}) {
   return { server, directory, rendererDir, endpoint, post, token, deviceId, connect };
 }
 
+test("侧栏只同步了浏览器引用时可以预绑定，但不能手动选为在线设备", async context => {
+  const calls = [];
+  const { connect } = await fixture(context, {
+    ipcInvoke: async () => ({ ok: true }),
+    browseRoute: async input => { calls.push(input); return { bound: true, browserId: input.browserId }; },
+  });
+  const page = await connect();
+  const browserId = "remote-profile-0001";
+  page.send(JSON.stringify({ type: "browser-context", browserId, active: true, tabs: [] }));
+  const route = { type: "browse-route", action: "bind", browserId, sessionId: "ref" };
+  const manual = once(page, "message");
+  page.send(JSON.stringify({ ...route, requestId: 1, automatic: false }));
+  assert.match(JSON.parse((await manual)[0]).error, /未连接/);
+  const pending = once(page, "message");
+  page.send(JSON.stringify({ ...route, requestId: 2, automatic: true }));
+  assert.equal(JSON.parse((await pending)[0]).result.browserId, browserId);
+  assert.deepEqual(calls, [{ action: "bind", sessionId: "ref", browserId, automatic: true }]);
+});
+
 test("远程 Browse 票据随页面失效，网页只能绑定设备，不能指定 Relay 或伪造上线", async context => {
   const calls = [];
   const { connect, endpoint } = await fixture(context, { browseRoute: async input => {
@@ -63,9 +82,17 @@ test("远程 Browse 票据随页面失效，网页只能绑定设备，不能指
   const page = await connect();
   const browserId = "remote-profile-0001";
   async function request(message) {
-    const reply = once(page, "message");
+    const reply = new Promise(resolve => {
+      function receive(data) {
+        const frame = JSON.parse(data.toString());
+        if (frame.type === "browse-binding") return;
+        page.off("message", receive);
+        resolve(frame);
+      }
+      page.on("message", receive);
+    });
     page.send(JSON.stringify(message));
-    return JSON.parse((await reply)[0]);
+    return reply;
   }
   const offer = { type: "browse-connect", browserId, label: "测试浏览器" };
   const first = await request(offer);
@@ -75,11 +102,15 @@ test("远程 Browse 票据随页面失效，网页只能绑定设备，不能指
   const route = { type: "browse-route", requestId: 1, sessionId: "test", browserId, port: 19988 };
   await request({ ...route, action: "online" });
   assert.deepEqual(calls, [{ action: "get", sessionId: "test" }]);
-  const offline = await request({ ...route, action: "bind", automatic: true });
+  const offline = await request({ ...route, action: "bind", automatic: true, browserId: "other-profile-0001" });
   assert.match(offline.error, /未连接/);
   const result = await request({ ...route, action: "bind", browserId: null });
   assert.equal(result.result.browserId, null);
   assert.deepEqual(calls[1], { action: "bind", sessionId: "test", browserId: null, automatic: false });
+  // 同连接已声明的设备可在握手完成前预绑定，不为其创建在线租约。
+  const pending = await request({ ...route, action: "bind", automatic: true });
+  assert.equal(pending.result.browserId, browserId);
+  assert.deepEqual(calls[2], { action: "bind", sessionId: "test", browserId, automatic: true });
   async function rejected(ticket) {
     const ws = new WebSocket(`${endpoint.replace("http:", "ws:")}/browse/extension`, { origin: extension });
     await once(ws, "open");

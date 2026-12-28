@@ -25,7 +25,7 @@ export const COMPACTION_SUMMARY_CAP_RATIO = 0.05;
 export const COMPACTION_FILE_APPENDIX_CAP_TOKENS = 1_024;
 /** Share of the summary cap the file appendix may take. */
 export const COMPACTION_FILE_APPENDIX_CAP_RATIO = 0.125;
-/** 模型正文的验收线独立于生成目标、推理开销和宿主附加内容。 */
+/** 正文精简触发线，不作为丢弃完整摘要的硬上限。 */
 export const COMPACTION_SUMMARY_BODY_CAP_TOKENS = 4_096;
 export const COMPACTION_SUMMARY_TARGET_MAX_TOKENS = 2_048;
 export const COMPACTION_SUMMARY_TARGET_RATIO = 0.6;

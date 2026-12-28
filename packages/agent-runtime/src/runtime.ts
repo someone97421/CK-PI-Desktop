@@ -6,7 +6,7 @@ import { mediaStore } from "./media-store.js";
 import { compact } from "./pi-runtime-compaction-summary.js";
 import { withCompactionRequestHeaders } from "./compaction-request.js";
 import type { CompactionRequestShape } from "./compaction-diagnostics.js";
-import { COMPACTION_SUMMARY_RETRY_POLICY } from "./compaction-summary-input.js";
+import { COMPACTION_SUMMARY_RETRY_POLICY, estimateSummaryPromptTokens } from "./compaction-summary-input.js";
 import { checkModelRequestBudget, LocalContextLimitError, nextAutoCompactAt, prepareModelRequestContext, validateModelRequestContext, withModelToolDeclarations } from "./model-request-context.js";
 import { ModelSwitchLifecycle, requestModelBinding, type RequestModelBinding } from "./model-switch.js";
 import { activationInstructions, optionalToolsPrompt, ptcControls } from "./codemode/tool-surface.js";
@@ -229,6 +229,7 @@ import {
 import { convertToLlm } from "./pi-runtime-messages.js";
 import { contextAnchor, preparePluginModelContext, readAuthorizedContext, type ReadPluginModelContext } from "./plugin-model-context.js";
 import { hasOpaqueCachePrefixHooks, SessionInstructions } from "./extensions/session-instructions.js";
+import { CompactionError } from "./pi-runtime-types.js";
 import type {
   CompactionEntry,
   CompactionPreparation,
@@ -367,7 +368,7 @@ import { withCodexCacheableInstructions } from "./codex-cacheable-instructions.j
 import { withFastModeOptions } from "./fast-mode.js";
 import { withSessionAffinityOptions } from "./session-affinity.js";
 import { createSummaryRequestBudget, estimateSummaryTokens, summaryBodyBudget, type SummaryRequestBudget } from "./compaction-summary-budget.js";
-import { generateChunkedSummary, planCompactionSummary } from "./compaction-summary-plan.js";
+import { generateChunkedSummary, planCompactionSummary, summaryPromptLimit } from "./compaction-summary-plan.js";
 import { joinSummariesWithinCap } from "./compaction-summary-text.js";
 import {
   admitWithRetainedTailLadder, checkpointRapidRefillStreak, CompactionCircuitBreaker, nextRapidRefillStreak,
@@ -2184,6 +2185,7 @@ export class DesktopAgentRuntime {
   private compactionAborted = false;
   /** Why the latest checkpoint attempt failed, for the turn error it causes. */
   private lastCompactionFailure?: string;
+  private deferredCompactionModel?: Model<Api>;
   private compactionFailureModel?: { providerId: string; modelId: string };
   private readonly compactionBreaker = new CompactionCircuitBreaker();
   /** Set by the `new_context` tool, consumed at the next turn boundary. */
@@ -3060,20 +3062,24 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     if (modeChanged || changed) this.setAgentSystemPrompt(this.composeSystemPrompt());
   }
 
-  private async prepareUpcomingModelRequest(retention: CompactionRetentionMode, additional: AgentMessage[] = [], signal?: AbortSignal): Promise<void> {
+  private async prepareUpcomingModelRequest(retention: CompactionRetentionMode, additional: AgentMessage[] = [], signal?: AbortSignal,
+    preSendReason?: "idle" | "model_change"): Promise<void> {
     if (this.extensionRunner && !this.sessionInstructions.get(this.effectiveToolMode())) await this.prepareInstructions();
     if (!this.coordinator.usesCheckpoints) return;
     const binding = this.modelSwitch.preview(() => this.currentModelBinding());
-    const requested = this.pendingModelCompaction;
+    const requested = Boolean(preSendReason) || this.pendingModelCompaction;
     this.pendingModelCompaction = false;
     await prepareModelRequestContext({
       enabled: this.compactionEnabled, requested, signal,
+      deferred: this.deferredCompactionModel === binding.model,
       checkpointTokens: checkpointContextTokens(this.activeCompaction?.details),
       budget: () => { const context = this.prospectiveModelContext(binding, additional);
         return this.contextBudget(context.messages, binding.model, context.tools); },
       compact: async () => {
-        const compacted = await this.runCompaction("threshold", false, retention, binding);
+        const compacted = await this.runCompaction(preSendReason ?? "threshold", false, retention, binding);
         if (this.compactionAborted || this.runCancelled) throw turnAbortedError("Turn aborted while compacting context");
+        // 本轮自动压缩未生效时不在每个工具批次后重试；触及硬上限仍会重新处理。
+        if (!compacted) this.deferredCompactionModel = binding.model;
         return { ok: compacted, message: this.lastCompactionFailure };
       },
     }).catch(error => this.rejectModelPreparation(binding, error, signal));
@@ -8777,6 +8783,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     }
     // A successful append commits the boundary even if the turn was cancelled in flight.
     this.activeCompaction = checkpoint;
+    this.deferredCompactionModel = undefined;
     this.transientStatusMessages = this.transientStatusMessages.filter(record => record.message === this.pluginReportSlot);
     this.coordinationConsumedVersion = coordinationVersion;
     this.coordinationSnapshotEpoch = this.turnEpoch;
@@ -8995,36 +9002,35 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       return this.buildRolloverCheckpoint(entries, budget, preparation.value, binding);
     }
 
-    const plan = planCompactionSummary(preparation.value, summaryWindow, summaryBinding.model.maxTokens, summaryBudget);
+    const summaryInput = preparation.value;
+    const plan = planCompactionSummary(summaryInput, summaryWindow, summaryBinding.model.maxTokens, summaryBudget);
     this.compactionDiagnosticBudget = {
       ...diagnosticBudget,
       plannedChunks: plan.kind === "chunked" ? plan.chunks.length : plan.kind === "single" ? 1 : 0,
     };
-    if (plan.kind === "over_budget") {
-      this.emitCompactionFailureDiagnostic(
-        randomUUID(),
-        "summary_budget",
-        preparation.value.tokensBefore,
-        "Compaction summary input exceeds the safe model budget",
-        { requestShape: "not_sent", ...diagnosticBudget, plannedChunks: 0 },
-        summaryBinding,
-      );
-      return {
-        ok: false,
-        entries,
-        budget,
-        preparation: preparation.value,
-        tokensBefore: preparation.value.tokensBefore,
-        message: "Compaction summary input exceeds the safe model budget",
-      };
-    }
+    const overBudget = (): CheckpointBuild => {
+      const message = "Compaction summary input exceeds the safe model budget";
+      this.emitCompactionFailureDiagnostic(randomUUID(), "summary_budget", summaryInput.tokensBefore, message,
+        { requestShape: "not_sent", ...this.compactionDiagnosticBudget }, summaryBinding);
+      return { ok: false, entries, budget, preparation: summaryInput, tokensBefore: summaryInput.tokensBefore, message };
+    };
+    if (plan.kind === "over_budget") return overBudget();
 
     let result: Awaited<ReturnType<typeof generateCompactionSummary>>;
     try {
-      result = plan.kind === "single"
-        ? await this.generateCompaction(plan.input, signal, summaryBinding, summaryBudget)
-        : await generateChunkedSummary(preparation.value, plan.chunks,
-            chunk => this.generateCompaction(chunk, signal, summaryBinding, summaryBudget));
+      if (plan.kind === "single") {
+        result = await this.generateCompaction(plan.input, signal, summaryBinding, summaryBudget);
+      } else {
+        const chunkLimit = summaryPromptLimit(summaryWindow, summaryBinding.model.maxTokens, summaryBudget);
+        result = await generateChunkedSummary(summaryInput, plan.chunks, async chunk => {
+          // 上一块的完整摘要可能超过精简线，按实际内容复核下一块。
+          if (estimateSummaryPromptTokens(chunk) >= chunkLimit) {
+            return { ok: false, error: new CompactionError("summary_budget", "Compaction summary input exceeds the safe model budget") };
+          }
+          return this.generateCompaction(chunk, signal, summaryBinding, summaryBudget);
+        });
+        if (!result.ok && result.error.code === "summary_budget") return overBudget();
+      }
     } catch (error) {
       return {
         ok: false,
@@ -10083,6 +10089,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     this.setAgentMessages(this.liveSessionContext().messages);
     this.setAgentActivity({ phase: "starting", since: Date.now() });
     try {
+      this.deferredCompactionModel = undefined;
       await this.prepareUpcomingModelRequest("active_turn");
       this.checkFirstRequestBudget();
     } catch (error) {
@@ -10337,18 +10344,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       // 用户点击「继续」与新消息都允许一次重试；后台通知不能重新打开熔断器。
       this.compactionBreaker.setUserProbe(!completion && !report && !origin);
       try {
-        if (preSendReason && this.coordinator.usesCheckpoints) {
-          const compacted = await this.runCompaction(preSendReason, false);
-          if (this.compactionAborted) throw turnAbortedError("Turn aborted while compacting context");
-          if (!compacted) {
-            this.failBeforeProviderRequest(incomingUserMessage, {
-              code: "CONTEXT_COMPACTION_FAILED",
-              message: this.lastCompactionFailure ?? "Automatic context compaction failed before the model request",
-              retriable: false,
-            });
-            return { turnId: this.turnId };
-          }
-        } else await this.prepareUpcomingModelRequest("completed_turn", incoming);
+        this.deferredCompactionModel = undefined;
+        await this.prepareUpcomingModelRequest("completed_turn", incoming, undefined, preSendReason);
         this.checkFirstRequestBudget(incoming);
       } catch (error) {
         if (classifyAgentError(error).code === "TURN_ABORTED") {

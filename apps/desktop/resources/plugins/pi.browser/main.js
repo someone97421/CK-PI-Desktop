@@ -27,8 +27,8 @@ export async function onLoad() {
   await pi.agent.registerTool({
     name: "Browser",
     description: [
-      "Drive PI-Desktop's work-panel browser via CDP.",
-      'Call ToolSearch for "browser" or "cdp" to load this tool.',
+      "Control only the built-in work-panel browser via CDP.",
+      "For [浏览器引用], use ToolSearch to find external Browse tools. Keep the referenced browser and tab; if unavailable, report it instead of switching targets.",
       "Browser operations use this session's connected page, including while its side panel is hidden or another session is visible.",
       "Navigate first if no page is connected. Opening the first page adds its Browser tab automatically.",
       "For a workspace HTML file, call BrowserPreview first; it opens a live-reloading Browser tab.",

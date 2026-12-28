@@ -7,8 +7,10 @@ import { selectBrowseTarget, watchBrowseTargets, type BrowseTargets } from "../.
 import type { AppState } from "../../../stores/app-store";
 
 const labels = {
-  zh: { title: "Browse 浏览器", host: "主机浏览器", current: "当前设备", offline: "离线", failed: "切换浏览器失败" },
-  en: { title: "Browse target", host: "Host browser", current: "This device", offline: "Offline", failed: "Could not switch browsers" },
+  zh: { title: "Browse 浏览器", host: "主机浏览器", current: "当前设备", offline: "离线", failed: "切换浏览器失败",
+    connect: "请在当前浏览器的 Browse 扩展设置中核对远控地址，并授权控制本浏览器。" },
+  en: { title: "Browse target", host: "Host browser", current: "This device", offline: "Offline", failed: "Could not switch browsers",
+    connect: "Check the server address and authorize this browser in the Browse extension settings." },
 };
 
 export function ComposerBrowseTarget({ sessionId, blocked, showToast }: {
@@ -41,7 +43,7 @@ export function ComposerBrowseTarget({ sessionId, blocked, showToast }: {
     return { id, label, offline: !device };
   });
   const active = options.find(option => option.id === selected)!;
-  const hint = `${text.title}: ${active.label}`;
+  const hint = `${text.title}: ${active.label}${active.offline && selected === current ? ` · ${text.connect}` : ""}`;
   const choose = async (id: string | null) => {
     setOpen(false);
     if (blocked || saving || (bound && id === selected)) return;

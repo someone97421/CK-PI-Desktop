@@ -196,9 +196,14 @@ async function requestSummary(
   let usage: Usage | undefined;
   const base = `${head}${instructions}\n\nAim for approximately ${target} tokens and finish all sections.`;
   let promptText = base;
+  // 超长仅触发一次精简；重写失败时仍可使用完整原稿，绝不拿空白或截断正文替代它。
+  let complete: { text: string; tokens: number; usage: Usage } | undefined;
   for (;;) {
     const sent = await sendSummaryRequest(promptText, model, plan.maxTokens, plan.thinking, options, models);
-    if (!sent.ok) return sent;
+    if (!sent.ok) {
+      if (!complete || sent.error.code === "aborted" || options.signal?.aborted) return sent;
+      return { ok: true, value: { text: complete.text, usage: complete.usage } };
+    }
     usage = addSummaryUsage(usage, sent.value.usage);
     const rejection = rejectSummaryText(sent.value.text, sent.value.stopReason, COMPACTION_SUMMARY_BODY_CAP_TOKENS);
     if (!rejection) return { ok: true, value: { text: sent.value.text, usage: usage ?? sent.value.usage } };
@@ -207,6 +212,10 @@ async function requestSummary(
     }
     const reason = rejectionMessage(rejection.kind, rejection.tokens, COMPACTION_SUMMARY_BODY_CAP_TOKENS);
     if (!budget.correction.take()) {
+      if (rejection.kind === "oversized" && (!complete || rejection.tokens < complete.tokens)) {
+        return { ok: true, value: { text: sent.value.text, usage: usage ?? sent.value.usage } };
+      }
+      if (complete) return { ok: true, value: { text: complete.text, usage: usage ?? complete.usage } };
       return {
         ok: false,
         error: new CompactionError(
@@ -214,6 +223,9 @@ async function requestSummary(
           `Summarization failed: ${reason}`,
         ),
       };
+    }
+    if (rejection.kind === "oversized") {
+      complete = { text: sent.value.text, tokens: rejection.tokens, usage: sent.value.usage };
     }
     budget.onCorrection?.(rejection.kind, rejection.tokens);
     promptText = `${base}\nPrevious attempt: ${reason}. Rewrite the complete checkpoint concisely, keeping only what is needed to continue.`;

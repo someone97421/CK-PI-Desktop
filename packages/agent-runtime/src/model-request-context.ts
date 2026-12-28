@@ -62,6 +62,7 @@ export async function prepareModelRequestContext(input: {
   enabled: boolean;
   requested: boolean;
   checkpointTokens?: number;
+  deferred?: boolean;
   signal?: AbortSignal;
   budget: () => ContextBudget;
   compact: () => Promise<{ ok: boolean; message?: string }>;
@@ -69,6 +70,7 @@ export async function prepareModelRequestContext(input: {
   input.signal?.throwIfAborted();
   if (!input.enabled) return;
   const budget = input.budget();
+  if (input.deferred && !input.requested && budget.tokens < budget.hardLimit) return;
   if (!input.requested && budget.tokens < nextAutoCompactAt(budget, input.checkpointTokens)) return;
   let outcome: { ok: boolean; message?: string };
   let cause: unknown;
@@ -81,6 +83,8 @@ export async function prepareModelRequestContext(input: {
   }
   input.signal?.throwIfAborted();
   if (!outcome.ok) {
+    // 没有安装检查点时保留原上下文，最终请求仍需经过完整预算检查。
+    if (cause === undefined && budget.tokens < budget.hardLimit) return;
     const detail = outcome.message ? `: ${outcome.message}` : "";
     throw new Error(`CONTEXT_COMPACTION_FAILED: unable to create a checkpoint before the next model request${detail}`, { cause });
   }
