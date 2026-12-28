@@ -368,7 +368,9 @@ test("the transcript shows one row per compaction, the inspector the newest", ()
   // The generation counter and the family both ride inside the opaque details
   // value, so the host persists them without a record schema change.
   assert.match(runtime, /checkpointDetailsWithGeneration/);
-  assert.match(runtime, /mark: contextCompactionMark\(checkpoint\)/);
+  assert.match(runtime, /const mark = contextCompactionMark\(checkpoint\);[\s\S]*?if \(mark\.summarized && !mark\.fallback\) mark\.summary = checkpoint\.summary;[\s\S]*?type: "compaction_end"[\s\S]*?\n\s+mark,/);
+  assert.match(transcript, /chat\.compactionViewSummary/);
+  assert.match(transcript, /<Markdown source=\{summary\}/);
   // Both the durable records and the live event feed the same per-session list.
   assert.match(store, /sessionCompactions: Record<string, TranscriptCompactionMark\[\]>/);
   assert.match(store, /rememberSessionCompactions\(id, detail\.session\)/);

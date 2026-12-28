@@ -1,7 +1,6 @@
 import type { ContextCompactionMark } from "@pi-desktop/shared";
 
-/** A stream mark gains its summary from the existing session detail read. */
-export type TranscriptCompactionMark = ContextCompactionMark & { summary?: string; contextUsageMessageId?: string };
+export type TranscriptCompactionMark = ContextCompactionMark & { contextUsageMessageId?: string };
 
 /** Row reuse and React memoization must agree, including on a text-only backfill. */
 export function compactionMarksEqual(a: TranscriptCompactionMark, b: TranscriptCompactionMark): boolean {

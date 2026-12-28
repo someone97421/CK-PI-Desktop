@@ -142,6 +142,21 @@ test("任务优先使用已保存的分模型用量和总量，不用当前窗�
   assert.deepEqual(ledgerOnly.usageByModel, usageByModel);
 });
 
+test("MCP 用量根据同一请求的完整委派标识显示思考级别，不改变模型小计", () => {
+  const id = "mcp:example/gemini-4-neon";
+  const usage = { inputTokens: 4, outputTokens: 1, totalTokens: 5 };
+  const usageByModel = [id, "mcp:other/gemini-4-neon", "gemini-4-neon"].map(modelId => ({ modelId, ...usage }));
+  const task = { id: "t", status: "completed", usageByModel };
+  const items = ["medium", "medium", "high", "omit"].map((thinkingLevel, i) => ({
+    kind: "tool", message: message(`tool${i}`, "", { role: "tool", toolName: "Task",
+      toolResult: { details: { modelId: id, thinkingLevel } } }),
+  }));
+  const summary = getAssistantTurnSummary({ ...entry([]), task, parts: [{ kind: "activity", items }] });
+  assert.deepEqual(summary.usageByModel, [{ ...usageByModel[0], thinkingLevels: ["medium", "high"] }, ...usageByModel.slice(1)]);
+  assert.equal(summary.usage.totalTokens, 15);
+  assert.equal(usageByModel[0].thinkingLevels, undefined);
+});
+
 test("旧任务仅回退汇总本轮已加载的主模型和子代理，同一请求只计一次", () => {
   const task = { id: "t", status: "completed" };
   const usage = { inputTokens: 5, outputTokens: 2, totalTokens: 7 };

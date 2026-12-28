@@ -10,6 +10,7 @@ import {
   type AssistantTurnPart,
 } from "./assistant-turns";
 import { projectAssistantCommentary } from "./assistant-commentary";
+import { delegateModelId, delegateThinkingLevel } from "../features/chat/transcript/model";
 
 const contentFacts = new WeakMap<UiMessage, { trimmedContent: string; hasContent: boolean }>();
 
@@ -22,6 +23,30 @@ export function messageContentFacts(message: UiMessage) {
     contentFacts.set(message, facts);
   }
   return facts;
+}
+
+export type DisplayModelUsage = TaskModelUsage & { thinkingLevels?: string[] };
+
+// 按完整 MCP 标识匹配同一请求的委派结果，不从当前设置反推历史档位。
+function withDelegateLevels(rows: TaskModelUsage[] | undefined, segments: readonly AssistantTurnSummary[]): DisplayModelUsage[] | undefined {
+  if (!rows?.some(row => row.modelId.startsWith("mcp:"))) return rows;
+  const levels = new Map<string, Set<string>>();
+  for (const { tools } of segments) {
+    for (const tool of tools) {
+      if (tool.toolName !== "Task") continue;
+      const id = delegateModelId(tool);
+      if (!id.startsWith("mcp:")) continue;
+      const level = delegateThinkingLevel(tool);
+      if (!level) continue;
+      const seen = levels.get(id) ?? new Set<string>();
+      seen.add(level);
+      levels.set(id, seen);
+    }
+  }
+  return rows.map(row => {
+    const seen = levels.get(row.modelId);
+    return seen ? { ...row, thinkingLevels: [...seen] } : row;
+  });
 }
 
 export type AssistantTurnSummary = {
@@ -37,7 +62,7 @@ export type AssistantTurnSummary = {
   usage?: MessageUsage;
   mainUsage?: MessageUsage;
   incomplete?: boolean;
-  usageByModel?: TaskModelUsage[];
+  usageByModel?: DisplayModelUsage[];
   legacyUsage?: MessageUsage[];
   responseDurationMs?: number;
   streamRate?: StreamRate;
@@ -88,7 +113,7 @@ export function getRequestSummary(entry: AssistantTurnEntry): AssistantTurnSumma
     summary = {
       ...getAssistantTurnSummary(entry), usage,
       mainUsage: summarizeMessageUsage(modelMessages),
-      usageByModel: requestModels(parts, usage),
+      usageByModel: withDelegateLevels(requestModels(parts, usage), parts),
       streamRate: summarizeStreamRate(modelMessages),
       incomplete: segments.some(segment => segment.task && (segment.task.usageIncomplete || !segment.task.usage)),
       // 被裁剪的回合账本不含 operations，费用也必须逐段保留，不能只传旧消息费用。
@@ -302,6 +327,7 @@ export function getAssistantTurnSummary(entry: AssistantTurnEntry): AssistantTur
         result.usage ??= legacy;
       }
     }
+    result.usageByModel = withDelegateLevels(result.usageByModel, [result]);
   }
   summaries.set(entry, result);
   return result;

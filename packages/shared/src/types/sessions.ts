@@ -162,14 +162,13 @@ export type ContextCompactionStatus = {
  * One compaction, as the transcript renders it — Codex emits a
  * `ContextCompaction` turn item per compaction and this is its equivalent.
  *
- * Both the durable record and the live `compaction_end` event carry a mark
- * rather than the record itself: a record holds the whole summary and retained
- * tail, which is far too much payload for a stream event.
+ * 实时标记可附带摘要正文供直接展开，不传近期保留的原始消息。
  */
 export type ContextCompactionMark = ContextCompactionStatus & {
   /** Estimated context tokens after this checkpoint was installed. */
   contextTokens?: number;
   id: string;
+  summary?: string;
   /** Checkpoint creation time. Older live marks may omit it. */
   createdAt?: string;
   /** Model that rebuilt the compacted context, when recorded by the runtime. */

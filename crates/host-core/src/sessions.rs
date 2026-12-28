@@ -1984,6 +1984,7 @@ fn load_task_projection(
         let mut buckets: std::collections::BTreeMap<String, TaskModelUsage> =
             std::collections::BTreeMap::new();
         let mut push_entry = |model_id: Option<&str>,
+                              provider_id: Option<&str>,
                               input: i64,
                               output: i64,
                               cache_read: Option<i64>,
@@ -1993,10 +1994,15 @@ fn load_task_projection(
             let Some(model) = model_id.map(str::trim).filter(|m| !m.is_empty()) else {
                 return;
             };
+            // 和实时用量保持一致：不同 MCP 执行器可能提供同名模型。
+            let model = match provider_id.filter(|id| id.starts_with("mcp:")) {
+                Some(provider) => format!("{provider}/{model}"),
+                None => model.to_owned(),
+            };
             let entry = buckets
-                .entry(model.to_string())
+                .entry(model.clone())
                 .or_insert_with(|| TaskModelUsage {
-                    model_id: model.to_string(),
+                    model_id: model,
                     input_tokens: 0,
                     output_tokens: 0,
                     cache_read_tokens: None,
@@ -2036,6 +2042,7 @@ fn load_task_projection(
             for op in ops {
                 push_entry(
                     op.get("modelId").and_then(Value::as_str),
+                    op.get("providerId").and_then(Value::as_str),
                     op.get("inputTokens").and_then(Value::as_i64).unwrap_or(0),
                     op.get("outputTokens").and_then(Value::as_i64).unwrap_or(0),
                     op.get("cacheReadTokens").and_then(Value::as_i64),
@@ -2047,6 +2054,7 @@ fn load_task_projection(
         } else {
             push_entry(
                 usage.accounting.get("modelId").and_then(Value::as_str),
+                usage.accounting.get("providerId").and_then(Value::as_str),
                 usage.input_tokens,
                 usage.output_tokens,
                 usage.cache_read_tokens,
@@ -11876,6 +11884,7 @@ mod tests {
                 },
                 {
                     "operationId": "op-child-1",
+                    "providerId": "mcp:example",
                     "modelId": "claude-haiku-4",
                     "inputTokens": 60,
                     "outputTokens": 20,
@@ -11884,6 +11893,7 @@ mod tests {
                 },
                 {
                     "operationId": "op-child-2",
+                    "providerId": "mcp:example",
                     "modelId": "claude-haiku-4",
                     "inputTokens": 40,
                     "outputTokens": 10,
@@ -11911,7 +11921,7 @@ mod tests {
         assert_eq!(models[0].model_id, "claude-opus-4");
         assert_eq!(models[0].total_tokens, 320);
         assert_eq!(models[0].reasoning_tokens, Some(15));
-        assert_eq!(models[1].model_id, "claude-haiku-4");
+        assert_eq!(models[1].model_id, "mcp:example/claude-haiku-4");
         assert_eq!(models[1].input_tokens, 100);
         assert_eq!(models[1].output_tokens, 30);
         assert_eq!(models[1].cache_read_tokens, Some(40));

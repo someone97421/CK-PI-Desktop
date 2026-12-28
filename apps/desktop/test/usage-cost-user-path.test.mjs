@@ -264,7 +264,7 @@ window.usageCostProbe = async () => {
 
   // 故意让供应商总量不含缓存，验证排序、占比和展开后的明细沿用同一口径。
   const models = [
-    { modelId: "small", inputTokens: 4, outputTokens: 1, totalTokens: 5 },
+    { modelId: "mcp:example/gemini-4-neon", thinkingLevels: ["medium"], inputTokens: 4, outputTokens: 1, totalTokens: 5 },
     { modelId: "large", inputTokens: 2, cacheReadTokens: 10, cacheWriteTokens: 1,
       outputTokens: 2, reasoningTokens: 1, totalTokens: 4 },
   ];
@@ -279,6 +279,8 @@ window.usageCostProbe = async () => {
   const [large, small] = document.querySelectorAll(".usage-model-toggle");
   check(large.querySelector(".usage-model-name").textContent === "large" &&
     large.textContent.includes("75%") && small.textContent.includes("25%"), "分模型顺序或占比错误");
+  const mcpName = small.querySelector(".usage-model-name");
+  check(mcpName.textContent === "gemini-4-neon medium" && mcpName.title === models[0].modelId, "外挂模型应显示名称和档位，悬停显示完整标识");
   flushSync(() => large.click());
   const breakdown = document.getElementById(large.getAttribute("aria-controls"));
   check(breakdown.getAttribute("aria-hidden") === "false" && large.children[1].textContent === "15",

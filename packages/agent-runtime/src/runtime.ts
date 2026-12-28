@@ -8808,6 +8808,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     }
     const mark = contextCompactionMark(checkpoint);
     mark.contextTokens = admitted.after;
+    if (mark.summarized && !mark.fallback) mark.summary = checkpoint.summary;
     this.emit({
       type: "compaction_end",
       reason,
@@ -8815,7 +8816,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       tokensBefore: checkpoint.tokensBefore,
       firstKeptMessageId: checkpoint.firstKeptMessageId,
       willRetry,
-      mark: contextCompactionMark(checkpoint),
+      mark,
     });
     return true;
   }
