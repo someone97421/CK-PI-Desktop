@@ -314,7 +314,7 @@ test("accepted history uses sendPrompt's materialized session, not later global 
 test("sendPrompt returns the accepted session for Home history recording", async () => {
   const source = await readStoreModule("slices/queue-slice.ts");
   const sendPrompt = source.slice(
-    source.indexOf("sendPrompt: async (content, draft, requestedSessionId, onAccepted)"),
+    source.indexOf("sendPrompt: async (content, draft, requestedSessionId, onAccepted, immediateSendOrSource)"),
   );
   assert.ok(sendPrompt.length > 0, "sendPrompt implementation not found");
   assert.match(
@@ -323,7 +323,7 @@ test("sendPrompt returns the accepted session for Home history recording", async
   );
   assert.match(
     sendPrompt,
-    /const accepted = await get\(\)\.enqueuePrompt\(outgoing, draft, sessionId\);\s*if \(accepted\) consumeAnnotations\(\);\s*if \(accepted\) onAccepted\?\.\(sessionId\);\s*return accepted/,
+    /const accepted = await get\(\)\.enqueuePrompt\(outgoing, draft, sessionId, immediateSend\);\s*if \(accepted\) consumeAnnotations\(\);\s*if \(accepted\) onAccepted\?\.\(sessionId\);\s*return accepted/,
   );
   const submit = await readComposerModule("hooks/useComposerSubmit.ts");
   assert.match(submit, /captureAcceptedSession = \(sessionId: string\) => \{\s*acceptedSessionId = sessionId;/);
@@ -352,8 +352,14 @@ test("the composer wires recall, its exits, and the record point (AC3)", async (
   // leave browsing before the draft is cleared.
   assert.match(
     composer,
-    /const submitFromComposer = async \(steering\?: boolean\) => \{[\s\S]*?inputHistory\.exitBrowsing\(\);\s*if \(!revisionPlan\) return submit\(steering\);[\s\S]*?await submit\(false\);/,
+    /const submitFromComposer = async \(steering\?: boolean, promoteDraft\?: boolean\) => \{[\s\S]*?inputHistory\.exitBrowsing\(\);\s*if \(!revisionPlan\) return submit\(steering, !steering && promoteDraft === true\);[\s\S]*?await submit\(false\);/,
   );
-  assert.match(composer, /onSubmit=\{\(steering\) => void submitFromComposer\(steering\)\}/);
+  assert.match(composer, /runActive=\{runActive\}/);
+  assert.match(composer, /onSubmit=\{\(steering, promoteDraft\) => void submitFromComposer\(steering, promoteDraft\)\}/);
   assert.match(composer, /submit=\{submitFromComposer\}/);
+  const input = await readComposerModule("ComposerInput.tsx");
+  assert.match(
+    input,
+    /if \(event\.key === "Enter" && event\.altKey && !event\.shiftKey && !event\.metaKey && !event\.ctrlKey\) \{\s*event\.preventDefault\(\);\s*composerAc\.close\(\);\s*onSubmit\(runActive, true\);/,
+  );
 });

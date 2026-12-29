@@ -13,7 +13,6 @@ import {
   resolveSlashDispatch,
 } from "../slash-dispatch";
 import { readEditorValue, type ComposerFileReference } from "../editor";
-import { nextSendableQueuedPrompt, type QueuedPrompt } from "../../../../lib/queued-prompts";
 import type { ComposerDraftSnapshot } from "../../../../lib/composer-smart-stop";
 import type { ComposerDraftController } from "./useComposerDraft";
 import { submitWithLatestDraftRestore } from "./submit-with-latest-draft-restore.mjs";
@@ -33,9 +32,6 @@ type UseComposerSubmitOptions = {
   t: TFunction;
   sendPrompt: AppState["sendPrompt"];
   steerPrompt: AppState["steerPrompt"];
-  sendQueuedNow: AppState["sendQueuedNow"];
-  /** This session's follow-ups; the steer shortcut promotes the first one. */
-  queuedPrompts: readonly QueuedPrompt[];
   showToast: AppState["showToast"];
   /** Convert bare `/plan` or `/goal` into the fixed row-1 col-1 task chip. */
   onActivateTaskChip?: (taskKind: "plan" | "goal", override?: { value: string; cursor: number }) => void;
@@ -51,7 +47,9 @@ type UseComposerSubmitOptions = {
   >;
 };
 
-export type ComposerSubmitController = { submit: (steering?: boolean) => Promise<void> };
+export type ComposerSubmitController = {
+  submit: (steering?: boolean, promoteDraft?: boolean) => Promise<void>;
+};
 
 const inFlightSubmitKeys = new Set<string>();
 
@@ -75,14 +73,12 @@ export function useComposerSubmit({
   t,
   sendPrompt,
   steerPrompt,
-  sendQueuedNow,
-  queuedPrompts,
   showToast,
   onActivateTaskChip,
   recordHistory,
   draft,
 }: UseComposerSubmitOptions): ComposerSubmitController {
-  const submit = async (steering = false) => {
+  const submit = async (steering = false, promoteDraft = false) => {
     const rawText = draft.ref.current ? readEditorValue(draft.ref.current) : value;
     // 图片 chip 序列化为原位置的 @path，由宿主记录到附件的 inlinePath。
     const inlineContent = serializeInlineComposerFileReferences(rawText, activeFileReferences);
@@ -92,18 +88,11 @@ export function useComposerSubmit({
     const annotationsPending = localCommandsAllowed && !steering && Boolean(
       state.activeSessionId && state.responseAnnotations[state.activeSessionId]?.length,
     );
-    // A follow-up that was queued during the turn has already left the editor,
-    // so the steer shortcut would otherwise find no draft and do nothing. With
-    // the composer empty it sends the first waiting row now instead, which is
-    // the same promotion its own Send now button performs.
     const hasVoice = activeFileReferences.some(item => voiceDurationMs(item.name, item.mimeType));
     if (!serializedContent && !annotationsPending && !hasVoice) {
       if (steering && expertConfirmationPending) {
         showToast(t("errors.EXPERT_CONFIRMATION_PENDING"), { variant: "info" });
-        return;
       }
-      const waiting = steering && !sendBlocked ? nextSendableQueuedPrompt(queuedPrompts) : undefined;
-      if (waiting) await sendQueuedNow(waiting.id);
       return;
     }
     if (sendBlocked || (steering && !steeringAllowed)) {
@@ -197,6 +186,7 @@ export function useComposerSubmit({
               taskSnapshot,
               activeSessionId ?? undefined,
               captureAcceptedSession,
+              promoteDraft,
             );
             if (accepted) {
               draft.clearDraftForKey(submittedDraftKey, submittedDraftRevision, submittedDraft);
@@ -258,17 +248,18 @@ export function useComposerSubmit({
             submittedDraft,
             activeSessionId ?? undefined,
             captureAcceptedSession,
+            promoteDraft,
           ),
       () => draft.restoreDraftForKey(submittedDraftKey, submittedDraft),
     );
     if (accepted) remember();
   };
 
-  const guardedSubmit = async (steering = false) => {
+  const guardedSubmit = async (steering = false, promoteDraft = false) => {
     if (inFlightSubmitKeys.has(draftKey)) return;
     inFlightSubmitKeys.add(draftKey);
     try {
-      await submit(steering);
+      await submit(steering, promoteDraft);
     } finally {
       inFlightSubmitKeys.delete(draftKey);
     }

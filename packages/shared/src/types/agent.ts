@@ -12,7 +12,10 @@ import type {
   SessionTaskSlot,
 } from "../session-experts.js";
 
-export type AgentPromptRequest = {
+/** Renderer evidence, intersected with the actual submission at the local main-frame boundary. */
+export type ComposerInputEvidence = { composerInputTargets?: string[] };
+
+export type AgentPromptRequest = ComposerInputEvidence & {
   sessionId: string;
   content: string;
   /** Explicit user request to start a fresh builtin Goal, never inferred from text. */
@@ -88,7 +91,7 @@ export type AgentPromptAttachment = {
 
 export type AgentSteerRequest = Pick<
   AgentPromptRequest,
-  "sessionId" | "content" | "attachments" | "messageId" | "voiceOrigin"
+  "sessionId" | "content" | "attachments" | "messageId" | "voiceOrigin" | "composerInputTargets"
 > & {
   expectedTurnId: string;
 };
@@ -148,10 +151,15 @@ export type QueuedTurnSummary = {
   position: number;
   /** Set only for promoted entries; entries arrive in delivery order. */
   priority?: number;
+  /** The immediate promotion fell back to an ordinary waiting row. */
+  promotion?: "degraded";
   createdAt: string;
 };
 
-export type AgentQueuePushRequest = {
+export type AgentQueuePushRequest = ComposerInputEvidence & {
+  /** Admit this draft with the same priority as a manually promoted row. */
+  immediateSend?: boolean;
+  startGoal?: boolean;
   sessionId: string;
   content: string;
   sessionMessageId?: string;

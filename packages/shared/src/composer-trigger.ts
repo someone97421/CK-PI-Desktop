@@ -62,9 +62,9 @@ export function normalizeAskToolTimeoutMinutes(value: unknown): number {
     : 0;
 }
 
-const WHITESPACE = new Set([" ", "\t", "\n", "\r"]);
+const WHITESPACE = new Set([" ", "\t", "\n", "\r", "\u00a0"]);
 /** Characters that end the token scan-back, per pi's autocomplete. */
-const DELIMITERS = new Set([" ", "\t", "\n", "\r", '"', "'", "="]);
+const DELIMITERS = new Set([...WHITESPACE, '"', "'", "="]);
 
 /** U+3001 IDEOGRAPHIC COMMA — the mark a Chinese IME gives for "/" (D405). */
 export const IDEOGRAPHIC_COMMA = "、";

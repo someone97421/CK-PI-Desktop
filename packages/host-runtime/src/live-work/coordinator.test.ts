@@ -195,10 +195,15 @@ describe("LiveWorkCoordinator", () => {
   it("does not dispatch a classifier result after the work call closes", async () => {
     let release: ((value: unknown) => void) | undefined;
     let resolverStarted: (() => void) | undefined;
+    let classifierSignal: AbortSignal | undefined;
     let submitted = false;
     const started = new Promise<void>((resolve) => { resolverStarted = resolve; });
     const delayed = new LiveWorkCoordinator({
-      resolveIntent: () => new Promise((resolve) => { release = resolve; resolverStarted?.(); }),
+      resolveIntent: ({ signal }) => new Promise((resolve) => {
+        classifierSignal = signal;
+        release = resolve;
+        resolverStarted?.();
+      }),
       workPort: {
         snapshot: async (sessionId) => ({ sessionId, mode: "agent", state: "idle", queue: [], observedAt: 1 }),
         submit: async () => { submitted = true; throw new Error("must not dispatch"); },
@@ -214,7 +219,9 @@ describe("LiveWorkCoordinator", () => {
     delayed.openCall({ callId: "call-1", workSessionId: "session-a", workBindingRevision: 2 });
     const running = delayed.receiveCandidate(candidate, async () => ({ status: "sent", deliveryId: "delivery" }));
     await started;
+    expect(classifierSignal?.aborted).toBe(false);
     delayed.closeCall("call-1");
+    expect(classifierSignal?.aborted).toBe(true);
     release?.({ kind: "new-task", relationToActive: "unspecified", explicitRepeat: false });
     await running;
     expect(submitted).toBe(false);

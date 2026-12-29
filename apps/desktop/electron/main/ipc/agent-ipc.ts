@@ -20,11 +20,11 @@ import { join } from "node:path";
 import type { AgentStatus, AudioUnderstanding, VideoUnderstanding, MediaInputCapabilities, SessionThinkingLevel } from "@pi-desktop/shared";
 import type { RuntimeProviderConfig } from "@pi-desktop/agent-runtime";
 import { appendPromptFallbackPaths, durableUserMessageId, preparePromptAttachments, type PreparedPromptAttachment } from "../prompt-attachments";
-import { resolveSessionReferences } from "../session-references";
+import { composerReferences, resolveSessionReferences, withReferenceStatus } from "../session-references";
 import { resolvePromptAgentMentions } from "../agent-mentions";
 import { PERMISSION_CEILING_UNAVAILABLE, assertTurnCeilingRecorded, executionFromResponse, isPermissionCeiling, resolveSessionMessageInput, sessionMessageIdForPrompt, turnCeilingParams, type TurnClaim } from "@pi-desktop/host-runtime";
 import type { AgentExtensionBridge } from "../agent-extensions";
-import { TRUSTED_AGENT_HOST_MESSAGE_ID, TRUSTED_STEERING_DELIVERY, STEERING_OUTCOME_UNKNOWN, type AgentHostBridge } from "../agent-host-bridge";
+import { PROMOTED_PROMPT, TRUSTED_AGENT_HOST_MESSAGE_ID, TRUSTED_STEERING_DELIVERY, STEERING_OUTCOME_UNKNOWN, type AgentHostBridge } from "../agent-host-bridge";
 import { goalPromptMode, goalStartRequested } from "../runtime/goal-start";
 import { isAgentLikeMode, type RemoteWorkspace } from "@pi-desktop/shared";
 import type { AgentSidecar } from "../agent-sidecar";
@@ -54,7 +54,7 @@ export type AgentIpcDependencies = {
   activeTurns: Map<string, string>;
   completionNoticeTurns: Set<string>;
   recordTurnStart: (sessionId: string, turnId: string) => void;
-  observePersistedUserMessage?: (input: PluginSessionUserMessagePersisted) => void;
+  observePersistedUserMessage?: (input: PluginSessionUserMessagePersisted, content?: string) => void;
   pluginTasks?: PluginTasks;
   scheduledRunsBySession?: ReadonlyMap<string, string>;
   /** Whether the named turn can still start or steer host work. */
@@ -82,7 +82,7 @@ export type AgentIpcDependencies = {
   turnSkillSources: TurnSkillSources;
   loadComposerTemplatesCached: (root: string | null) => Promise<ComposerTemplate[]>;
   /** Staged mode runs: claim before the sidecar starts a turn (ADR mode-definitions). */
-  modeRuns: Pick<ModeRunCoordinator, "definitionForPrompt" | "canContinue" | "prepareTurn" | "abandonTurn">;
+  modeRuns: Pick<ModeRunCoordinator, "definitionForPrompt" | "canContinue" | "prepareTurn" | "abandonTurn" | "replaceGoal" | "resetGoalInput">;
   expertServices?: ExpertServices;
   continuationCircuitBreaker?: ContinuationCircuitBreaker;
   subagentContinuations?: DeliveryView;
@@ -340,6 +340,7 @@ export function registerAgentIpc({
       projectKey: session.session?.projectKey,
       temporaryWorkspacePath: session.session?.temporaryWorkspacePath,
       content: req.content,
+      ...composerReferences(req),
     });
     const messageId = trustedDeliveryId ?? durableUserMessageId(!bridge || releaseMessageId ? candidate : undefined, [
       ...(session.session?.messages ?? []),
@@ -377,7 +378,7 @@ export function registerAgentIpc({
     dispatched = true;
     const result = await sidecar.call<{ accepted: boolean; turnId: string }>("agent.steer", {
       sessionId: req.sessionId, expectedTurnId: req.expectedTurnId, message,
-      content: appendPromptFallbackPaths(steerContent, prepared),
+      content: withReferenceStatus(appendPromptFallbackPaths(steerContent, prepared), req, sessionReferences),
       ...(mcpExpansion ? { mcpServerIds: mcpExpansion.mcpServerIds, mcpToolNames: mcpExpansion.mcpToolNames } : {}),
       attachments: [
         ...runtimeAttachments(prepared),
@@ -401,7 +402,17 @@ export function registerAgentIpc({
     }
   });
 
-  handle(IPC.invoke.agentPrompt, async (req: AgentPromptRequest, submittedAt?: number, expectedPermissionMode?: string) => {
+  async function queueGoal(request: AgentQueuePushRequest) {
+    const bridge = agentHostBridge;
+    if (!bridge) throw new Error("agent host unavailable");
+    await modeRuns.definitionForPrompt("goal");
+    return bridge.queue.push(request, async () => {
+      await modeRuns.replaceGoal(request.sessionId);
+      await modeRuns.resetGoalInput(request.sessionId);
+    });
+  }
+
+  handle(IPC.invoke.agentPrompt, async (req: AgentPromptRequest & { [PROMOTED_PROMPT]?: boolean }, submittedAt?: number, expectedPermissionMode?: string) => {
     const modeOrigin = modeContinuationOrigin(req);
     const delivery = pluginDelivery(req);
     const background = backgroundContinuationOrigin(req);
@@ -444,7 +455,14 @@ export function registerAgentIpc({
     }
     if (!host) throw new Error("host unavailable");
     if (background && background.host !== host) throw new Error("Background continuation belongs to an expired Host");
-    if (startGoal && activeTurns.has(req.sessionId)) throw Object.assign(new Error("Session is busy"), { errorCode: ErrorCodes.AGENT_BUSY });
+    if (startGoal && activeTurns.has(req.sessionId)) {
+      // 不能以桌面身份重新入队而丢失权限上限。
+      if (permissionCeiling || expectedPermissionMode !== undefined || connectorQueueForRequest(req)) {
+        throw Object.assign(new Error("Session is busy"), { errorCode: ErrorCodes.AGENT_BUSY });
+      }
+      const entry = await queueGoal({ ...req, userMessageId: req.messageId });
+      return { accepted: true, turnId: entry.id };
+    }
     const releaseSessionOperation = await acquireSessionOperation(req.sessionId);
     try {
     if (background?.kind === "subagent") assertReportCurrent(background, sidecar, req.sessionId);
@@ -789,6 +807,7 @@ export function registerAgentIpc({
           : undefined,
       temporaryWorkspacePath: session.temporaryWorkspacePath,
       content: req.content,
+      ...composerReferences(req),
     });
     const modelContent = sessionMessage?.content ?? appendPromptFallbackPaths(promptContent, preparedAttachments);
 
@@ -896,7 +915,7 @@ export function registerAgentIpc({
     if (insertedUserMessageId && !sessionMessage && !truncateFromMessageId && truncateBefore === undefined &&
         !scheduledRunsBySession?.has(req.sessionId) && !isAutomationRequest(req)) {
       try {
-        observePersistedUserMessage?.({ sessionId: req.sessionId, turnId: durableTurnId, messageId: insertedUserMessageId });
+        observePersistedUserMessage?.({ sessionId: req.sessionId, turnId: durableTurnId, messageId: insertedUserMessageId }, req.content);
       } catch (error) {
         logger.app("plugin", "warn", "persisted user message observation failed", {
           sessionId: req.sessionId, data: String(error),
@@ -987,6 +1006,7 @@ export function registerAgentIpc({
           ...launch.sidecarParams,
           ...(modeDefinition ? { modeDefinition: toSidecarModeDefinition(modeDefinition) } : {}),
           mode: preparedMode?.modeTurn ? preparedMode.definition.id : promptMode,
+          ...(req[PROMOTED_PROMPT] ? { immediateSend: true } : {}),
           baseMode: launch.sidecarParams.baseMode ?? (launch.sidecarParams.mode === "ptc" ? "ptc" : "agent"),
           ...(preparedMode?.modeTurn ? { modeTurn: preparedMode.modeTurn } : {}),
           // The host-created durable turn is the approval identity used by
@@ -995,7 +1015,7 @@ export function registerAgentIpc({
           cacheWarmingEligible: (!background || background.kind === "subagent") &&
             !delivery && !sessionMessage && !voiceOrigin && !launch.sidecarParams.remoteWorkspace &&
             !scheduledRunsBySession?.has(req.sessionId) && !isAutomationRequest(req),
-          content: background ? "" : modelContent,
+          content: background ? "" : sessionMessage ? modelContent : withReferenceStatus(modelContent, req, sessionReferences),
           ...(completion ? { backgroundCompletion: completion } : {}),
           ...(mcpExpansion ? { mcpServerIds: mcpExpansion.mcpServerIds, mcpToolNames: mcpExpansion.mcpToolNames } : {}),
           ...(sessionMessage ? { sessionMessage: sessionMessage.origin } : {}),
@@ -1436,6 +1456,7 @@ export function registerAgentIpc({
     rejectNativeAgentOperation(req.sessionId);
     if (!agentHostBridge) throw new Error("agent host unavailable");
     const sessionMessageId = sessionMessageIdForPrompt(req);
+    if (goalStartRequested(req)) return queueGoal(req);
     return agentHostBridge.queue.push(sessionMessageId ? { ...req, sessionMessageId } : req);
   });
   handle(IPC.invoke.agentQueueList, async (req: { sessionId: string; attach?: boolean }) => {

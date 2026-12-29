@@ -591,8 +591,6 @@ export function Composer({
       ? (content, draft) => sendPlanRevision(revisionPlan, content, draft)
       : activeSessionId ? sendPrompt : sendFromHome,
     steerPrompt,
-    sendQueuedNow,
-    queuedPrompts,
     showToast,
     onActivateTaskChip: taskChip.activateTaskChip,
     recordHistory: inputHistory.record,
@@ -608,11 +606,11 @@ export function Composer({
 
   // Both submit entry points (the composer's Enter and the toolbar's Send)
   // leave history browsing before the draft is cleared.
-  const submitFromComposer = async (steering?: boolean) => {
+  const submitFromComposer = async (steering?: boolean, promoteDraft?: boolean) => {
     // A second submit must not take over draft restoration while rejection is in flight.
     if (submittingDrafts.current.has(draftKey)) return;
     inputHistory.exitBrowsing();
-    if (!revisionPlan) return submit(steering);
+    if (!revisionPlan) return submit(steering, !steering && promoteDraft === true);
     submittingDrafts.current.add(draftKey);
     try {
       await submit(false);
@@ -751,7 +749,7 @@ export function Composer({
               inputHistory.exitBrowsing();
               completions.openCommandPicker(kind, selection);
             } : undefined}
-            onSubmit={(steering) => void submitFromComposer(steering)}
+            onSubmit={(steering, promoteDraft) => void submitFromComposer(steering, promoteDraft)}
             onInsertNewline={insertNewlineInEditor}
             onInput={(source, caret, composing) => {
               inputHistory.exitBrowsing();

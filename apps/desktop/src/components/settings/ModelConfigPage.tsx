@@ -60,6 +60,7 @@ import { copyProviderConfiguration, type ProviderCopyDraft } from "./provider-co
 import { ImageGenerationModelRow } from "./ImageGenerationModelRow";
 import { OAuthLoginDialog } from "./OAuthLoginDialog";
 import { ProviderSetupDialog } from "./ProviderSetupDialog";
+import { CapabilityToolbar } from "./AgentCapabilityLayout";
 import { ServiceList } from "./ServiceList";
 import { serviceRowKind } from "./service-row-status";
 import { useVendorAccounts } from "./useVendorAccounts";
@@ -197,6 +198,7 @@ export function ModelConfigPage() {
       setTransferBusy(null);
     }
   };
+  const [providerSearch, setProviderSearch] = useState("");
   const {
     vendors,
     accountFor,
@@ -678,6 +680,13 @@ export function ModelConfigPage() {
               <span className="provider-section-count">{providers.length}</span>
             ) : null}
           </div>
+          {providers.length > 0 ? (
+            <CapabilityToolbar
+              search={providerSearch}
+              onSearchChange={setProviderSearch}
+              searchPlaceholder={t("settings.searchProviders")}
+            />
+          ) : null}
           <div className="provider-section-head-actions">
             <ImportToggleButton
               open={importOpen}
@@ -746,6 +755,7 @@ export function ModelConfigPage() {
               providers={providers}
               defaultProviderId={settings.defaultProviderId}
               isReady={providerReady}
+              search={providerSearch}
               accountFor={accountFor}
               busy={
                 setupFor !== null ||

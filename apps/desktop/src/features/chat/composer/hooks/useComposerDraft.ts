@@ -694,12 +694,7 @@ export function useComposerDraft({
       }
       return;
     }
-    requestAnimationFrame(() => {
-      const element = ref.current;
-      if (!element) return;
-      element.focus();
-      setEditorCaret(element, caret);
-    });
+    ref.current?.focus();
   };
 
   const browserReferences = useComposerBrowserReferences({

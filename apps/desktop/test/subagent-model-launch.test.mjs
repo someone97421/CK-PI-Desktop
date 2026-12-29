@@ -41,7 +41,7 @@ function makeLaunchFixture(t, document, pluginConfig = () => ({})) {
       },
     } },
     logger: { app() {} }, userMcp: { setRecords() {}, toolsForProject: async () => [] },
-    plugins: { listLoaded: () => [], getSkills: () => [], getTools: () => [], getAgentExtensions: () => [], ...plugins },
+    plugins: { listLoaded: () => [], getSkills: () => [], getTools: () => [{ pluginId: "test.reader", fullName: "plugin_test_reader_inspect", description: "Inspect" }], getAgentExtensions: () => [], ...plugins },
     sessionProjects: new Map(), dataDir: root, vendorOAuth: {},
     modelsDevCatalog: { configureAccount: () => {}, ensureLoaded: async () => {}, findModel: () => undefined },
     getWorkspacePath: () => root, pluginActiveInProject: pluginActiveInProject ?? (() => true),
@@ -62,6 +62,7 @@ test("launch resolves definition-only pins without granting Task.model selection
   const { provider, providers, launch } = makeLaunchFixture(t,
     "---\nname: private-reviewer\ndescription: Fixture reviewer\nmodel: fixture/private\nfallbackModels: [fixture/backup]\n---\nInspect the fixture.\n");
   const initial = (await launch()).sidecarParams;
+  assert.equal(initial.pluginTools.find((tool) => tool.name === "plugin_test_reader_inspect")?.pluginId, "test.reader");
   assert.ok(initial.subagentProviders["fixture/private"]);
   assert.ok(initial.subagentProviders["fixture/backup"]);
   assert.deepEqual(initial.subagents.find((d) => d.name === "private-reviewer").fallbackModels, [{ providerId: "fixture", modelId: "backup" }]);

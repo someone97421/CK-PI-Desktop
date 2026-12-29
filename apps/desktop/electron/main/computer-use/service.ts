@@ -1,6 +1,8 @@
 import { completeOneShot, type RuntimeProviderConfig } from "@pi-desktop/agent-runtime";
 import { runComputerLoop, type DecisionRequest, type Observation } from "@pi-desktop/computer-use";
 import {
+  normalizeProviderRetryRules,
+  readProviderRetryCount,
   validateComputerToolArgs,
   type AppSettings,
   type ComputerActResult,
@@ -255,6 +257,8 @@ export function createComputerUseTool(options: {
       const result = await complete(provider, decisionContext(request), "omit", {
         sessionId,
         signal,
+        providerRetryRules: normalizeProviderRetryRules(settings.providerRetryRules),
+        providerRetryCount: readProviderRetryCount(settings),
       });
       return result.text ?? "";
     };

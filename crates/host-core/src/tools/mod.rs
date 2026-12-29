@@ -40,6 +40,7 @@ pub mod hashline;
 pub mod ignore_rules;
 mod image_dimensions;
 pub(crate) mod write_scope;
+pub(crate) mod plugin_agent;
 #[cfg(any(unix, test))]
 mod process_group;
 pub mod shell;

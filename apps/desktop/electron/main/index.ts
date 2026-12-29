@@ -404,6 +404,7 @@ const pluginServices = createPluginServices({
     return applicationLifecycle.resolveAppearance();
   },
   getWorkspacePath: currentWorkspacePath,
+  resolveSessionModel: (...args) => createdSessionLaunchRuntime.resolveSessionModel(...args),
   resolveAgentModel: (session, settings, overrides) => {
     if (!sessionLaunchRuntime) {
       throw new Error("session launch runtime is not initialized");
@@ -646,8 +647,8 @@ const {
 } = applicationLifecycle;
 
 wirePluginThemeRuntimeServices({
-  plugins,
-  getHost,
+  plugins, getHost,
+  appearance: applicationAppearanceState,
   sendToRenderer,
   applyAppThemePreference,
   broadcastAppearance,
@@ -913,6 +914,7 @@ const planRuntime = createPlanRuntime({
   onTurnStarted: (sessionId, turnId) => expertServices?.instances.markTurnStarted(sessionId, turnId),
   onTurnFinalized: (sessionId, turnId) => expertServices?.instances.markTurnEnded(sessionId, turnId),
   hasPendingBackgroundWork,
+  settleTranscript: sessionId => persistenceOutbox.settleSession(sessionId, getHost),
 });
 const {
   finishTurn,

@@ -43,6 +43,7 @@ import {
   subagentToolsLabel,
   type AgentEventEnvelope,
   type MessageUsage,
+  type ProviderRetryRule,
   type SubagentDefinition,
   type SubagentRunStatus as SharedSubagentRunStatus,
   type SubagentThinkingLevel,
@@ -123,7 +124,9 @@ import {
   reportDuplicateToolCallDrop,
 } from "./tool-call-dedupe.js";
 import { removeTrailingAssistantMessages } from "./system-transcript.js";
+import { withModelToolDeclarations } from "./model-request-context.js";
 import {
+  matchesAdditionalProviderRetry,
   classifyProviderError,
   delayWithAbort,
   nextProviderRetryAttempt,
@@ -199,6 +202,7 @@ export type SubagentRunOptions = {
   provider: RuntimeProviderConfig;
   /** Inherited session policy for retrying transient provider failures. */
   providerRetryCount?: number;
+  providerRetryRules?: ProviderRetryRule[];
   thinkingLevel: SubagentThinkingLevel;
   /** Per-run `Task.thinkingLevel` override; wins over fallback pin levels. */
   thinkingOverride?: SubagentThinkingLevel;
@@ -213,6 +217,11 @@ export type SubagentRunOptions = {
   /** Host-backed tools, built by the session runtime so a delegate's calls
    * take the exact same path as the parent's. */
   tools: AgentTool[];
+  /** Delegate-local visibility, computed at model boundaries. */
+  activeToolNames?: () => ReadonlySet<string>;
+  activeExtensionTools?: () => string[];
+  /** Optional permission-checked inputs to load before the first request. */
+  prepareSystemPrompt?: (signal: AbortSignal) => Promise<string>;
   /** Ordered preparation owned by this delegate, never the parent's prompt state. */
   beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
   /** After pi ends one turn of this delegate, its tool batch included. */
@@ -331,6 +340,7 @@ export class SubagentRun {
   readonly observation: SubagentObserver;
   private readonly uniqueToolCalls: ReturnType<typeof createToolCallIdentity>;
   private readonly agent: Agent;
+  private catalog: AgentTool[];
   private readonly opts: SubagentRunOptions;
   private currentAssistant?: UiMessage;
   private lastReportText = "";
@@ -461,6 +471,8 @@ export class SubagentRun {
     this.uniqueToolCalls = createToolCallIdentity(initialMessages);
 
     const binding = this.modelBinding();
+    this.catalog = this.wrapTools(opts.tools);
+    const tools = this.visibleTools();
     this.agent = new Agent({
       identity: DESKTOP_AGENT_IDENTITY,
       streamFn: binding.streamFn,
@@ -469,6 +481,14 @@ export class SubagentRun {
         convertToLlm(this.dedupeToolCalls(messages)),
       // 每次模型请求都检查快照上下文，覆盖首次请求、恢复、重试与工具后续轮。
       transformContext: (messages, signal) => this.prepareRequestContext(messages, signal),
+      prepareRequest: ({ context }) => {
+        if (!this.opts.activeToolNames) return;
+        const tools = this.visibleTools();
+        this.agent.state.tools = tools;
+        const prepared = withModelToolDeclarations(context, tools);
+        this.agent.state.messages.push(...prepared.messages.slice(context.messages.length));
+        return { context: prepared };
+      },
       afterToolCall: async (context) => this.afterToolCall(context),
       beforeToolCall: async (context, signal) => {
         const blocked = this.beforeToolCall(context);
@@ -477,24 +497,13 @@ export class SubagentRun {
       },
       initialState: {
         model: binding.model,
-        // Preserve the parent's provenance decision; a same-name extension must
-        // not inherit the builtin allowlist. Also reject unproven parallel hints.
-        tools: opts.tools.map((tool) =>
-          withDynamicTaskExecutionMode(
-            {
-              ...tool,
-              executionMode:
-                tool.executionMode === "parallel"
-                  ? toolExecutionMode(tool.name, true)
-                  : "sequential",
-            },
-            () => this.agent?.state.messages.at(-1),
-          ),
-        ),
+        tools,
         thinkingLevel: binding.agentThinkingLevel,
-        messages: initialMessages.some((message) => message.role === "system")
-          ? syncSystemTools(replaceSystemPrompt(initialMessages, opts.systemPrompt), opts.tools)
-          : initialSystemTranscript(opts.systemPrompt, opts.tools, initialMessages),
+        messages: this.configuredExtensions
+          ? this.selectedTranscript(opts.systemPrompt, tools, initialMessages)
+          : initialMessages.some((message) => message.role === "system")
+            ? syncSystemTools(replaceSystemPrompt(initialMessages, opts.systemPrompt), tools)
+            : initialSystemTranscript(opts.systemPrompt, tools, initialMessages),
       },
       toolExecution: "parallel",
       // 同一安全点的多批指导一次注入，避免第二批又等一个轮次边界。
@@ -510,6 +519,31 @@ export class SubagentRun {
       current = Object.getPrototypeOf(current) as object | null;
     }
     return false;
+  }
+
+  private get configuredExtensions(): boolean {
+    return this.opts.definition.source === "user" && this.opts.definition.extensionLoading !== undefined;
+  }
+
+  /** History carries work, not grants. Keep one current baseline before the
+   * resumed conversation so pi never prepends or folds a stale declaration. */
+  private selectedTranscript(prompt: string, tools: AgentTool[], history: AgentMessage[]): AgentMessage[] {
+    return [
+      ...initialSystemTranscript(prompt, tools, []),
+      ...history.filter(message => message.role !== "system"),
+    ];
+  }
+
+  private wrapTools(tools: AgentTool[]): AgentTool[] {
+    return tools.map(tool => withDynamicTaskExecutionMode({
+      ...tool,
+      executionMode: tool.executionMode === "parallel" ? toolExecutionMode(tool.name, true) : "sequential",
+    }, () => this.agent?.state.messages.at(-1)));
+  }
+
+  private visibleTools(): AgentTool[] {
+    const names = this.opts.activeToolNames?.();
+    return names ? this.catalog.filter(tool => names.has(tool.name)) : this.catalog;
   }
 
   setSystemPrompt(prompt: string): void {
@@ -565,13 +599,29 @@ export class SubagentRun {
     return this.execute(this.opts.task);
   }
 
-  resume(instruction: string, turnId: string | undefined, parentToolCallId: string): Promise<SubagentRunResult> {
+  resume(
+    instruction: string, turnId: string | undefined, parentToolCallId: string,
+    rebind?: (provider: RuntimeProviderConfig, active: string[] | undefined) => Pick<SubagentRunOptions,
+      "definition" | "tools" | "activeToolNames" | "activeExtensionTools" | "prepareSystemPrompt" | "systemPrompt" |
+      "beforeToolCall" | "onTurnEnd" | "onEvent" | "onObservation" | "onModelChange" | "resolveToolOutcome" |
+      "providerRetryCount" | "providerRetryRules" | "compactionProvider" | "compactionEnabled" | "contextStrategy">,
+  ): Promise<SubagentRunResult> {
     if (!this.canResume) throw new Error("Subagent is busy, stopped, or its context was released.");
     // The TaskResume tool bounds user input. Runtime-owned recovery context is
     // prepended after that validation and must not reject an otherwise legal
     // maximum-length user instruction after the execution has been registered.
     if (!instruction.trim()) throw new Error("instruction must not be empty.");
-    this.setAgentMessages(this.resumableMessages());
+    if (rebind) {
+      // 跨轮保留原模型和消息，但用当前会话的工具、权限与重试配置。
+      const next = rebind(this.provider, this.opts.activeExtensionTools?.());
+      Object.assign(this.opts, next);
+      this.catalog = this.wrapTools(next.tools);
+      const tools = this.visibleTools();
+      this.agent.state.tools = tools;
+      this.agent.state.messages = this.selectedTranscript(next.systemPrompt, tools, this.resumableMessages());
+    } else {
+      this.setAgentMessages(this.resumableMessages());
+    }
     this.initialRequestRejected = false;
     this.mutationTermination = undefined;
     this.turnAborted = false;
@@ -725,6 +775,7 @@ export class SubagentRun {
         systemPrompt: this.opts.systemPrompt,
         systemPromptFingerprint: simplePromptFingerprint(this.opts.systemPrompt),
         toolNames: this.opts.tools.map((t) => t.name),
+        ...(this.opts.activeExtensionTools ? { activeExtensionTools: this.opts.activeExtensionTools() } : {}),
         toolsFingerprint: computeToolsFingerprint(this.opts.tools),
         permissions: {
           subagentCanMutate: subagentCanMutate(this.opts.definition, this.opts.tools.map((t) => t.name)),
@@ -765,6 +816,11 @@ export class SubagentRun {
     signal?.addEventListener("abort", onAbort, { once: true });
     let caughtError: ReturnType<typeof classifyAgentError> | undefined;
     try {
+      if (this.opts.prepareSystemPrompt) {
+        const prompt = await this.opts.prepareSystemPrompt(signal);
+        if (signal.aborted) return this.result("aborted", "");
+        this.setSystemPrompt(prompt);
+      }
       await this.agent.prompt(instruction);
       await this.agent.waitForIdle();
       while (!signal?.aborted) {
@@ -819,7 +875,7 @@ export class SubagentRun {
       return this.result("failed", partial, this.mutationTermination);
     }
     if (this.streamError) {
-      if (this.lastStatus === undefined && !this.opts.fallbackModels?.length && this.turns === 1 &&
+      if (this.lastStatus === undefined && !this.opts.fallbackModels?.length && this.turns >= 1 &&
           !this.modelHasStarted && !this.unconfirmedProviderOutcome) {
         const failed = this.agent.state.messages.at(-1);
         // Agent 的调度异常也会生成 assistant 错误行；只有模型流结果带有本轮思考档位。
@@ -1212,7 +1268,8 @@ export class SubagentRun {
     error: ReturnType<typeof classifyAgentError>,
     _phase: "request" | "stream",
   ): number | undefined {
-    const attempt = nextProviderRetryAttempt(error, this.providerRetryAttempt, this.opts.providerRetryCount);
+    const matched = matchesAdditionalProviderRetry(error, this.opts.providerRetryRules, this.provider.id, this.retryState.status);
+    const attempt = nextProviderRetryAttempt(error, this.providerRetryAttempt, this.opts.providerRetryCount, matched);
     if (attempt !== undefined) {
       this.providerRetryAttempt = attempt;
       this.unconfirmedProviderOutcome ||= !this.isExplicitProviderRejection(error);

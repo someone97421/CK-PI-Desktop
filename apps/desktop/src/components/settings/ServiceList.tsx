@@ -11,7 +11,7 @@ import type { ProviderPublic } from "@pi-desktop/shared";
 import { IconCopy, IconKey, IconPencil, IconPlug, IconStar, IconTrash } from "../icons";
 import { useArmedDelete, type CapabilityMenuItem } from "./AgentCapabilityLayout";
 import { ServiceRow } from "./ServiceRow";
-import { serviceRowKind } from "./service-row-status";
+import { filterServices, serviceRowKind } from "./service-row-status";
 import { useProviderReorder } from "./useProviderReorder";
 import type { AccountEntry } from "./useVendorAccounts";
 
@@ -20,6 +20,7 @@ export type ServiceListProps = {
   defaultProviderId: string | undefined;
   /** Whether a row can serve as the app default right now. */
   isReady: (provider: ProviderPublic) => boolean;
+  search: string;
   accountFor: (providerId: string) => AccountEntry | null;
   /** A page-level write or dialog is in flight; card order is locked meanwhile. */
   busy: boolean;
@@ -39,6 +40,7 @@ export function ServiceList({
   providers,
   defaultProviderId,
   isReady,
+  search,
   accountFor,
   busy,
   isRowBusy,
@@ -52,14 +54,15 @@ export function ServiceList({
   onSaveKey,
 }: ServiceListProps) {
   const { t } = useTranslation();
-  const reorder = useProviderReorder(providers, busy);
+  const reorder = useProviderReorder(providers, busy || !!search.trim());
+  const visible = filterServices(reorder.providers, search, accountFor, t);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   // False while the chosen item opens something that takes focus itself.
   const [restoreMenuFocus, setRestoreMenuFocus] = useState(true);
   const [keyFor, setKeyFor] = useState<string | null>(null);
   const { armed, setArmed } = useArmedDelete();
   // A row that went away with its menu open must not keep swallowing clicks.
-  const openMenuId = reorder.providers.some((provider) => provider.id === menuFor)
+  const openMenuId = visible.some((provider) => provider.id === menuFor)
     ? menuFor
     : null;
 
@@ -160,9 +163,17 @@ export function ServiceList({
     return items;
   };
 
+  if (!visible.length) {
+    return (
+      <div className="model-provider-empty" role="status">
+        {t("settings.noMatchingProviders")}
+      </div>
+    );
+  }
+
   return (
     <ul className="model-provider-list" aria-busy={reorder.saving}>
-      {reorder.providers.map((provider) => {
+      {visible.map((provider) => {
         const kind = serviceRowKind(provider);
         const isDefault = defaultProviderId === provider.id;
         const rowBusy = reorder.saving || isRowBusy(provider.id);

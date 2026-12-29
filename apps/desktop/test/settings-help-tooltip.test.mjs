@@ -8,7 +8,11 @@ const source = (path) =>
 
 const ui = await source("components/ui.tsx");
 const primitives = await source("features/settings/primitives.tsx");
-const settingsPage = await source("features/settings/SettingsPage.tsx");
+const settingsPage = (await Promise.all([
+  source("features/settings/SettingsPage.tsx"),
+  source("features/settings/pages/AgentBehaviorSettings.tsx"),
+  source("features/settings/pages/ConversationSettings.tsx"),
+])).join("\n");
 const importWorkbench = await source("features/settings/import-workbench.tsx");
 const modelImport = await source("features/settings/imports/ModelConfigImportPanel.tsx");
 const skillImport = await source("features/settings/imports/AgentSkillImportPanel.tsx");
@@ -84,7 +88,6 @@ test("the row explanations survive the move into the tooltip", () => {
   for (const key of [
     "settings.permissionModeDesc",
     "settings.modeDesc",
-    "settings.enterToSendDesc",
     "settings.feedbackDesc",
   ]) {
     assert.match(
@@ -93,6 +96,8 @@ test("the row explanations survive the move into the tooltip", () => {
       `${key} should still be the row's explanation`,
     );
   }
+  assert.match(settingsPage, /value=\{settings\.enterToSend \? "enter" : "mod-enter"\}/);
+  assert.match(settingsPage, /saveSettings\(\{ enterToSend: value === "enter" \}\)/);
   assert.match(
     primitives,
     /description=\{t\("settings\.largePasteThresholdDesc"\)\}/,

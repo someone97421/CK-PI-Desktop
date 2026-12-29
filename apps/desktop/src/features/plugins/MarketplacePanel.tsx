@@ -205,10 +205,6 @@ export function MarketplacePanel({
                             </span>
                             <span className="plugins-card-meta">
                               <span className="plugins-card-author">{item.author}</span>
-                              <span className="plugins-dot" aria-hidden>
-                                ·
-                              </span>
-                              <span>v{item.latestVersion}</span>
                               {item.downloads != null ? (
                                 <>
                                   <span className="plugins-dot" aria-hidden>

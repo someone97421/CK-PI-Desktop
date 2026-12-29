@@ -49,8 +49,16 @@
 | COMPAT-033 | 保留 | schema 40→44、任务槽、旧投递回执与回答产物 | 2026-12-22 |
 | COMPAT-034 | 保留 | 内置终端切换到 PI-Terminal-CK | 2026-12-24 |
 | COMPAT-035 | 保留 | schema 44→46、共享目录归属和 Goal 定时恢复 | 2026-12-25 |
+| COMPAT-036 | 保留 | 自定义角色扩展、私有技能与供应商重试规则 | 2026-12-29 |
 
 ## 仍需跟踪
+
+### COMPAT-036：角色扩展、插件运行与重试规则
+
+- **保留，2026-12-29**。从 `1005fad92` 合并上游 `f838cc79e`（#3221、#3195、#3067）。schema 46、Host protocol 11、转录格式 2 不变，不迁移业务库。
+- 旧角色没有 `extensionLoading` 时继续采用原工具范围。更新时省略表示保留，`{}` 清除扩展选择；保留备用模型思考档位、回报间隔及自定义字段。`privateSkillBinding` 关联业务目录下的 `subagent-private-skills/`。回退前一起备份角色文件和私有技能目录，旧客户端不能执行新策略，也可能在编辑角色时丢掉绑定。旧角色仍可使用，不强制重写。入口：`crates/host-core/src/user_subagents.rs`、`user_subagents/save.rs`、`user_subagents/private_skill_tests.rs`。
+- 插件按需保存的隐藏运行会话使用既有 KV 的 `host.plugin-agent.sessions.v1`，旧版不提供新接口；独立于普通对话和 TaskResume 快照。入口：`crates/host-core/src/plugin_agent/durable.rs`、`plugin_agent/tests.rs`。
+- `providerRetryRules` 缺省为空，不改变原有请求分类；命中规则仍消耗 `providerRetryCount` 预算，旧布尔设置见 COMPAT-027。入口：`packages/shared/src/provider-retry-rules.ts`、`packages/host-runtime/src/launch-resolver.test.ts`。旧格式退出使用且不再与旧客户端共用配置后再复核兼容分支。
 
 ### COMPAT-035：schema 44→46 与共享目录
 

@@ -1,6 +1,6 @@
 import { acceptsCodemodePreference, appendLocalFileReferenceContext, readProviderRetryCount } from "@pi-desktop/shared";
 import { createGoogleSearchTool, GOOGLE_SEARCH_TOOL_NAME } from "./google-search-tool.js";
-import { isScopeConstrainableTool, parseWriteScope, scopeSafeToolNames } from "./delegation-scope.js";
+import { isScopeConstrainableTool, parseWriteScope } from "./delegation-scope.js";
 import { readMediaToolResult, type ToolInputCapabilities } from "./read-media.js";
 import { mediaStore } from "./media-store.js";
 import { compact } from "./pi-runtime-compaction-summary.js";
@@ -34,6 +34,7 @@ import { resolveReferencedPluginTools, searchDeferredTools } from "./deferred-to
 import { concreteResponseModel } from "./response-model.js";
 import { BatchPlanner, withBatchTurn } from "./batch-planner.js";
 import { SteeringAdmission } from "./steering-admission.js";
+import { SteeringWindow } from "./steering-window.js";
 import { TOOL_EXECUTION_SPECS, resolveBatchExecutionMode, toolExecutionMode, withDynamicTaskExecutionMode } from "./tool-execution-policy.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { TOOL_ACTIVATION_SECTION, toolDeclarationPolicy, toolActivationSection, restoredToolActivation, syncToolActivation, type ToolDeclarationPolicy } from "./fixed-tool-declarations.js";
@@ -101,6 +102,7 @@ import {
 import { Type } from "typebox";
 import {
   APP_VERSION,
+  normalizeProviderRetryRules, type ProviderRetryRule,
   toolResultText,
   mediaReferenceOf,
   externalMediaReferenceOf,
@@ -183,7 +185,6 @@ import {
   normalizeSubagentName,
   proposalKindForMode,
   SUBAGENT_THINKING_LEVELS,
-  resolveSubagentToolNames,
   splitInlineContent,
   subagentModelKey,
   subagentToolsLabel,
@@ -193,7 +194,6 @@ import {
   withoutReasoningReplayPlaceholder,
 } from "@pi-desktop/shared";
 import { createStreamCoalescer, type StreamCoalescer } from "./stream-coalescer.js";
-import { checkGenUiFragment, genUiFragmentCheckNote, isGenUiFragmentPath } from "./gen-ui-fragment-check.js";
 import type { RuntimeHost } from "./host-client.js";
 import { classifyAgentError } from "./agent-errors.js";
 import {
@@ -293,12 +293,14 @@ import {
   SUBAGENT_RESUME_TOOL_NAME,
   SUBAGENT_TOOL_NAME,
   type SubagentRunResult,
+  type SubagentRunOptions,
   type SubagentToolOutcome,
 } from "./subagent.js";
 import { SubagentPersistenceClient } from "./subagent-persistence-client.js";
 import { subagentResultsFromHistory } from "./subagent-recovery.js";
 import {
   simplePromptFingerprint,
+  decodeAgentMessages,
 } from "./subagent-checkpoint.js";
 import type {
   SubagentBeginReceipt,
@@ -342,16 +344,20 @@ import { matchesCacheWarmingInstructions } from "./cache-warming-instructions.js
 import { projectInstructionsPrompt } from "./project-instructions-prompt.js";
 import { ProjectInstructionUpdates } from "./project-instruction-updates.js";
 import { ExpertFinishGate, type RuntimeExpertConfig } from "./expert-finish-gate.js";
-import { appendExpertCompactionReminder, assembleExpertSubagentTools, createRuntimeExpertFinishGate, evaluateExpertToolCommitGate, expertRoleSkillGuidance, extractLatestAssistantText, filterNonExpertToolNames, isPlanSafeToolDef, mergeMainExpertPluginTools, runExpertDeliveryLoop } from "./expert-runtime-bridge.js";
+import { appendExpertCompactionReminder, assembleExpertSubagentTools, createRuntimeExpertFinishGate, evaluateExpertToolCommitGate, extractLatestAssistantText, isPlanSafeToolDef, mergeMainExpertPluginTools, runExpertDeliveryLoop } from "./expert-runtime-bridge.js";
+import { expertRoleSkillGuidance } from "./expert-runtime-bridge.js";
 import type { CustomSystemPrompt } from "./custom-system-prompt.js";
 import { projectMemoryPrompt } from "./project-memory-prompt.js";
 import {
-  pluginSkillsPrompt,
   pluginSkillsPromptSections,
   SKILL_TOOL_NAME,
+  pluginSkillsPrompt,
   type PluginSkillDef,
 } from "./plugin-skills-prompt.js";
 import { pluginSkillsDigest } from "./plugin-skills.js";
+import {
+  ownedSubagentSkills, prepareDelegateRun, selectDelegateTools, trustedToolOrigins, withDelegateSkillExecutor, type ExtensionToolOrigin,
+} from "./subagent-extensions.js";
 import {
   openCodeEndpointFromProvider,
   withOpenCodeSessionHeaders,
@@ -381,6 +387,7 @@ import {
   withProviderHeadersFetch,
 } from "./provider-headers.js";
 import {
+  matchesAdditionalProviderRetry,
   captureProviderResponse,
   classifyProviderError,
   createProviderRetryStream,
@@ -444,6 +451,7 @@ type PluginReportMedia = {
 export type RuntimePrompt = Pick<AppSettings, "preSendCompactIdleMinutes" | "preSendCompactOnModelChange"> & {
   backgroundCompletion?: UiMessage;
   text: string;
+  immediateSend?: boolean;
   cacheWarmingEligible?: boolean;
   /** 主进程可信续行，仅用于首次请求，不追加用户消息。 */
   pluginTaskReport?: PluginReportMedia;
@@ -657,6 +665,7 @@ export type DelegationRecord = {
   /** Rebound on parent rebuild while this worker is still producing rows. */
   resumeTranscript?: UiMessage[];
   taskTurnId?: string;
+  privateSkillIds?: ReadonlySet<string>;
   agentName: string;
   modelId: string;
   thinkingLevel: SubagentThinkingLevel;
@@ -1118,6 +1127,7 @@ export type AgentRuntimeOptions = {
   thinkingLevel: SessionThinkingLevel;
   /** Retries after the initial request. Zero removes the retry limit. */
   providerRetryCount?: number;
+  providerRetryRules?: ProviderRetryRule[];
   /** 运行状态提醒间隔（分钟）；0 或缺省关闭。 */
   runStatusReminderMinutes?: number;
   askToolTimeoutMinutes?: number;
@@ -2054,6 +2064,8 @@ export class DesktopAgentRuntime {
   /** Weak argument identity binds preparation to the exact validated call, without retained IDs. */
   private preparedPathToolArgs = new WeakMap<object, unknown>();
   private builtinTools = new WeakSet<AgentTool>();
+  private readonly delegateOrigins = new WeakMap<AgentTool, ExtensionToolOrigin>();
+  private catalogSkill?: AgentTool;
   private instructionExecution = new AsyncLocalStorage<(instructions: ProjectInstructions | undefined) => void>();
   private delegateExecution = new AsyncLocalStorage<DelegationRecord>();
   private projectMemory?: string;
@@ -2106,6 +2118,7 @@ export class DesktopAgentRuntime {
   private pendingProviderRetry?: ReturnType<typeof classifyAgentError>;
   private providerRetryAttempt = 0;
   private providerRetryCount: number;
+  private providerRetryRules: ProviderRetryRule[];
   /**
    * Classification of a hard-limit guard thrown inside the agent loop, captured
    * while the original Error still exists. pi-agent-core forwards only the
@@ -2192,7 +2205,8 @@ export class DesktopAgentRuntime {
   private readonly pendingFileLineSteering = new Map<string, {
     turnId: string; fingerprint: string; result: Promise<{ accepted: boolean; turnId: string }>;
   }>();
-  private pendingSteering = new Map<AgentMessage, { id: string; toolNames: string[]; attachments?: RuntimePromptAttachment[] }>();
+  private readonly steeringWindow = new SteeringWindow();
+  private readonly pendingSteering = this.steeringWindow.pending;
   private pendingOverflow = false;
   private overflowRecoveryAttempted = false;
   private overflowRecoveryInProgress = false;
@@ -2257,6 +2271,7 @@ export class DesktopAgentRuntime {
     this.sessionMedia = new SessionMedia({ audioEnhancement: opts.audioEnhancement, videoEnhancement: opts.videoEnhancement });
     this.thinkingLevel = clampThinkingLevel(opts.provider, opts.thinkingLevel);
     this.providerRetryCount = readProviderRetryCount(opts);
+    this.providerRetryRules = normalizeProviderRetryRules(opts.providerRetryRules);
     this.runStatusReminderIntervalMs = runStatusReminderIntervalMs(opts.runStatusReminderMinutes);
     this.askToolTimeoutMs = normalizeAskToolTimeoutMinutes(opts.askToolTimeoutMinutes) * 60_000;
     this.fastMode = opts.fastMode === true;
@@ -2529,6 +2544,9 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         const openAttempt = (retryOptions: SimpleStreamOptions, messages = requestContext.messages,
           pluginContextCanChange = readPluginContext !== undefined, lease?: string) => {
           const input = messages === requestContext.messages ? requestContext : { ...requestContext, messages };
+          this.providerResponseStatus = undefined;
+          this.providerRetryHeaders = undefined;
+          this.providerFetchFailure = undefined;
           dispatchedTokens = estimateOutputCapInputTokens(input, m);
           if (dispatchedTokens >= contextBudgetLimitsFor(m).hardLimit) {
             this.rejectModelPreparation(
@@ -2674,7 +2692,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
             : openAttempt,
           {
             attachmentRecovery: this.provider.extensionAgentKey ? undefined : this.attachmentRecovery,
-            claim: (error, phase) => this.claimProviderRetry(error, phase),
+            claim: (error, phase) => this.claimProviderRetry(error, phase, provider.id),
             localFailure: () => payloadFailure,
             headers: () => this.providerRetryHeaders,
             status: () => this.providerResponseStatus,
@@ -2768,6 +2786,10 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       transformContext: (messages) => this.extensionContext(messages),
       prepareNextTurnWithContext: async (turn, signal) => {
         await this.prepareUpcomingModelRequest((turn.toolResults.length || turn.message.stopReason === "toolUse") ? "active_turn" : "completed_turn", [], signal);
+        if (this.steeringWindow.latest) await this.steeringWindow.handOff(this.agent);
+        // A Stop during preparation missed finishTurn. No call is running here.
+        if (this.gracefulStopRequested) this.agent.abort();
+        signal?.throwIfAborted();
         return { context: this.rebuiltAgentContext() };
       },
       afterToolCall: async (context) => this.projectInstructionUpdates.deliver(context, await this.afterToolCall(context)),
@@ -2799,6 +2821,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         if (this.inlineReport) for (const id of this.inlineReport.ids) this.deferredReportIds.add(id);
         // 只决定是否续接；与用户插投共用下一次请求，在工具批次和压缩完成后再取正文。
         if (this.hasBoundaryReports()) return { action: "continue" };
+        if (!this.gracefulStopRequested && this.pendingSteering.size && this.acceptingSteering) return { action: "continue" };
         if (!this.gracefulStopRequested) {
           if (this.effectiveToolMode() === "agent" && !this.pendingSteering.size && !this.runCancelled &&
             this.backgroundHandoff.shouldEnd(toolResults)) return { action: "end" };
@@ -2924,6 +2947,10 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     process.stderr.write(
       `[agent-runtime] event handler failed (session=${this.sessionId} turn=${this.turnId} event=${event.type}): ${detail}\n`,
     );
+  }
+
+  setProviderRetryRules(rules?: ProviderRetryRule[]): void {
+    this.providerRetryRules = normalizeProviderRetryRules(rules);
   }
 
   setProviderRetryCount(count: number): void {
@@ -4520,6 +4547,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
               } : {}),
               ...(toolName === SKILL_TOOL_NAME || toolName.startsWith("expert_") ? { expertRole: delegate?.agentName ?? "main" } : {}),
               ...(delegate ? { backgroundSubagent: true, backgroundDelegationId: delegate.delegationId } : {}),
+              ...(toolName === SKILL_TOOL_NAME && delegate?.privateSkillIds && isRecord(params) &&
+                typeof params.id === "string" && delegate.privateSkillIds.has(params.id) ? { privateSkillOwner: delegate.agentName } : {}),
               // A delegate's tool call carries its definition's permission
               // scope (ADR 0089); the host resolves the call under that scope
               // instead of the session mode. Parent calls never carry it.
@@ -4748,14 +4777,19 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         if (!result.ok) this.failedHostToolCalls.add(toolCallId);
         // A visualization fragment gets one cheap static check in its Write
         // result, so a broken card is fixed in one Edit instead of left blank.
+        // This optional check loads on demand to keep it out of the sidecar entry.
         if (
           toolName === "Write" &&
           result.ok &&
           typeof recordParams?.content === "string" &&
-          isGenUiFragmentPath(recordParams.path, this.visualizationsDir)
+          typeof recordParams.path === "string" &&
+          recordParams.path.toLowerCase().endsWith(".html")
         ) {
-          const issues = checkGenUiFragment(recordParams.content);
-          if (issues.length > 0) text += `\n${genUiFragmentCheckNote(issues)}`;
+          const { checkGenUiFragment, genUiFragmentCheckNote, isGenUiFragmentPath } = await import("./gen-ui-fragment-check.js");
+          if (isGenUiFragmentPath(recordParams.path, this.visualizationsDir)) {
+            const issues = checkGenUiFragment(recordParams.content);
+            if (issues.length > 0) text += `\n${genUiFragmentCheckNote(issues)}`;
+          }
         }
         if (scripted && !result.ok && result.errorCode === "TOOL_TURN_CANCELLED") {
           if (dispatchTurnId && dispatchTurnId === this.turnId && !signal?.aborted && !this.runCancelled) this.cancelTurnWork();
@@ -4914,7 +4948,14 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     const allPluginTools = mergeMainExpertPluginTools(this.pluginTools, this.expert);
     const visiblePluginTools = effectiveAgentLevel ? allPluginTools : allPluginTools.filter(tool =>
       isPlanSafeToolDef(tool) && !(this.modeState.usesPtc() && tool.name.startsWith("expert_")));
-    const pluginTools: AgentTool[] = visiblePluginTools.map(this.execPluginToolDef);
+    const buildPluginTool = this.execPluginToolDef;
+    const pluginTools = visiblePluginTools.map(def => {
+      const tool = buildPluginTool(def);
+      if (!def.expertPrivate && !def.expertPrivateMcp) {
+        this.delegateOrigins.set(tool, { name: def.name, pluginId: def.pluginId, mcpServerId: def.mcpServerId, registration: def });
+      }
+      return tool;
+    });
     this.skillTool = {
       name: SKILL_TOOL_NAME, label: "Skill",
       description: "Load the full instructions of one skill listed in the Skills section of your system prompt. Pass its exact id (for example \"demo.hello/release-notes\"). Returns the skill document; follow it for the current task.",
@@ -4948,6 +4989,13 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     // Trusted extension tools are non-core: the per-mode allowlist and
     // ToolSearch deferral treat them like plugin tools (spec 16 §7).
     const extensionTools = this.extensionRunner?.getAgentTools() ?? [];
+    if (extensionTools.length) {
+      const origins = trustedToolOrigins(this.trustedExtensionSpecs, this.extensionRunner?.getLoadReports?.() ?? []);
+      for (const tool of extensionTools) {
+        const source = origins.get(tool.name);
+        if (source) this.delegateOrigins.set(tool, source);
+      }
+    }
     this.directTools = effectiveAgentLevel && this.modeState.usesPtc()
       ? ptcControls(builtins, [...codemodeTools, askTool, ...skillTools, ...modeTools, ...subagentTools, ...contextTools], TOOL_SEARCH_NAME)
       : undefined;
@@ -4986,6 +5034,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       activeToolCalls: this.activeToolCalls,
       settleBatch: (message) => this.batchPlanner.settleBatch(message),
       provider: () => this.provider,
+      providerRetryRules: () => this.providerRetryRules,
+      providerRetryCount: () => this.providerRetryCount,
       ...(this.jevApiKey ? { jevApiKey: this.jevApiKey } : {}),
     });
     return {
@@ -5013,7 +5063,9 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
   private rebuildToolCatalog(): void {
     const catalog = new Map<string, AgentTool>();
     const ptc = this.isEffectiveAgentLevel() && this.modeState.usesPtc();
-    for (const tool of this.buildToolDefinitions()) {
+    const definitions = this.buildToolDefinitions();
+    this.catalogSkill = undefined;
+    for (const tool of withDelegateSkillExecutor(definitions, this.skillTool, this.subagents)) {
       if (!this.isToolAllowedInMode(tool.name) && !retainModeToolDeclaration(tool.name)) continue;
       // The execution mode is decided here, in one place, so no tool can grow
       // an accidental parallel batch: unknown tools remain sequential.
@@ -5040,6 +5092,12 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         () => this.agent?.state.messages.at(-1),
       );
       if (builtin) this.builtinTools.add(catalogTool);
+      if (tool === this.skillTool) {
+        this.catalogSkill = catalogTool;
+        if (!this.pluginSkills.length) continue;
+      }
+      const source = this.delegateOrigins.get(tool);
+      if (source) this.delegateOrigins.set(catalogTool, source);
       catalog.set(tool.name, catalogTool);
     }
     this.toolCatalog = catalog;
@@ -5420,20 +5478,22 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     return lines.join("\n");
   }
 
-  private delegateToolNames(definition: SubagentDefinition, writeScope?: readonly string[]): string[] {
-    const names = resolveSubagentToolNames(definition, filterNonExpertToolNames([...this.toolCatalog.keys()], this.expert))
-      .filter(name => name !== GOAL_CHECKPOINT_TOOL_NAME && this.isToolAllowedInMode(name));
-    if (!writeScope) return names;
-    return scopeSafeToolNames(names, writeScope).kept.filter(name => {
-      const tool = this.toolCatalog.get(name);
-      return tool !== undefined && this.builtinTools.has(tool);
+  private delegateSelection(definition: SubagentDefinition, writeScope?: readonly string[]) {
+    return selectDelegateTools({
+      definition, catalog: this.toolCatalog, builtins: this.builtinTools, catalogSkill: this.catalogSkill,
+      origins: this.delegateOrigins, expert: this.expert, writeScope,
+      allowed: name => name !== GOAL_CHECKPOINT_TOOL_NAME && this.isToolAllowedInMode(name),
+      skills: this.pluginSkills, parentDeferred: this.deferredToolNames, parentActive: this.activeDeferredToolNames,
     });
   }
 
+  private delegateToolNames(definition: SubagentDefinition, writeScope?: readonly string[]): string[] {
+    return this.delegateSelection(definition, writeScope).tools.map(tool => tool.name);
+  }
+
   private delegateTools(definition: SubagentDefinition, writeScope?: readonly string[]) {
-    const baseTools = this.delegateToolNames(definition, writeScope)
-      .map(name => this.toolCatalog.get(name))
-      .filter((tool): tool is AgentTool => tool !== undefined);
+    const { tools: baseTools, extensions } = this.delegateSelection(definition, writeScope);
+    if (extensions.skills !== undefined) return { tools: baseTools, declaredToolNames: baseTools.map(tool => tool.name), extensions };
     const overlay = assembleExpertSubagentTools({
       expert: this.expert, roleName: definition.name, sessionId: this.sessionId,
       host: this.host, baseTools, skillTool: this.skillTool,
@@ -5442,7 +5502,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     });
     // 私有工具无法执行路径约束；限定写入范围的委派仍可读取角色技能。
     const tools = writeScope ? overlay.delegateTools.filter(tool => !tool.name.startsWith("expert_")) : overlay.delegateTools;
-    return { tools, declaredToolNames: tools.map(tool => tool.name) };
+    return { tools, declaredToolNames: tools.map(tool => tool.name), extensions };
   }
 
   /**
@@ -5451,7 +5511,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
    * collaboration rules are deliberately left out — a delegate has no user to
    * talk to, and its report format is set by `composeSubagentSystemPrompt`.
    */
-  private subagentGuidance(definition: SubagentDefinition, worktreeKey?: string, instructions: ProjectInstructions | null | undefined = this.projectInstructions, writeScope?: readonly string[]): string[] {
+  private subagentGuidance(definition: SubagentDefinition, worktreeKey?: string, instructions: ProjectInstructions | null | undefined = this.projectInstructions, writeScope?: readonly string[], selectedSkills?: string | null): string[] {
     const tools = new Set(this.delegateToolNames(definition, writeScope));
     const blocks: string[] = [];
     if (tools.has("Read") || tools.has("Grep") || tools.has("Glob")) {
@@ -5473,10 +5533,10 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       );
     }
     if (tools.has(SKILL_TOOL_NAME)) {
-      const skillsPrompt = pluginSkillsPrompt(this.pluginSkills.filter((skill) => !skill.id.startsWith("expert:")));
+      const skillsPrompt = selectedSkills === undefined ? pluginSkillsPrompt(this.pluginSkills.filter((skill) => !skill.id.startsWith("expert:"))) : selectedSkills;
       if (skillsPrompt) blocks.push(skillsPrompt);
     }
-    const roleSkills = this.isEffectiveAgentLevel() && expertRoleSkillGuidance(this.expert, definition.name);
+    const roleSkills = selectedSkills === undefined && this.isEffectiveAgentLevel() && expertRoleSkillGuidance(this.expert, definition.name);
     if (roleSkills) blocks.push(roleSkills);
     const projectPrompt = projectInstructionsPrompt(instructions ?? undefined);
     if (this.workspaceRoot) blocks.push(isolatedWorkspaceGuidance());
@@ -5681,7 +5741,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
           else if (provider) target = { kind: "provider", key: requestedModel || `${provider.id}/${provider.modelId}`, provider };
         }
         let catalog = this.toolCatalog;
-        let { tools, declaredToolNames } = this.delegateTools(definition, writeScope);
+        let { tools, declaredToolNames, extensions } = this.delegateTools(definition, writeScope);
         if (mixed) {
           const used = new Set<string>();
           const add = (candidate: DelegateTarget) => {
@@ -5856,11 +5916,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
             return run;
           } else {
             const { provider } = target;
-            const preparation = this.delegatePathPreparation(record, definition, tools, reportIntervalSteps);
-            const scopedTools = this.scopeDelegateTools(tools, definition, delegationId, () => record.run?.inputCapabilities ?? {
-              supportsVision: visionFromModelConfig(provider.modelConfig),
-              ...mediaCapabilitiesForProvider(provider),
-            }, worktreeKey, preparation.applyInstructions);
+            const preparation = this.delegatePathPreparation(record, definition, tools, reportIntervalSteps, extensions, provider);
             const run = new SubagentRun({
               delegationId,
               reportIntervalSteps,
@@ -5872,6 +5928,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
               task,
               provider,
               providerRetryCount: this.providerRetryCount,
+              providerRetryRules: this.providerRetryRules,
               thinkingLevel,
               thinkingOverride,
               onModelStarted: mixed ? () => {
@@ -5892,14 +5949,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
                 record.thinkingLevel = level;
                 this.publishDelegationSettlement(record);
               },
-              systemPrompt: composeSubagentSystemPrompt({
-                definition,
-                reportIntervalSteps,
-                guidance: this.subagentGuidance(definition, worktreeKey, undefined, writeScope),
-                toolNames: declaredToolNames,
-              }),
-              tools: scopedTools,
-              beforeToolCall: preparation.beforeToolCall,
+              ...preparation,
               onTurnEnd: (message) => this.batchPlanner.settleBatch(message),
               onEvent,
               onObservation,
@@ -5926,7 +5976,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
               let next = candidates.shift();
               if (catalog !== this.toolCatalog) {
                 catalog = this.toolCatalog;
-                ({ tools, declaredToolNames } = this.delegateTools(definition, writeScope));
+                ({ tools, declaredToolNames, extensions } = this.delegateTools(definition, writeScope));
               }
               while (next && (next.kind === "external" ? !this.isEffectiveAgentLevel() : !tools.length)) next = candidates.shift();
               if (!next || result.status !== "failed" || !run.canFallbackBeforeStart ||
@@ -6009,18 +6059,35 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     definition: SubagentDefinition,
     tools: AgentTool[],
     reportIntervalSteps: number,
+    extensions: ReturnType<typeof selectDelegateTools>["extensions"],
+    provider: RuntimeProviderConfig,
+    initialMessages?: AgentMessage[],
+    activeExtensionTools?: readonly string[],
   ) {
     const builtinToolNames = new Set(tools.filter((tool) => this.builtinTools.has(tool)).map((tool) => tool.name));
-    const applyInstructions = (instructions: ProjectInstructions | undefined) => {
-      record.run?.setSystemPrompt(composeSubagentSystemPrompt({
-        definition,
-        reportIntervalSteps,
-        guidance: this.subagentGuidance(definition, record.worktreeKey, instructions ?? null, record.writeScope),
-        toolNames: tools.map((tool) => tool.name),
-      }));
+    const privateSkills = new Set(ownedSubagentSkills(definition).map(skill => skill.id));
+    record.privateSkillIds = privateSkills;
+    let instructions: ProjectInstructions | null = this.projectInstructions ?? null;
+    const applyInstructions = (next: ProjectInstructions | undefined) => {
+      instructions = next ?? null;
+      record.run?.setSystemPrompt(prompt());
     };
+    const { prompt, ...runTools } = prepareDelegateRun({
+      delegateTools: tools, extensions, initialMessages, activeExtensionTools, origins: this.delegateOrigins,
+      getCatalogTool: name => this.toolCatalog.get(name), canUseTool: name => this.isToolAllowedInMode(name),
+      isSkillAvailable: id => this.isToolAllowedInMode(SKILL_TOOL_NAME) && this.catalogSkill !== undefined &&
+        (privateSkills.has(id) || (this.toolCatalog.get(SKILL_TOOL_NAME) === this.catalogSkill && this.pluginSkills.some(skill => skill.id === id))),
+      composePrompt: (skills, toolNames, search) => composeSubagentSystemPrompt({
+        definition, reportIntervalSteps, toolNames,
+        guidance: [...(search ? [search] : []), ...this.subagentGuidance(definition, record.worktreeKey, instructions, record.writeScope, skills)],
+      }),
+      scopeTools: selected => this.scopeDelegateTools(selected, definition, record.delegationId, () => record.run?.inputCapabilities ?? {
+        supportsVision: visionFromModelConfig(provider.modelConfig), ...mediaCapabilitiesForProvider(provider),
+      }, record.worktreeKey, applyInstructions),
+      releaseToolCall: id => { this.failedHostToolCalls.delete(id); },
+    });
     return {
-      applyInstructions,
+      ...runTools, systemPrompt: prompt(),
       beforeToolCall: async (context: BeforeToolCallContext, signal?: AbortSignal) => {
         await this.preparePathToolCall(context, applyInstructions, builtinToolNames, record.worktreeKey, signal);
         await this.registerBatchCall(context, builtinToolNames, record.worktreeKey);
@@ -6721,8 +6788,29 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         const resumeEpoch = this.turnEpoch;
 
         try {
-          const definition = this.subagents.find((candidate) => candidate.name === record.agentName);
-          if (definition && (record.worktreeKey || this.delegateNeedsWorktree(this.delegateToolNames(definition)))) {
+          const original = this.subagents.find(candidate => candidate.name === record.agentName);
+          if (!original) throw new Error(`Subagent definition '${record.agentName}' is not configured in this session.`);
+          const memoryRun = record.run;
+          const currentBindings = {
+            providerRetryCount: this.providerRetryCount,
+            providerRetryRules: this.providerRetryRules,
+            compactionProvider: this.compactionCandidate,
+            compactionEnabled: this.compactionEnabled,
+            contextStrategy: this.coordinator.id,
+            onModelChange: (next, level) => {
+              record.modelId = next.modelId;
+              record.thinkingLevel = level;
+              this.publishDelegationSettlement(record);
+            },
+            onEvent: envelope => {
+              this.noteDelegationActivity(record, envelope);
+              this.onEvent(envelope);
+            },
+            onObservation: event => this.onSubagentObservation(record, event),
+            onTurnEnd: message => this.batchPlanner.settleBatch(message),
+            resolveToolOutcome: context => this.resolveOwnToolOutcome(context),
+          } satisfies Partial<SubagentRunOptions>;
+          if (record.worktreeKey || this.delegateNeedsWorktree(this.delegateToolNames(original, record.writeScope))) {
             record.worktreeKey = record.delegationId;
             await this.prepareDelegateWorktree(record.worktreeKey);
           }
@@ -6736,10 +6824,6 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
             const cp = await mediaStore.externalize(loadRes.checkpoint);
             record.writeScope = cp.config.writeScope;
 
-            const original = this.subagents.find((s) => s.name === cp.config.definition.name);
-            if (!original) {
-              throw new Error(`Subagent definition '${cp.config.definition.name}' is not configured in this session.`);
-            }
             const { definition, providers: pinnedProviders } = await this.currentSubagentModels(original);
 
             const primary = cp.modelBinding.primaryModel ?? cp.modelBinding.provider;
@@ -6755,12 +6839,9 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
                   .find(candidate => candidate.id === primary.id && candidate.modelId === primary.modelId) ?? this.provider;
             if (!provider) throw new Error(`Provider for subagent '${definition.name}' is not available in this session.`);
 
-            const { tools, declaredToolNames } = this.delegateTools(definition, record.writeScope);
-            const preparation = this.delegatePathPreparation(record, definition, tools, cp.observer.interval);
-            const scopedTools = this.scopeDelegateTools(tools, definition, record.delegationId, () => record.run?.inputCapabilities ?? {
-              supportsVision: visionFromModelConfig(provider!.modelConfig),
-              ...mediaCapabilitiesForProvider(provider!),
-            }, record.worktreeKey, preparation.applyInstructions);
+            const { tools, extensions } = this.delegateTools(definition, record.writeScope);
+            const preparation = this.delegatePathPreparation(record, definition, tools, cp.observer.interval, extensions, provider,
+              cp.config.activeExtensionTools ? undefined : decodeAgentMessages(cp.messages), cp.config.activeExtensionTools);
 
             const fallbackLevel = local && definition.model && local.key !== subagentModelKey(definition.model)
               ? definition.fallbackThinkingLevels?.[local.key] : undefined;
@@ -6779,31 +6860,10 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
               definition,
               provider,
               thinkingLevel,
-              providerRetryCount: this.providerRetryCount,
+              ...currentBindings,
               fallbackModels,
               inheritedThinkingLevel: this.thinkingLevel,
-              compactionProvider: this.compactionCandidate,
-              compactionEnabled: this.compactionEnabled,
-              contextStrategy: this.coordinator.id,
-              onModelChange: (next, level) => {
-                record.modelId = next.modelId;
-                record.thinkingLevel = level;
-                this.publishDelegationSettlement(record);
-              },
-              systemPrompt: composeSubagentSystemPrompt({
-                definition,
-                reportIntervalSteps: cp.observer.interval,
-                guidance: this.subagentGuidance(definition, record.worktreeKey, undefined, record.writeScope),
-                toolNames: declaredToolNames,
-              }),
-              tools: scopedTools,
-              beforeToolCall: preparation.beforeToolCall,
-              onEvent: (envelope) => {
-                this.noteDelegationActivity(record, envelope);
-                this.onEvent(envelope);
-              },
-              onObservation: (event) => this.onSubagentObservation(record, event),
-              resolveToolOutcome: (context) => this.resolveOwnToolOutcome(context),
+              ...preparation,
             });
 
             if (record.stopRequested || this.disposed || this.runCancelled || this.turnEpoch !== resumeEpoch) {
@@ -6886,8 +6946,15 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
           this.markSubagentCoordination(record);
 
           const resumeInstruction = `[Resumed Context Note: Earlier execution was checkpointed and restored. Please re-read any workspace files before modifying them.]\n\n${params.instruction}`;
-          const pending = record.run.resume(resumeInstruction, this.turnId, toolCallId);
+          const run = record.run;
           this.subagentScheduler.recordStarted(this.sessionId, record);
+          const pending = run.resume(resumeInstruction, this.turnId, toolCallId, memoryRun ? (provider, active) => {
+            const { tools, extensions } = this.delegateTools(original, record.writeScope);
+            return {
+              definition: original, ...currentBindings,
+              ...this.delegatePathPreparation(record, original, tools, run.observation.snapshot().reportIntervalSteps, extensions, provider, undefined, active),
+            };
+          } : undefined);
           const details = delegationSummary(record);
           (record.resumeCommands ??= new Map()).set(toolCallId, { ...details, digest: commandDigest });
           (record.resumeCommandIds ??= new Set()).add(toolCallId);
@@ -7897,8 +7964,10 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
   private claimProviderRetry(
     error: ReturnType<typeof classifyAgentError>,
     _phase: "request" | "stream",
+    providerId = this.provider.id,
   ): number | undefined {
-    const attempt = nextProviderRetryAttempt(error, this.providerRetryAttempt, this.providerRetryCount);
+    const matched = matchesAdditionalProviderRetry(error, this.providerRetryRules, providerId, this.providerResponseStatus);
+    const attempt = nextProviderRetryAttempt(error, this.providerRetryAttempt, this.providerRetryCount, matched);
     if (attempt !== undefined) this.providerRetryAttempt = attempt;
     return attempt;
   }
@@ -7914,8 +7983,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     if (error.details?.origin === "local") return error;
     const explained = withProviderFetchFailure(error, this.providerFetchFailure);
     const existingDetails = explained.details ?? {};
-    const retryAttempt = error.retriable && (error.code === "PROVIDER_RATE_LIMITED"
-      || isTransientProviderRetryCode(error.code)) ? this.providerRetryAttempt : 0;
+    const retryAttempt = (error.retriable && (error.code === "PROVIDER_RATE_LIMITED" || isTransientProviderRetryCode(error.code))) ||
+      matchesAdditionalProviderRetry(error, this.providerRetryRules, this.provider.id, this.providerResponseStatus) ? this.providerRetryAttempt : 0;
     // A capture exists only for an attempt that rejected before any response, so
     // it is also the honest phase: whatever the message lifecycle that surfaced
     // the failure looks like, this request never reached the provider, and
@@ -8074,9 +8143,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       // The failed attempt has already finished. Only its lifecycle events
       // are suppressed; the retry must close the visible run normally.
       this.suppressProviderRetryRunEnd = false;
-      await this.prepareUpcomingModelRequest("active_turn");
-      await this.agent.continue();
-      await this.waitForIdleAndSteering();
+      await this.continueAndSettle();
     } finally {
       this.providerRetryAbort = undefined;
       this.providerRetryInProgress = false;
@@ -8111,9 +8178,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     this.setAgentActivity({ phase: "recovering", since: Date.now() });
     try {
       if (this.disposed) throw new Error("runtime disposed");
-      await this.prepareUpcomingModelRequest("active_turn");
-      await this.agent.continue();
-      await this.waitForIdleAndSteering();
+      await this.continueAndSettle();
     } finally {
       if (this.agentSystemPromptContent() === promptWithNudge) {
         this.setAgentSystemPrompt(promptBefore);
@@ -8183,8 +8248,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
           this.turnHadError = false;
           this.requestStartedAt = Date.now();
           this.pendingModelCompaction = false;
-          await this.agent.continue();
-          await this.waitForIdleAndSteering();
+          await this.dispatchAndSettle();
         } finally {
           this.overflowRecoveryInProgress = false;
         }
@@ -8225,9 +8289,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     try {
       if (this.disposed) throw new Error("runtime disposed");
       this.suppressProgressTurnRunEnd = false;
-      await this.prepareUpcomingModelRequest("active_turn");
-      await this.agent.continue();
-      await this.waitForIdleAndSteering();
+      await this.continueAndSettle();
     } finally {
       if (this.agentSystemPromptContent() === promptWithNudge) {
         this.setAgentSystemPrompt(promptBefore);
@@ -9278,30 +9340,25 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     this.emit({ type: "message_update", message: this.currentAssistant });
   }
 
+  private get recoveryPending(): boolean {
+    return this.suppressOverflowRunEnd || this.suppressProviderRetryRunEnd ||
+      this.suppressSilentTurnRunEnd || this.suppressProgressTurnRunEnd;
+  }
+
+  private get recovering(): boolean {
+    return this.providerRetryInProgress || this.overflowRecoveryInProgress ||
+      this.silentTurnRerunInProgress || this.progressTurnRerunInProgress;
+  }
+
   private async handleAgentEvent(event: AgentEvent) {
     this.forwardAgentEventToExtensions(event);
     switch (event.type) {
       case "agent_start":
-        if (this.steeringContinuation) break;
-        if (
-          this.providerRetryInProgress ||
-          this.overflowRecoveryInProgress ||
-          this.silentTurnRerunInProgress ||
-          this.progressTurnRerunInProgress
-        ) {
-          break;
-        }
+        if (this.steeringContinuation || this.recovering) break;
         this.emit({ type: "agent_start" });
         break;
       case "turn_start":
-        if (
-          this.providerRetryInProgress ||
-          this.overflowRecoveryInProgress ||
-          this.silentTurnRerunInProgress ||
-          this.progressTurnRerunInProgress
-        ) {
-          break;
-        }
+        if (this.recovering) break;
         this.emit({ type: "turn_start" });
         break;
       case "message_start": {
@@ -9441,7 +9498,6 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
             }
             this.pendingSteering.delete(event.message);
             if (steering.attachments) this.pendingVoice.collect(id, steering.attachments);
-            if (!this.pendingSteering.size) this.emit({ type: "status", status: this.getStatus() });
             this.compactionBreaker.setUserProbe(true);
             this.backgroundHandoff.reset();
             // User input is now part of the model context: whatever the model
@@ -9452,6 +9508,10 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
             this.pendingUserMessageId = undefined;
           }
           this.appendLiveEntry(id, event.message);
+          if (!this.pendingSteering.size && this.steeringWindow.latest) {
+            this.steeringWindow.reset();
+            this.emit({ type: "status", status: this.getStatus() });
+          }
           break;
         }
         if (event.message.role === "toolResult") {
@@ -9914,30 +9974,14 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         break;
       case "turn_end":
         this.batchPlanner.settleBatch(event.message);
-        if (
-          this.suppressOverflowRunEnd ||
-          this.suppressProviderRetryRunEnd ||
-          this.suppressSilentTurnRunEnd ||
-          this.suppressProgressTurnRunEnd ||
-          this.suppressExpertCheckRunEnd
-        )
-          break;
-        this.emit({
-          type: "turn_end",
-        });
+        if (this.recoveryPending || this.suppressExpertCheckRunEnd) break;
+        this.emit({ type: "turn_end" });
         break;
       case "agent_end":
         this.activeVoice?.discardPartial(e => this.emit(e));
         this.activeVoice = undefined;
         if (this.pendingSteering.size && this.acceptingSteering && !this.runCancelled && !this.turnHadError) break;
-        if (
-          this.suppressOverflowRunEnd ||
-          this.suppressProviderRetryRunEnd ||
-          this.suppressSilentTurnRunEnd ||
-          this.suppressProgressTurnRunEnd ||
-          this.suppressExpertCheckRunEnd
-        )
-          break;
+        if (this.recoveryPending || this.suppressExpertCheckRunEnd) break;
         this.closeSteeringAdmission();
         this.retainPendingSteering();
         this.autonomousExecution = false;
@@ -10159,8 +10203,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       } else this.failCurrentPreflight(classifyAgentError(error));
       return { turnId: this.turnId };
     }
-    await this.agent.continue();
-    await this.waitForIdleAndSteering();
+    await this.dispatchAndSettle();
     // Same recovery contract as a user prompt: a plan execution that overflows,
     // hits a retriable stream failure, or comes back silent must not end as a
     // run with no end events at all.
@@ -10363,6 +10406,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     this.compactionFailureModel = undefined;
     this.requestStartedAt = Date.now();
     this.resetRunStatusReminder();
+    const immediateSend = typeof input !== "string" && input.immediateSend === true && !input.backgroundCompletion && !report;
+    if (immediateSend) this.steeringWindow.accept(this.pendingUserMessageId ??= randomUUID());
     this.setAgentActivity({ phase: "starting", since: Date.now() });
     try {
       // Publish turn ownership before the first await. Status polling and Stop
@@ -10429,16 +10474,16 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       if (completion) {
         for (const entry of completionEntries) this.appendLiveEntry(entry.id, entry.message);
         this.setAgentMessages([...this.agent.state.messages, ...incoming]);
-        await this.agent.continue();
+        await this.dispatchAndSettle();
       } else if (report) {
         await this.agent.prompt([]);
-      } else if (typeof modelInput === "string") {
-        await this.agent.prompt(modelInput);
+        await this.waitForIdleAndSteering();
       } else {
-        if (userMessageId && modelInput.attachments) this.pendingVoice.collect(userMessageId, modelInput.attachments);
-        await this.agent.prompt(incomingUserMessage);
+        if (typeof modelInput === "string") incomingUserMessage.content = [{ type: "text", text: modelInput }];
+        else if (userMessageId && modelInput.attachments) this.pendingVoice.collect(userMessageId, modelInput.attachments);
+        await this.dispatchAndSettle(incomingUserMessage);
       }
-      await this.waitForIdleAndSteering();
+      if (this.runCancelled || this.disposed || this.gracefulStopRequested) return { turnId: this.turnId };
       void this.extensionRunner?.emit("agent_settled", { type: "agent_settled" });
 
       if (!(await this.runPendingRecoveries())) return { turnId: this.turnId };
@@ -10449,6 +10494,9 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       await this.runExpertDeliveryCheck();
     } catch (err) {
       const classifiedError = classifyAgentError(err);
+      if (immediateSend && this.pendingUserMessageId && classifiedError.code === "TURN_ABORTED") {
+        this.keepPreflightUserMessage({ role: "user", content: promptContent(modelInput, mediaCapabilitiesForProvider(this.provider), this.sessionMedia), timestamp: Date.now() });
+      }
       const diagnosticError =
         classifiedError.code === "TURN_ABORTED"
           ? classifiedError
@@ -10503,9 +10551,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
             this.expertPendingDelivery = undefined;
             this.appendLiveEntry(`expert-revise:${this.turnId}:${rev}`, feedback);
             this.setAgentMessages(this.liveSessionContext().messages);
-            await this.prepareUpcomingModelRequest("active_turn");
-            await this.agent.continue();
-            await this.waitForIdleAndSteering();
+            await this.continueAndSettle();
             if (!(await this.runPendingRecoveries())) return false;
             if (this.turnHadError) { this.terminateParentTurn(); return false; }
             return !this.runCancelled && !this.turnHadError && !this.disposed;
@@ -10689,7 +10735,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       throw Object.assign(new Error("Resolve the pending Expert confirmation before steering"), { errorCode: "EXPERT_CONFIRMATION_PENDING" });
     }
     this.pendingSteering.set(queued, { id: message.id, toolNames, attachments: input.attachments });
-    this.agent.steer(queued);
+    this.steeringWindow.accept(message.id);
     this.expertFinishGate?.invalidateInFlight();
     this.backgroundHandoff.reset();
     this.steeringAdmission.invalidate(this.host, this.sessionId);
@@ -10716,12 +10762,42 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
   }
 
   private retainPendingSteering(): void {
+    this.steeringWindow.reset();
     this.agent.clearSteeringQueue();
     for (const [message, pending] of this.pendingSteering) {
       if (!this.agent.state.messages.includes(message)) this.setAgentMessages([...this.agent.state.messages, message]);
       this.appendLiveEntry(pending.id, message);
     }
     this.pendingSteering.clear();
+    this.steeringAdmission.reset();
+  }
+
+  private async continueAndSettle(): Promise<void> {
+    await this.prepareUpcomingModelRequest("active_turn");
+    await this.dispatchAndSettle();
+  }
+
+  private async dispatchAndSettle(prompt?: AgentMessage): Promise<void> {
+    await this.dispatchAfterQuiet(prompt);
+    await this.waitForIdleAndSteering();
+  }
+
+  private async dispatchAfterQuiet(prompt?: AgentMessage): Promise<void> {
+    if (this.steeringWindow.latest) await this.steeringWindow.handOff(this.agent);
+    if (this.runCancelled || this.disposed || this.gracefulStopRequested) {
+      if (prompt) this.keepPreflightUserMessage(prompt);
+      this.closeSteeringAdmission();
+      this.suppressExpertCheckRunEnd = false;
+      this.autonomousExecution = false;
+      this.retainPendingSteering();
+      this.clearAgentActivity();
+      this.finalizeCurrentAssistant("aborted");
+      if (!this.steeringContinuation) this.emit({ type: "turn_end" });
+      this.emit({ type: "agent_end", messageIds: [] });
+      return;
+    }
+    if (prompt === undefined) await this.agent.continue();
+    else await this.agent.prompt(prompt);
   }
 
   private async waitForIdleAndSteering(): Promise<void> {
@@ -10730,25 +10806,14 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       this.retainPendingSteering();
       return;
     }
-    // Recovery owns the next request when the previous response failed. Its
-    // continuation will consume steering after repairing the context/backoff.
-    if (this.suppressOverflowRunEnd || this.suppressProviderRetryRunEnd ||
-        this.suppressSilentTurnRunEnd || this.suppressProgressTurnRunEnd) return;
+    // Recovery owns the next request until it repairs the failed assistant tail.
     while (this.pendingSteering.size && this.acceptingSteering && !this.runCancelled && !this.turnHadError) {
+      if (this.recoveryPending) return;
       this.steeringContinuation = true;
       try {
         await this.prepareUpcomingModelRequest("active_turn");
-        await this.agent.continue();
+        await this.dispatchAfterQuiet();
         await this.agent.waitForIdle();
-        // The steering continuation may itself finish with a recoverable
-        // provider/silent/overflow/progress failure. Let runPendingRecoveries
-        // repair that assistant tail before another steering continuation.
-        if (
-          this.suppressOverflowRunEnd ||
-          this.suppressProviderRetryRunEnd ||
-          this.suppressSilentTurnRunEnd ||
-          this.suppressProgressTurnRunEnd
-        ) return;
       } finally {
         this.steeringContinuation = false;
       }
@@ -10783,6 +10848,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
 
   private cancelTurnWork(): void {
     this.acceptingSteering = false;
+    this.steeringWindow.reset();
     this.gracefulStopRequested = false;
     this.runCancelled = true;
     this.suppressExpertCheckRunEnd = false;
@@ -10860,10 +10926,11 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
 
   /** Ask pi-agent-core to stop after the current assistant/tool turn. */
   requestGracefulStop(): { requested: boolean } {
-    if (this.disposed || !this.agent.state.isStreaming) {
+    if (this.disposed || (!this.agent.state.isStreaming && !this.steeringWindow.latest)) {
       return { requested: false };
     }
     this.closeSteeringAdmission();
+    this.steeringWindow.reset();
     this.gracefulStopRequested = true;
     this.steeringAdmission.reset();
     return { requested: true };
@@ -10884,9 +10951,9 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
   }
 
   getStatus(): AgentStatus {
-    const input = this.pendingSteering.keys().next().value;
-    const activity: AgentActivity | undefined = input?.role === "user" && !this.runCancelled && this.agentActivity?.phase !== "compacting"
-      ? { phase: "steering-pending", since: input.timestamp, toolName: this.activeToolCalls.values().next().value?.toolName }
+    const input = this.steeringWindow.latest;
+    const activity: AgentActivity | undefined = input && !this.runCancelled && this.agentActivity?.phase !== "compacting"
+      ? { phase: "steering-pending", ...input, toolName: this.activeToolCalls.values().next().value?.toolName }
       : this.agentActivity;
     return {
       sessionId: this.sessionId,
@@ -10894,7 +10961,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         this.aborting !== undefined ||
         this.agent.state.isStreaming ||
         this.compactionInProgress ||
-        this.agentActivity !== undefined,
+        activity !== undefined,
       activeSubagentCount: this.runningDelegations().length,
       currentTurnId: this.turnId,
       modelId: this.provider.modelId,
@@ -10919,6 +10986,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     this.streamSink.dispose();
     this.disposed = true;
     this.closeSteeringAdmission();
+    this.steeringWindow.reset();
     for (const prefetch of this.fileLineReadCalls.values()) prefetch.abort.abort();
     this.runCancelled = true;
     this.acceptedSteering.clear();

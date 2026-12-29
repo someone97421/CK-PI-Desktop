@@ -290,6 +290,8 @@ export interface SubagentConfigSnapshot {
   systemPrompt: string;
   systemPromptFingerprint: string;
   toolNames: string[];
+  /** 压缩可能移除发现记录，恢复时只激活当前角色仍可用的工具。 */
+  activeExtensionTools?: string[];
   /** 仅显式限定的委派随快照保存；缺省沿用角色自身权限。 */
   writeScope?: string[];
   toolsFingerprint: string;

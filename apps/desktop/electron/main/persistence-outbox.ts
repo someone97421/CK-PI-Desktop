@@ -138,9 +138,22 @@ export class PersistenceOutbox {
     return flush;
   }
 
+  async settleSession(sessionId: string, getHost: () => HostProcess | null, timeoutMs = 5_000): Promise<void> {
+    const drain = async () => {
+      await (this.mutations.get(sessionId) ?? this.loaded);
+      // 已在收尾的刷新可能没有看到最后一条回复；只补刷当前会话，不跳过退避。
+      for (let pass = 0; pass < 2 && this.size(sessionId); pass++) await this.flushSession(sessionId, getHost);
+    };
+    await this.waitWithin(drain(), timeoutMs);
+  }
+
   /** 只限制等待，不取消在途写入，也不把超时当作成功回执。 */
   async flushWithin(getHost: () => HostProcess | null, budgetMs: number, sessionId?: string): Promise<boolean> {
     const flush = sessionId === undefined ? this.flush(getHost) : this.flushSession(sessionId, getHost);
+    return this.waitWithin(flush, budgetMs);
+  }
+
+  private async waitWithin(flush: Promise<void>, budgetMs: number): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([

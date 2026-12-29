@@ -107,6 +107,8 @@ export function AppShell() {
     startupRetrying,
     sidebarToggleShortcut,
     workPanelToggleTooltip,
+    requestedWorkPanelWidth,
+    commitWidth,
   } = useAppShellRuntime();
   const pluginViewRef = useAppStore((s) => s.pluginViewRef);
   const showNewTask = useAppStore((s) => sidebarModuleVisible(s.settings?.sidebarModules, "newTask"));
@@ -319,6 +321,8 @@ export function AppShell() {
                   subagentPanel={subagentPanelOpen ? subagentPanel : null}
                   onCloseSubagentPanel={closeSubagentPanel}
                   containerWidth={shellWidth}
+                  requestedWidth={requestedWorkPanelWidth}
+                  onCommitWidth={commitWidth}
                   sidebarWidth={sidebarWidth}
                   sidebarCollapsed={sidebarCollapsed}
                   sidebarExiting={sidebarExiting}

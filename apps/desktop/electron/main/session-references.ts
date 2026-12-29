@@ -7,10 +7,34 @@
  * what this conversation may not pull, and attaches a bounded excerpt that
  * travels with the message from then on.
  */
-import { parseSessionLinks, type MessageAttachment, type ProjectGroupRecord } from "@pi-desktop/shared";
+import { COMPOSER_REFERENCES, type ComposerReferences } from "@pi-desktop/agent-host";
+import { explicitSessionTargets, MAX_SESSION_LINKS_PER_MESSAGE, parseSessionLinks, type MessageAttachment, type ProjectGroupRecord } from "@pi-desktop/shared";
 import { resolve } from "node:path";
 import type { HostProcess } from "./host-process";
 import type { Logger } from "./logger";
+
+// 仅主窗口原始输入可授权跨项目读取；序列化、语音和命令展开不携带授权。
+export function markComposerReferences(input: unknown): void {
+  if (!input || typeof input !== "object" || !("content" in input) || typeof input.content !== "string") return;
+  if (("voiceOrigin" in input && input.voiceOrigin) || ("sessionMessageId" in input && input.sessionMessageId)) return;
+  if (!("composerInputTargets" in input) || !Array.isArray(input.composerInputTargets)) return;
+  const evidence = new Set(input.composerInputTargets.slice(0, MAX_SESSION_LINKS_PER_MESSAGE));
+  const confirmed = explicitSessionTargets(input.content).filter(id => evidence.has(id));
+  if (confirmed.length) (input as ComposerReferences)[COMPOSER_REFERENCES] = Object.freeze(confirmed);
+}
+
+export function composerReferences(input: object): ComposerReferences {
+  const ids = (input as ComposerReferences)[COMPOSER_REFERENCES];
+  return ids ? { [COMPOSER_REFERENCES]: ids } : {};
+}
+
+export function withReferenceStatus(content: string, request: { sessionId: string; content: string }, attachments: MessageAttachment[]): string {
+  const targets = composerReferences(request)[COMPOSER_REFERENCES] ?? explicitSessionTargets(request.content);
+  const missing = targets.filter(id => id !== request.sessionId && !attachments.some(item => item.ref === id));
+  return missing.length
+    ? content + "\n\n<session_reference_unavailable> No excerpt was attached for: " + missing.join(", ") + ". </session_reference_unavailable>"
+    : content;
+}
 
 /** Newest messages read from the referenced conversation. */
 export const SESSION_REFERENCE_MESSAGE_LIMIT = 40;
@@ -75,7 +99,7 @@ function canonicalProject(path: string | undefined): string {
   const value = path?.trim();
   if (!value) return "";
   if (value.startsWith("remote-project:")) return value;
-  const normalized = resolve(value).replace(/[\\/]+$/, "");
+  const normalized = resolve(/^[a-z]:[\\/]/i.test(value) ? value.replaceAll("\\", "/") : value).replace(/[\\/]+$/, "");
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
@@ -87,7 +111,7 @@ function referenceScope(session: Pick<ReferencedSession, "projectPath" | "projec
 }
 
 /** 旧会话可能只保存变更前的主目录。原项目持有主根，副根仅在归属唯一时可用于解析。 */
-async function localProjectRoots(host: HostProcess, path: string): Promise<Set<string>> {
+async function localProjectIndex(host: HostProcess) {
   const { groups } = await host.call<{ groups: ProjectGroupRecord[] }>("project.groups.list", {});
   const owners = new Map<string, ProjectGroupRecord | null>();
   const local = groups.filter(group => !group.remote);
@@ -98,18 +122,16 @@ async function localProjectRoots(host: HostProcess, path: string): Promise<Set<s
     }
   }
   for (const group of local) {
-    if (!group.projectKey) owners.set(canonicalProject(group.primaryPath), group);
+    if (!group.projectKey) owners.set(canonicalProject(group.primaryPath ?? group.roots[0]?.path), group);
   }
-  const owner = owners.get(path);
-  if (!owner || owner.projectKey) return new Set();
-  return new Set(owner.roots.map(root => canonicalProject(root.path)).filter(key => owners.get(key) === owner));
+  return (path: string, key?: string) => {
+    if (key) return local.find(group => group.projectKey === key && group.roots.some(root => canonicalProject(root.path) === path));
+    const owner = owners.get(path);
+    return owner?.projectKey ? undefined : owner;
+  };
 }
 
-/**
- * Resolves every session link in one prompt into an attachment record. Skipped
- * references stay plain text in the message: the current conversation is never
- * referenced, and another project's transcript is not this turn's context.
- */
+/** 仅明确指定的本地会话可跨项目读取，临时目录和同目录独立项目仍按原作用域隔离。 */
 export async function resolveSessionReferences({
   host,
   logger,
@@ -118,7 +140,8 @@ export async function resolveSessionReferences({
   projectKey,
   temporaryWorkspacePath,
   content,
-}: {
+  [COMPOSER_REFERENCES]: explicit = [],
+}: ComposerReferences & {
   host: HostProcess;
   logger: Pick<Logger, "app">;
   sessionId: string;
@@ -127,37 +150,47 @@ export async function resolveSessionReferences({
   temporaryWorkspacePath?: string;
   content: string;
 }): Promise<MessageAttachment[]> {
-  const ids = parseSessionLinks(content).filter((id) => id !== sessionId);
+  const links = parseSessionLinks(content);
+  const candidates = explicit.every(id => links.includes(id)) ? links : [...new Set([...explicit, ...links])];
+  const ids = candidates.filter(id => id !== sessionId).slice(0, MAX_SESSION_LINKS_PER_MESSAGE);
   if (!ids.length) return [];
   const attachments: MessageAttachment[] = [];
   const current = referenceScope({ projectPath, projectKey, temporaryWorkspacePath });
-  let roots: Set<string> | undefined;
+  const path = canonicalProject(projectPath);
+  let index: ReturnType<typeof localProjectIndex> | undefined;
   for (const id of ids) {
     try {
-      const result = await host.call<{ session?: ReferencedSession }>("session.get", {
-        id,
-        messageLimit: SESSION_REFERENCE_MESSAGE_LIMIT,
-        contentLimit: SESSION_REFERENCE_CONTENT_LIMIT,
-      });
-      const referenced = result.session;
-      if (!referenced) {
+      const { session: summary } = await host.call<{ session?: ReferencedSession }>("session.getMetadata", { id });
+      if (!summary || summary.id !== id) {
         logger.app("session", "warn", "session reference not found", {
           sessionId,
           data: id,
         });
         continue;
       }
-      let sameProject = referenceScope(referenced) === current;
-      if (!sameProject && !projectKey && !referenced.projectKey && projectPath && referenced.projectPath &&
-          !projectPath.startsWith("remote-project:") && !referenced.projectPath.startsWith("remote-project:")) {
-        roots ??= await localProjectRoots(host, canonicalProject(projectPath));
-        sameProject = roots.has(canonicalProject(referenced.projectPath));
+      const source = canonicalProject(summary.projectPath);
+      let allowed = referenceScope(summary) === current;
+      if (!allowed && path && source && path !== source && !path.startsWith("remote-project:") && !source.startsWith("remote-project:")) {
+        index ??= localProjectIndex(host);
+        const owner = await index;
+        const from = owner(path, projectKey);
+        const to = owner(source, summary.projectKey);
+        allowed = !!from && !!to && (from === to || explicit.includes(id));
       }
-      if (!sameProject) {
+      if (!allowed) {
         logger.app("session", "warn", "session reference outside this project was skipped", {
           sessionId,
           data: id,
         });
+        continue;
+      }
+      const { session: referenced } = await host.call<{ session?: ReferencedSession }>("session.get", {
+        id,
+        messageLimit: SESSION_REFERENCE_MESSAGE_LIMIT,
+        contentLimit: SESSION_REFERENCE_CONTENT_LIMIT,
+      });
+      if (referenced?.id !== id || referenceScope(referenced) !== referenceScope(summary) || canonicalProject(referenced.projectPath) !== source) {
+        logger.app("session", "warn", "session reference changed during resolution", { sessionId, data: id });
         continue;
       }
       const text = formatSessionExcerpt(referenced);

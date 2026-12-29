@@ -147,6 +147,7 @@ import type {
   BuiltinSkillRecord,
   UserSkillInput,
   UserSkillRecord,
+  SubagentPrivateSkill,
   UserSubagentInput,
   UserSubagentRecord,
   SubagentDefinition,
@@ -208,6 +209,8 @@ import {
   normalizeMode,
   normalizeNetworkProxy,
   normalizeNetworkPolicy,
+  isValidProviderRetryRules,
+  normalizeProviderRetryRules,
   resolveFontScale,
   normalizeChatContentMaxWidth,
   validateNetworkPolicy,
@@ -507,6 +510,7 @@ export function normalizeSettings(settings: AppSettings): AppSettings & { provid
     temporaryWorkspaceContextMenu:
       settings.temporaryWorkspaceContextMenu ??
       (window.piDesktop?.platform === "win32" || window.piDesktop?.platform === "darwin"),
+    providerRetryRules: normalizeProviderRetryRules(settings.providerRetryRules),
     jevEnabled: (settings as { jevEnabled?: unknown }).jevEnabled === true,
     fileHosting: normalizeFileHostingSettings(settings.fileHosting),
     sidebarModules: normalizeSidebarModulePreferences(settings.sidebarModules),
@@ -624,6 +628,12 @@ export function validateSettingsWrite<T extends Partial<AppSettings>>(input: T):
     throw Object.assign(new Error("temporaryWorkspaceContextMenu is invalid"), {
       errorCode: "INVALID_PARAMS",
     });
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(value, "providerRetryRules") &&
+    !isValidProviderRetryRules(value.providerRetryRules)
+  ) {
+    throw Object.assign(new Error("providerRetryRules is invalid"), { errorCode: "INVALID_PARAMS" });
   }
   if (
     Object.prototype.hasOwnProperty.call(value, "jevEnabled") &&
@@ -1515,7 +1525,7 @@ export const api = {
     invoke<{ plugin?: PluginSummary }>(IPC.invoke.pluginSetScope, { id, scope }),
 
   // --- MCP servers the user owns -------------------------------------------
-  listMcpServers: (query?: AgentCapabilityQuery) =>
+  listMcpServers: (query?: AgentCapabilityQuery & { catalogOnly?: boolean }) =>
     invoke<{ servers: McpServerRecord[]; statuses: McpServerStatus[] }>(
       IPC.invoke.mcpList,
       query,
@@ -1695,6 +1705,8 @@ export const api = {
       diagnostics: string[];
       projectPath: string | null;
     }>(IPC.invoke.subagentCatalog, query),
+  previewSubagentSkill: (sourceKind: "file" | "dir") =>
+    invoke<{ canceled: true } | { skill: SubagentPrivateSkill }>(IPC.invoke.subagentSkillPreview, { sourceKind }),
   createUserSubagent: (subagent: UserSubagentInput) =>
     invoke<{ subagent: UserSubagentRecord }>(IPC.invoke.subagentCreate, subagent),
   updateUserSubagent: (id: string, subagent: Omit<UserSubagentInput, "id">) =>
@@ -1939,7 +1951,7 @@ export const api = {
       ...fileWorkspaceScope(scope),
       ...(options?.allowDirectory ? { allowDirectory: true } : {}),
     }),
-  composerCommands: (scope?: { mode?: string; sessionId?: string; temporaryWorkspacePath?: string | null }) =>
+  composerCommands: (scope?: { mode?: string; sessionId?: string; temporaryWorkspacePath?: string | null; skillsOnly?: boolean }) =>
     invoke<{ commands: ComposerCommand[] }>(IPC.invoke.composerCommands, scope ?? {}),
   setWorkPanelReservation: (width: number) =>
     invoke<{ requested: number; reserved: number }>(

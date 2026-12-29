@@ -31,7 +31,7 @@ const VARIANT_ICON: Record<ToastVariant, typeof IconInfo> = {
   error: IconCircleAlert,
 };
 
-function ToastCard({ item }: { item: ToastItem }) {
+export function ToastCard({ item }: { item: ToastItem }) {
   const { t } = useTranslation();
   const dismissToast = useAppStore((s) => s.dismissToast);
   const sessionId = item.sessionId;

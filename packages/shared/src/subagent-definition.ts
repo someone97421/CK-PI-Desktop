@@ -19,6 +19,9 @@ import {
   SUBAGENT_THINKING_LEVELS,
   type SubagentThinkingLevel,
 } from "./types.js";
+import { parseExtensionLoading, type SubagentExtensionLoading } from "./subagent-extension-loading.js";
+
+export { isSubagentExtensionSelected, type SubagentExtensionLoading } from "./subagent-extension-loading.js";
 
 /**
  * Where a definition came from. User-owned global documents shadow builtins by
@@ -31,6 +34,10 @@ export type SubagentModelPin = {
   providerId: string;
   modelId: string;
 };
+
+/** Host-issued metadata only; private documents are never part of a role prompt. */
+export type SubagentPrivateSkill = { id: string; name: string; description?: string };
+export const SUBAGENT_SKILL_PREFIX = "subagent:";
 
 export type SubagentDefinition = {
   /** Delegate id used as the `Task` argument, e.g. "code-reviewer". */
@@ -47,6 +54,10 @@ export type SubagentDefinition = {
    * and MCP tools the parent is allowed to call.
    */
   inheritTools?: boolean;
+  /** Optional user-owned overrides for loading extension categories. */
+  extensionLoading?: SubagentExtensionLoading;
+  /** Supplied by the user registry, never by Markdown or mode bundles. */
+  privateSkills?: SubagentPrivateSkill[];
   /** Provider/model this definition pins, when it pins one. */
   model?: SubagentModelPin;
   /** Ordered, definition-scoped alternatives after a provider failure. */
@@ -223,7 +234,7 @@ export const PERMISSION_DECLARING_SOURCES: ReadonlySet<SubagentSource> = new Set
 export const MAX_SUBAGENT_DEFINITIONS = 16;
 export const MAX_SUBAGENT_PROVIDERS = 8;
 /** Running delegates per session, across batches (see ADR 0089). */
-export const MAX_SUBAGENT_CONCURRENCY = 10;
+export const MAX_SUBAGENT_CONCURRENCY = 64;
 
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
@@ -423,6 +434,11 @@ export function parseSubagentDefinition(
     }
   }
 
+  let extensionLoading: SubagentExtensionLoading | undefined;
+  if (options.source === "user") {
+    extensionLoading = parseExtensionLoading(frontmatter.get("extensionloading"), errors);
+  }
+
   const model = parseModelPin(frontmatter, errors);
   const fallbackModels: SubagentModelPin[] = [];
   for (const value of asList(frontmatter.get("fallbackmodels"))) {
@@ -513,6 +529,7 @@ export function parseSubagentDefinition(
       description,
       tools,
       ...(inheritTools ? { inheritTools: true } : {}),
+      ...(extensionLoading ? { extensionLoading } : {}),
       ...(model ? { model } : {}),
       ...(fallbackModels.length ? { fallbackModels } : {}),
       ...(Object.keys(fallbackThinkingLevels).length ? { fallbackThinkingLevels } : {}),

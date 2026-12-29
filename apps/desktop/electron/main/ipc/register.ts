@@ -16,6 +16,7 @@ import { createRemotePluginViewHandler } from "../remote-plugin-view";
 import { registerAgentExtensionIpc } from "../agent-extensions-ipc";
 import { readNpmPath, writeNpmPath } from "../npm-preferences";
 import type { SessionSkillScopes } from "../runtime/session-skill-scopes";
+import { markComposerReferences } from "../session-references";
 import { registerAgentIpc } from "./agent-ipc";
 import { registerBackgroundTasksIpc } from "./background-tasks-ipc";
 import { registerAppIpc } from "./app-ipc";
@@ -282,7 +283,13 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
       return handler(...args);
     });
     registeredIpcHandlers.set(channel, invoke);
-    ipcMain.handle(channel, (_event, ...args) => invoke(...args));
+    ipcMain.handle(channel, (event, ...args) => {
+      if ((channel === IPC.invoke.agentPrompt || channel === IPC.invoke.agentSteer || channel === IPC.invoke.agentQueuePush) &&
+          event.sender === getMainWindow()?.webContents && event.senderFrame === event.sender.mainFrame) {
+        markComposerReferences(args[0]);
+      }
+      return invoke(...args);
+    });
   };
   const internalEvents = new WeakSet<IpcMainInvokeEvent>();
   const internalSender = () => {

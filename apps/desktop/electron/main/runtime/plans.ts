@@ -82,6 +82,7 @@ export type PlanRuntimeDependencies = {
   onTurnFinalized?: (sessionId: string, turnId: string) => void;
   onTurnEnded?: (sessionId: string, turnId: string, end: { reason: TurnEndReason; usage?: MessageUsage; errorCode?: string }) => Promise<void>;
   hasPendingBackgroundWork?: BackgroundProbe;
+  settleTranscript?: (sessionId: string) => Promise<void>;
 };
 
 export function createPlanRuntime({
@@ -113,6 +114,7 @@ export function createPlanRuntime({
   onTurnFinalized,
   onTurnEnded,
   hasPendingBackgroundWork,
+  settleTranscript,
 }: PlanRuntimeDependencies): {
   finishTurn: FinishTurn;
   finishApprovedExecution: (executionId: string, status: PlanExecutionFinishStatus, errorCode?: string) => Promise<void>;
@@ -239,6 +241,10 @@ function finishTurn(
       });
     }
     try {
+      // Readers treat the end of a turn as "the reply is stored" (ADR 0041).
+      await settleTranscript?.(id).catch((error: unknown) => {
+        logger.app("persistence", "warn", "transcript settlement before turn end failed", { sessionId: id, data: String(error) });
+      });
       const bridge = runtimeState.agentHostBridge;
       const sources = new Set<string>();
       const detail: RequestWait = { reason: "checking", since: Date.now() };

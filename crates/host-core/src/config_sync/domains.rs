@@ -103,6 +103,7 @@ pub(crate) const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "compactionThinkingLevel",
     "defaultMode",
     "providerRetryCount",
+    "providerRetryRules",
     "keybindings",
     "linkOpenTarget",
     "contextUsageDisplay",

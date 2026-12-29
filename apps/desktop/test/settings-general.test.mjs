@@ -119,7 +119,7 @@ test("外观、会话、智能体和系统设置各自显示对应控件", async
   assert.match(aiSource, /defaultMode: value/);
   assert.match(aiSource, /settings\.sessionDefaults/);
   assert.match(aiSource, /CommandShellRow/);
-  assert.match(chatSource, /enterToSend: !settings\.enterToSend/);
+  assert.match(chatSource, /enterToSend: value === "enter"/);
   assert.match(aiSource, /<ProviderRetryCountRow /);
   assert.match(settingsPageSource, /saveSettings\(\{ providerRetryCount: count \}\)/);
   assert.match(chatSource, /LargePasteThresholdRow/);
@@ -129,6 +129,11 @@ test("外观、会话、智能体和系统设置各自显示对应控件", async
   assert.match(aiSource, /foregroundCacheWarmingEnabled/);
   assert.doesNotMatch(aiSource, /PromptEnhancementCard|promptEnhancement/);
   assert.doesNotMatch(aiSource, /EnhancementModelCard/);
+  assert.match(chatSource, /<TranscriptDisplayModeRow /);
+  assert.match(chatSource, /<LinkOpenTargetRow /);
+  assert.doesNotMatch(chatSource, /defaultMode: value|defaultPermissionMode/);
+  assert.match(aiSource, /<ProviderRetrySettings /);
+  assert.match(aiSource, /<ComputerUseSettings\b/);
   assert.match(
     settingsPageSource,
     /saveSettings\(\{ contextUsageDisplay: value \}\)/,

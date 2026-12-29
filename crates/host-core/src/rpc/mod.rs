@@ -11,6 +11,7 @@ mod market_browse_rpc;
 mod market_install_rpc;
 mod modes_rpc;
 mod plugin_reviews_rpc;
+mod private_skill_rpc;
 mod project_group_rpc;
 mod project_remove_rpc;
 mod provider_preferences;
@@ -33,6 +34,8 @@ pub(crate) mod tool_control;
 mod window_corner_rpc;
 mod worktree_rpc;
 
+#[cfg(test)]
+mod provider_retry_tests;
 #[cfg(test)]
 mod session_mode_create_tests;
 
@@ -526,10 +529,13 @@ pub async fn serve(state: Arc<Mutex<AppState>>) -> Result<()> {
         }
     });
 
+    let mut plugin_agent_sweep = tokio::time::interval(Duration::from_secs(15));
+    plugin_agent_sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut input_error = None;
     let mut writer_done = false;
     'serve: loop {
         tokio::select! {
+            _ = plugin_agent_sweep.tick() => state.lock().await.prune_plugin_agent_runs(),
             event = input_rx.recv() => {
                 let Some(event) = event else {
                     break 'serve;
@@ -1010,6 +1016,7 @@ fn prompt_enhancement_template_error(field: &str, value: &Value) -> Option<Strin
 fn normalize_settings_value(mut value: Value) -> Value {
     if let Some(object) = value.as_object_mut() {
         crate::retired_settings::normalize(object);
+        crate::provider_retry::normalize(object);
         object.remove("planApprovalPermissionMode");
         crate::config_sync::domains::remove_retired_application_settings(object);
         crate::config_sync::domains::migrate_provider_retry_count(object);
@@ -1241,6 +1248,10 @@ fn validate_settings_value(value: &Value) -> Result<(), JsonRpcError> {
             }
         }
     }
+    if !crate::provider_retry::valid(object) {
+        let message = "providerRetryRules is invalid";
+        return Err(rpc_err(1002, message, "INVALID_PARAMS"));
+    }
     if let Some(key) = crate::retired_settings::invalid_field(object) {
         return Err(rpc_err(1002, format!("{key} is invalid"), "INVALID_PARAMS"));
     }
@@ -1403,6 +1414,7 @@ fn validate_settings_value(value: &Value) -> Result<(), JsonRpcError> {
         ));
     }
     for key in [
+        "backgroundJobContinuationEnabled",
         "infiniteProviderRetry",
         "keepAwakeWhileRunning",
         "foregroundCacheWarmingEnabled",
@@ -3497,6 +3509,16 @@ pub(crate) async fn handle_request(
             Ok(json!({ "ok": true, "imported": imported, "skipped": !imported }))
         }
 
+        // Internal Electron broker RPCs, never forwarded through a plugin or panel bridge.
+        "pluginAgent.begin"
+        | "pluginAgent.check"
+        | "pluginAgent.execute"
+        | "pluginAgent.end"
+        | "pluginAgent.save" => {
+            let mut st = state.lock().await;
+            crate::plugin_agent::handle(&mut st, method, params).map_err(plugin_session_rpc_err)
+        }
+
         // Plugin sessions are a separate host-owned domain. Electron main is
         // the only caller that can supply pluginId; the plugin process never
         // receives a generic host RPC handle or SQLite access.
@@ -5412,6 +5434,7 @@ pub(crate) async fn handle_request(
                 .plugins
                 .set_enabled(id, false)
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            st.prune_plugin_agent_runs();
             // The declaration still exists, so the rows stay and are turned
             // off: a re-enable restores the credential the user already gave.
             if plugin.is_some() {
@@ -5429,6 +5452,7 @@ pub(crate) async fn handle_request(
                 .ok_or_else(|| rpc_err(1002, "id required", "INVALID_PARAMS"))?;
             let mut st = state.lock().await;
             let ok = context_strategy::uninstall_plugin(&mut st, id)?;
+            st.prune_plugin_agent_runs();
             if ok {
                 if let Err(error) = crate::plugins::remove_plugin_providers(&st.db, &st.secrets, id)
                 {
@@ -5562,6 +5586,7 @@ pub(crate) async fn handle_request(
                 .plugins
                 .revoke_permissions(id, permissions)
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            st.prune_plugin_agent_runs();
             Ok(json!({ "plugin": plugin }))
         }
         "plugins.setAutoUpdate" => {
@@ -5797,6 +5822,8 @@ pub(crate) async fn handle_request(
             Ok(json!({ "skill": skill }))
         }
 
+        "agents.previewPrivateSkill" => private_skill_rpc::preview(state, params).await,
+        "agents.readPrivateSkill" => private_skill_rpc::read(state, params).await,
         "agents.list" => {
             let mut st = state.lock().await;
             Ok(json!({ "subagents": st.user_subagents.list().map_err(subagent_err)? }))

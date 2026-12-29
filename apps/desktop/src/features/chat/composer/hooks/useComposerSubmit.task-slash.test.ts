@@ -43,8 +43,7 @@ describe("useComposerSubmit task slash commands with body", () => {
         if (accepted) onAccepted?.("new");
         return accepted;
       },
-      steerPrompt: vi.fn(async () => true), sendQueuedNow: vi.fn(async () => undefined),
-      queuedPrompts: [], showToast: vi.fn(), recordHistory,
+      steerPrompt: vi.fn(async () => true), showToast: vi.fn(), recordHistory,
       draft: {
         ref: { current: null }, draftSnapshot: text => ({ text, fileReferences: [file] }),
         draftRevision: () => 1, clearDraftForKey, restoreDraftForKey: vi.fn(),
@@ -76,8 +75,6 @@ describe("useComposerSubmit task slash commands with body", () => {
       t: ((key: string) => key) as never,
       sendPrompt,
       steerPrompt: vi.fn(async () => true),
-      sendQueuedNow: vi.fn(async () => undefined),
-      queuedPrompts: [],
       showToast: vi.fn(),
       draft: {
         ref: { current: null },
@@ -124,8 +121,6 @@ describe("useComposerSubmit task slash commands with body", () => {
       t: ((key: string) => key) as never,
       sendPrompt,
       steerPrompt: vi.fn(async () => true),
-      sendQueuedNow: vi.fn(async () => undefined),
-      queuedPrompts: [],
       showToast: vi.fn(),
       draft: {
         ref: { current: null },

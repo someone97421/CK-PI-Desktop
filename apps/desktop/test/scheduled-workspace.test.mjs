@@ -348,6 +348,23 @@ test("a run's transcript follows the run, not just its session", async () => {
   assert.match(source, /revision\.current\+\+/, "and a late response cannot overwrite a newer read");
 });
 
+test("定时任务编辑器展示实际的本地执行时间", async () => {
+  await withVite(async (server) => {
+    const editor = (task) =>
+      render(server, "/src/features/scheduled/ScheduledEditor.tsx", "ScheduledEditor", {
+        task,
+        projects: [],
+        currentWorkspacePath: "/Users/dev/project",
+        busy: false,
+        save: async () => {},
+        cancel() {},
+      });
+
+    const calendar = await editor(TASK_A);
+    assert.match(calendar, /09:05/);
+  });
+});
+
 test("the task form owns the Scheduled page while it is open", async () => {
   const source = await readFile(new URL("../src/pages/ScheduledPage.tsx", import.meta.url), "utf8");
   assert.match(source, /loaded && tasks\.length > 0 && !editor \?/);

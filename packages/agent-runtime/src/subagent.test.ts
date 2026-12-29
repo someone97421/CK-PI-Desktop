@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Type } from "typebox";
 import type { AgentEventEnvelope, SubagentDefinition } from "@pi-desktop/shared";
 import {
-  createAssistantMessageEventStream, createFauxCore, fauxAssistantMessage, type AssistantMessage, type Message, type TextContent,
+  createAssistantMessageEventStream, createFauxCore, fauxAssistantMessage, getCurrentTools, type AssistantMessage, type Message, type TextContent,
 } from "@earendil-works/pi-ai";
 import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
 import {
@@ -15,6 +15,7 @@ import {
   type SubagentRunOptions,
   type SubagentRunStatus,
 } from "./subagent.js";
+import { delegateToolActivation } from "./subagent-extensions.js";
 import type { RuntimeProviderConfig } from "./provider-binding.js";
 import { classifyAgentError } from "./agent-errors.js";
 import { DESKTOP_AGENT_IDENTITY } from "./agent-identity.js";
@@ -636,6 +637,60 @@ describe("SubagentRun Responses reports", () => {
   });
 });
 
+describe("delegate extension declarations", () => {
+  it("replaces stale system rows with one selected baseline on resume, eager loading and compaction", async () => {
+    const { run } = createRun({
+      definition: definition({ source: "user", extensionLoading: { skills: { mode: "all" } } }),
+      initialMessages: [
+        { role: "system", content: "STALE_CATALOG", timestamp: 1,
+          toolsAdded: [{ name: "old_private_tool", description: "unselected", parameters: Type.Object({}) }] },
+        { role: "user", content: "Earlier delegated task", timestamp: 2 },
+      ],
+      prepareSystemPrompt: async () => "SELECTED_SKILL_BODY",
+    });
+    const faux = createFauxCore({ api: "openai-completions", provider: provider.id });
+    faux.setResponses([fauxAssistantMessage([{ type: "text", text: "Done." }])]);
+    const payloads: string[] = [];
+    run.agent.streamFunction = ((model, context, options) => {
+      payloads.push(JSON.stringify(context.messages));
+      return faux.streamSimple(model, context, options);
+    }) satisfies typeof faux.streamSimple;
+    expect(await (run as unknown as SubagentRun).run()).toMatchObject({ status: "completed" });
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0]).toContain("Earlier delegated task");
+    expect(payloads[0]).not.toMatch(/STALE_CATALOG|old_private_tool/);
+    expect(payloads[0].match(/SELECTED_SKILL_BODY/g)).toHaveLength(1);
+    run.setSystemPrompt("SELECTED_SKILL_BODY and updated project rules");
+    run.setAgentMessages([]);
+    expect(run.agent.state.systemPrompt).toContain("updated project rules");
+  });
+
+  it("announces deferred schemas only at the next request and restores activated tools from its own results", async () => {
+    const execute = vi.fn(async () => ({ content: [{ type: "text" as const, text: "Plugin result" }], details: {} }));
+    const plugin = { name: "plugin_notes_find", label: "Find notes", description: "Find notes", parameters: Type.Object({}), execute };
+    const deferred = new Map([[plugin.name, { id: "notes", initiallyActive: false }]]);
+    const activation = delegateToolActivation([plugin], deferred);
+    const { run } = createRun({ tools: [plugin, activation.search!], activeToolNames: activation.names });
+    const faux = createFauxCore({ api: "openai-completions", provider: provider.id });
+    faux.setResponses([
+      fauxAssistantMessage([{ type: "toolCall", id: "activate-notes", name: "ToolSearch", arguments: { query: "notes" } }]),
+      fauxAssistantMessage([{ type: "toolCall", id: "find-notes", name: plugin.name, arguments: {} }]),
+      fauxAssistantMessage([{ type: "text", text: "Found the notes." }]),
+    ]);
+    const declarations: string[][] = [];
+    run.agent.streamFunction = ((model, context, options) => {
+      declarations.push(getCurrentTools(context.messages).map(tool => tool.name));
+      return faux.streamSimple(model, context, options);
+    }) satisfies typeof faux.streamSimple;
+
+    expect(await (run as unknown as SubagentRun).run()).toMatchObject({ status: "completed", report: "Found the notes." });
+    expect(declarations).toEqual([["ToolSearch"], ["ToolSearch", plugin.name], ["ToolSearch", plugin.name]]);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(delegateToolActivation([plugin], deferred).names().has(plugin.name)).toBe(false);
+    expect(delegateToolActivation([plugin], deferred, run.agent.state.messages).names().has(plugin.name)).toBe(true);
+  });
+});
+
 describe("SubagentRun reporting", () => {
   it("never promotes an unterminated stream to a completed report", async () => {
     const { run } = createRun();
@@ -1232,6 +1287,28 @@ describe("SubagentRun watchdogs", () => {
     }
   });
 
+  it("retries matching provider errors with one ten-retry budget", () => {
+    const providerRetryRules = [{ providerId: provider.id, keyword: "invalid" }];
+    const { run } = createRun({ providerRetryRules });
+    const claim = (error: unknown) => run.claimProviderRetry(error, "stream");
+    const unauthorized = classifyAgentError("401: invalid api key");
+    for (let attempt = 1; attempt <= PROVIDER_TRANSIENT_MAX_RETRIES; attempt += 1) {
+      expect(claim(unauthorized)).toBe(attempt);
+    }
+    expect(claim(unauthorized)).toBeUndefined();
+
+    const { run: infinite } = createRun({ providerRetryRules, providerRetryCount: 0 });
+    const infiniteClaim = (error: unknown) => infinite.claimProviderRetry(error, "request");
+    for (let attempt = 1; attempt <= PROVIDER_TRANSIENT_MAX_RETRIES + 2; attempt += 1) {
+      expect(infiniteClaim(unauthorized)).toBe(attempt);
+    }
+    expect(infiniteClaim({
+      ...unauthorized,
+      details: { ...unauthorized.details, origin: "local" },
+    })).toBeUndefined();
+    expect(infiniteClaim({ ...unauthorized, code: "TURN_ABORTED" })).toBeUndefined();
+  });
+
   it("never terminates the delegate on a turn count", async () => {
     const { run } = createRun();
     // 80 was the highest value the removed clamp ever allowed.
@@ -1541,9 +1618,12 @@ describe("SubagentRun retries before fallback", () => {
     expect(continued).toHaveBeenCalledOnce();
   });
 
-  it.each([429, 503])("exhausts the shared retry budget before switching after HTTP %s", async (status) => {
+  it.each([402, 429, 503])("exhausts the shared retry budget before switching after HTTP %s", async (status) => {
     const fallback = { ...provider, id: "backup", modelId: "backup-model" };
-    const { run } = createRun({ fallbackModels: [{ key: "backup/backup-model", provider: fallback }] });
+    const { run } = createRun({
+      providerRetryRules: [{ providerId: provider.id, statusCode: 402 }],
+      fallbackModels: [{ key: "backup/backup-model", provider: fallback }],
+    });
     const state = run.agent.state;
     const attempts: string[] = [];
     const attempt = async () => {

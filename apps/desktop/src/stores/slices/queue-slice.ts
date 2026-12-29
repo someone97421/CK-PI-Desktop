@@ -9,6 +9,7 @@ import type {
   UiMessage,
   QueuedTurnSummary,
 } from "@pi-desktop/shared";
+import { referenceInputFor } from "../../lib/composer-reference-input";
 import { api } from "../../lib/api";
 import { isLocalPlanRevisionSession, pendingRevisionPlan, samePlanProposalIdentity } from "../../lib/plan-mode-state";
 import { expertsApi } from "../../features/experts/experts-api";
@@ -160,10 +161,19 @@ export function createQueueSlice({
   }
 
   return {
-    enqueuePrompt: async (content, draft, requestedSessionId) => {
+    enqueuePrompt: async (content, draft, requestedSessionId, immediateSend) => {
       const sessionId = requestedSessionId ?? get().activeSessionId;
       if (!sessionId) return false;
-      if (isRemoteSession(get().sessions.find((session) => session.id === sessionId)) || sessionId.startsWith("remote:")) return false;
+      const target = get().sessions.find((session) => session.id === sessionId);
+      if (isRemoteSession(target) || sessionId.startsWith("remote:")) return false;
+      const nonTaskReferences = draft?.fileReferences.filter((reference) => reference.kind !== "task") ?? [];
+      if (immediateSend && (
+        !target || target.source === "pi-native" ||
+        !sessionAllows(target, "canPrompt") || !sessionAllows(target, "canSteer") ||
+        (nonTaskReferences.length && !sessionAllows(target, "canAttach")) ||
+        get().pendingPlans[sessionId]?.status === "pending" ||
+        useExpertsStore.getState().hasPendingConfirmation(sessionId)
+      )) return false;
       const queuedDraft: ComposerDraftSnapshot = draft
         ? {
             text: draft.text,
@@ -186,12 +196,17 @@ export function createQueueSlice({
       const attachments = promptAttachmentsFromDraft(queuedDraft.fileReferences);
       return api
         .queuePrompt({
+          ...referenceInputFor(draft),
           sessionId,
           content,
+          startGoal: target?.mode === "goal" || queuedDraft.fileReferences.some(ref => ref.kind === "task" && ref.path === "goal"),
+          ...(immediateSend ? { immediateSend: true } : {}),
           ...(attachments.length ? { attachments } : {}),
         })
         .then((entry) => {
-          queuedDrafts.set(entry.id, queuedDraft);
+          // Promoted rows cannot be edited and may already have drained. A
+          // degraded promotion stays editable, so keep its original snapshot.
+          if (!immediateSend || entry.promotion === "degraded") queuedDrafts.set(entry.id, queuedDraft);
           set((state) => ({
             queuedPrompts: removeQueuedPrompt(
               state.queuedPrompts,
@@ -211,7 +226,9 @@ export function createQueueSlice({
             ),
           }));
           get().showToast(
-            error instanceof Error ? error.message : String(error),
+            immediateSend && errorCodeFromUnknown(error) === "EXPERT_CONFIRMATION_PENDING"
+              ? i18n.t("errors.EXPERT_CONFIRMATION_PENDING")
+              : error instanceof Error ? error.message : String(error),
             { variant: "error" },
           );
           return false;
@@ -359,16 +376,22 @@ export function createQueueSlice({
     steerPrompt: async (content, draft) => {
       const state = get();
       const sessionId = state.activeSessionId;
-      if (!sessionAllows(state.sessions.find((session) => session.id === sessionId), "canSteer")) return false;
+      const session = state.sessions.find((item) => item.id === sessionId);
+      if (!sessionAllows(session, "canSteer")) return false;
       if (sessionId && useExpertsStore.getState().hasPendingConfirmation(sessionId)) {
         get().showToast(i18n.t("errors.EXPERT_CONFIRMATION_PENDING"), { variant: "info" });
         return false;
       }
-      const expectedTurnId = sessionId ? state.agentStatuses[sessionId]?.currentTurnId : undefined;
-      if (
-        !sessionId || !expectedTurnId || !state.runningSessions[sessionId] ||
-        state.pendingPlans[sessionId]?.status === "pending"
-      ) {
+      const status = sessionId ? state.agentStatuses[sessionId] : undefined;
+      const expectedTurnId = status?.currentTurnId;
+      if (!sessionId || state.pendingPlans[sessionId]?.status === "pending") return false;
+      if (!expectedTurnId || !state.runningSessions[sessionId]) {
+        // agent_end leaves the request running while a report is pending,
+        // without a foreground turn. Unrelated daemons do not count.
+        // Admission must be atomic; never follow a rejected direct steer with a push.
+        if (state.runningSessions[sessionId]) {
+          return get().sendPrompt(content, draft, sessionId, undefined, true);
+        }
         get().showToast(i18n.t("chat.steeringUnavailable"), { variant: "info" });
         return false;
       }
@@ -382,6 +405,7 @@ export function createQueueSlice({
       runtime.insertOptimisticUserMessage(sessionId, message);
       try {
         const receipt = await api.steer({
+          ...referenceInputFor(isRemoteSession(session) || sessionId.startsWith("remote:") ? undefined : draft),
           sessionId, expectedTurnId, content, messageId: message.id,
           attachments: draft ? promptAttachmentsFromDraft(draft.fileReferences) : [],
         });
@@ -446,7 +470,9 @@ export function createQueueSlice({
       return get().sendPrompt(content, draft, sessionId);
     },
 
-    sendPrompt: async (content, draft, requestedSessionId, onAccepted, source) => {
+    sendPrompt: async (content, draft, requestedSessionId, onAccepted, immediateSendOrSource) => {
+      const immediateSend = immediateSendOrSource === true;
+      const source = immediateSendOrSource === "voice-float" ? immediateSendOrSource : undefined;
       let sessionId = requestedSessionId ?? get().activeSessionId;
       const target = get().sessions.find((session) => session.id === sessionId) ?? (sessionId ? { id: sessionId } : undefined);
       const leadingTask = draft?.fileReferences.find((reference) => reference.kind === "task")?.path;
@@ -509,7 +535,9 @@ export function createQueueSlice({
             return false;
           }
         }
-        if (get().runningSessions[sessionId]) {
+        const startGoal = leadingTask === "goal" ||
+          get().sessions.find((session) => session.id === sessionId)?.mode === "goal";
+        if (get().runningSessions[sessionId] || (immediateSend && get().queuedPrompts[sessionId]?.length)) {
           // Native Pi children have no Desktop prompt queue. Reject the send
           // here so the caller restores the draft instead of round-tripping a
           // queue item the backend refuses.
@@ -520,16 +548,13 @@ export function createQueueSlice({
             get().showToast(i18n.t("chat.nativeSessionBusy"), { variant: "info" });
             return false;
           }
-          const accepted = await get().enqueuePrompt(outgoing, draft, sessionId);
+          const accepted = await get().enqueuePrompt(outgoing, draft, sessionId, immediateSend);
           if (accepted) consumeAnnotations();
           if (accepted) onAccepted?.(sessionId);
           return accepted;
         }
         const startedIn = sessionId;
         useExpertsStore.getState().clearInterruptedForSession(startedIn);
-        const startGoal =
-          leadingTask === "goal" ||
-          get().sessions.find((session) => session.id === sessionId)?.mode === "goal";
         const messageCountBeforeSend =
           startedIn === get().activeSessionId
             ? get().messages.length
@@ -602,6 +627,7 @@ export function createQueueSlice({
             return false;
           }
           await api.prompt({
+            ...referenceInputFor(isRemoteSession(current) ? undefined : draft),
             startGoal,
             sessionId,
             content: outgoing,

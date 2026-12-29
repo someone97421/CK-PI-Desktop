@@ -88,7 +88,7 @@ export class BrowseMcpRoutes {
   }
 
   async call(sessionId: string, local: McpServerClient, options: McpServerClientOptions,
-    name: string, args: unknown, signal?: AbortSignal) {
+    name: string, args: unknown, signal?: AbortSignal, beforeDispatch?: () => void) {
     if (this.closed) throw new Error("浏览器路由已关闭");
     const sessions = this.sessions();
     const binding = sessions.get(sessionId);
@@ -110,6 +110,7 @@ export class BrowseMcpRoutes {
     // 握手期间改绑（包括切走再切回）则取消；换租约由 client.close() 中止旧调用。
     return client.callTool(name, args, signal, () => {
       if (this.closed || sessions.get(sessionId) !== binding) throw new Error("会话浏览器已切换，操作已取消");
+      beforeDispatch?.();
     });
   }
 

@@ -14,7 +14,7 @@ function fixture(t) {
   let created = 0;
   let state = {
     activeSessionId: undefined, page: "chat", sessions: [], messages: [],
-    sessionMeta: {}, pendingPlans: {}, planCheckpoints: {}, planningStates: {},
+    sessionMeta: {}, pendingPlans: {}, planCheckpoints: {}, planningStates: {}, responseAnnotations: {},
     runningSessions: {}, agentStatuses: {}, latestTurnResults: {}, sessionOutcomes: {},
     sessionCompactions: {}, sessionHistory: {}, retainedSessionIds: [], retainedTranscripts: {},
     workPanelContexts: {}, workPanelTabs: [], activeWorkPanelTabId: null,
@@ -209,6 +209,17 @@ test("sending a Goal preserves the selected mode and newer model settings", asyn
   assert.equal(f.get().sessions[0].title, "Updated");
   assert.equal(f.get().sessions[0].mode, "agent");
   assert.equal(f.get().sessions[0].modelId, "new");
+});
+
+test("remote drafts with conversation links never enter the desktop queue", async t => {
+  const f = fixture(t);
+  const queue = t.mock.method(api, "queuePrompt", async () => ({}));
+  const text = "pi-desktop://session/other";
+  for (const session of [{ id: "remote:host:s" }, { id: "s", source: "remote" }]) {
+    f.set({ activeSessionId: session.id, sessions: [session] });
+    assert.equal(await f.get().enqueuePrompt(text, { text, fileReferences: [] }), false);
+  }
+  assert.equal(queue.mock.callCount(), 0);
 });
 
 test("queued input preserves the selected mode and later selections", async t => {

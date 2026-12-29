@@ -17,6 +17,7 @@ import {
   OAUTH_AUTH_KIND,
   type LiveWorkBinding,
   type LiveWorkSelectionOption,
+  type ProviderRetryRule,
   type SessionThinkingLevel,
 } from "@pi-desktop/shared";
 import type { AgentHostBridge } from "../agent-host-bridge";
@@ -29,6 +30,8 @@ type LaunchResult = {
   providerId: string;
   sidecarParams: {
     provider: RuntimeProviderConfig;
+    providerRetryCount?: number;
+    providerRetryRules?: ProviderRetryRule[];
   };
 };
 
@@ -291,7 +294,7 @@ export function createLiveWorkBridge(input: {
   const coordinator = new LiveWorkCoordinator({
     workPort,
     ...(input.onAnnouncementPolicy ? { onAnnouncementPolicy: input.onAnnouncementPolicy } : {}),
-    resolveIntent: async ({ candidate, snapshot, recentOperations }) => {
+    resolveIntent: async ({ candidate, snapshot, recentOperations, signal }) => {
       const binding = bindings.get(candidate.callId);
       if (!binding || binding.workSessionId !== candidate.workSessionId) return null;
       const rpc = host();
@@ -343,7 +346,12 @@ export function createLiveWorkBridge(input: {
         systemPrompt: INTENT_SYSTEM_PROMPT,
         messages: [{ role: "user", content: contextInput, timestamp: Date.now() }],
       };
-      const result = await completeOneShot(provider, context, "omit", { sessionId: binding.workSessionId });
+      signal.throwIfAborted();
+      const result = await completeOneShot(provider, context, "omit", {
+        sessionId: binding.workSessionId, signal,
+        providerRetryRules: launch.sidecarParams.providerRetryRules,
+        providerRetryCount: launch.sidecarParams.providerRetryCount,
+      });
       const output = result.text.trim();
       if (new TextEncoder().encode(output).byteLength > 8 * 1024) return null;
       try {

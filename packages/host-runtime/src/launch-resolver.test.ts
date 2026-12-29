@@ -107,6 +107,7 @@ describe("createHeadlessLaunchResolver", () => {
     expect(launch.sidecarParams.commandShell).toMatchObject({ id: "bash" });
     expect(launch.sidecarParams.thinkingLevel).toBe("omit");
     expect(launch.sidecarParams.providerRetryCount).toBe(10);
+    expect(launch.sidecarParams.providerRetryRules).toEqual([]);
     expect(calls.some((call) => call.method === "providers.getSecret")).toBe(true);
   });
 
@@ -146,9 +147,10 @@ describe("createHeadlessLaunchResolver", () => {
     const launch = await resolver.resolve(
       "s1",
       { providerId: "p1", modelId: "gpt-a" },
-      { defaultMode: "agent", providerRetryCount },
+      { defaultMode: "agent", providerRetryCount, providerRetryRules: [{ providerId: " p1 ", keyword: " busy ", statusCode: 409 }] },
     );
     expect(launch.sidecarParams.providerRetryCount).toBe(providerRetryCount);
+    expect(launch.sidecarParams.providerRetryRules).toEqual([{ providerId: "p1", keyword: "busy", statusCode: 409 }]);
   });
 
   it("falls back to the default provider and refuses a provider without a secret", async () => {

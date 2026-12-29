@@ -132,6 +132,7 @@ export type AppSettings = {
   defaultMode: Mode;
   /** 资源管理器右键菜单／访达快速操作的临时会话入口；Windows 与 macOS 上缺省开启。 */
   temporaryWorkspaceContextMenu?: boolean;
+  providerRetryRules?: import("../provider-retry-rules.js").ProviderRetryRule[];
   /**
    * Budget a new builtin Goal run starts with. Absent or null keeps the
    * builtin default (20 turns, unlimited tokens); a null field is unlimited.

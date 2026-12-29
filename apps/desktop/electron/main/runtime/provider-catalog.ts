@@ -8,6 +8,8 @@ import {
   isAppearanceSettings,
   fileHostingWriteError,
   isProviderRetryCount,
+  isValidProviderRetryRules,
+  normalizeProviderRetryRules,
   normalizeFileHostingSettings,
   normalizeSidebarModulePreferences,
   sidebarModulesWriteError,
@@ -199,10 +201,11 @@ export function createProviderCatalogRuntime({
   ): T & { defaultCommandShell: CommandShellId; providerRetryCount: number } => {
     const value = (
       settings && typeof settings === "object" ? settings : {}
-    ) as T & { defaultCommandShell?: unknown; transcriptDisplayMode?: unknown };
+    ) as T & { defaultCommandShell?: unknown; transcriptDisplayMode?: unknown; providerRetryRules?: unknown };
     return {
       ...withoutRetiredSettings(value),
       providerRetryCount: readProviderRetryCount(value),
+      providerRetryRules: normalizeProviderRetryRules(value.providerRetryRules),
       runStatusReminderMinutes: normalizeRunStatusReminderMinutes(
         (value as T & { runStatusReminderMinutes?: unknown }).runStatusReminderMinutes,
       ),
@@ -234,6 +237,7 @@ export function createProviderCatalogRuntime({
     const value = withoutRetiredSettings(settings) as T & {
       defaultCommandShell?: unknown;
       providerRetryCount?: unknown;
+      providerRetryRules?: unknown;
       runStatusReminderMinutes?: unknown;
       askToolTimeoutMinutes?: unknown;
       keepAwakeWhileRunning?: unknown;
@@ -294,6 +298,9 @@ export function createProviderCatalogRuntime({
       throw Object.assign(new Error("providerRetryCount is invalid"), {
         errorCode: ErrorCodes.INVALID_PARAMS,
       });
+    }
+    if (Object.hasOwn(value, "providerRetryRules") && !isValidProviderRetryRules(value.providerRetryRules)) {
+      throw Object.assign(new Error("providerRetryRules is invalid"), { errorCode: ErrorCodes.INVALID_PARAMS });
     }
     if (
       Object.prototype.hasOwnProperty.call(value, "askToolTimeoutMinutes") &&

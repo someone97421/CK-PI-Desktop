@@ -1,3 +1,4 @@
+import { composerReferences } from "./session-references";
 import { backgroundContinuationRequest, subagentBatchKey } from "./runtime/background-continuations";
 import { createRequestLifecycle } from "./runtime/request-lifecycle";
 import {
@@ -86,6 +87,7 @@ export const DESKTOP_PRINCIPAL: Principal = {
 /** In-process marker for queue delivery retries; renderer IPC cannot supply it. */
 export const TRUSTED_STEERING_DELIVERY: unique symbol = Symbol("pi-desktop.trustedSteeringDelivery");
 export const TRUSTED_AGENT_HOST_MESSAGE_ID: unique symbol = Symbol("pi-desktop.trustedAgentHostMessageId");
+export const PROMOTED_PROMPT: unique symbol = Symbol("pi-desktop.promotedPrompt");
 /** Set when `agent.steer` failed after the sidecar may already have accepted it. */
 export const STEERING_OUTCOME_UNKNOWN: unique symbol = Symbol("pi-desktop.steeringOutcomeUnknown");
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -127,7 +129,9 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
         // Host-core applies the durable ceiling against the live session mode.
         // Local desktop turns have no ceiling and follow the session's live mode.
         const promptRequest = {
+          ...composerReferences(request),
           sessionId: request.sessionId,
+          ...(request.immediateSend ? { [PROMOTED_PROMPT]: true } : {}),
           content: request.content,
           ...(dispatchId ? { sessionMessageId: dispatchId } : {}),
           ...(request.startGoal !== undefined ? { startGoal: request.startGoal } : {}),
@@ -186,6 +190,7 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
         const result = (await options.invoke(options.channels.agentSteer, [
           {
             sessionId: request.sessionId,
+            ...composerReferences(request),
             expectedTurnId: request.turnId,
             content: request.content,
             ...(request.voiceOrigin ? { voiceOrigin: request.voiceOrigin } : {}),
@@ -325,24 +330,43 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
     async steer(request: AgentQueueSteerRequest) {
       return forIpc(() => agentHost.steerQueuedTurn(DESKTOP_PRINCIPAL, request));
     },
-    async push(request: AgentQueuePushRequest): Promise<QueuedTurnSummary> {
-      const result = await forIpc(() =>
-        agentHost.startTurn(DESKTOP_PRINCIPAL, {
-          sessionId: request.sessionId,
-          admission: "queue",
-            ...(request.idempotencyKey ? { idempotencyKey: request.idempotencyKey } : {}),
-          input: {
-            text: request.content,
-            ...(request.sessionMessageId ? { sessionMessageId: request.sessionMessageId } : {}),
-            ...(request.userMessageId ? { userMessageId: request.userMessageId } : {}),
-            ...(request.voiceOrigin ? { voiceOrigin: request.voiceOrigin } : {}),
-            ...(request.attachments ? { attachments: request.attachments } : {}),
-          },
-          context: { requestId: `desktop-queue-${Date.now().toString(36)}` },
-        }),
-      );
+    async push(request: AgentQueuePushRequest, onGoalAccepted?: () => Promise<void>): Promise<QueuedTurnSummary> {
+      const params = {
+        sessionId: request.sessionId,
+        ...composerReferences(request),
+        admission: "queue" as const,
+        ...(request.idempotencyKey ? { idempotencyKey: request.idempotencyKey } : {}),
+        input: {
+          text: request.content,
+          startGoal: request.startGoal === true,
+          ...(request.sessionMessageId ? { sessionMessageId: request.sessionMessageId } : {}),
+          ...(request.userMessageId ? { userMessageId: request.userMessageId } : {}),
+          ...(request.voiceOrigin ? { voiceOrigin: request.voiceOrigin } : {}),
+          ...(request.attachments ? { attachments: request.attachments } : {}),
+        },
+        context: { requestId: `desktop-queue-${Date.now().toString(36)}` },
+      };
+      const sendNow = request.immediateSend === true && !request.sessionMessageId;
+      const result = await forIpc(() => request.startGoal
+        ? agentHost.enqueueTurn(DESKTOP_PRINCIPAL, params, {
+            sendNow,
+            onQueued: async () => {
+              try {
+                await onGoalAccepted?.();
+              } catch (error) {
+                // 已持久化，派发时再检查旧 Goal，不能让前端重发。
+                options.log("warn", "accepted Goal replacement could not interrupt its predecessor", { sessionId: request.sessionId, error: String(error) });
+              }
+            },
+          })
+        : sendNow
+          ? agentHost.enqueueTurn(DESKTOP_PRINCIPAL, params, "send-now")
+          : agentHost.startTurn(DESKTOP_PRINCIPAL, params));
+      if (result.promotion === "degraded") {
+        options.log("warn", "draft queued but immediate promotion degraded", { sessionId: request.sessionId, turnId: result.turn.id });
+      }
       const entry = agentHost.queueEntries(request.sessionId).find((candidate) => candidate.turn.id === result.turn.id);
-      return entry
+      const summary: QueuedTurnSummary = entry
         ? toQueueSummary(entry)
         : {
             id: result.turn.id,
@@ -355,6 +379,7 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
             position: 0,
             createdAt: new Date().toISOString(),
           };
+      return result.promotion === "degraded" ? { ...summary, promotion: "degraded" } : summary;
     },
     list(sessionId: string): QueuedTurnSummary[] {
       return agentHost.queueEntries(sessionId).map(toQueueSummary);

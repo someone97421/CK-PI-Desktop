@@ -24,6 +24,7 @@ import {
 import type { LoadedSkillDocument } from "./skill-document";
 import { assertLocalPluginRoot, pluginFsReadOptions, readRemotePluginFiles, type PluginRemoteFilesRead } from "./plugin-remote-files";
 import { walkWorkspaceGlob } from "./plugin-fs-glob";
+import { PluginProjectRoots, pickPluginDirectory } from "./plugin-project-roots";
 import {
   childExitHex,
   childExitLabel,
@@ -35,6 +36,8 @@ export { PLUGIN_HOST_PARENT_UNRESPONSIVE_EXIT_CODE };
 import { readDeclaredAccess, widenedFsScope } from "./plugin-dev-approval";
 export { widenedFsScope, readDevPluginDeclaration } from "./plugin-dev-approval";
 import { getModuleDirectory } from "./module-path";
+import { runtimeThemes } from "./plugin-runtime-themes";
+import { callDeadline, type PendingCall } from "./plugin-call-deadline";
 import { artifactChannels, invokeArtifact, type ArtifactDependencies } from "./services/plugin-session-artifacts";
 import {
   SESSION_WRITE_GRANTS,
@@ -120,6 +123,7 @@ import {
   PLUGIN_COMPOSER_SUGGESTION_TTL_MIN_MS,
   PLUGIN_COMPOSER_SUGGESTION_TTL_MAX_MS,
   type PluginSkillContrib,
+  type PluginThemePreviewInput,
   type PluginThemeVariableContrib,
   type PluginToolExecContext,
 } from "@pi-desktop/plugin-sdk";
@@ -149,12 +153,14 @@ import { pluginChildEnv } from "./child-process-env";
 import { bundledBrowseExecutable } from "./bundled-browse";
 import {
   readThemeAssetBytes,
+  canPreviewThemeAsset,
   resolveAbsoluteThemeAssetPath,
   resolvePackageThemeAssetPath,
   themeAssetGroupWithinBudget,
 } from "./plugin-theme-assets.js";
 import { McpServerClient, type McpServerClientOptions } from "./plugin-mcp";
 import { BrowseMcpRoutes } from "./plugin-browse-mcp";
+import { PluginRuns, type PluginRunService } from "./plugin-runs";
 import { PluginToolInvocations, type PluginToolInvocation } from "./plugin-tool-invocations";
 import { pluginWorkspaceForCall, pluginWorkspacePath, type PluginWorkspaceServices } from "./plugin-workspace-context";
 import { McpCallRegistry } from "./mcp-call-registry";
@@ -213,6 +219,7 @@ export type RegisteredPluginTool = {
   name: string;
   description: string;
   risk?: string;
+  mcpPermission?: "mcp.server.local" | "mcp.server.remote";
   schema?: unknown;
   /**
    * Action names that may run in Plan or Goal mode. Omitted or empty
@@ -222,7 +229,7 @@ export type RegisteredPluginTool = {
   activateOnReference?: boolean;
   execute: (
     args: unknown,
-    ctx?: Omit<PluginToolExecContext, "log">,
+    ctx?: Omit<PluginToolExecContext, "log"> & { background?: boolean; beforeDispatch?: () => void },
   ) => Promise<unknown>;
 };
 
@@ -315,6 +322,7 @@ export type PluginPanelBridgeContext = {
   /** Absolute path recorded by the panel preload for a real drop gesture. */
   droppedPath?: string;
   userGesture?: boolean;
+  referenceClick?: true;
   workspaceScope?: { path: string; name: string } | null;
   remoteSession?: PluginActiveSession;
 };
@@ -399,6 +407,9 @@ export type PluginHostServices = PluginWorkspaceServices & {
    * plugin panel can switch the shell theme without opening Settings.
    */
   setThemePreference?: (theme: string) => Promise<void>;
+  previewTheme?: (owner: string, input: PluginThemePreviewInput, approvedAssets: string[]) => Promise<Record<string, unknown>>;
+  trialTheme?: (theme: string) => Promise<{ confirmed: boolean }>;
+  releaseThemePreview?: (owner: string) => void;
   /**
    * Broadcast that this plugin's contributed themes changed (runtime upsert /
    * remove). Host should notify the renderer and refresh panel appearance.
@@ -549,6 +560,7 @@ export type PluginHostServices = PluginWorkspaceServices & {
   onPluginUnload?: (pluginId: string) => void;
   listModels?: () => Promise<PluginModelInfo[]>;
   getSessionContext?: (sessionId: string, stripToolName?: string) => Promise<PluginLlmContext>;
+  runAgent?: PluginRunService;
   complete?: (input: PluginCompleteInput & {
     sessionId?: string;
     stripToolName?: string;
@@ -578,6 +590,7 @@ export type PluginHostServices = PluginWorkspaceServices & {
    * plugin cannot read or reveal a session it is inactive in.
    */
   isPluginActiveInProject?: (pluginId: string) => boolean;
+  pluginActiveInProject?: (pluginId: string, projectPath: string | null | undefined) => boolean;
   /**
    * Ask the shell to show one of this plugin's views in a session's work panel.
    * The runtime has already resolved the view, the scope and a stale session.
@@ -629,6 +642,8 @@ const HOST_API_ALLOWLIST = new Set([
   "app.getAppearance",
   "app.getCapabilities",
   "app.setTheme",
+  "themes.preview",
+  "themes.trial",
   "themes.upsert",
   "themes.remove",
   "themes.list",
@@ -735,6 +750,7 @@ const HOST_API_ALLOWLIST = new Set([
   "session.truncateFrom",
   "usage.listTurns",
   "agent.complete",
+  "agent.run",
   "providers.oauth.prompt",
   "providers.oauth.notify",
   "keyboard.registerGlobalShortcut",
@@ -874,13 +890,6 @@ const MAX_WRITE_LEDGER_ENTRIES = 2000;
 /** Host-owned file inside the plugin's data dir; the plugin API cannot reach it. */
 const WRITE_LEDGER_FILE = "fs-write-ledger.json";
 
-type PendingCall = {
-  resolve: (value: unknown) => void;
-  reject: (error: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-  panelWorkspace?: RemotePanelWorkspace;
-};
-
 export type LoadedPlugin = {
   sessionContextKey?: string;
   sessionContextGeneration?: number;
@@ -895,6 +904,7 @@ export type LoadedPlugin = {
   legacyFs: string[];
   /** Directory the user picked for this plugin's `userSelected` root, if any. */
   userRoot?: string;
+  projectRoots: PluginProjectRoots;
   /** Timestamps of recent deletes, backing the rate brake. */
   deletes: number[];
   /** Memory-only grants created by a real panel drop gesture. */
@@ -903,7 +913,7 @@ export type LoadedPlugin = {
   /** MCP clients created for this generation, closed only with their owner. */
   mcpClients: McpServerClient[];
   browseRoutes?: BrowseMcpRoutes;
-  pending: Map<string, PendingCall>;
+  pending: Map<string, PendingCall & { panelWorkspace?: RemotePanelWorkspace }>;
   nextCallId: number;
   disposing: boolean;
   ready: boolean;
@@ -1512,6 +1522,7 @@ export class PluginRuntime {
    */
   private desktopSubscriptions = new Map<string, DesktopSubscription>();
   private ipcSubscriptions = new Map<string, string>();
+  private readonly runs = new PluginRuns();
   private readonly toolInvocations = new PluginToolInvocations();
   private readonly rendererCalls = new RendererCallRelay();
   /** Gesture tokens issued for one in-flight plugin UI call, keyed by plugin id. */
@@ -1708,11 +1719,12 @@ export class PluginRuntime {
    * The upsert is a message, not a file write, so a theme can pick up a new image
    * without the plugin reloading.
    */
-  private externalThemeAsset(loaded: LoadedPlugin, target: string): string | null {
+  private externalThemeAsset(loaded: LoadedPlugin, target: string, purpose: "upsert" | "preview"): string | null {
     const key = normalizeThemeAssetPath(target);
     if (!key || !isExternalThemeAssetPath(key)) return null;
     const absolute = resolveAbsoluteThemeAssetPath(key);
     if (!absolute) return null;
+    if (purpose === "preview" && !canPreviewThemeAsset(absolute, [loaded.path, this.pluginDataDir(loaded.manifest.id)])) return null;
     let stats: Stats;
     try {
       stats = statSync(absolute);
@@ -2208,8 +2220,9 @@ export class PluginRuntime {
 
   broadcastEvent(event: string, args: unknown[] = [], filter?: (pluginId: string) => boolean): void {
     for (const loaded of this.loaded.values()) {
+      if (event === "workspace:changed" || event === "session:activated") loaded.projectRoots.refresh(this.services);
       if (filter && !filter(loaded.manifest.id)) continue;
-      if ((event === "session:turnStarted" || event === "session:userMessagePersisted") &&
+      if (["session:turnStarted", "session:userMessagePersisted", "session:referencesSubmitted"].includes(event) &&
           (!filter || loaded.disposing || !loaded.permissions.has("session.observe"))) continue;
       try {
         loaded.child?.postMessage({ t: "event", event, args });
@@ -2476,6 +2489,7 @@ export class PluginRuntime {
       legacyFs: access.legacy,
       deletes: [],
       dropGrants: new Map(),
+      projectRoots: new PluginProjectRoots(),
       child,
       mcpClients: [],
       browseRoutes: manifest.id === "local.lan-remote-control"
@@ -2588,6 +2602,7 @@ export class PluginRuntime {
     if (loaded) {
       loaded.disposing = true;
       loaded.browseRoutes?.close();
+      this.runs.cancel(loaded);
       this.toolInvocations.cancelOwner(loaded, "Plugin unloaded");
       if (ownsSlot) await this.stopServices(loaded);
     }
@@ -2710,6 +2725,7 @@ export class PluginRuntime {
     for (const loaded of loadedPlugins) {
       loaded.disposing = true;
       loaded.browseRoutes?.close();
+      this.runs.cancel(loaded);
       this.toolInvocations.cancelOwner(loaded, "Application shutting down");
     }
     this.disposeWatchers();
@@ -2885,6 +2901,7 @@ export class PluginRuntime {
     if (artifactChannels.includes(channel)) return this.dispatchHostCall(loaded, channel, [payload]);
     const api = this.hostApi(loaded);
     switch (channel) {
+      case "fs.projectRoot": throw apiError("PERMISSION_DENIED", "Plugin process only");
       case "ui.showToast":
         await api.ui.showToast(String(payload?.message ?? ""), payload?.level as any);
         return { ok: true };
@@ -3109,22 +3126,22 @@ export class PluginRuntime {
         loaded.pending.get(id)?.reject(error);
       };
       const cleanup = () => {
-        clearTimeout(timer);
+        deadline.close();
         clearTimeout(abortFallback);
         abortFallback = undefined;
         loaded.pending.delete(id);
         signal?.removeEventListener("abort", abort);
       };
-      const timer = setTimeout(() => {
+      const deadline = callDeadline(message.method === "panel.invoke", timeoutMs, () => {
         const error = apiError("TIMEOUT", `plugin ${loaded.manifest.id} did not answer ${String(message.t)}`);
         loaded.pending.get(id)?.reject(error);
         cancelChild(error);
-      }, timeoutMs);
+      });
       loaded.pending.set(id, {
         resolve: (value) => { cleanup(); resolvePromise(value); },
         reject: (error) => { cleanup(); rejectPromise(error); },
-        timer,
         panelWorkspace: message.method === "panel.invoke" ? remotePanelWorkspace.getStore() : undefined,
+        deadline,
       });
       signal?.addEventListener("abort", abort, { once: true });
       try {
@@ -3144,8 +3161,6 @@ export class PluginRuntime {
     if (message.t === "res") {
       const entry = loaded.pending.get(message.id);
       if (!entry) return;
-      loaded.pending.delete(message.id);
-      clearTimeout(entry.timer);
       if (message.ok) entry.resolve(message.value);
       else entry.reject(apiError(message.error?.code ?? "UNKNOWN", message.error?.message ?? "plugin call failed"));
       return;
@@ -3161,36 +3176,46 @@ export class PluginRuntime {
       return;
     }
     if (message.t === "call") {
-      void this.toolInvocations.run(loaded, message.invocationId, async () => {
-        if (this.loaded.get(loaded.manifest.id) !== loaded) { throw apiError("PLUGIN_UNLOADED", "Plugin host process is no longer active"); }
-        if (message.api === "ui.refreshContextCard") return this.services.refreshContextCard?.(loaded, message.args?.[0], message.args?.[1]);
-        if (typeof message.api === "string" && message.api.startsWith("experts.state.")) {
-          if (!this.services.handleExpertStateCall) throw apiError("UNSUPPORTED", "Expert state API unavailable");
-          return this.services.handleExpertStateCall(loaded.manifest.id, message.api, message.args ?? []);
-        }
-        const userGesture = this.acceptUserGestureToken(loaded.manifest.id, message.invocationId, message.userGestureToken);
-        const dispatch = () => this.userGestureContext.run(userGesture, () =>
-          this.dispatchHostCall(loaded, String(message.api ?? ""), message.args ?? []),
-        );
-        if (typeof message.panelCallId !== "string") return dispatch();
-        const workspace = loaded.pending.get(message.panelCallId)?.panelWorkspace;
-        if (workspace === undefined) throw apiError("NOT_FOUND", "remote panel invocation has ended");
-        return remotePanelWorkspace.run(workspace, dispatch);
-      })
-        .then((value) =>
-          loaded.child?.postMessage({ t: "res", id: message.id, ok: true, value: value ?? null }),
-        )
-        .catch((error: PluginApiError) =>
-          loaded.child?.postMessage({
-            t: "res",
-            id: message.id,
-            ok: false,
-            error: {
-              code: pluginCallErrorCode(error),
-              message: error?.message ?? String(error),
-            },
-          }),
-        );
+      const userGesture = this.acceptUserGestureToken(
+        loaded.manifest.id,
+        message.invocationId,
+        message.userGestureToken,
+      );
+      void this.userGestureContext.run(userGesture, () =>
+        this.toolInvocations.run(loaded, message.invocationId, async () => {
+          if (this.loaded.get(loaded.manifest.id) !== loaded) { throw apiError("PLUGIN_UNLOADED", "Plugin host process is no longer active"); }
+          if (this.toolInvocations.current(loaded)?.background && message.api !== "plugin.getSettings") {
+            throw apiError("PERMISSION_DENIED", "Host interactions are unavailable inside background tools");
+          }
+          if (message.api === "ui.refreshContextCard") return this.services.refreshContextCard?.(loaded, message.args?.[0], message.args?.[1]);
+          if (typeof message.api === "string" && message.api.startsWith("experts.state.")) {
+            if (!this.services.handleExpertStateCall) throw apiError("UNSUPPORTED", "Expert state API unavailable");
+            return this.services.handleExpertStateCall(loaded.manifest.id, message.api, message.args ?? []);
+          }
+          const dispatch = () => this.dispatchHostCall(loaded, String(message.api ?? ""), message.args ?? []);
+          if (typeof message.panelCallId !== "string") return dispatch();
+          const parent = loaded.pending.get(message.panelCallId);
+          if (!parent || (!parent.panelWorkspace && message.api !== "themes.trial")) {
+            throw apiError("NOT_FOUND", "panel invocation has ended");
+          }
+          const result = parent.panelWorkspace ? remotePanelWorkspace.run(parent.panelWorkspace, dispatch) : dispatch();
+          return message.api === "themes.trial" ? parent.deadline.waitForTrial(result) : result;
+        })
+          .then((value) =>
+            loaded.child?.postMessage({ t: "res", id: message.id, ok: true, value: value ?? null }),
+          )
+          .catch((error: PluginApiError) =>
+            loaded.child?.postMessage({
+              t: "res",
+              id: message.id,
+              ok: false,
+              error: {
+                code: pluginCallErrorCode(error),
+                message: error?.message ?? String(error),
+              },
+            }),
+          ),
+      );
     }
   }
 
@@ -3226,6 +3251,15 @@ export class PluginRuntime {
         const [connectionId, request] = args;
         if (typeof connectionId !== "string" || !connectionId) throw apiError("INVALID_PARAMS", "缺少侧栏连接");
         return this.services.voiceRecorder.sidepanel(connectionId, request as import("../shared/voice-pointing").SidepanelVoiceRequest);
+      }
+      case "fs.projectRoot": {
+        const verify = () => {
+          if (this.disposed || loaded.disposing || this.loaded.get(pluginId) !== loaded) throw apiError("PLUGIN_UNLOADED", "Plugin unloaded");
+          this.assertPermission(loaded, "fs.read");
+          this.assertPermission(loaded, "fs.write");
+        };
+        return loaded.projectRoots.invoke(args, loaded, this.services, verify,
+          path => this.isProtectedPath(path) || isDeniedFsPath(path), this.inFlightTool(pluginId)?.sessionId);
       }
       case "commands.register": {
         const descriptor = (args[0] ?? {}) as {
@@ -3484,6 +3518,9 @@ export class PluginRuntime {
         };
         const name = String(descriptor.name ?? "");
         if (!name) throw apiError("INVALID_ARGUMENT", "tool.name is required");
+        if (descriptor.risk !== undefined && !["low", "medium", "high"].includes(descriptor.risk)) {
+          throw apiError("INVALID_ARGUMENT", "Invalid plugin tool risk");
+        }
         const fullName = pluginToolName(pluginId, name);
         const planSafeActions = normalizePlanSafeActions(
           descriptor.planSafeActions,
@@ -3532,6 +3569,7 @@ export class PluginRuntime {
               sessionId,
               toolName: name,
               turnId: ctx?.turnId,
+              background: ctx?.background,
               signal: ctx?.signal,
             });
             try {
@@ -3545,7 +3583,11 @@ export class PluginRuntime {
                       name,
                       args: toolArgs,
                       sessionId,
+                      ...(ctx?.background ? { runId: ctx.runId, projectId: ctx.projectId } : {}),
                       turnId: ctx?.turnId,
+                      agentId: ctx?.agentId,
+                      agentRole: ctx?.agentRole,
+                      toolCallId: ctx?.toolCallId,
                       mode: ctx?.mode,
                       modelKey: ctx?.modelKey,
                       thinkingLevel: ctx?.thinkingLevel,
@@ -3868,6 +3910,21 @@ export class PluginRuntime {
         }
         return this.services.usage.listTurns(loaded.manifest.id, input);
       }
+      case "agent.run": {
+        this.assertPermission(loaded, "agent.run");
+        if (this.inFlightTool(pluginId)) throw apiError("PERMISSION_DENIED", "Nested runs are unavailable");
+        if (!this.services.runAgent) throw apiError("UNSUPPORTED", "agent.run unavailable");
+        return this.runs.start(loaded, pluginId, args[0], this.services.runAgent, {
+          active: () => !this.disposed && !loaded.disposing && this.loaded.get(pluginId) === loaded,
+          scoped: path => this.services.pluginActiveInProject?.(pluginId, path) === true,
+          declaredLow: name => loaded.manifest.contributes?.agentTools?.some(t => t.name === name && t.risk === "low") === true,
+          emit: typeof args[1] === "string" && args[1].length <= 32
+            ? event => loaded.child?.postMessage({ t: "run-event", key: args[1], event }) : undefined,
+          granted: permission => loaded.permissions.has(permission),
+          lookup: name => this.tools.get(name),
+          audit: entry => this.services.audit?.(entry),
+        });
+      }
       case "agent.complete": {
         return this.runAgentComplete(loaded, (args[0] ?? {}) as PluginCompleteInput);
       }
@@ -3893,6 +3950,7 @@ export class PluginRuntime {
   }
 
   private handleChildExit(loaded: LoadedPlugin, code: number): void {
+    this.runs.cancel(loaded);
     this.toolInvocations.cancelOwner(loaded, "Plugin host process exited");
     loaded.browseRoutes?.close();
     if (loaded.disposing) return;
@@ -3956,7 +4014,6 @@ export class PluginRuntime {
   }
   private rejectPending(loaded: LoadedPlugin, error: Error): void {
     for (const entry of loaded.pending.values()) {
-      clearTimeout(entry.timer);
       entry.reject(error);
     }
     loaded.pending.clear();
@@ -4118,6 +4175,7 @@ export class PluginRuntime {
   }
 
   private clearContributions(pluginId: string): void {
+    this.services.releaseThemePreview?.(pluginId);
     for (const [id, cmd] of this.commands) {
       if (cmd.pluginId === pluginId) this.commands.delete(id);
     }
@@ -4649,16 +4707,17 @@ export class PluginRuntime {
               tool.description ?? `${server.label ?? server.id} tool "${tool.name}" (MCP)`,
             // Remote code the desktop cannot inspect; never silently auto-approved.
             risk: "medium",
+            mcpPermission: permission,
             schema: tool.inputSchema,
             execute: async (toolArgs, ctx) => this.mcpCalls.run(
               ctx?.sessionId,
               (signal) => {
                 if (browseRoutes && ctx?.sessionId) {
-                  return browseRoutes.call(ctx.sessionId, client, options, tool.name, toolArgs, signal);
+                  return browseRoutes.call(ctx.sessionId, client, options, tool.name, toolArgs, signal, ctx.beforeDispatch);
                 }
                 return pluginId === "local.blender-bridge" && process.platform === "win32"
-                  ? client.callTool(tool.name, toolArgs, signal, undefined, ctx?.sessionId)
-                  : client.callTool(tool.name, toolArgs, signal);
+                  ? client.callTool(tool.name, toolArgs, signal, ctx?.beforeDispatch, ctx?.sessionId)
+                  : client.callTool(tool.name, toolArgs, signal, ctx?.beforeDispatch);
               },
               ctx?.signal,
             ),
@@ -6228,70 +6287,13 @@ export class PluginRuntime {
         },
       },
       themes: {
-        upsert: async (input: {
-          id: string;
-          label: string;
-          base: "light" | "dark";
-          css: string;
-        }) => {
-          this.assertPermission(loaded, "ui.theme");
-          const themeId = String(input?.id ?? "").trim();
-          if (!THEME_LOCAL_ID_PATTERN.test(themeId)) {
-            throw apiError(
-              "INVALID_ARGUMENT",
-              `theme id must match [a-zA-Z][a-zA-Z0-9_-]{0,63}: ${themeId}`,
-            );
-          }
-          const base = input?.base === "light" ? "light" : "dark";
-          const label = String(input?.label ?? "").trim() || themeId;
-          const rawCss = String(input?.css ?? "");
-          const sanitized = sanitizeThemeCss(rawCss, THEME_CSS_MAX_BYTES, (target) =>
-            this.externalThemeAsset(loaded, target),
-          );
-          if (!sanitized.ok) {
-            throw apiError("INVALID_ARGUMENT", sanitized.error);
-          }
-          const id = pluginThemeId(pluginId, themeId);
-          const previous = this.themes.get(id);
-          this.themes.set(id, {
-            id,
-            pluginId,
-            themeId,
-            label,
-            base,
-            css: sanitized.css,
-            ...(previous?.windowBackground ? { windowBackground: previous.windowBackground } : {}),
-            ...(previous?.windowCornerRadius !== undefined
-              ? { windowCornerRadius: previous.windowCornerRadius }
-              : {}),
-          });
-          this.services.onPluginThemesChanged?.(pluginId);
-          this.services.audit?.({
-            pluginId,
-            api: "themes.upsert",
-            ok: true,
-            themeId,
-            ts: Date.now(),
-          });
-        },
-        remove: async (themeId: string) => {
-          this.assertPermission(loaded, "ui.theme");
-          const local = String(themeId ?? "").trim();
-          const id = local.startsWith("plugin:") ? local : pluginThemeId(pluginId, local);
-          const existing = this.themes.get(id);
-          if (!existing || existing.pluginId !== pluginId) {
-            throw apiError("NOT_FOUND", `theme not found: ${local}`);
-          }
-          this.themes.delete(id);
-          this.services.onPluginThemesChanged?.(pluginId);
-          this.services.audit?.({
-            pluginId,
-            api: "themes.remove",
-            ok: true,
-            themeId: existing.themeId,
-            ts: Date.now(),
-          });
-        },
+        ...runtimeThemes({
+          pluginId, themes: this.themes, services: () => this.services,
+          localId: THEME_LOCAL_ID_PATTERN, error: apiError,
+          authorize: () => this.assertPermission(loaded, "ui.theme"),
+          asset: target => this.externalThemeAsset(loaded, target, "upsert"),
+          previewAsset: target => this.externalThemeAsset(loaded, target, "preview"),
+        }),
         list: async () => {
           this.assertPermission(loaded, "ui.theme");
           return this.getThemes()
@@ -7174,29 +7176,15 @@ export class PluginRuntime {
         },
         requestDirectory: async () => {
           this.assertPermission(loaded, "fs.read");
-          const picker = this.services.pickDirectory;
-          if (!picker) throw apiError("UNSUPPORTED", "no directory picker is available");
-          const picked = await picker({ pluginId, pluginName: loaded.manifest.name });
+          const picked = await pickPluginDirectory(this.services, loaded.manifest);
           if (!picked) {
-            this.services.audit?.({
-              pluginId,
-              api: "fs.requestDirectory",
-              ok: false,
-              errorCode: "CANCELLED",
-              ts: Date.now(),
-            });
+            this.services.audit?.({ pluginId, api: "fs.requestDirectory", ok: false, errorCode: "CANCELLED", ts: Date.now() });
             return null;
           }
           // Replaces any earlier pick: one root at a time keeps what the plugin
           // can reach the same thing the user last pointed at.
           loaded.userRoot = resolve(picked);
-          this.services.audit?.({
-            pluginId,
-            api: "fs.requestDirectory",
-            ok: true,
-            ts: Date.now(),
-            path: loaded.userRoot,
-          });
+          this.services.audit?.({ pluginId, api: "fs.requestDirectory", ok: true, ts: Date.now(), path: loaded.userRoot });
           return { path: loaded.userRoot, name: basename(loaded.userRoot) };
         },
       },

@@ -53,6 +53,7 @@ export type LiveWorkOperationUpdate = {
 
 export type LiveWorkCoordinatorOptions = {
   resolveIntent: (input: {
+    signal: AbortSignal;
     candidate: LiveWorkCandidate;
     snapshot: WorkSnapshot;
     recentOperations: Array<Pick<LiveWorkOperation, "operationId" | "instruction" | "admission" | "execution" | "selections">>;
@@ -70,6 +71,7 @@ type CallState = {
   ledger: LiveWorkOperationLedger;
   tail: Promise<void>;
   closed: boolean;
+  classifier?: AbortController;
   turnExecutions: Map<string, LiveWorkOperation["execution"]>;
 };
 
@@ -91,6 +93,7 @@ export class LiveWorkCoordinator {
     if (!input.callId || !input.workSessionId || !Number.isSafeInteger(input.workBindingRevision) || input.workBindingRevision < 1) {
       throw new Error("Live work scope is invalid");
     }
+    this.closeCall(input.callId);
     this.calls.set(input.callId, {
       workSessionId: input.workSessionId,
       workBindingRevision: input.workBindingRevision,
@@ -158,6 +161,7 @@ export class LiveWorkCoordinator {
     const call = this.calls.get(callId);
     if (!call) return;
     call.closed = true;
+    call.classifier?.abort();
     for (const operation of call.ledger.values()) {
       if (operation.admission === "received" || operation.admission === "reviewing" || operation.admission === "dispatching") {
         call.ledger.update(operation.providerRequestId, { admission: "withdrawn" });
@@ -282,10 +286,17 @@ export class LiveWorkCoordinator {
       .filter((item) => item.providerRequestId !== candidate.providerRequestId)
       .slice(-8)
       .map(({ operationId, instruction, admission, execution, selections }) => ({ operationId, instruction, admission, execution, ...(selections ? { selections } : {}) }));
+    if (call.closed) return;
+    // 同一通话串行分类；超时或挂断时也要停止底层请求和退避。
+    const classifier = call.classifier = new AbortController();
     const rawIntent = await this.withTimeout(
-      this.options.resolveIntent({ candidate, snapshot: initial, recentOperations }),
+      this.options.resolveIntent({ candidate, snapshot: initial, recentOperations, signal: classifier.signal }),
       this.classifyTimeoutMs,
-    ).catch(() => null);
+    ).catch(() => null).finally(() => {
+      classifier.abort();
+      call.classifier = undefined;
+    });
+    if (call.closed) return;
     const intent = parseLiveWorkIntent(rawIntent);
     if (!intent) {
       call.ledger.update(candidate.providerRequestId, {
@@ -294,7 +305,6 @@ export class LiveWorkCoordinator {
       this.reject(call, candidate.providerRequestId, "I could not confirm what you want me to do. Please clarify.");
       return;
     }
-    if (call.closed) return;
     call.ledger.update(candidate.providerRequestId, { intent });
     if (intent.kind === "conversation") {
       this.acceptWithoutExecution(call, candidate.providerRequestId, "This is a Live conversation; no work was started.");

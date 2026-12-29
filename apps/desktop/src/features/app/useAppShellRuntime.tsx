@@ -3,6 +3,8 @@ import { TERMINAL_VIEW } from "../../../shared/terminal-view";
 import { requestToggleSessionContext, setContextWorkPanelMaximized } from "../chat/context/context-pane";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSidebarTransition } from "./useSidebarTransition";
+import { useDockLayout } from "./useDockLayout";
+import { workPanelRequestedWidth } from "../../lib/work-panel-resize";
 import { useCompactNavigation } from "./useCompactNavigation";
 import { useTranslation } from "react-i18next";
 import {
@@ -41,11 +43,8 @@ import { refreshModeRun, startModesSync } from "../modes/modes-sync";
 import { refreshSessionGoal, startGoalsSync } from "../goals/goals-sync";
 import { startExpertsSync } from "../experts/experts-sync";
 import { playNotificationChime } from "../../lib/notification-sound";
-import {
-  clampSidebarWidth,
-  loadSidebarWidth,
-  saveSidebarWidth,
-} from "../../lib/sidebar-preferences";
+import { loadSidebarWidth } from "../../lib/sidebar-preferences";
+import { openChatFind } from "../../components/ChatFind";
 import { StartupSplash } from "../../components/StartupSplash";
 import { useStartupAnimation } from "./useStartupAnimation";
 import { useStartupWatchdog } from "./useStartupWatchdog";
@@ -85,7 +84,6 @@ export function useAppShellRuntime() {
   const workPanelOpen = useAppStore((s) => s.workPanelOpen);
   const terminalTitle = useAppStore((s) => !s.workPanelOpen && s.workPanelTabs.some((tab) => tab.id === terminalTab.id)
     ? s.pluginViews.find((view) => view.ref === terminalTab.resource)?.title : undefined);
-  const workPanelWidth = useAppStore((s) => s.workPanelWidth);
   const subagentPanelOpen = Boolean(
     page === "chat" &&
       subagentPanel &&
@@ -134,9 +132,12 @@ export function useAppShellRuntime() {
   }, [ready, activeSessionId, activeSessionIsRemote, workPanelOpen]);
 
   const [searchOpen, setSearchOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sidebarWidth] = useState(() => loadSidebarWidth());
+  const sidebarWidthRef = useRef(sidebarWidth);
   const [shellWidth, setShellWidth] = useState(() => window.innerWidth);
+  const { sidebarCollapsed, setSidebarCollapsed, workPanelMaximized, setWorkPanelMaximized,
+    autoCollapsedSidebarRef, workPanelWidth, workPanelYieldedWidth, setYielded, commitWidth,
+    toggleLayout } = useDockLayout(shellWidth, sidebarWidth);
   const compact = shellWidth > 0 && shellWidth < 800;
   const { layer: compactLayer, setLayer: setCompactLayer, showChat: showCompactChat } = useCompactNavigation(compact, sidebarCollapsed, projection);
   const compactNav = useRef({ compact, layer: compactLayer });
@@ -147,12 +148,10 @@ export function useAppShellRuntime() {
   );
   const appShellRef = useRef<HTMLDivElement>(null);
   const sidebarCollapsedRef = useRef(sidebarCollapsed);
-  const sidebarWidthRef = useRef(sidebarWidth);
   const shellWidthRef = useRef(shellWidth);
   const workPanelWidthRef = useRef(workPanelWidth);
   const workPanelOpenRef = useRef(workPanelVisible);
   const workPanelMaximizedRef = useRef(false);
-  const autoCollapsedSidebarRef = useRef(false);
   sidebarCollapsedRef.current = sidebarCollapsed;
   sidebarWidthRef.current = sidebarWidth;
   shellWidthRef.current = shellWidth;
@@ -196,11 +195,7 @@ export function useAppShellRuntime() {
         sidebarWidth: sidebarWidthRef.current,
         currentPanelWidth,
       });
-      useAppStore
-        .getState()
-        .setWorkPanelYieldedWidth(
-          nextPanelWidth < currentPanelWidth ? nextPanelWidth : null,
-        );
+      setYielded(nextPanelWidth < currentPanelWidth ? nextPanelWidth : null);
     }
     autoCollapsedSidebarRef.current = false;
     setSidebarCollapsed(false);
@@ -246,11 +241,10 @@ export function useAppShellRuntime() {
   // finished collapsing, whichever path collapsed it.
   useEffect(() => {
     if (sidebarCollapsed && !sidebarExiting) {
-      useAppStore.getState().setWorkPanelYieldedWidth(null);
+      setYielded(null);
     }
   }, [sidebarCollapsed, sidebarExiting]);
   const [presentedWorkPanelOpen, setPresentedWorkPanelOpen] = useState(false);
-  const [workPanelMaximized, setWorkPanelMaximized] = useState(false);
   const [workPanelExiting, setWorkPanelExiting] = useState(false);
   workPanelMaximizedRef.current = workPanelMaximized;
   useLayoutEffect(() => {
@@ -320,8 +314,8 @@ export function useAppShellRuntime() {
       showCompactChat();
       return;
     }
-    setWorkPanelMaximized((current) => !current);
-  }, [showCompactChat]);
+    toggleLayout(workPanelMaximizedRef.current);
+  }, [showCompactChat, toggleLayout]);
 
   const togglePresentedWorkPanel = useCallback(() => {
     const store = useAppStore.getState();
@@ -485,8 +479,6 @@ export function useAppShellRuntime() {
             else store.setSettingsTab("general");
             break;
           case "openSearch":
-            setSearchOpen(true);
-            break;
           case "openCommandPalette":
             setSearchOpen(true);
             break;
@@ -1029,6 +1021,7 @@ export function useAppShellRuntime() {
       ) {
         return;
       }
+      if (shortcut.id === "findInChat") return openChatFind(e);
       e.preventDefault();
 
       const runShortcut = (id: KeyboardShortcutId) => {
@@ -1045,8 +1038,6 @@ export function useAppShellRuntime() {
             void runMenuCommand(id);
             break;
           case "openSearch":
-            setSearchOpen(true);
-            break;
           case "openCommandPalette":
             setSearchOpen(true);
             break;
@@ -1283,5 +1274,10 @@ export function useAppShellRuntime() {
     startupRetrying,
     sidebarToggleShortcut,
     workPanelToggleTooltip,
+    requestedWorkPanelWidth: workPanelRequestedWidth({
+      containerWidth: shellWidth, sidebarWidth, sidebarCollapsed: sidebarCollapsed && !sidebarExiting,
+      preferredWidth: workPanelWidth, yieldedWidth: workPanelYieldedWidth,
+    }),
+    commitWidth,
   };
 }

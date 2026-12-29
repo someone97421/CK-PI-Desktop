@@ -35,6 +35,8 @@ export type ComposerIpcDependencies = {
 };
 
 export type ComposerCommandOptions = {
+  /** Read skill metadata without assembling unrelated tools or connecting MCP. */
+  skillsOnly?: boolean;
   /** The session runs on a remote host, so local-only builtin skills are left out. */
   remote?: boolean;
   mode?: string;
@@ -113,6 +115,7 @@ export function createComposerCommandService({
     const remoteProjectPath = project?.startsWith("remote-project:") ? project : undefined;
     const remote = Boolean(remoteProjectPath || options.remoteWorkspace || options.remote);
     const root = remote ? null : project;
+    if (options.skillsOnly) return loadComposerSkillCommands(root, remoteProjectPath, { ...options, remote });
     await refreshUserMcp?.(root);
     await userMcp?.toolsForProject(root);
     const templates = await loadComposerTemplatesCached(root).catch(() => []);
@@ -257,6 +260,7 @@ export function registerComposerIpc({
     mode?: string;
     sessionId?: string;
     temporaryWorkspacePath?: string | null;
+    skillsOnly?: boolean;
   }) => {
     const session = input?.sessionId ? await getComposerSession(input.sessionId) : undefined;
     if (input?.sessionId && !session) throw new Error("Session not found");
@@ -267,6 +271,7 @@ export function registerComposerIpc({
         : await optionalWorkspaceRoot();
     return { commands: await service.buildComposerCommands(root, {
       remoteWorkspace: session?.remoteWorkspace,
+      skillsOnly: input?.skillsOnly === true,
     }) };
   });
   return service;

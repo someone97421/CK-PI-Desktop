@@ -31,13 +31,10 @@ import { getSidecarHealth } from "./sidecar-health.js";
 import { SubagentScheduler } from "./subagent-scheduler.js";
 import { dispatchSubagentSchedulerRpc } from "./sidecar-subagent-rpc.js";
 import type { PluginSkillDef } from "./plugin-skills-prompt.js";
-import type { SessionMessageOrigin, TrustedExtensionSpec } from "@pi-desktop/shared";
+import type { ProviderRetryRule, SessionMessageOrigin, TrustedExtensionSpec } from "@pi-desktop/shared";
 import type { ProjectInstructions } from "./project-instructions.js";
 import type { CustomSystemPrompt } from "./custom-system-prompt.js";
-import {
-  normalizeSupportedThinkingLevels,
-  normalizeThinkingLevel,
-} from "./sidecar-config.js";
+import { normalizeSupportedThinkingLevels, normalizeThinkingLevel } from "./sidecar-config.js";
 import { matchesExpectedTurnId } from "./turn-target.js";
 import { applyNodeNetworkProxy } from "./node-proxy.js";
 import { applyAdditiveDefaultCaCertificates } from "./system-ca.js";
@@ -150,6 +147,7 @@ type RuntimeParams = {
   pluginModelContextEnabled?: boolean;
   thinkingLevel?: SessionThinkingLevel;
   providerRetryCount?: number;
+  providerRetryRules?: ProviderRetryRule[];
   /** Compatibility with hosts that still send the old setting. */
   infiniteProviderRetry?: boolean;
   /** 运行状态提醒间隔（分钟）；0 或缺省关闭。 */
@@ -208,6 +206,7 @@ type RuntimeParams = {
   contextRetainedTurns?: number | "auto";
   attachmentsDir?: string;
   userMessageId?: string;
+  immediateSend?: boolean;
   sessionMessage?: SessionMessageOrigin;
   attachments?: RuntimePromptAttachment[];
 };
@@ -374,6 +373,7 @@ async function runtimeFor(
       ? params.visualizationsDir : null);
     reusable.setCompactionSettings(params.compactionSettings);
     reusable.setProviderRetryCount(providerRetryCount);
+    reusable.setProviderRetryRules(params.providerRetryRules);
     reusable.setBackgroundJobContinuationEnabled(params.backgroundJobContinuationEnabled === true);
     reusable.setRunStatusReminderMinutes(params.runStatusReminderMinutes ?? 0);
     reusable.setAskToolTimeoutMinutes(params.askToolTimeoutMinutes ?? 0);
@@ -416,6 +416,7 @@ async function runtimeFor(
     commandShell: params.commandShell,
     thinkingLevel,
     providerRetryCount,
+    providerRetryRules: params.providerRetryRules,
     runStatusReminderMinutes: params.runStatusReminderMinutes ?? 0,
     askToolTimeoutMinutes: params.askToolTimeoutMinutes ?? 0,
     fastMode: params.fastMode === true,
@@ -656,6 +657,7 @@ async function handle(method: string, params: any, admission?: ReportAdmission):
       const runtime = await idleRuntimes.during(sessionId, () => runtimeFor(params, content, modeTurn, pluginTaskReport !== undefined, admission));
       // Host-core enforces the permission ceiling recorded on the durable turn.
       const prompt: RuntimePrompt = {
+        ...(params.immediateSend === true ? { immediateSend: true } : {}),
         text: content,
         ...(params.backgroundCompletion ? { backgroundCompletion: params.backgroundCompletion } : {}),
         cacheWarmingEligible: params.cacheWarmingEligible === true,

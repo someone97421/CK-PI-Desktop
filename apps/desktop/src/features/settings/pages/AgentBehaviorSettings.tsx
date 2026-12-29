@@ -13,6 +13,7 @@ import {
   SettingsCard,
   SettingsRow,
 } from "../primitives";
+import { ProviderRetrySettings } from "./ProviderRetrySettings";
 
 export function AgentBehaviorSettings({
   settings,
@@ -99,6 +100,8 @@ export function AgentBehaviorSettings({
         <RunStatusReminderRow settings={settings} saveSettings={saveSettings} />
         <AskToolTimeoutRow settings={settings} saveSettings={saveSettings} />
       </SettingsCard>
+
+      <ProviderRetrySettings rules={settings.providerRetryRules ?? []} saveSettings={saveSettings} />
 
       <ComputerUseSettings t={t} settings={settings} providers={providers} saveSettings={saveSettings} />
     </div>

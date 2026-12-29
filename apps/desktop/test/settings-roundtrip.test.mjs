@@ -18,6 +18,9 @@ test("settings read-modify-write preserves retry count and unrelated preferences
       [{ providerRetryCount: 0 }, 0],
       [{ providerRetryCount: 4, infiniteProviderRetry: true }, 4],
       [{ providerRetryCount: -1, infiniteProviderRetry: true }, 0],
+      [{ providerRetryRules: [] }, 10],
+      [{ providerRetryRules: [{ providerId: "p", statusCode: 403 }, { providerId: "q", keyword: "busy" },
+        { providerId: "r", statusCode: 429, keyword: "slow down" }], infiniteProviderRetry: true }, 0],
     ]) {
       const original = { defaultMode: "agent", theme: "light", keepCommandsExpanded: false, ...stored };
       const received = structuredClone(main.normalizeSettings(original));
@@ -29,6 +32,7 @@ test("settings read-modify-write preserves retry count and unrelated preferences
       assert.equal(persisted.providerRetryCount, expectedRetryCount);
       assert.equal(Object.hasOwn(persisted, "infiniteProviderRetry"), false);
       assert.equal(persisted.keepCommandsExpanded, false);
+      assert.deepEqual(persisted.providerRetryRules, stored.providerRetryRules ?? []);
       assert.equal(persisted.theme, "light");
       assert.deepEqual(persisted.imageGeneration, edited.imageGeneration);
     }
@@ -38,11 +42,27 @@ test("settings read-modify-write preserves retry count and unrelated preferences
   }
 });
 
+test("invalid rules disable the entire list on reads and fail writes at both boundaries", () => {
+  const valid = { providerId: "p", statusCode: 429 };
+  for (const providerRetryRules of [true, [valid, {}], [{ ...valid, keyword: " " }], Array(33).fill(valid)]) {
+    const settings = { providerRetryRules, defaultCommandShell: "bash", temporaryWorkspaceContextMenu: false };
+    for (const boundary of [main, renderer]) {
+      assert.deepEqual(boundary.normalizeSettings(settings).providerRetryRules, []);
+      assert.throws(() => boundary.validateSettingsWrite(settings), /providerRetryRules is invalid/);
+    }
+  }
+});
+
 test("invalid retry writes stay rejected at both boundaries", () => {
   for (const value of [undefined, null, "3", true, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1, {}]) {
     const settings = { providerRetryCount: value };
     assert.throws(() => renderer.validateSettingsWrite(settings), /providerRetryCount is invalid/);
     assert.throws(() => main.validateSettingsWrite(settings), /providerRetryCount is invalid/);
+  }
+  for (const value of [undefined, null, "yes", 0, {}]) {
+    const settings = { providerRetryRules: value };
+    assert.throws(() => renderer.validateSettingsWrite(settings), /providerRetryRules is invalid/);
+    assert.throws(() => main.validateSettingsWrite(settings), /providerRetryRules is invalid/);
   }
 });
 

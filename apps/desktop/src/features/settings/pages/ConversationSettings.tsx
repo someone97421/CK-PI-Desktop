@@ -1,7 +1,7 @@
 import type { AppSettings } from "@pi-desktop/shared";
 import { useTranslation } from "react-i18next";
+import { SegmentedControl } from "../../../components/ui";
 import { TranscriptDisplayModeRow } from "../../../components/settings/TranscriptDisplayModeRow";
-import { SettingsToggle } from "../../../components/ui";
 import {
   ContextUsageDisplayRow,
   LargePasteThresholdRow,
@@ -30,14 +30,16 @@ export function ConversationSettings({
       <ContextStrategySettings settings={settings} saveSettings={saveSettings} />
 
       <SettingsCard title={t("settings.chatInput")}>
-        <SettingsRow
-          title={t("settings.enterToSend")}
-          description={t("settings.enterToSendDesc")}
-        >
-          <SettingsToggle
-            checked={settings.enterToSend}
+        <SettingsRow title={t("settings.enterToSend")}>
+          <SegmentedControl
+            value={settings.enterToSend ? "enter" : "mod-enter"}
+            onChange={(value) => void saveSettings({ enterToSend: value === "enter" })}
+            options={[
+              { value: "enter", label: "Enter" },
+              { value: "mod-enter", label: "⌘/Ctrl+Enter" },
+            ]}
             label={t("settings.enterToSend")}
-            onChange={() => void saveSettings({ enterToSend: !settings.enterToSend })}
+            role="group"
           />
         </SettingsRow>
         <LargePasteThresholdRow settings={settings} saveSettings={saveSettings} />

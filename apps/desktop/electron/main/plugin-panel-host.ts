@@ -1,4 +1,5 @@
 import { BrowserWindow, ipcMain, Menu, screen, session, systemPreferences } from "electron";
+import { pluginSessionPartition } from "./plugin-partition";
 import { pathToFileURL } from "node:url";
 import { basename, join, resolve } from "node:path";
 import { catalogs, resolveLocale } from "@pi-desktop/i18n";
@@ -14,6 +15,7 @@ import { PanelSenders, panelReadyWithin, pageGoneWithin, resolvePanelInvocation 
 import { PanelOperationSerializer } from "./plugin-panel-senders";
 import type { PluginPanelBridgeContext } from "./plugin-runtime";
 import { installWidgetTopmost, setWidgetAlwaysOnTop } from "./plugin-widget-topmost";
+import { capturePanelRegion } from "./plugin-panel-capture";
 import {
   isPluginPanelWindowControlAction,
   isPluginWidgetAction,
@@ -89,6 +91,7 @@ export type PluginPanelOpenRequest = {
  * not widen egress — it is read-only and package-scoped (ADR 0248).
  */
 const PANEL_LOCAL_SCHEMES = new Set([
+  "pi-theme-canvas:",
   "file:",
   "data:",
   "blob:",
@@ -300,10 +303,7 @@ async function ensureOsMicrophone(allowMicrophone?: boolean): Promise<void> {
 }
 
 
-/** Persisted session partition shared by a plugin's panel window and views. */
-export function pluginSessionPartition(pluginId: string): string {
-  return `persist:pi-plugin-${pluginId.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-}
+export { pluginSessionPartition } from "./plugin-partition";
 
 /**
  * Hosts isolated plugin panel windows.
@@ -429,6 +429,29 @@ export class PluginPanelHost {
         if (invocation.kind === "gone") return;
         const pluginId = invocation.pluginId;
         const channel = String(rawChannel ?? "");
+        if ((channel === "view.setLayout" || channel === "view.setPlacement") &&
+            (!event.senderFrame || event.senderFrame.detached || event.senderFrame !== event.sender.mainFrame)) {
+          throw new Error("PERMISSION_DENIED: expected main frame");
+        }
+        if (channel === "composer.appendReference") {
+          const { sender, senderFrame: frame } = event;
+          if (rawChannel !== channel || rawGesture !== true || !frame || frame.detached || frame !== sender.mainFrame ||
+              sender.isLoadingMainFrame() || !frame.url.startsWith("file://") ||
+              sender.navigationHistory.getEntryAtIndex(0)?.url.split(/[?#]/)[0] !== frame.url.split(/[?#]/)[0] ||
+              !this.senderResolvers.some(resolve => resolve(sender.id) === pluginId) ||
+              !BrowserWindow.getAllWindows().some(win => !win.isDestroyed() && win.isVisible() && !win.isMinimized() &&
+                win.contentView.children.some(child => child.getVisible() && "webContents" in child && child.webContents === sender))) {
+            throw new Error("Invalid composer reference sender");
+          }
+          return this.bridge(pluginId, channel, rawPayload as Record<string, unknown>, {
+            senderId: sender.id, referenceClick: true,
+          });
+        }
+        if (rawChannel === "view.captureRegion") {
+          return capturePanelRegion(event, rawPayload, BrowserWindow.getAllWindows, () =>
+            this.pluginIdForSender(event.sender.id) === pluginId && !this.widgetLocales.has(event.sender.id),
+          );
+        }
         const payload =
           rawPayload && typeof rawPayload === "object"
             ? (rawPayload as Record<string, unknown>)
@@ -466,7 +489,15 @@ export class PluginPanelHost {
           };
           return;
         }
+        if (String(rawChannel ?? "") === "composer.appendReference") {
+          event.returnValue = { ok: false, error: { code: "PERMISSION_DENIED", message: "Use invoke" } };
+          return;
+        }
         const channel = String(rawChannel ?? "");
+        if (channel === "view.setLayout" || channel === "view.setPlacement") {
+          event.returnValue = { ok: false, error: { code: "PERMISSION_DENIED", message: "use invoke" } };
+          return;
+        }
         const payload =
           rawPayload && typeof rawPayload === "object"
             ? (rawPayload as Record<string, unknown>)
@@ -712,6 +743,9 @@ export class PluginPanelHost {
     });
   }
 
+  /** A paired global view owns its live page even while in a panel window. */
+  paired?: { open: (request: PluginPanelOpenRequest) => boolean; close: (pluginId: string) => void };
+
   async open(request: PluginPanelOpenRequest): Promise<void> {
     const pending = this.pendingOpens.get(request.pluginId);
     // 同一轮打开共享结果；权限策略由创建者负责，旧等待者不能重新应用旧授权。
@@ -724,6 +758,7 @@ export class PluginPanelHost {
 
     const token = { canceled: false };
     const promise = this.serializer.run(request.pluginId, async () => {
+      if (token.canceled || this.paired?.open(request)) return;
       // The plugin's own entry, as the host resolved it. Extra widget windows
       // are seeded from this record when the plugin asks for one before its
       // surface was seen by the resolver.
@@ -910,6 +945,7 @@ export class PluginPanelHost {
     // it must not finish by handing the plugin a window nothing can dismiss.
     this.cancelPendingWidgetOpens((entry) => entry.pluginId === pluginId);
     return this.serializer.run(pluginId, async () => {
+      this.paired?.close(pluginId);
       this.panelRequests.delete(pluginId);
       const closingPages: Promise<void>[] = [];
       for (const [key, record] of [...this.widgetWindows]) {

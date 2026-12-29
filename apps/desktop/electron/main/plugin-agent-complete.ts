@@ -19,7 +19,7 @@ import type {
   PluginModelInfo,
 } from "@pi-desktop/plugin-sdk";
 import type { AppSettings, ContextCompactionRecord, SessionDetail, SessionThinkingLevel, ThinkingLevel, UiMessage } from "@pi-desktop/shared";
-import { isSessionThinkingLevel, OAUTH_AUTH_KIND } from "@pi-desktop/shared";
+import { isSessionThinkingLevel, normalizeProviderRetryRules, OAUTH_AUTH_KIND, readProviderRetryCount } from "@pi-desktop/shared";
 import type { PluginServicesDependencies } from "./services/plugin-services";
 
 export function parsePluginModelKey(modelKey: string): { providerId: string; modelId: string } | null {
@@ -232,7 +232,12 @@ export function createPluginCompletion({ getHost, resolveAgentModel, vendorOAuth
       runtimeProvider,
       pluginCompleteContext({ ...input, sessionContext }),
       thinkingLevel,
-      { signal: input.signal, sessionId: launchSessionId, emptyErrorCode: "INVALID_ARGUMENT", emptyErrorMessage: "The model returned no text." },
+      {
+        signal: input.signal, sessionId: launchSessionId,
+        providerRetryRules: normalizeProviderRetryRules(settings.providerRetryRules),
+        providerRetryCount: readProviderRetryCount(settings),
+        emptyErrorCode: "INVALID_ARGUMENT", emptyErrorMessage: "The model returned no text.",
+      },
     );
     return {
       text: result.text, modelKey: `${launch.providerId}/${launch.modelId}`,

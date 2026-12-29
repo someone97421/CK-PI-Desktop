@@ -1,12 +1,21 @@
+mod extension_loading;
 mod model_fallbacks;
+#[cfg(test)]
+mod private_skill_tests;
+mod private_skills;
+mod save;
+
+pub(crate) use private_skills::SourceKind;
 
 use crate::activation::ActivationScope;
 use crate::agent_capabilities::{
     capability_dir, file_timestamp, parse_front_matter, slugify, sorted_files, CapabilityLevel,
     CapabilityState,
 };
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use chrono::Utc;
+use extension_loading::SubagentExtensionLoading;
+use private_skills::{Binding, PrivateSkill, PrivateSkills};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -66,6 +75,8 @@ pub struct UserSubagentRecord {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fallback_thinking_levels: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension_loading: Option<SubagentExtensionLoading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
@@ -76,6 +87,10 @@ pub struct UserSubagentRecord {
     pub size_bytes: u64,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) private_skills: Vec<PrivateSkill>,
+    #[serde(skip)]
+    binding: Option<Binding>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -90,11 +105,14 @@ pub struct UserSubagentInput {
     pub fallback_models: Option<Vec<String>>,
     #[serde(default)]
     pub fallback_thinking_levels: Option<BTreeMap<String, String>>,
+    #[serde(default, deserialize_with = "extension_loading::deserialize_present")]
+    pub extension_loading: Option<SubagentExtensionLoading>,
     pub thinking_level: Option<String>,
     pub max_tokens: Option<u32>,
     #[serde(default, deserialize_with = "deserialize_report_interval")]
     pub report_interval_steps: Option<Option<u64>>,
     pub enabled: Option<bool>,
+    pub private_skill_imports: Option<Vec<String>>,
     /// Kept for protocol compatibility; subagents are global-only now.
     #[allow(dead_code)]
     pub scope: Option<ActivationScope>,
@@ -103,6 +121,7 @@ pub struct UserSubagentInput {
 pub struct UserSubagentRegistry {
     state: CapabilityState,
     builtins: CapabilityState,
+    private_skills: PrivateSkills,
 }
 
 // 区分缺省（保留）和 null（清除）；0 不是关闭汇报的特殊值。
@@ -186,7 +205,7 @@ fn normalize_model(value: Option<&str>) -> Result<Option<String>> {
     let Some((provider, model)) = trimmed.split_once('/') else {
         bail!("SUBAGENT_INVALID: `model` must be written as provider/model");
     };
-    if provider.is_empty() || model.is_empty() {
+    if provider.is_empty() || model.is_empty() || trimmed.contains(['\r', '\n']) {
         bail!("SUBAGENT_INVALID: `model` must be written as provider/model");
     }
     Ok(Some(trimmed.to_string()))
@@ -194,10 +213,14 @@ fn normalize_model(value: Option<&str>) -> Result<Option<String>> {
 
 fn parse_record(path: &Path, state: &CapabilityState) -> Option<UserSubagentRecord> {
     let raw = fs::read_to_string(path).ok()?;
+    parse_document(path, &raw, state)
+}
+
+fn parse_document(path: &Path, raw: &str, state: &CapabilityState) -> Option<UserSubagentRecord> {
     if raw.len() > MAX_SUBAGENT_BYTES {
         return None;
     }
-    let (front, body) = parse_front_matter(&raw);
+    let (front, body) = parse_front_matter(raw);
     if body.trim().is_empty() {
         return None;
     }
@@ -231,9 +254,12 @@ fn parse_record(path: &Path, state: &CapabilityState) -> Option<UserSubagentReco
         Some(_) => return None,
         None => None,
     };
-    let fallback_models = model_fallbacks::parse(&raw).ok()?;
+    let fallback_models = model_fallbacks::parse(raw).ok()?;
     let fallback_thinking_levels =
-        model_fallbacks::parse_thinking_levels(&raw, &fallback_models).ok()?;
+        model_fallbacks::parse_thinking_levels(raw, &fallback_models).ok()?;
+    let binding = front
+        .get("privateskillbinding")
+        .and_then(|raw| Binding::parse(raw, &name));
     Some(UserSubagentRecord {
         id: name.clone(),
         name,
@@ -250,6 +276,7 @@ fn parse_record(path: &Path, state: &CapabilityState) -> Option<UserSubagentReco
         }),
         fallback_models,
         fallback_thinking_levels,
+        extension_loading: extension_loading::parse(raw).ok()?,
         thinking_level: normalize_thinking(front.get("thinkinglevel").map(String::as_str)),
         max_tokens,
         report_interval_steps,
@@ -257,10 +284,15 @@ fn parse_record(path: &Path, state: &CapabilityState) -> Option<UserSubagentReco
         size_bytes: raw.len() as u64,
         created_at: updated_at.clone(),
         updated_at,
+        private_skills: binding
+            .as_ref()
+            .map(|binding| binding.skills.clone())
+            .unwrap_or_default(),
+        binding,
     })
 }
 
-fn render_document(record: &UserSubagentRecord, body: &str) -> String {
+fn render_document(record: &UserSubagentRecord, body: &str) -> Result<String> {
     let mut output = String::from("---\n");
     output.push_str(&format!("name: {}\n", record.name));
     output.push_str(&format!(
@@ -292,6 +324,16 @@ fn render_document(record: &UserSubagentRecord, body: &str) -> String {
                 .join(", ")
         ));
     }
+    if let Some(loading) = &record.extension_loading {
+        let json = serde_json::to_string(loading)?;
+        output.push_str(&format!("extensionLoading: {json}\n"));
+    }
+    if let Some(binding) = &record.binding {
+        output.push_str(&format!(
+            "privateSkillBinding: {}\n",
+            serde_json::to_string(binding)?
+        ));
+    }
     if let Some(level) = &record.thinking_level {
         output.push_str(&format!("thinkingLevel: {level}\n"));
     }
@@ -304,7 +346,7 @@ fn render_document(record: &UserSubagentRecord, body: &str) -> String {
     output.push_str("---\n\n");
     output.push_str(body.trim());
     output.push('\n');
-    output
+    Ok(output)
 }
 
 fn default_body(name: &str) -> String {
@@ -316,17 +358,24 @@ impl UserSubagentRegistry {
         Self {
             state: CapabilityState::new(data_dir, SUBAGENT_KIND),
             builtins: CapabilityState::new(data_dir, SUBAGENT_BUILTIN_KIND),
+            private_skills: PrivateSkills::new(data_dir),
         }
     }
 
     fn scan(&mut self) -> Result<Vec<UserSubagentRecord>> {
         let directory = capability_dir(CapabilityLevel::Global, None, "subagents")?;
+        if let Err(error) = self.private_skills.recover_deletions(&directory) {
+            eprintln!("Private skill recovery deferred: {error}");
+        }
         let mut records = Vec::new();
         let mut seen = HashSet::new();
         for path in sorted_files(&directory, "md") {
-            let Some(record) = parse_record(&path, &self.state) else {
+            let Some(mut record) = parse_record(&path, &self.state) else {
                 continue;
             };
+            if !self.validate_private_binding(&mut record, &directory, &path)? {
+                continue;
+            }
             if seen.insert(record.id.clone()) {
                 records.push(record);
             }
@@ -406,6 +455,9 @@ impl UserSubagentRegistry {
             model: normalize_model(input.model.as_deref())?,
             fallback_models,
             fallback_thinking_levels,
+            extension_loading: input
+                .extension_loading
+                .and_then(extension_loading::normalize),
             thinking_level: normalize_thinking(input.thinking_level.as_deref()),
             max_tokens: input
                 .max_tokens
@@ -416,28 +468,21 @@ impl UserSubagentRegistry {
             size_bytes: 0,
             created_at: Utc::now().to_rfc3339(),
             updated_at: Utc::now().to_rfc3339(),
+            private_skills: Vec::new(),
+            binding: None,
         };
         let directory = capability_dir(CapabilityLevel::Global, None, "subagents")?;
         fs::create_dir_all(&directory)?;
         let path = directory.join(format!("{}.md", record.id));
         let default_body = default_body(&record.name);
         let body = input.body.as_deref().unwrap_or(default_body.as_str());
-        let document = render_document(&record, body);
-        if document.len() > MAX_SUBAGENT_BYTES {
-            bail!("SUBAGENT_INVALID: document exceeds {MAX_SUBAGENT_BYTES} bytes");
-        }
-        fs::write(&path, &document).with_context(|| format!("write {}", path.display()))?;
-        if !record.enabled {
-            self.state.set_enabled(
-                SUBAGENT_KIND,
-                CapabilityLevel::Global,
-                &record.id,
-                None,
-                false,
-            )?;
-        }
-        self.find(&record.id)?
-            .ok_or_else(|| anyhow::anyhow!("SUBAGENT_INVALID: created subagent was not found"))
+        self.save_definition(
+            record,
+            &path,
+            body,
+            None,
+            input.private_skill_imports.as_deref().unwrap_or(&[]),
+        )
     }
 
     pub fn update(
@@ -470,6 +515,7 @@ impl UserSubagentRegistry {
             bail!("SUBAGENT_INVALID: grant at least one known tool");
         }
         let raw = fs::read_to_string(&current.path)?;
+        self.check_private_edit(&current, &raw)?;
         let (_, old_body) = parse_front_matter(&raw);
         let body = input.body.unwrap_or(old_body);
         let mut next = current.clone();
@@ -480,7 +526,7 @@ impl UserSubagentRegistry {
         next.model = match input.model {
             Some(value) if value.trim().is_empty() => None,
             Some(value) => normalize_model(Some(value.as_str()))?,
-            None => current.model,
+            None => current.model.clone(),
         };
         if let Some(values) = input.fallback_models {
             next.fallback_models = model_fallbacks::normalize(&values)?;
@@ -494,10 +540,13 @@ impl UserSubagentRegistry {
                 &next.fallback_models,
             ),
         };
+        if let Some(loading) = input.extension_loading {
+            next.extension_loading = extension_loading::normalize(loading);
+        }
         next.thinking_level = match input.thinking_level {
             Some(value) if value.trim().is_empty() => None,
             Some(value) => normalize_thinking(Some(value.as_str())),
-            None => current.thinking_level,
+            None => current.thinking_level.clone(),
         };
         next.max_tokens = match input.max_tokens {
             Some(0) => None,
@@ -516,30 +565,15 @@ impl UserSubagentRegistry {
                 .to_string_lossy()
                 .to_string();
         }
-        let mut document = render_document(&next, &body);
-        // 保留权限等由其他版本/手工维护的前置字段，编辑间隔不应清掉它们。
-        let (old_front, _) = parse_front_matter(&raw);
-        let known = ["name", "description", "tools", "provider", "model", "fallbackmodels", "fallbackthinkinglevels", "thinkinglevel", "maxtokens", "reportintervalsteps", "report-interval-steps", "report_interval_steps"];
-        let extra = old_front.iter().filter(|(key, _)| !known.contains(&key.as_str()))
-            .map(|(key, value)| format!("{key}: {value}\n")).collect::<String>();
-        if !extra.is_empty() { document = document.replacen("---\n\n", &format!("{extra}---\n\n"), 1); }
-        if document.len() > MAX_SUBAGENT_BYTES {
-            bail!("SUBAGENT_INVALID: document exceeds {MAX_SUBAGENT_BYTES} bytes");
-        }
-        fs::write(&next.path, &document)?;
-        if next.path != current.path {
-            fs::remove_file(&current.path).ok();
-        }
-        if next.enabled != current.enabled {
-            self.state.set_enabled(
-                SUBAGENT_KIND,
-                CapabilityLevel::Global,
-                &next.id,
-                None,
-                next.enabled,
-            )?;
-        }
-        self.find(&next.id)
+        let path = std::path::PathBuf::from(&next.path);
+        self.save_definition(
+            next,
+            &path,
+            &body,
+            Some((&current, &raw)),
+            input.private_skill_imports.as_deref().unwrap_or(&[]),
+        )
+        .map(Some)
     }
 
     pub fn read(&mut self, id: &str) -> Result<Option<(UserSubagentRecord, String)>> {
@@ -558,7 +592,13 @@ impl UserSubagentRegistry {
         let Some(record) = self.find(id)? else {
             return Ok(false);
         };
-        fs::remove_file(&record.path).ok();
+        self.check_private_edit(&record, &fs::read_to_string(&record.path)?)?;
+        if let Some(binding) = &record.binding {
+            self.private_skills
+                .remove(binding, Path::new(&record.path))?;
+        } else {
+            fs::remove_file(&record.path)?;
+        }
         let _ = self.scan()?;
         Ok(true)
     }
@@ -636,6 +676,129 @@ mod tests {
     }
 
     #[test]
+    fn extension_loading_round_trips_through_user_registry() {
+        use crate::agent_capabilities::test_support;
+        use serde_json::{json, Value};
+
+        let dir = tempdir().unwrap();
+        let agents = tempdir().unwrap();
+        test_support::with_global_agents(agents.path(), || {
+            let mut registry = UserSubagentRegistry::new(dir.path());
+            let expected = json!({
+                "skills": { "mode": "follow", "include": ["global:Review/API"] },
+                "mcp": { "mode": "auto" },
+                "plugins": { "mode": "all", "include": [] }
+            });
+            let input = serde_json::from_value(json!({
+                "name": "worker",
+                "description": "Review PRs",
+                "body": "Review the change.",
+                "tools": ["inherit"],
+                "fallbackModels": ["backup/one"],
+                "fallbackThinkingLevels": {"backup/one": "high"},
+                "reportIntervalSteps": 4,
+                "extensionLoading": expected
+            }))
+            .unwrap();
+            let created = registry.create(input).unwrap();
+            let assert_loading = |record: &UserSubagentRecord, wanted: &Value| {
+                assert_eq!(
+                    &serde_json::to_value(record).unwrap()["extensionLoading"],
+                    wanted
+                );
+            };
+            assert_loading(&created, &expected);
+            let markdown = fs::read_to_string(&created.path).unwrap();
+            assert!(markdown.contains("\nextensionLoading: {"));
+            assert_loading(&registry.list().unwrap()[0], &expected);
+            assert_loading(&registry.active_for(None).unwrap()[0], &expected);
+            let extra = "customField: 'Keep Me'\npermissions:\n  write: true\n";
+            fs::write(&created.path, markdown.replacen("---\n", &format!("---\n{extra}"), 1)).unwrap();
+
+            let input = serde_json::from_value(json!({ "description": "Review changes" })).unwrap();
+            let edited = registry.update("worker", input).unwrap().unwrap();
+            assert_loading(&edited, &expected);
+            let input = serde_json::from_value(json!({ "extensionLoading": {} })).unwrap();
+            let cleared = registry.update("worker", input).unwrap().unwrap();
+            let assert_cleared = |record: &UserSubagentRecord| {
+                assert!(record.extension_loading.is_none());
+                assert!(serde_json::to_value(record)
+                    .unwrap()
+                    .get("extensionLoading")
+                    .is_none());
+                assert!(!fs::read_to_string(&record.path)
+                    .unwrap()
+                    .contains("extensionLoading:"));
+            };
+            assert_cleared(&cleared);
+            assert_eq!(cleared.report_interval_steps, Some(4));
+            assert_eq!(cleared.fallback_thinking_levels["backup/one"], "high");
+            assert!(fs::read_to_string(&cleared.path).unwrap().contains(extra));
+            let (reopened, body) = registry.read("worker").unwrap().unwrap();
+            assert_cleared(&reopened);
+            assert_eq!(body, "Review the change.");
+            let input = serde_json::from_value(json!({
+                "name": "empty", "description": "No overrides.", "extensionLoading": {}
+            }))
+            .unwrap();
+            assert_cleared(&registry.create(input).unwrap());
+            let exclusions = json!({"plugins": {"mode": "follow", "exclude": ["demo.foo"]}});
+            let input = serde_json::from_value(json!({ "extensionLoading": exclusions })).unwrap();
+            registry.update("worker", input).unwrap().unwrap();
+            assert_loading(&registry.read("worker").unwrap().unwrap().0, &exclusions);
+        });
+    }
+
+    #[test]
+    fn malformed_extension_loading_is_rejected_before_the_user_document_is_used() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("worker.md");
+        let state = CapabilityState::new(dir.path(), SUBAGENT_KIND);
+        for invalid in [
+            "null",
+            "[]",
+            r#"{"tools":{"mode":"all"}}"#,
+            r#"{"skills":[]}"#,
+            r#"{"skills":["all",[]]}"#,
+            r#"{"mcp":{"mode":"bogus"}}"#,
+            r#"{"mcp":{"mode":{"all":null}}}"#,
+            r#"{"plugins":{"mode":"off","include":null}}"#,
+            r#"{"plugins":{"mode":"all","exclude":null}}"#,
+            r#"{"mcp":{"mode":"auto","include":[],"exclude":[]}}"#,
+            r#"{"skills":{"mode":"follow","exclude":[" "]}}"#,
+            r#"{"plugins":{"mode":"off","include":[""]}}"#,
+        ] {
+            let input = format!(r#"{{"extensionLoading":{invalid}}}"#);
+            assert!(
+                serde_json::from_str::<UserSubagentInput>(&input).is_err(),
+                "{input}"
+            );
+            let document = format!(
+                "---\ndescription: Review.\nextensionLoading: {invalid}\n---\nReview the change."
+            );
+            fs::write(&path, document).unwrap();
+            assert!(parse_record(&path, &state).is_none(), "{input}");
+        }
+
+        fs::write(&path, "---\ndescription: Review.\n---\nReview the change.").unwrap();
+        let legacy = parse_record(&path, &state).unwrap();
+        fs::write(
+            &path,
+            "---\ndescription: Review.\nextensionLoading: {}\n---\nReview the change.",
+        )
+        .unwrap();
+        assert!(parse_record(&path, &state)
+            .unwrap()
+            .extension_loading
+            .is_none());
+        assert!(legacy.extension_loading.is_none());
+        assert!(serde_json::to_value(&legacy)
+            .unwrap()
+            .get("extensionLoading")
+            .is_none());
+    }
+
+    #[test]
     fn tools_are_normalized_and_unknown_tools_are_dropped() {
         assert_eq!(
             normalize_tools(Some(&vec!["read".into(), "Nope".into(), "Bash".into()])),
@@ -667,7 +830,7 @@ mod tests {
         let state = CapabilityState::new(dir.path(), SUBAGENT_KIND);
         let record = parse_record(&path, &state).expect("inherit-only document must load");
         assert_eq!(record.tools, vec!["inherit"]);
-        let rendered = render_document(&record, "Do the job.");
+        let rendered = render_document(&record, "Do the job.").unwrap();
         assert!(rendered.contains("tools: inherit\n"));
         assert!(!rendered.contains("tools: [inherit]"));
     }
@@ -714,12 +877,12 @@ Keep the body.
             wire["fallbackModels"],
             serde_json::json!(["backup/one", "Other Gateway/vendor/two"])
         );
+        fs::write(&path, render_document(&record, "Keep the body.").unwrap()).unwrap();
         assert_eq!(
             wire["fallbackThinkingLevels"],
             serde_json::json!({"backup/one": "high", "Other Gateway/vendor/two": "omit"})
         );
 
-        fs::write(&path, render_document(&record, "Keep the body.")).unwrap();
         let round_trip = parse_record(&path, &state).unwrap();
         assert_eq!(round_trip.fallback_models, record.fallback_models);
         assert_eq!(round_trip.fallback_thinking_levels, record.fallback_thinking_levels);
@@ -729,7 +892,7 @@ Keep the body.
             &record.fallback_thinking_levels,
             &record.fallback_models,
         );
-        let cleared = render_document(&record, "Keep the body.");
+        let cleared = render_document(&record, "Keep the body.").unwrap();
         assert!(!cleared.contains("fallbackModels"));
         assert!(!cleared.contains("fallbackThinkingLevels"));
         fs::write(&path, cleared).unwrap();
@@ -779,7 +942,7 @@ Keep the body.
         fs::write(&path, "---\nname: worker\ndescription: Work\nreportIntervalSteps: 4\nmaxTokens: 100\n---\nKeep the body.\n").unwrap();
         let record = parse_record(&path, &state).unwrap();
         assert_eq!(record.report_interval_steps, Some(4));
-        let rendered = render_document(&record, "Keep the body.");
+        let rendered = render_document(&record, "Keep the body.").unwrap();
         assert!(rendered.contains("reportIntervalSteps: 4"));
         assert!(rendered.contains("maxTokens: 100"));
         fs::write(&path, rendered.replace("reportIntervalSteps: 4\n", "")).unwrap();
@@ -799,6 +962,7 @@ Keep the body.
             model: None,
             fallback_models: Vec::new(),
             fallback_thinking_levels: BTreeMap::new(),
+            extension_loading: None,
             thinking_level: None,
             max_tokens: None,
             report_interval_steps: None,
@@ -806,8 +970,12 @@ Keep the body.
             size_bytes: 0,
             created_at: String::new(),
             updated_at: String::new(),
+            private_skills: Vec::new(),
+            binding: None,
         };
-        assert!(!render_document(&record, "Review it").contains("enabled"));
+        assert!(!render_document(&record, "Review it")
+            .unwrap()
+            .contains("enabled"));
     }
 
     #[test]
@@ -823,6 +991,7 @@ Keep the body.
             model: None,
             fallback_models: Vec::new(),
             fallback_thinking_levels: BTreeMap::new(),
+            extension_loading: None,
             thinking_level: None,
             max_tokens: Some(16_000),
             report_interval_steps: None,
@@ -830,14 +999,18 @@ Keep the body.
             size_bytes: 0,
             created_at: String::new(),
             updated_at: String::new(),
+            private_skills: Vec::new(),
+            binding: None,
         };
-        let document = render_document(&record, "Review it");
+        let document = render_document(&record, "Review it").unwrap();
         assert!(document.contains("maxTokens: 16000\n"));
 
         // Absent means "follow the model", so the key must not appear at all —
         // a written `maxTokens: 0` would read back as an explicit empty cap.
         record.max_tokens = None;
-        assert!(!render_document(&record, "Review it").contains("maxTokens"));
+        assert!(!render_document(&record, "Review it")
+            .unwrap()
+            .contains("maxTokens"));
     }
 
     #[test]
@@ -857,7 +1030,9 @@ Keep the body.
         let record =
             parse_record(&path, &state).expect("a legacy maxTurns key must not fail the load");
         assert_eq!(record.description, "Uses the parent tools.");
-        assert!(!render_document(&record, "Do the job.").contains("maxTurns"));
+        assert!(!render_document(&record, "Do the job.")
+            .unwrap()
+            .contains("maxTurns"));
     }
 
     #[test]

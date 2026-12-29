@@ -53,7 +53,13 @@ export type TrustedBackgroundContinuation = { consecutiveIdenticalFailures?: num
     }
 );
 
-export type TurnStartRequest = {
+/** Only in-process Composer submissions can carry explicit session targets. */
+export const COMPOSER_REFERENCES: unique symbol = Symbol("pi-desktop.composerReferences");
+export type ComposerReferences = { [COMPOSER_REFERENCES]?: readonly string[] };
+
+export type TurnStartRequest = ComposerReferences & {
+  /** A promoted row opening its own turn shares the steering quiet window. */
+  immediateSend?: boolean;
   [TRUSTED_MODE_ORIGIN]?: TrustedModeOrigin;
   [TRUSTED_BACKGROUND_CONTINUATION]?: TrustedBackgroundContinuation;
   sessionId: string;
@@ -79,7 +85,7 @@ export type TurnStartRequest = {
  * (Alt+Enter) and the durable "send now" transfer both use it; only the
  * transfer sets `queuedTurnId`.
  */
-export type TurnSteerRequest = {
+export type TurnSteerRequest = ComposerReferences & {
   sessionId: string;
   /** The runtime id of the running turn that must receive the input. */
   turnId: string;

@@ -26,6 +26,7 @@ export * from "./plugin-skills-prompt.js";
 export * from "./plugin-session-context.js";
 export { readSessionHistoryPages } from "./session-history-archive.js";
 export * from "./one-shot-complete.js";
+export * from "./plugin-agent-run.js";
 export * from "./prompt-templates.js";
 export * from "./provider-headers.js";
 export {
