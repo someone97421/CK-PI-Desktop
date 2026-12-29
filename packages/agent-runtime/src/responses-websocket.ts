@@ -51,8 +51,6 @@ export class ResponsesWebSocket {
   private pending?: { connection: Connection; settings: string; prefix: string[] };
   private transfer?: Transfer;
   private signal?: AbortSignal;
-  // 已发出但未收到确定拒绝：包括断线、解析失败和外层空闲超时，不能交给通用重试再次计费。
-  sent = false;
 
   get sentBytes() { return this.transfer?.sentBytes; }
 
@@ -76,7 +74,6 @@ export class ResponsesWebSocket {
   begin(signal: AbortSignal) {
     this.signal = signal;
     this.transfer = undefined;
-    this.sent = false;
     this.pending = undefined;
   }
 
@@ -170,7 +167,6 @@ export class ResponsesWebSocket {
         signal.throwIfAborted();
         if (socket.readyState !== WebSocket.OPEN) throw new Error("Responses WebSocket 已关闭");
         socket.send(data);
-        this.sent = true;
         transfer.sentBytes += Buffer.byteLength(data);
         if (incremental) transfer.incremental++;
         else transfer.full++;
@@ -192,14 +188,13 @@ export class ResponsesWebSocket {
           const fail = (error: unknown) => { cancel(); controller.error(error); ready(); };
           const abort = () => fail(signal.reason);
           signal.addEventListener("abort", abort, { once: true });
-          socket.onerror = socket.onclose = () => fail(new Error("Responses WebSocket 中断，未确认请求结果，未自动重发"));
+          socket.onerror = socket.onclose = () => fail(new Error("Responses WebSocket 连接中断，未确认请求结果"));
           socket.onmessage = ({ data }) => {
             try {
               const event = JSON.parse(data);
               const error = event.type === "error" ? event.error ?? event : event.response?.error;
               if (!received && delta && !transfer.full && error?.code === "previous_response_not_found") {
                 // 仅在上游明确拒绝续接、尚未开始生成时恢复一次完整请求。
-                this.sent = false;
                 send(full(), false);
                 return;
               }
@@ -207,7 +202,6 @@ export class ResponsesWebSocket {
                 const status = event.status ?? error.status;
                 if (!received && Number.isInteger(status) && status >= 400 && status < 600) {
                   const rejection = Response.json({ error }, { status, headers: event.headers });
-                  this.sent = false;
                   cancel();
                   controller.close();
                   ready(rejection);

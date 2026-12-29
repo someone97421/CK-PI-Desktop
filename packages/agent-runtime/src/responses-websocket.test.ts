@@ -4,6 +4,7 @@ import { normalizeContext, type Message, type Model } from "@earendil-works/pi-a
 import { stream } from "@earendil-works/pi-ai/api/openai-responses";
 import { ResponsesWebSocket } from "./responses-websocket.js";
 import { convertToLlm } from "./pi-runtime-messages.js";
+import { classifyProviderError, nextProviderRetryAttempt } from "./provider-retry.js";
 
 // 只替换网络端点；请求体、助手消息投影和流解析使用真实的普通 Responses 适配器。
 const wire = vi.hoisted(() => ({
@@ -133,12 +134,24 @@ describe("普通 Responses WebSocket", () => {
     expect(http).toHaveBeenCalledOnce();
   });
 
-  it("已发送后断线不回落，并阻止外层重试", async () => {
+  it("增量断线交给通用重试，重连后全量携带已有工具结果", async () => {
+    const { message } = await request([user]);
+    const history = [user, message, tool];
     wire.disconnect = true;
-    const result = await request([user]);
+    const result = await request(history);
     expect(result.message.stopReason).toBe("error");
-    expect(session.sent).toBe(true);
-    expect(wire.frames).toHaveLength(1);
+    const error = classifyProviderError(result.message, 200);
+    expect(nextProviderRetryAttempt(error, 0, 1)).toBe(1);
+    expect(nextProviderRetryAttempt(error, 1, 1)).toBeUndefined();
+    expect(nextProviderRetryAttempt(error, 100, 0)).toBe(101);
+    expect(wire.frames).toHaveLength(2);
+    expect(JSON.parse(wire.frames[1]).previous_response_id).toBe("resp_1");
+    wire.disconnect = false;
+    expect((await request(history)).message.stopReason).toBe("stop");
+    expect(wire.connections).toBe(2);
+    const replay = JSON.parse(wire.frames[2]);
+    expect(replay).not.toHaveProperty("previous_response_id");
+    expect(replay.input).toEqual(expect.arrayContaining([expect.objectContaining({ type: "function_call_output" })]));
     expect(http).not.toHaveBeenCalled();
   });
 });
@@ -147,7 +160,6 @@ it("网关首帧明确拒绝时向 SDK 传回状态和错误信息", async () =>
   wire.terminal = { type: "error", status: 429, error: { code: "rate_limit_exceeded", message: "限流测试" } };
   const { message } = await request([user]);
   expect(message.errorMessage).toContain("限流测试");
-  expect(session.sent).toBe(false);
   expect(http).not.toHaveBeenCalled();
 });
 

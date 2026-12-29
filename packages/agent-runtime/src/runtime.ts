@@ -7898,7 +7898,6 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     error: ReturnType<typeof classifyAgentError>,
     _phase: "request" | "stream",
   ): number | undefined {
-    if (this.responsesSocket.sent) return undefined;
     const attempt = nextProviderRetryAttempt(error, this.providerRetryAttempt, this.providerRetryCount);
     if (attempt !== undefined) this.providerRetryAttempt = attempt;
     return attempt;
