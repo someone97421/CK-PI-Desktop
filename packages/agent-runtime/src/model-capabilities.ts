@@ -123,6 +123,7 @@ export function modelConfigWithBinding(
         | "supportsAudio"
         | "supportsVideo"
         | "responsesTransport"
+        | "responsesWsIdleMinutes"
         | "imageTransport"
         | "audioTransport"
         | "videoTransport"
@@ -225,6 +226,7 @@ export function modelConfigWithBinding(
     supportsAudio: binding.supportsAudio === true,
     supportsVideo: binding.supportsVideo === true,
     responsesTransport: binding.responsesTransport,
+    responsesWsIdleMinutes: binding.responsesWsIdleMinutes,
     imageTransport: binding.imageTransport ?? "base64",
     audioTransport: binding.audioTransport ?? "base64",
     videoTransport: binding.videoTransport ?? "base64",

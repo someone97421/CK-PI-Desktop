@@ -122,6 +122,7 @@ pub(crate) fn discovered_plugin_bindings(db: &Database, provider_id: &str) -> Re
                 supports_audio: None,
                 supports_video: None,
                 responses_transport: None,
+                responses_ws_idle_minutes: None,
                 image_transport: None,
                 audio_transport: None,
                 video_transport: None,

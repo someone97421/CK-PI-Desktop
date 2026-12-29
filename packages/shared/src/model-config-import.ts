@@ -13,6 +13,7 @@ import {
 } from "./model-catalog.js";
 import { matchNamedPreset, normalizeEndpointUrl } from "./provider-presets.js";
 import { parsePiAuthApiKeys } from "./pi-config-sync.js";
+import { RESPONSES_WS_IDLE_MINUTES } from "./types/models.js";
 import type {
   ModelLimitSource,
   ModelBinding,
@@ -961,6 +962,7 @@ function bindingFromGenericModel(
   );
   const maxInlineAudioMB = positiveNumber(record?.maxInlineAudioMB);
   const maxInlineVideoMB = positiveNumber(record?.maxInlineVideoMB);
+  const responsesWsIdleMinutes = RESPONSES_WS_IDLE_MINUTES.find(minutes => minutes === record?.responsesWsIdleMinutes);
   return {
     ...base,
     contextWindow: contextWindow ?? base.contextWindow,
@@ -978,6 +980,7 @@ function bindingFromGenericModel(
     ...(record?.responsesTransport === "http" || record?.responsesTransport === "auto" || record?.responsesTransport === "websocket"
       ? { responsesTransport: record.responsesTransport }
       : {}),
+    ...(responsesWsIdleMinutes !== undefined ? { responsesWsIdleMinutes } : {}),
     ...(record?.imageTransport === "base64" || record?.imageTransport === "url"
       ? { imageTransport: record.imageTransport }
       : {}),

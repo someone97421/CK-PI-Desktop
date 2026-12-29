@@ -85,6 +85,9 @@ pub(crate) fn normalize_model_bindings(bindings: &[ModelBinding]) -> Vec<ModelBi
                 supports_audio: binding.supports_audio,
                 supports_video: binding.supports_video,
                 responses_transport: binding.responses_transport,
+                responses_ws_idle_minutes: binding
+                    .responses_ws_idle_minutes
+                    .filter(|minutes| matches!(*minutes, 0 | 5 | 15 | 30 | 60)),
                 image_transport: binding.image_transport,
                 audio_transport: binding.audio_transport,
                 video_transport: binding.video_transport,
@@ -124,6 +127,7 @@ fn legacy_model_binding(model_id: Option<String>) -> Vec<ModelBinding> {
                 supports_audio: None,
                 supports_video: None,
                 responses_transport: None,
+                responses_ws_idle_minutes: None,
                 image_transport: None,
                 audio_transport: None,
                 video_transport: None,
@@ -564,6 +568,7 @@ mod tests {
             supports_audio: None,
             supports_video: None,
             responses_transport: None,
+            responses_ws_idle_minutes: None,
             image_transport: None,
             audio_transport: None,
             video_transport: None,

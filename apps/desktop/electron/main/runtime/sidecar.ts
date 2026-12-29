@@ -77,6 +77,7 @@ export type SidecarRuntimeDependencies = {
   plugins: PluginRuntime;
   sessionProjects: Map<string, string | null>;
   skillScopes: Pick<SessionSkillScopes, "get" | "revokeAll">;
+  refreshSubagentModels: ReturnType<typeof import("./session-launch").createSessionLaunchRuntime>["refreshSubagentModels"];
   loadUserSkillBody: (
     id: string,
     projectPath: string | null,
@@ -124,6 +125,7 @@ export function createSidecarRuntime({
   plugins,
   sessionProjects,
   skillScopes,
+  refreshSubagentModels,
   loadUserSkillBody,
   activeUserSkills,
   disabledBuiltinSkills,
@@ -471,6 +473,17 @@ export function createSidecarRuntime({
     runtimeState.sidecar === s && !isQuitting() && sessionProjects.has(sessionId) &&
     pluginActiveInProject(pluginId, sessionProjects.get(sessionId)));
   s.setProxyMethodHandler("subagents.external.call", external.call);
+  s.setProxyMethodHandler("subagents.resolveModels", async ({ sessionId, turnId, name }) => {
+    if (typeof sessionId !== "string" || typeof turnId !== "string" || typeof name !== "string") return null;
+    const current = () => runtimeState.sidecar === s && !isQuitting() && activeTurns.get(sessionId) === turnId && sessionProjects.has(sessionId);
+    if (!current()) return null;
+    const snapshot = await refreshSubagentModels(name, sessionProjects.get(sessionId) ?? undefined);
+    if (!snapshot || !current()) return null;
+    for (const row of Object.values(snapshot.providers)) {
+      if (row.authKind === OAUTH_AUTH_KIND) s.addVendorAuthBinding(sessionId, row.id);
+    }
+    return snapshot;
+  });
   s.onExit(() => external.close());
   s.setProxyMethodHandler("fileHosting.readSecret", async ({ secretRef }) => {
     const host = runtimeState.host;
@@ -629,8 +642,9 @@ export function createSidecarRuntime({
     const modelId = key.slice(slash + 1);
     if (!modelId) throw new Error("empty model id");
 
-    const allProviders = await listRuntimeProviders(false);
+    const allProviders = await listRuntimeProviders(true);
     const provider = findSubagentProviderSource(providerPart, allProviders);
+    if (provider?.enabled === false) throw new Error(`provider "${provider.name}" is disabled`);
     if (!provider) {
       throw new Error(subagentProviderLookupError(providerPart, allProviders));
     }

@@ -64,7 +64,7 @@ export function SubagentFallbackModels({ primary, values, choices, providers, th
     ),
     [settings?.imageGenerationModels, settings?.imageGeneration],
   );
-  const selected = new Set([primary, ...values].map((pin) => subagentModelSelectValue(pin, choices)));
+  const selected = new Set([primary, ...values].map((pin) => subagentModelSelectValue(pin, choices, providers)));
   const available = choices.filter((choice) => !selected.has(choice.value));
   const showMcpHint = available.some((choice) => choice.value.startsWith("mcp:")) || values.some((pin) => pin.startsWith("mcp:"));
   const rows = values.map((pin) => {

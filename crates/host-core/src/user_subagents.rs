@@ -178,13 +178,7 @@ fn normalize_thinking(value: Option<&str>) -> Option<String> {
         .map(|level| (*level).to_string())
 }
 
-/// A definition pin, normalized, or an error when it is not a pin.
-///
-/// The stored shape is `provider/model`. Only the slash is structural: the
-/// provider half is matched by a normalized alias in the runtime
-/// (`findProvider`), and a custom endpoint's display name may contain spaces,
-/// so those are valid here too. Rejecting a value the editor offers would leave
-/// the user with a definition that saves but can never resolve.
+/// 只按首个斜杠分割；旧绑定的提供商名称允许带空格。
 fn normalize_model(value: Option<&str>) -> Result<Option<String>> {
     let Some(trimmed) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
@@ -248,10 +242,12 @@ fn parse_record(path: &Path, state: &CapabilityState) -> Option<UserSubagentReco
         enabled,
         scope: ActivationScope::default(),
         tools,
-        model: front
-            .get("model")
-            .cloned()
-            .filter(|value| !value.is_empty()),
+        model: front.get("model").filter(|value| !value.is_empty()).map(|model| {
+            match front.get("provider").filter(|value| !value.is_empty()) {
+                Some(provider) => format!("{provider}/{model}"),
+                None => model.clone(),
+            }
+        }),
         fallback_models,
         fallback_thinking_levels,
         thinking_level: normalize_thinking(front.get("thinkinglevel").map(String::as_str)),
@@ -523,7 +519,7 @@ impl UserSubagentRegistry {
         let mut document = render_document(&next, &body);
         // 保留权限等由其他版本/手工维护的前置字段，编辑间隔不应清掉它们。
         let (old_front, _) = parse_front_matter(&raw);
-        let known = ["name", "description", "tools", "model", "fallbackmodels", "fallbackthinkinglevels", "thinkinglevel", "maxtokens", "reportintervalsteps", "report-interval-steps", "report_interval_steps"];
+        let known = ["name", "description", "tools", "provider", "model", "fallbackmodels", "fallbackthinkinglevels", "thinkinglevel", "maxtokens", "reportintervalsteps", "report-interval-steps", "report_interval_steps"];
         let extra = old_front.iter().filter(|(key, _)| !known.contains(&key.as_str()))
             .map(|(key, value)| format!("{key}: {value}\n")).collect::<String>();
         if !extra.is_empty() { document = document.replacen("---\n\n", &format!("{extra}---\n\n"), 1); }
@@ -685,7 +681,8 @@ mod tests {
             r#"---
 name: worker
 description: Fixture.
-model: primary/model
+provider: primary
+model: vendor/model
 fallbackModels: [backup/one, Other Gateway/vendor/two]
 fallbackThinkingLevels: [backup/one=high, Other Gateway/vendor/two=omit]
 ---
@@ -696,6 +693,7 @@ Keep the body.
         .unwrap();
         let state = CapabilityState::new(dir.path(), SUBAGENT_KIND);
         let mut record = parse_record(&path, &state).unwrap();
+        assert_eq!(record.model.as_deref(), Some("primary/vendor/model"));
         assert_eq!(
             record.fallback_models,
             vec!["backup/one", "Other Gateway/vendor/two"]

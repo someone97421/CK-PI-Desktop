@@ -992,6 +992,7 @@ const sidecarRuntime = createSidecarRuntime({
   plugins,
   sessionProjects,
   skillScopes: createdSessionLaunchRuntime.skillScopes,
+  refreshSubagentModels: createdSessionLaunchRuntime.refreshSubagentModels,
   loadUserSkillBody,
   activeUserSkills,
   disabledBuiltinSkills,

@@ -1,5 +1,5 @@
 import { HEADER_VALUE_ALLOWED } from "./header-value.js";
-import { THINKING_LEVELS, type ModelBinding } from "./types/models.js";
+import { RESPONSES_WS_IDLE_MINUTES, THINKING_LEVELS, type ModelBinding } from "./types/models.js";
 import type { ProviderCreateInput, ProviderPublic } from "./types/providers.js";
 
 /** This document is secret-bearing: SSH stdin / owner-only admin socket only. */
@@ -23,7 +23,7 @@ const API_STYLES = new Set(["auto", "chat_completions", "responses", "anthropic_
 const EXCLUDED_VENDORS = new Set(["claude-cli", "codex", "openai-codex", "github-copilot", "google-antigravity", "google-gemini-cli", "ollama", "lmstudio", "lm-studio", "local"]);
 const RESERVED_HEADERS = new Set(["authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie", "set-cookie", "host", "content-type", "content-length", "connection", "transfer-encoding", "te", "trailer", "upgrade", "keep-alive", "chatgpt-account-id", "x-opencode-session"]);
 const INPUT_FIELDS = ["name", "vendorKey", "type", "protocol", "baseUrl", "authKind", "models", "defaultModelId", "secretValue", "apiStyle", "headers", "supportsReasoning", "supportedThinkingLevels", "contextWindow", "maxOutputTokens", "temperature"];
-const MODEL_FIELDS = ["id", "alias", "contextWindow", "contextWindowSource", "contextWindowPercent", "maxTokens", "maxTokensSource", "thinkingLevels", "defaultThinkingLevel", "thinkingProtocol", "supportsReasoningEffort", "supportsImages", "supportsDocuments", "supportsAudio", "supportsVideo", "responsesTransport", "imageTransport", "audioTransport", "videoTransport", "maxInlineAudioMB", "maxInlineVideoMB", "availableForSubagents", "nativeWebSearch", "fastModeAllowed", "allowEmptyThinkingSignature"];
+const MODEL_FIELDS = ["id", "alias", "contextWindow", "contextWindowSource", "contextWindowPercent", "maxTokens", "maxTokensSource", "thinkingLevels", "defaultThinkingLevel", "thinkingProtocol", "supportsReasoningEffort", "supportsImages", "supportsDocuments", "supportsAudio", "supportsVideo", "responsesTransport", "responsesWsIdleMinutes", "imageTransport", "audioTransport", "videoTransport", "maxInlineAudioMB", "maxInlineVideoMB", "availableForSubagents", "nativeWebSearch", "fastModeAllowed", "allowEmptyThinkingSignature"];
 
 function invalid(): never {
   // Never include input values, unknown field names, parser diagnostics or causes.
@@ -86,6 +86,7 @@ function validateModel(value: unknown): ModelBinding {
   if (value.thinkingProtocol !== undefined && value.thinkingProtocol !== "legacy" && value.thinkingProtocol !== "adaptive") invalid();
   const { responsesTransport, imageTransport, audioTransport, videoTransport } = value;
   if (responsesTransport !== undefined && responsesTransport !== "http" && responsesTransport !== "auto" && responsesTransport !== "websocket") invalid();
+  if (value.responsesWsIdleMinutes !== undefined && !RESPONSES_WS_IDLE_MINUTES.some(minutes => minutes === value.responsesWsIdleMinutes)) invalid();
   if (imageTransport !== undefined && imageTransport !== "base64" && imageTransport !== "url") invalid();
   if (audioTransport !== undefined && audioTransport !== "base64" && audioTransport !== "data-format" && audioTransport !== "url") invalid();
   if (videoTransport !== undefined && videoTransport !== "base64" && videoTransport !== "url" && videoTransport !== "provider-file") invalid();

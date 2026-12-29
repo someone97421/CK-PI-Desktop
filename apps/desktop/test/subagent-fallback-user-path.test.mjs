@@ -80,13 +80,13 @@ window.fallbackProbe = async () => {
   check(options[0].classList.contains("is-active"), "keyboard navigation did not select the eligible model");
   flushSync(() => search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
   await settle();
-  check(draft.fallbackModels[2] === "Other Workspace/model", "keyboard addition failed");
+  check(draft.fallbackModels[2] === "account-c/model", "keyboard addition failed");
   flushSync(() => useAppStore.setState({ providers }));
   await settle();
   check(rows()[0].textContent.includes("Shared Workspace/model") && !rows()[0].textContent.includes("Disabled"), "re-enabled display stayed disabled");
   const save = [...document.querySelectorAll("button")].find((button) => button.textContent.trim() === i18n.t("common.save"));
   flushSync(() => save.click());
-  check(JSON.stringify(saved) === JSON.stringify(["account-a/model", "deleted/model", "Other Workspace/model"]), "save changed pin identity or order");
+  check(JSON.stringify(saved) === JSON.stringify(["account-a/model", "deleted/model", "account-c/model"]), "save changed pin identity or order");
   flushSync(() => rootNode.unmount());
   return { passed: true, saved };
 };
@@ -142,7 +142,7 @@ app.whenReady().then(async () => {
     const line = output.split(/\r?\n/).find((item) => item.startsWith("FALLBACK_PROBE "));
     assert.ok(line, output.slice(-6000));
     assert.deepEqual(JSON.parse(line.slice("FALLBACK_PROBE ".length)), {
-      passed: true, saved: ["account-a/model", "deleted/model", "Other Workspace/model"],
+      passed: true, saved: ["account-a/model", "deleted/model", "account-c/model"],
     });
   } finally {
     await rm(temp, { recursive: true, force: true });

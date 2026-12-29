@@ -24,7 +24,7 @@ const {
   subagentModelSelectValue,
   subagentPluginModelChoices,
 } = await import("../src/components/settings/subagent-models.ts");
-const { imageGenerationBindings } = await import("@pi-desktop/shared");
+const { imageGenerationBindings, stableSubagentPins } = await import("@pi-desktop/shared");
 
 const binding = (id, availableForSubagents = true) => ({
   id,
@@ -112,18 +112,33 @@ test("missing providers and bindings preserve unresolved pins instead of inventi
   assert.equal(subagentModelDisplay("p1/legacy-model", [legacy]).status, "disabled");
 });
 
-test("a pin uses the vendor key a person would type, not the UUID", () => {
-  assert.equal(
-    subagentModelPin({ vendorKey: "anthropic", name: "Anthropic" }, "claude-haiku-4-5"),
-    "anthropic/claude-haiku-4-5",
-  );
+test("固定模型保存账号 ID，改名不影响选中和显示", () => {
+  const account = provider({ name: "My Gateway", vendorKey: "custom" });
+  const pin = subagentModelPin(account, "claude-haiku-4-5");
+  const renamed = { ...account, name: "Renamed" };
+  assert.equal(pin, "p1/claude-haiku-4-5");
+  assert.equal(subagentModelOrphanPin(pin, subagentModelChoices([renamed])), null);
+  assert.equal(subagentModelDisplay(pin, [renamed]).providerName, "Renamed");
 });
 
-test("a custom endpoint uses its display name instead of the generic vendor key", () => {
-  assert.equal(
-    subagentModelPin({ vendorKey: "custom", name: "My Gateway" }, "local-model"),
-    "My Gateway/local-model",
-  );
+test("旧主备绑定和档位一起换键，含禁用账号的歧义别名保持原样", () => {
+  const rows = [provider(), provider({ id: "p2", vendorKey: "custom", name: "中转" })];
+  const old = { model: "Anthropic/a", fallbackModels: ["中转/x/y", "mcp:plugin/z", "gone/b"],
+    fallbackThinkingLevels: { "中转/x/y": "high", "mcp:plugin/z": "omit" } };
+  assert.deepEqual(stableSubagentPins(old, rows), { model: "p1/a", fallbackModels: ["p2/x/y", "mcp:plugin/z", "gone/b"],
+    fallbackThinkingLevels: { "p2/x/y": "high", "mcp:plugin/z": "omit" } });
+  rows.push({ ...rows[1], id: "p3", enabled: false });
+  assert.equal(stableSubagentPins(old, rows).fallbackModels[0], "中转/x/y");
+  assert.equal(subagentModelOrphanPin("中转/claude-haiku-4-5", subagentModelChoices(rows), rows), "中转/claude-haiku-4-5");
+});
+
+test("重命名撞名时同时固定两边账号，思考等级随备用键迁移", () => {
+  const before = [provider({ name: "A", vendorKey: "custom" }), provider({ id: "p2", name: "B", vendorKey: "custom" })];
+  const after = [before[0], { ...before[1], name: "A" }];
+  const old = { model: "B/main", fallbackModels: ["A/vendor/backup"], fallbackThinkingLevels: { " A/vendor/backup ": "high" } };
+  const migrated = stableSubagentPins(old, before, after);
+  assert.deepEqual(migrated, { model: "p2/main", fallbackModels: ["p1/vendor/backup"], fallbackThinkingLevels: { "p1/vendor/backup": "high" } });
+  assert.deepEqual(stableSubagentPins(migrated, after), migrated);
 });
 
 test("every option the picker offers is a pin the editor will save", () => {
@@ -194,7 +209,7 @@ test("the sheet lists configured models from enabled, credentialed providers", (
 
   assert.deepEqual(
     choices.map((choice) => choice.value),
-    ["anthropic/claude-haiku-4-5", "anthropic/claude-sonnet-4-6", "My Gateway/local-model"],
+    ["p1/claude-haiku-4-5", "p1/claude-sonnet-4-6", "p2/local-model"],
   );
 });
 
@@ -234,7 +249,7 @@ test("a vendor-account row with only OAuth still offers its configured models", 
   ]);
   assert.deepEqual(
     choices.map((choice) => choice.value),
-    ["anthropic/claude-opus-4-6"],
+    ["oauth/claude-opus-4-6"],
   );
 });
 
@@ -251,7 +266,7 @@ test("a no-auth local provider still offers its configured models", () => {
   ]);
   assert.deepEqual(
     choices.map((choice) => choice.value),
-    ["Ollama/llama3"],
+    ["local/llama3"],
   );
   assert.equal(
     isSubagentModelProvider(
@@ -261,7 +276,7 @@ test("a no-auth local provider still offers its configured models", () => {
   );
 });
 
-test("duplicate vendor keys use unique provider names so both providers remain selectable", () => {
+test("相同厂商的不同账号按 ID 区分", () => {
   const choices = subagentModelChoices([
     provider({ name: "Anthropic work" }),
     provider({
@@ -272,9 +287,9 @@ test("duplicate vendor keys use unique provider names so both providers remain s
     }),
   ]);
   assert.deepEqual(choices.map((choice) => choice.value), [
-    "Anthropic work/claude-haiku-4-5",
-    "Anthropic work/claude-sonnet-4-6",
-    "Anthropic personal/claude-haiku-4-5",
+    "p1/claude-haiku-4-5",
+    "p1/claude-sonnet-4-6",
+    "p2/claude-haiku-4-5",
   ]);
 });
 
@@ -315,11 +330,11 @@ test("choices group by the owning provider", () => {
   );
 });
 
-test("a pin written with the display name still selects the vendor-key option", () => {
+test("旧名称仍选中对应 ID", () => {
   const choices = subagentModelChoices([provider()]);
   assert.equal(
     subagentModelSelectValue("Anthropic/claude-haiku-4-5", choices),
-    "anthropic/claude-haiku-4-5",
+    "p1/claude-haiku-4-5",
   );
   assert.equal(subagentModelOrphanPin("Anthropic/claude-haiku-4-5", choices), null);
   assert.equal(subagentModelSelectValue("", choices), "");
@@ -336,8 +351,8 @@ test("a pin that is no longer configured stays selectable", () => {
 
 test("a pin keeps the full configured model id even when its suffix is another model", () => {
   const choices = subagentModelChoices([provider({ models: [binding("generic/model"), binding("model")] })]);
-  assert.equal(subagentModelSelectValue("anthropic/model", choices), "anthropic/model");
-  assert.equal(subagentModelSelectValue("anthropic/GENERIC/MODEL", choices), "anthropic/generic/model");
+  assert.equal(subagentModelSelectValue("anthropic/model", choices), "p1/model");
+  assert.equal(subagentModelSelectValue("anthropic/GENERIC/MODEL", choices), "p1/generic/model");
   assert.equal(subagentModelOrphanPin("anthropic/other/model", choices), "anthropic/other/model");
   const prefixedOnly = choices.slice(0, 1);
   assert.equal(subagentModelOrphanPin("anthropic/model", prefixedOnly), "anthropic/model");

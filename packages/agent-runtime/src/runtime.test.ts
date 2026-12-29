@@ -222,6 +222,7 @@ function createRuntime(
     pluginTools: PluginToolDef[];
     subagents: SubagentDefinition[];
     subagentProviders: Record<string, RuntimeProviderConfig>;
+    refreshSubagentModels: ConstructorParameters<typeof DesktopAgentRuntime>[0]["refreshSubagentModels"];
     subagentModelKeys: string[];
     externalSubagentModels: NonNullable<ConstructorParameters<typeof DesktopAgentRuntime>[0]["externalSubagentModels"]>;
     pluginSkills: import("./plugin-skills-prompt.js").PluginSkillDef[];
@@ -268,6 +269,7 @@ function createRuntime(
     pluginTools: overrides.pluginTools,
     subagents: overrides.subagents,
     subagentProviders: overrides.subagentProviders,
+    refreshSubagentModels: overrides.refreshSubagentModels,
     subagentModelKeys: overrides.subagentModelKeys,
     externalSubagentModels: overrides.externalSubagentModels,
     projectInstructions: overrides.projectInstructions,
@@ -11849,11 +11851,13 @@ describe("DesktopAgentRuntime subagents", () => {
     await runtime.dispose();
   });
 
-  it.each([undefined, "remote/remote-model", "local/local-model", "allowed/selected-model", "unknown/model"])("rejects an unresolved pin despite Task.model=%s", async (model) => {
+  it.each([undefined, "remote/remote-model", "local/local-model", "allowed/selected-model", "unknown/model"])("主模型无法解析时按配置选择备用，不受 Task.model=%s 影响", async (model) => {
     const selected = { ...provider, modelId: "selected-model", modelConfig: undefined };
     const host = { call: vi.fn().mockResolvedValue(selected) };
     const runtime = createRuntime({
-      subagents: [{ ...pinned, fallbackModels: [{ providerId: "allowed", modelId: "selected-model" }] }],
+      subagents: [{ ...pinned, fallbackModels: [{ providerId: "missing", modelId: "first" },
+        { providerId: "allowed", modelId: "selected-model" }, { providerId: "later", modelId: "last" }],
+        fallbackThinkingLevels: { "allowed/selected-model": "omit" } }],
       subagentProviders: { "allowed/selected-model": selected },
       subagentModelKeys: ["allowed/selected-model"],
       host,
@@ -11867,14 +11871,44 @@ describe("DesktopAgentRuntime subagents", () => {
       model,
     });
 
-    expect(result.content[0].text).toContain("pins remote/remote-model");
-    expect(result.content[0].text).toContain("not configured");
+    expect(result.content[0].text).toContain("in the background");
+    expect(subagentRuns.calls).toHaveLength(1);
+    expect(subagentRuns.calls[0].provider).toBe(selected);
+    expect(subagentRuns.calls[0].thinkingLevel).toBe("omit");
+    expect(subagentRuns.calls[0].fallbackModels).toEqual([{ key: "later/last", provider: undefined }]);
+    expect(host.call).not.toHaveBeenCalledWith("provider.resolveSubagentModel", expect.anything());
+    await runtime.dispose();
+  });
+
+  it("所有固定模型不可用时列出候选，不使用父模型或 Task.model", async () => {
+    const runtime = createRuntime({ subagents: [{ ...pinned, fallbackModels: [{ providerId: "missing", modelId: "backup" }] }] });
+    subagentRuns.calls.length = 0;
+    const result = await taskTool(runtime).execute("task-1", { agent: "reviewer", task: "Review", model: "local/local-model" });
+    expect(result.content[0].text).toContain("remote/remote-model");
+    expect(result.content[0].text).toContain("missing/backup");
     expect(subagentRuns.calls).toHaveLength(0);
-    expect(host.call).not.toHaveBeenCalled();
     await expect(
       (runtime as any).agent.afterToolCall({ toolCall: { id: "task-1" } }),
     ).resolves.toEqual({ isError: true });
 
+    await runtime.dispose();
+  });
+
+  it("同回合新委派读取更新后的主备绑定，不污染已经启动的任务", async () => {
+    const refresh = vi.fn().mockImplementation(async () => {
+      const id = refresh.mock.calls.length === 1 ? "first" : "second";
+      return { model: { providerId: id, modelId: "same" }, providers: { [`${id}/same`]: { ...provider, id, modelId: "same" } }, failures: {} };
+    });
+    const runtime = createRuntime({ subagents: [pinned], turnId: "turn", refreshSubagentModels: refresh });
+    const tool = taskTool(runtime);
+    subagentRuns.calls.length = 0;
+    for (const key of ["a", "b"]) await tool.execute(key, { agent: "reviewer", task: "Review" });
+    expect(subagentRuns.calls.map(call => call.provider.id)).toEqual(["first", "second"]);
+    expect(refresh).toHaveBeenCalledWith("reviewer", "turn");
+    refresh.mockResolvedValueOnce(null);
+    const disabled = await tool.execute("c", { agent: "reviewer", task: "Review" });
+    expect(disabled.content[0].text).toContain("disabled or unavailable");
+    expect(subagentRuns.calls).toHaveLength(2);
     await runtime.dispose();
   });
 

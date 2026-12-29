@@ -706,6 +706,20 @@ export function delegationExecutionId(delegationId: string, execution = 1): stri
 type DelegateTarget = { kind: "external"; key: string; binding: ExternalSubagentModels[string]; cwd: string }
   | { kind: "provider"; key: string; provider: RuntimeProviderConfig };
 
+type LiveSubagentModels = Pick<SubagentDefinition, "model" | "fallbackModels" | "fallbackThinkingLevels" | "thinkingLevel"> & {
+  providers: Record<string, RuntimeProviderConfig>;
+  failures: Record<string, string>;
+};
+
+// 启动前只跳过解析失败的候选。开始执行后的回退仍由 SubagentRun 处理。
+function localSubagentChain(definition: SubagentDefinition, providers: Record<string, RuntimeProviderConfig>) {
+  const keys = [definition.model, ...(definition.fallbackModels ?? [])].flatMap(pin => pin ? [subagentModelKey(pin)] : []);
+  const index = keys.findIndex(key => providers[key]);
+  if (index < 0) return undefined;
+  const key = keys[index];
+  return { key, provider: providers[key], remaining: keys.slice(index + 1).map(key => ({ key, provider: providers[key] })) };
+}
+
 function delegationObservation(record: DelegationRecord) {
   return (record.externalRun ?? record.run)?.observation;
 }
@@ -1191,6 +1205,8 @@ export type AgentRuntimeOptions = {
    * silently run on the session's model.
    */
   subagentProviders?: Record<string, RuntimeProviderConfig>;
+  subagentFailures?: Record<string, string>;
+  refreshSubagentModels?: (name: string, turnId: string) => Promise<LiveSubagentModels | null>;
   /** Resolved keys explicitly opted into Task.model selection; pins alone grant no override. */
   subagentModelKeys?: string[];
   /** External executors keyed by complete mcp:<pluginId>/<modelId> pin. */
@@ -1224,6 +1240,8 @@ export type RuntimeMatchConfig = {
   commandShell: CommandShellOption;
   subagents?: SubagentDefinition[];
   subagentProviders?: Record<string, RuntimeProviderConfig>;
+  subagentFailures?: Record<string, string>;
+  liveSubagentModels?: boolean;
   /** Resolved keys explicitly opted into Task.model selection; pins alone grant no override. */
   subagentModelKeys?: string[];
   externalSubagentModels?: ExternalSubagentModels;
@@ -1946,6 +1964,9 @@ export class DesktopAgentRuntime {
   /** Subagent definitions offered through the `Task` tool (ADR 0062). */
   private subagents: SubagentDefinition[];
   private subagentProviders: Record<string, RuntimeProviderConfig>;
+  private readonly subagentFailures: Record<string, string>;
+  private readonly refreshSubagentModels?: AgentRuntimeOptions["refreshSubagentModels"];
+  private readonly liveSubagentAccounts = new Set<string>();
   private subagentModelKeys: Set<string>;
   private readonly externalSubagentModels: ExternalSubagentModels;
   /** On-demand Task.model grants; never mixed into launch opt-in matching. */
@@ -2281,6 +2302,8 @@ export class DesktopAgentRuntime {
     this.trustedExtensionSpecs = opts.trustedExtensions ?? [];
     this.subagents = opts.subagents ?? [];
     this.subagentProviders = opts.subagentProviders ?? {};
+    this.subagentFailures = opts.subagentFailures ?? {};
+    this.refreshSubagentModels = opts.refreshSubagentModels;
     this.subagentModelKeys = new Set(opts.subagentModelKeys ?? []);
     this.externalSubagentModels = opts.externalSubagentModels ?? {};
     this.subagentOverrideProviders = {};
@@ -2438,7 +2461,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
               fetch: providerRequestFetch(
                 m.api,
                 captureProviderResponse(
-                  this.responsesSocket.transport(m, provider.id, provider.modelConfig?.responsesTransport, options?.fetch),
+                  this.responsesSocket.transport(m, provider.id, provider.modelConfig, options?.fetch),
                   (response, requestBytes, failure) => {
                     this.providerResponseStatus = response?.status;
                     this.providerRequestBytes = this.responsesSocket.sentBytes ?? requestBytes;
@@ -3023,6 +3046,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       ...[this.compactionCandidate, this.mediaEnhancements.audioEnhancement?.provider, this.mediaEnhancements.videoEnhancement?.provider]
         .flatMap(provider => provider ? [provider.id] : []),
       ...Object.values(this.subagentOverrideProviders).map(provider => provider.id),
+      ...this.liveSubagentAccounts,
       ...Object.values(this.subagentProviders).map(provider => provider.id)])], this.modelSwitch.bindingTarget(children.length > 0));
   }
 
@@ -3510,6 +3534,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
       // Definition bodies are part of the Task tool's behavior.
       ["subagents", safeJson(this.subagents) === safeJson(config.subagents ?? [])],
       ["subagentProviders", safeJson(this.subagentProviders) === safeJson(config.subagentProviders ?? {})],
+      ["subagentFailures", safeJson(this.subagentFailures) === safeJson(config.subagentFailures ?? {})],
+      ["liveSubagentModels", !!this.refreshSubagentModels === !!config.liveSubagentModels],
       ["subagentModelKeys", safeJson([...this.subagentModelKeys].sort()) === safeJson([...new Set(config.subagentModelKeys ?? [])].sort())],
       ["externalSubagentModels", safeJson(this.externalSubagentModels) === safeJson(config.externalSubagentModels ?? {})],
       ["trustedExtensions", trustedExtensionIds(this.trustedExtensionSpecs) === trustedExtensionIds(config.trustedExtensions ?? [])],
@@ -5241,13 +5267,26 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     });
   }
 
-  /** Provider a delegate runs on: the definition's pin resolved by Electron
-   * main, or the session's own provider when it pins nothing. */
+  /** 委派独占本次模型快照，不覆盖并行任务或 Task.model 的授权目录。 */
+  private async currentSubagentModels(original: SubagentDefinition) {
+    if (!this.refreshSubagentModels || original.source !== "user" || !this.turnId) {
+      return { definition: original, providers: this.subagentProviders, failures: this.subagentFailures };
+    }
+    const epoch = this.turnEpoch;
+    const snapshot = await this.refreshSubagentModels(original.name, this.turnId);
+    if (this.disposed || this.turnEpoch !== epoch || this.runCancelled) throw new Error("Delegation cancelled.");
+    if (!snapshot) throw new Error(`Subagent '${original.name}' is disabled or unavailable.`);
+    const { model, fallbackModels, fallbackThinkingLevels, thinkingLevel, providers, failures } = snapshot;
+    for (const row of Object.values(providers)) if (row.authKind === OAUTH_AUTH_KIND) this.liveSubagentAccounts.add(row.id);
+    return { definition: { ...original, model, fallbackModels, fallbackThinkingLevels, thinkingLevel }, providers, failures };
+  }
+
   private subagentProvider(
     definition: SubagentDefinition,
+    providers = this.subagentProviders,
   ): RuntimeProviderConfig | undefined {
     if (!definition.model) return this.provider;
-    return this.subagentProviders[subagentModelKey(definition.model)];
+    return providers[subagentModelKey(definition.model)];
   }
 
   /**
@@ -5550,10 +5589,10 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
           this.turnHadError || this.turnEpoch !== dispatchEpoch;
         const parentEnded = () => this.subagentToolError(toolCallId, "The parent turn ended before delegation could start.");
         if (cancelled()) return parentEnded();
-        const definition = this.subagents.find(
+        const original = this.subagents.find(
           (candidate) => candidate.name === normalizeSubagentName(requested),
         );
-        if (!definition) {
+        if (!original) {
           return this.subagentToolError(
             toolCallId,
             `Unknown subagent "${requested}". Available: ${names.join(", ")}.`,
@@ -5564,13 +5603,23 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         if (!task) {
           return this.subagentToolError(
             toolCallId,
-            `Delegating to ${definition.name} needs a non-empty \`task\` brief.`,
+            `Delegating to ${original.name} needs a non-empty \`task\` brief.`,
           );
         }
         const thinkingOverride = SUBAGENT_THINKING_LEVELS.find((level) => level === args.thinkingLevel);
         if (args.thinkingLevel !== undefined && thinkingOverride === undefined) {
           return this.subagentToolError(toolCallId, `Unknown thinking level "${String(args.thinkingLevel)}". Use one of: ${SUBAGENT_THINKING_LEVELS.join(", ")}.`);
         }
+        let snapshot = { definition: original, providers: this.subagentProviders, failures: this.subagentFailures };
+        if (this.refreshSubagentModels && original.source === "user") {
+          try {
+            snapshot = await this.currentSubagentModels(original);
+          } catch (error) {
+            return this.subagentToolError(toolCallId, error instanceof Error ? error.message : "Subagent model refresh failed.");
+          }
+          if (cancelled()) return parentEnded();
+        }
+        const { definition, providers: pinnedProviders, failures: pinFailures } = snapshot;
         const requestedInterval = args.reportIntervalSteps;
         if (requestedInterval !== undefined && !isReportIntervalSteps(requestedInterval)) {
           return this.subagentToolError(toolCallId, "reportIntervalSteps must be a positive safe integer.");
@@ -5591,6 +5640,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         const cwd = this.workspaceRoot ?? this.projectPath ?? this.scratchDir;
         const candidates: DelegateTarget[] = [];
         let target: DelegateTarget | undefined;
+        const local = definition.model && !mixed ? localSubagentChain(definition, pinnedProviders) : undefined;
         if (isExternalSubagentModel(requestedModel)) {
           const binding = definition.model || this.subagentModelKeys.has(requestedModel) ? this.externalSubagentModels[requestedModel] : undefined;
           const unavailable = !this.isEffectiveAgentLevel() ? "External MCP delegation is not available in read-only modes."
@@ -5626,14 +5676,9 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
           }
           target = { kind: "provider", key: requestedModel, provider };
         } else {
-          const provider = this.subagentProvider(definition);
-          if (!provider && !mixed) {
-            return this.subagentToolError(
-              toolCallId,
-              `The ${definition.name} subagent pins ${definition.model?.providerId}/${definition.model?.modelId}, which is not configured in PI-Desktop. Do this work yourself or delegate to another subagent.`,
-            );
-          }
-          if (provider) target = { kind: "provider", key: requestedModel || `${provider.id}/${provider.modelId}`, provider };
+          const provider = this.subagentProvider(definition, pinnedProviders);
+          if (local) target = { kind: "provider", key: local.key, provider: local.provider };
+          else if (provider) target = { kind: "provider", key: requestedModel || `${provider.id}/${provider.modelId}`, provider };
         }
         let catalog = this.toolCatalog;
         let { tools, declaredToolNames } = this.delegateTools(definition, writeScope);
@@ -5652,13 +5697,17 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
               const binding = this.externalSubagentModels[key];
               if (binding && cwd && !this.remoteWorkspace && this.isEffectiveAgentLevel()) add({ kind: "external", key, binding, cwd });
             } else if (tools.length) {
-              const provider = this.subagentProviders[key];
+              const provider = pinnedProviders[key];
               if (provider) add({ kind: "provider", key, provider });
             }
           }
           target = candidates.shift();
         }
-        if (!target) return this.subagentToolError(toolCallId, `No configured model is available for the ${definition.name} subagent.`);
+        if (!target) {
+          const reasons = [requestedModel, ...configuredFallbacks.map(subagentModelKey)].filter(Boolean)
+            .map(key => `${key}: ${pinFailures[key] ?? "not configured or unavailable"}`);
+          return this.subagentToolError(toolCallId, `No configured model is available for the ${definition.name} subagent. ${reasons.join("; ")}`);
+        }
         const modelId = target.kind === "external" ? target.key : target.provider.modelId;
         if (target.kind === "provider" && tools.length === 0) {
           return this.subagentToolError(
@@ -5829,9 +5878,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
                 this.persistenceClient.promoteExecution(delegationId, 1);
                 if (!this.persistenceClient.isMemoryOnly(delegationId)) record.persistenceState = "saving";
               } : undefined,
-              fallbackModels: (mixed ? [] : configuredFallbacks).map((pin) => ({
-                key: subagentModelKey(pin),
-                provider: this.subagentProviders[subagentModelKey(pin)],
+              fallbackModels: mixed ? [] : local?.remaining ?? configuredFallbacks.map(pin => ({
+                key: subagentModelKey(pin), provider: pinnedProviders[subagentModelKey(pin)],
               })),
               inheritedThinkingLevel,
               // The delegate re-checks any inherited summary provider against its own
@@ -6688,21 +6736,23 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
             const cp = await mediaStore.externalize(loadRes.checkpoint);
             record.writeScope = cp.config.writeScope;
 
-            const definition = this.subagents.find((s) => s.name === cp.config.definition.name);
-            if (!definition) {
+            const original = this.subagents.find((s) => s.name === cp.config.definition.name);
+            if (!original) {
               throw new Error(`Subagent definition '${cp.config.definition.name}' is not configured in this session.`);
             }
+            const { definition, providers: pinnedProviders } = await this.currentSubagentModels(original);
 
             const primary = cp.modelBinding.primaryModel ?? cp.modelBinding.provider;
             const mixed = [definition.model, ...(definition.fallbackModels ?? [])].some(pin => pin && isExternalSubagentModel(subagentModelKey(pin)));
+            const local = definition.model && !mixed ? localSubagentChain(definition, pinnedProviders) : undefined;
             const savedFallback = mixed ? definition.fallbackModels?.find(pin => {
-              const candidate = this.subagentProviders[subagentModelKey(pin)];
+              const candidate = pinnedProviders[subagentModelKey(pin)];
               return candidate?.id === primary.id && candidate.modelId === primary.modelId;
             }) : undefined;
-            const provider = savedFallback ? this.subagentProviders[subagentModelKey(savedFallback)] : definition.model ? this.subagentProvider(definition)
+            const provider = savedFallback ? pinnedProviders[subagentModelKey(savedFallback)]
+              : definition.model ? local?.provider ?? pinnedProviders[subagentModelKey(definition.model)]
               : [this.provider, ...Object.values(this.subagentProviders), ...Object.values(this.subagentOverrideProviders)]
-                  .find((candidate) => candidate?.id === primary.id && candidate.modelId === primary.modelId)
-                ?? this.subagentProvider(definition);
+                  .find(candidate => candidate.id === primary.id && candidate.modelId === primary.modelId) ?? this.provider;
             if (!provider) throw new Error(`Provider for subagent '${definition.name}' is not available in this session.`);
 
             const { tools, declaredToolNames } = this.delegateTools(definition, record.writeScope);
@@ -6712,12 +6762,13 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
               ...mediaCapabilitiesForProvider(provider!),
             }, record.worktreeKey, preparation.applyInstructions);
 
-            const requestedLevel = savedFallback ? cp.modelBinding.thinkingLevel : definition.thinkingLevel ?? this.thinkingLevel;
+            const fallbackLevel = local && definition.model && local.key !== subagentModelKey(definition.model)
+              ? definition.fallbackThinkingLevels?.[local.key] : undefined;
+            const requestedLevel = savedFallback ? cp.modelBinding.thinkingLevel : fallbackLevel ?? definition.thinkingLevel ?? this.thinkingLevel;
             const thinkingLevel = requestedLevel === "omit" ? "omit" : clampThinkingLevel(provider, requestedLevel);
 
-            const fallbackModels = (mixed ? [] : definition.fallbackModels ?? []).map((pin) => ({
-              key: subagentModelKey(pin),
-              provider: this.subagentProviders[subagentModelKey(pin)],
+            const fallbackModels = mixed ? [] : local?.remaining ?? (definition.fallbackModels ?? []).map(pin => ({
+              key: subagentModelKey(pin), provider: pinnedProviders[subagentModelKey(pin)],
             }));
 
             const restoredRun = SubagentRun.restore(cp, {
@@ -10036,6 +10087,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     // Keep every new user turn small. A capability loaded for the preceding
     // turn can be searched again when the new task actually needs it.
     this.subagentOverrideProviders = {};
+    this.liveSubagentAccounts.clear();
     this.resetDeferredToolsForPrompt();
     // Claims are message-scoped: a later prompt must observe edited or newly
     // created instruction files instead of reusing a previous chain.
@@ -10293,6 +10345,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     this.runCancelled = false;
     // Capabilities and path-scoped instruction claims belong to one prompt.
     this.subagentOverrideProviders = {};
+    this.liveSubagentAccounts.clear();
     this.pathInstructionClaims.clear();
     this.projectInstructionUpdates.clearPending();
     this.pendingUserMessageId = userMessageId;

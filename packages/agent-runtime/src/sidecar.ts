@@ -186,6 +186,8 @@ type RuntimeParams = {
   subagents?: SubagentDefinition[];
   /** Provider bindings for pinned models, keyed by `subagentModelKey`. */
   subagentProviders?: Record<string, RuntimeProviderConfig>;
+  subagentFailures?: Record<string, string>;
+  liveSubagentModels?: boolean;
   /** Opted-in override keys, separate from definition-only pinned bindings. */
   subagentModelKeys?: string[];
   externalSubagentModels?: AgentRuntimeOptions["externalSubagentModels"];
@@ -338,6 +340,8 @@ async function runtimeFor(
     trustedExtensions,
     subagents,
     subagentProviders,
+    subagentFailures: params.subagentFailures,
+    liveSubagentModels: params.liveSubagentModels,
     subagentModelKeys,
     externalSubagentModels: params.externalSubagentModels,
     jevApiKey: params.jevApiKey,
@@ -436,6 +440,14 @@ async function runtimeFor(
     trustedExtensions,
     subagents,
     subagentProviders,
+    subagentFailures: params.subagentFailures,
+    refreshSubagentModels: params.liveSubagentModels ? async (name, turnId) => {
+      type Snapshot = Awaited<ReturnType<NonNullable<AgentRuntimeOptions["refreshSubagentModels"]>>>;
+      const snapshot = await hostProxy.call<Snapshot>("subagents.resolveModels", { sessionId, turnId, name });
+      if (!snapshot) return null;
+      for (const [key, row] of Object.entries(snapshot.providers)) snapshot.providers[key] = withVendorAuth(sessionId, row);
+      return snapshot;
+    } : undefined,
     subagentModelKeys,
     externalSubagentModels: params.externalSubagentModels,
     projectPath: params.projectPath,

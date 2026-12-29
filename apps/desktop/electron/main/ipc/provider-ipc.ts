@@ -4,6 +4,8 @@ import {
   JEV_API_KEY_SECRET_REF,
   inferEndpointProfile,
   normalizeApiStyle,
+  stableSubagentPins,
+  type UserSubagentRecord,
   type ModelBinding,
   type ModelInfo,
   type ProviderReorderInput,
@@ -211,6 +213,24 @@ export function registerProviderIpc({
     const providerId = input && typeof input === "object" && typeof (input as { id?: unknown }).id === "string"
       ? (input as { id: string }).id
       : "";
+    // 改名前固定会失效或撞名的旧引用，其他子代理文档不写回。
+    const nextName = (input as { name?: string } | null)?.name;
+    if (providerId && typeof nextName === "string" && nextName.trim()) {
+      const { providers } = await host.call<{ providers: RuntimeProvider[] }>("providers.list", { includeDisabled: true });
+      const previous = providers.find(row => row.id === providerId);
+      if (previous && previous.name !== nextName.trim()) {
+        const renamed = providers.map(row => row.id === providerId ? { ...row, name: nextName.trim() } : row);
+        const { subagents } = await host.call<{ subagents: UserSubagentRecord[] }>("agents.list");
+        for (const agent of subagents) {
+          const pins = stableSubagentPins(agent, providers, renamed);
+          const old = agent.fallbackModels ?? [];
+          if (pins.model === (agent.model ?? "") && old.length === pins.fallbackModels.length &&
+              old.every((pin, index) => pin === pins.fallbackModels[index])) continue;
+          const saved = await host.call<{ subagent: UserSubagentRecord | null }>("agents.update", { id: agent.id, subagent: pins });
+          if (!saved.subagent) throw new Error(`子智能体 ${agent.id} 的模型绑定未保存`);
+        }
+      }
+    }
     const result = await host.call<{ provider?: RuntimeProvider | null }>(
       "providers.update",
       input,

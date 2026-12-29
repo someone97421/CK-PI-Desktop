@@ -30,6 +30,7 @@ function makeLaunchFixture(t, document, pluginConfig = () => ({})) {
       call: async (method) => {
         if (method === "commandShells.list") return { configuredId: "bash", effective: shell, fallback: false, choices: [shell] };
         if (method === "providers.list") return { providers };
+        if (method === "settings.get") return {};
         if (method === "providers.getSecret") return {};
         if (method === "agents.active") return { subagents: [{ id: "reviewer", path }] };
         if (method === "skills.disabledBuiltins") return { disabled: [] };
@@ -54,7 +55,7 @@ function makeLaunchFixture(t, document, pluginConfig = () => ({})) {
   const launch = (projectPath = root) => runtime.resolveAgentRuntimeLaunch("session", {
     providerId: provider.id, modelId: "parent", projectPath,
   }, {});
-  return { root, provider, providers, launch };
+  return { root, provider, providers, launch, path, refresh: runtime.refreshSubagentModels };
 }
 
 test("launch resolves definition-only pins without granting Task.model selection (#286)", async (t) => {
@@ -64,13 +65,13 @@ test("launch resolves definition-only pins without granting Task.model selection
   assert.ok(initial.subagentProviders["fixture/private"]);
   assert.ok(initial.subagentProviders["fixture/backup"]);
   assert.deepEqual(initial.subagents.find((d) => d.name === "private-reviewer").fallbackModels, [{ providerId: "fixture", modelId: "backup" }]);
-  assert.deepEqual(initial.subagentModelKeys, ["fixture/allowed"]);
+  assert.deepEqual(initial.subagentModelKeys, ["fixture-provider/allowed"]);
   assert.equal(initial.subagents.find((d) => d.name === "private-reviewer").model.modelId, "private");
 
   // A pin already in the resolved map still needs an independent opt-in.
   provider.models[1].availableForSubagents = true;
   const optedIn = (await launch()).sidecarParams;
-  assert.deepEqual(optedIn.subagentModelKeys, ["fixture/private", "fixture/allowed"]);
+  assert.deepEqual(optedIn.subagentModelKeys, ["fixture-provider/private", "fixture-provider/allowed"]);
   provider.models[1].availableForSubagents = false;
   provider.models[2].availableForSubagents = false;
   const revoked = (await launch()).sidecarParams;
@@ -86,6 +87,22 @@ test("launch resolves definition-only pins without granting Task.model selection
   assert.equal(collision.subagentProviders["fixture/private"].id, provider.id);
   assert.equal(collision.subagentProviders["other-account/private"].id, "other-account");
   assert.deepEqual(collision.subagentModelKeys, ["other-account/private"]);
+});
+
+test("同回合更新固定账号与档位后重新解析，禁用后不复用旧凭据", async t => {
+  const { path, provider, launch, refresh, root } = makeLaunchFixture(t,
+    "---\nname: reviewer\ndescription: Review\nmodel: fixture/private\n---\nReview.\n");
+  const initial = (await launch()).sidecarParams;
+  assert.equal(initial.liveSubagentModels, true);
+  writeFileSync(path, "---\nname: reviewer\ndescription: Review\nmodel: fixture-provider/allowed\nfallbackModels: [fixture-provider/private]\nfallbackThinkingLevels: [fixture-provider/private=high]\n---\nReview.\n");
+  provider.name = "New gateway";
+  const current = await refresh("reviewer", root);
+  assert.equal(current.providers["fixture-provider/allowed"].name, "New gateway");
+  assert.equal(current.fallbackThinkingLevels["fixture-provider/private"], "high");
+  provider.enabled = false;
+  const disabled = await refresh("reviewer", root);
+  assert.deepEqual(disabled.providers, {});
+  assert.match(disabled.failures["fixture-provider/allowed"], /disabled/);
 });
 
 test("launch only offers project-active configured MCP models with an authorized client", async (t) => {
@@ -112,7 +129,7 @@ test("launch only offers project-active configured MCP models with an authorized
     "mcp:executor/vendor/primary": { serverId: "executor", modelId: "vendor/primary" },
     "mcp:executor/vendor/backup": { serverId: "executor", modelId: "vendor/backup" },
   });
-  assert.deepEqual(active.subagentModelKeys, ["mcp:executor/vendor/primary", "mcp:executor/vendor/backup", "fixture/allowed"]);
+  assert.deepEqual(active.subagentModelKeys, ["mcp:executor/vendor/primary", "mcp:executor/vendor/backup", "fixture-provider/allowed"]);
   const definition = active.subagents.find((entry) => entry.name === "external-reviewer");
   assert.deepEqual(definition.model, { providerId: "mcp:executor", modelId: "vendor/primary" });
   assert.deepEqual(definition.fallbackModels.map(({ modelId }) => modelId), ["vendor/backup", "unselected"]);
@@ -127,7 +144,7 @@ test("launch only offers project-active configured MCP models with an authorized
   settingsAvailable = false;
   const unavailable = (await launch()).sidecarParams;
   assert.deepEqual(unavailable.externalSubagentModels, {});
-  assert.deepEqual(unavailable.subagentModelKeys, ["fixture/allowed"]);
+  assert.deepEqual(unavailable.subagentModelKeys, ["fixture-provider/allowed"]);
   assert.deepEqual(unavailable.subagents.find((entry) => entry.name === "external-reviewer"), definition);
   assert.equal(unavailable.provider.modelId, "parent");
 });

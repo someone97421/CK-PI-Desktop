@@ -30,6 +30,7 @@ import {
   type Mode,
   type ModeDefinition,
   type SessionThinkingLevel,
+  type SubagentDefinition,
   type UserSubagentRecord,
   normalizeRunStatusReminderMinutes,
   normalizeAskToolTimeoutMinutes,
@@ -205,6 +206,46 @@ export function createSessionLaunchRuntime({
     }
   }
 
+  async function resolvePins(definitions: SubagentDefinition[], rows: RuntimeProvider[], current?: RuntimeProviderConfig) {
+    return resolveSubagentProviders({
+      definitions, providers: rows,
+      getSecret: async id => (await runtimeState.host!.call<{ value?: string }>("providers.getSecret", { id })).value,
+      resolveVendorBinding: async (pinned, id) => {
+        const vendor = await vendorOAuth.bindingFor(pinned.id, id);
+        const row = rows.find(candidate => candidate.id === pinned.id);
+        if (!vendor || !row || !bindingForModel(row, id)?.contextWindowPercent) return vendor;
+        return { ...vendor, modelConfig: effectiveSubagentModelConfig(row, id, vendor.modelConfig).modelConfig };
+      },
+      resolveModel: async (pinned, id) => {
+        if (current?.modelConfig && pinned.id === current.id && modelWireIdsEqual(id, current.modelId)) {
+          return { modelConfig: current.modelConfig, capabilities: capabilitiesFromModelConfig(current.modelConfig) };
+        }
+        const row = rows.find(candidate => candidate.id === pinned.id)!;
+        return effectiveSubagentModelConfig(row, id, catalogModelConfigFor(modelsDevCatalog, {
+          providerId: row.id, vendorKey: row.vendorKey, baseUrl: row.baseUrl, apiStyle: row.apiStyle, modelId: id,
+        }));
+      },
+    });
+  }
+
+  // 仅在新委派时读取该角色当前的模型配置；工具、权限和提示词仍以本回合启动快照为准。
+  async function refreshSubagentModels(name: string, projectPath: string | undefined) {
+    const host = runtimeState.host;
+    if (!host) throw new Error("host unavailable");
+    const documents = await activeUserSubagentDocuments(projectPath);
+    const catalog = await loadSubagentDefinitions(projectPath, { userDocuments: documents });
+    const definition = catalog.definitions.find(item => item.name === name && item.source === "user");
+    if (!definition) return null;
+    const { model, fallbackModels, fallbackThinkingLevels, thinkingLevel } = definition;
+    const [{ providers: rows }, settings] = await Promise.all([
+      host.call<{ providers: RuntimeProvider[] }>("providers.list", { includeDisabled: true }),
+      host.call<AppSettings>("settings.get"),
+    ]);
+    const { providers, failures } = await resolvePins([definition], rows);
+    for (const binding of Object.values(providers)) binding.fileHosting = settings.fileHosting;
+    return { model, fallbackModels, fallbackThinkingLevels, thinkingLevel, providers, failures };
+  }
+
   /** Built-in skill activation is host-owned and defaults on. */
   async function disabledBuiltinSkills(): Promise<string[]> {
     if (!runtimeState.host?.isAvailable()) {
@@ -332,10 +373,11 @@ export function createSessionLaunchRuntime({
   ) {
     if (!runtimeState.host) throw new Error("host unavailable");
     await modelsDevCatalog.ensureLoaded();
-    const providers = await runtimeState.host!.call<{ providers: RuntimeProvider[] }>(
+    const { providers: allProviders } = await runtimeState.host!.call<{ providers: RuntimeProvider[] }>(
       "providers.list",
-      { includeDisabled: false },
+      { includeDisabled: true },
     );
+    const providers = { providers: allProviders.filter(row => row.enabled !== false) };
     for (const row of providers.providers) modelsDevCatalog.configureAccount(row);
     const requestedProviderId = overrides.providerId ?? session.providerId;
     const extensionAgentKey = requestedProviderId
@@ -462,6 +504,7 @@ export function createSessionLaunchRuntime({
       modelId,
       thinkingLevel,
       providers,
+      allProviders,
       account: provider,
       storedModel,
       modelConfig, thinkingCapabilities,
@@ -570,7 +613,7 @@ export function createSessionLaunchRuntime({
       ? await remoteBoot!.workspaceCommandShell(remoteWorkspace.hostKey)
       : (await resolveEffectiveCommandShell()).effective!;
     const {
-      account: provider, providers, storedModel, thinkingLevel, modelId,
+      account: provider, providers, allProviders, storedModel, thinkingLevel, modelId,
       provider: runtimeProvider, modelConfig, thinkingCapabilities,
     } = await resolveAgentModel(session, settings, overrides);
     const sessionCompactionModel = getSessionCompactionModel(dataDir, sessionId);
@@ -699,37 +742,7 @@ export function createSessionLaunchRuntime({
       // A switched-off builtin is dropped from what this prompt may delegate to.
       disabledBuiltins: await disabledBuiltinSubagents(),
     });
-    const subagentBindings = await resolveSubagentProviders({
-      definitions: subagentCatalog.definitions,
-      providers: providers.providers,
-      getSecret: async (id: string) =>
-        (await runtimeState.host!.call<{ value?: string }>("providers.getSecret", { id })).value,
-      resolveVendorBinding: async (pinned, pinnedModelId) => {
-        const vendor = await vendorOAuth.bindingFor(pinned.id, pinnedModelId);
-        const row = providers.providers.find(candidate => candidate.id === pinned.id);
-        if (!vendor || !row || !bindingForModel(row, pinnedModelId)?.contextWindowPercent) return vendor;
-        return { ...vendor, modelConfig: effectiveSubagentModelConfig(row, pinnedModelId, vendor.modelConfig).modelConfig };
-      },
-      resolveModel: async (pinned, pinnedModelId) => {
-        if (pinned.id === provider.id && modelWireIdsEqual(pinnedModelId, modelId)) {
-          return { modelConfig, capabilities: thinkingCapabilities };
-        }
-        const catalogModelConfig = catalogModelConfigFor(modelsDevCatalog, {
-          providerId: pinned.id,
-          vendorKey: pinned.vendorKey,
-          baseUrl: pinned.baseUrl,
-          apiStyle: pinned.apiStyle,
-          modelId: pinnedModelId,
-        });
-        const configuredProvider = providers.providers.find(candidate => candidate.id === pinned.id);
-        return configuredProvider
-          ? effectiveSubagentModelConfig(configuredProvider, pinnedModelId, catalogModelConfig)
-          : {
-              modelConfig: catalogModelConfig,
-              capabilities: capabilitiesFromModelConfig(catalogModelConfig),
-            };
-      },
-    });
+    const subagentBindings = await resolvePins(subagentCatalog.definitions, allProviders, runtimeProvider);
     // Delegation model catalog: every model binding flagged
     // `availableForSubagents` is pre-resolved so the system prompt can list
     // them and the parent agent can pass them to `Task.model` without an
@@ -758,12 +771,8 @@ export function createSessionLaunchRuntime({
       if (!row.enabled) continue;
       for (const binding of row.models ?? []) {
         if (!binding.availableForSubagents) continue;
-        let key = `${row.vendorKey ?? row.name}/${binding.id}`;
-        // Two provider rows can share a vendor alias. Opting in one row must
-        // not authorize the credential-bearing pin resolved from another row.
-        if (subagentBindings.providers[key]?.id && subagentBindings.providers[key].id !== row.id) {
-          key = `${row.id}/${binding.id}`;
-        }
+        const key = `${row.id}/${binding.id}`;
+        if (subagentBindings.failures[key]) continue;
         if (subagentBindings.providers[key]) {
           if (isImageOnlyChatModel(imageBindings, row.id, binding.id, subagentBindings.providers[key].modelConfig)) continue;
           subagentModelKeys.push(key);
@@ -788,7 +797,7 @@ export function createSessionLaunchRuntime({
         let baseUrl = row.baseUrl;
         let apiStyle = row.apiStyle;
         if (isVendorAccount) {
-          const vb = await vendorOAuth.bindingFor(row.id, binding.id);
+          const vb = await vendorOAuth.bindingFor(row.id, binding.id).catch(() => undefined);
           if (!vb) continue;
           baseUrl = vb.baseUrl ?? baseUrl;
           apiStyle = vb.apiStyle ?? apiStyle;
@@ -1024,6 +1033,8 @@ export function createSessionLaunchRuntime({
         subagents,
         subagentsEnabled: sessionSubagentsEnabled(sessionId),
         subagentProviders: subagentBindings.providers,
+        subagentFailures: subagentBindings.failures,
+        liveSubagentModels: !remoteWorkspace && registerSession,
         subagentModelKeys,
         externalSubagentModels,
       },
@@ -1034,6 +1045,7 @@ export function createSessionLaunchRuntime({
     refreshUserMcp,
     activeUserSkills,
     activeUserSubagentDocuments,
+    refreshSubagentModels,
     disabledBuiltinSubagents,
     disabledBuiltinSkills,
     loadUserSkillBody,

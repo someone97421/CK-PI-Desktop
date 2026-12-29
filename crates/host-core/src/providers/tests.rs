@@ -256,6 +256,7 @@ fn model_bindings_roundtrip_and_legacy_model_migrates_on_read() {
                     supports_audio: Some(true),
                     supports_video: Some(false),
                     responses_transport: Some(model::ResponsesTransport::WebSocket),
+                    responses_ws_idle_minutes: Some(0),
                     image_transport: Some(VideoTransport::Base64),
                     audio_transport: Some(model::AudioTransport::DataFormat),
                     video_transport: Some(VideoTransport::Url),
@@ -283,6 +284,7 @@ fn model_bindings_roundtrip_and_legacy_model_migrates_on_read() {
                     supports_audio: None,
                     supports_video: None,
                     responses_transport: None,
+                    responses_ws_idle_minutes: None,
                     image_transport: None,
                     audio_transport: None,
                     video_transport: None,
@@ -361,6 +363,9 @@ fn model_bindings_roundtrip_and_legacy_model_migrates_on_read() {
     assert_eq!(config["models"][0]["responsesTransport"], "websocket");
     assert_eq!(provider.models[0].responses_transport, Some(model::ResponsesTransport::WebSocket));
     assert!(config["models"][1].get("responsesTransport").is_none());
+    assert_eq!(config["models"][0]["responsesWsIdleMinutes"], 0);
+    assert_eq!(provider.models[0].responses_ws_idle_minutes, Some(0));
+    assert!(config["models"][1].get("responsesWsIdleMinutes").is_none());
     assert_eq!(config["models"][0]["imageTransport"], "base64");
     assert_eq!(config["models"][0]["audioTransport"], "data-format");
     assert_eq!(provider.models[0].image_transport, Some(VideoTransport::Base64));
@@ -433,6 +438,7 @@ fn binding_with_alias(id: &str, alias: Option<&str>) -> ModelBinding {
         supports_audio: None,
         supports_video: None,
         responses_transport: None,
+        responses_ws_idle_minutes: None,
         image_transport: None,
         audio_transport: None,
         video_transport: None,
@@ -1741,6 +1747,7 @@ fn binding_with_limits(id: &str, context_window: u32, max_tokens: u32) -> ModelB
         supports_audio: None,
         supports_video: None,
         responses_transport: None,
+        responses_ws_idle_minutes: None,
         image_transport: None,
         audio_transport: None,
         video_transport: None,

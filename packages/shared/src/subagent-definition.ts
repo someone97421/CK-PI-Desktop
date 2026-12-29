@@ -655,6 +655,39 @@ export function subagentModelKey(pin: SubagentModelPin): string {
   return `${pin.providerId}/${pin.modelId}`;
 }
 
+type PinProvider = { id: string; name: string; vendorKey?: string | null };
+
+/** 旧绑定只在账号身份明确时解析；已删除的 UUID 不能变成其他账号的别名。 */
+export function subagentPinProvider<T extends PinProvider>(part: string, providers: readonly T[]): T | undefined {
+  const exact = providers.find(row => row.id === part);
+  if (exact || part.startsWith("mcp:") || /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(part)) return exact;
+  const alias = (value: string) => value.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  const key = alias(part);
+  if (!key) return undefined;
+  const names = providers.filter(row => alias(row.name) === key);
+  const vendors = providers.filter(row => alias(row.vendorKey ?? "") === key);
+  if (names.length === 1 && (vendors.length === 0 || vendors.includes(names[0]) || key === "custom")) return names[0];
+  return !names.length && vendors.length === 1 && key !== "custom" ? vendors[0] : undefined;
+}
+
+/** 主备和思考档位一起换键，无法判定归属的旧绑定原样留给用户。 */
+export function stableSubagentPins(input: {
+  model?: string; fallbackModels?: string[]; fallbackThinkingLevels?: Record<string, SubagentThinkingLevel>;
+}, providers: readonly PinProvider[], afterRename?: readonly PinProvider[]) {
+  const stable = (pin: string) => {
+    const slash = pin.indexOf("/");
+    if (slash < 1 || pin.startsWith("mcp:")) return pin;
+    const row = subagentPinProvider(pin.slice(0, slash), providers);
+    if (!row || (afterRename && subagentPinProvider(pin.slice(0, slash), afterRename)?.id === row.id)) return pin;
+    return row.id + pin.slice(slash);
+  };
+  const model = stable(input.model?.trim() ?? "");
+  const fallbackModels = [...new Set((input.fallbackModels ?? []).map(pin => stable(pin.trim())))];
+  const fallbackThinkingLevels = Object.fromEntries(Object.entries(input.fallbackThinkingLevels ?? {})
+    .map(([pin, level]) => [stable(pin.trim()), level] as const).filter(([pin]) => fallbackModels.includes(pin)));
+  return { model, fallbackModels, fallbackThinkingLevels };
+}
+
 /** Distinct providers pinned across a definition list, capped for the same
  * reason as the definition count: each one is a live client in the sidecar. */
 export function subagentPinnedProviders(

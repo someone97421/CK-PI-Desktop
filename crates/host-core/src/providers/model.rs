@@ -218,6 +218,8 @@ pub struct ModelBinding {
     pub supports_video: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub responses_transport: Option<ResponsesTransport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responses_ws_idle_minutes: Option<u16>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

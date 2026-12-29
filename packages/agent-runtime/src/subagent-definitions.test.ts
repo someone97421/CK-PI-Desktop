@@ -345,7 +345,7 @@ describe("resolveSubagentProviders", () => {
 
     expect(resolved).toEqual({});
     expect(diagnostics).toEqual([
-      'ambiguous: no enabled provider matches "anthropic"',
+      'ambiguous: provider alias "anthropic" matches multiple accounts; use the exact provider id',
     ]);
   });
 
@@ -392,7 +392,7 @@ describe("resolveSubagentProviders", () => {
 
     expect(resolved).toEqual({});
     expect(diagnostics).toEqual([
-      'a: no enabled provider matches "openai"',
+      'a: no provider matches "openai"',
       'b: provider "Anthropic" has no API key',
     ]);
   });
@@ -451,7 +451,7 @@ it("resolves definition-scoped fallback pins with their own credentials", async 
   expect(providers["other/two"].apiKey).toBe("fixture-other");
   expect(providers["other/two"].headers).toEqual({ "x-fixture": "backup" });
   expect(providers["missing/three"]).toBeUndefined();
-  expect(diagnostics).toEqual(['worker: no enabled provider matches "missing"']);
+  expect(diagnostics).toEqual(['worker: no provider matches "missing"']);
 });
 
 
@@ -465,4 +465,22 @@ it("never resolves a disabled fallback provider", async () => {
   });
   expect(resolved.providers).toEqual({});
   expect(resolved.diagnostics).toHaveLength(1);
+});
+
+it("固定账号已移除的模型和解析异常不会阻止后续候选", async () => {
+  const pins = ["removed", "broken", "working"].map(modelId => ({ providerId: "row", modelId }));
+  const result = await resolveSubagentProviders({
+    definitions: [{ name: "worker", description: "fixture", tools: ["Read"], prompt: "fixture", source: "user",
+      model: pins[0], fallbackModels: pins.slice(1) }],
+    providers: [{ id: "row", name: "renamed", authKind: "none", models: [{ id: "broken" }, { id: "working" }] }],
+    getSecret: async () => undefined,
+    resolveModel: async (_, id) => {
+      if (id === "broken") throw new Error("private details");
+      const modelConfig = genericModelConfig(id, "");
+      return { modelConfig, capabilities: capabilitiesFromModelConfig(modelConfig) };
+    },
+  });
+  expect(Object.keys(result.providers)).toEqual(["row/working"]);
+  expect(Object.keys(result.failures)).toEqual(["row/removed", "row/broken"]);
+  expect(result.diagnostics.join(" ")).not.toContain("private details");
 });

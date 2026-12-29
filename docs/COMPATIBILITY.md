@@ -60,6 +60,8 @@
 
 旧模型未配置 `contextWindowPercent` 时按原窗口使用，恢复 100% 时移除该偏好。旧子代理报告以 `delegationId` 标识首次投递，续跑使用独立的 `deliveryId`，不把未确认结果自动重跑。
 
+子代理设置按 `providerId/modelId` 保存主模型、备用模型及其思考档位，`mcp:` 绑定不变。旧名称或厂商别名仅在能确定账号时解析，编辑保存、配置导入和在设置中重命名关联提供商时转换；歧义或已失效的旧名称需重新选择，不根据同名模型猜测账号。主模型解析失败时仅按显式备用顺序选择，不自动改用父模型。
+
 ### COMPAT-034：内置终端切换
 
 仅分发 `cc.fee.pi-terminal`。沿用该 ID 的启用状态、作用域、设置、SSH 档案和凭据；同版或更高版本的用户副本仍优先。原 `pi.terminal` 的内置记录随启动移除，不删除其数据，也不把旧 Shell profiles 当作 SSH 档案导入。用户另行安装的旧插件仍归用户管理，出现两个入口时可在插件页停用旧版。
@@ -283,6 +285,8 @@
 Responses 新增可选的 `imageTransport`（`base64` / `url`）和 `audioTransport`。两者缺省均为 `base64`，不继承 `videoTransport`，无需迁移旧数据或修改 schema。音频的 `base64` 使用 `audio_url` Data URI，`data-format` 使用 `input_audio` 对象；仅对支持音频外链的网关显式选择 `url`。同步含新字段的配置需要接收端支持这些字段。
 
 普通 Responses 的主会话可在供应商设置统一选择 `responsesTransport`，随模型绑定保存。旧配置缺省仍走 HTTP SSE；`auto` 在握手失败且未发送请求时回落 HTTP，`websocket` 不回落。续接状态只保存在当前连接，历史消息仍完整保存；旧用量记录没有 `modelCall.responsesTransfer` 时不展示传输统计。同步开启 WebSocket 的配置需要接收端识别新字段，无需数据库迁移。
+
+`responsesWsIdleMinutes` 随绑定保存，缺省时 WS 空闲保留 30 分钟（旧版固定 5 分钟），`0` 表示不因空闲主动断开。仅影响客户端释放连接的时机，不改变 HTTP 或上游超时。
 
 录音 WAV 与普通音频使用同一能力和传输设置。显式选用音频外链（含 Gemini 共用的音视频外链）时，录音也会上传至已配置的文件托管。旧检查点的 `voice` 标记不再影响发送。
 

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { SubagentDefinition, UserSubagentRecord } from "@pi-desktop/shared";
+import { stableSubagentPins, type SubagentDefinition, type UserSubagentRecord } from "@pi-desktop/shared";
 import { api } from "../../lib/api";
 import { useAppStore } from "../../stores/app-store";
 import { useHostCollection } from "../../hooks/use-host-collection";
@@ -181,10 +181,7 @@ export function AgentSubagentsPage() {
       description: draft.description.trim(),
       body: draft.body,
       tools: mergeSubagentToolGrant(draft.inheritTools, draft.tools),
-      // An empty string clears a pinned model; omitting it would keep the old one.
-      model: draft.model.trim(),
-      fallbackModels: draft.fallbackModels.map((pin) => pin.trim()),
-      fallbackThinkingLevels: draft.fallbackThinkingLevels,
+      ...stableSubagentPins(draft, useAppStore.getState().providers),
       thinkingLevel: draft.thinkingLevel,
       // `0` clears the output cap, so the delegate follows the model again.
       maxTokens: draft.maxTokens,

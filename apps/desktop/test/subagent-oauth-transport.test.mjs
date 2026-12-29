@@ -68,7 +68,7 @@ test("launch keeps each OAuth delegate's protocol and endpoint instead of the ac
   });
   const launch = await runtime.resolveAgentRuntimeLaunch("session", { providerId: f.parent.id, modelId: "parent-model", projectPath: f.root }, {});
   for (const modelId of Object.keys(f.routes)) {
-    checkRoute(launch.sidecarParams.subagentProviders[`github-copilot/${modelId}`], modelId, f.routes);
+    checkRoute(launch.sidecarParams.subagentProviders[`${f.account.id}/${modelId}`], modelId, f.routes);
   }
 });
 

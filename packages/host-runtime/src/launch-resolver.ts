@@ -230,9 +230,10 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
       );
     }
     const commandShell = (await resolveEffectiveCommandShell()).effective!;
-    const providers = await host.call<{ providers: HostProviderRecord[] }>("providers.list", {
-      includeDisabled: false,
+    const { providers: allProviders } = await host.call<{ providers: HostProviderRecord[] }>("providers.list", {
+      includeDisabled: true,
     });
+    const providers = { providers: allProviders.filter(row => row.enabled !== false) };
     const sessionProviderId = typeof session.providerId === "string" ? session.providerId : undefined;
     const sessionModelId = typeof session.modelId === "string" ? session.modelId : undefined;
     const requestedProviderId = overrides.providerId ?? sessionProviderId;
@@ -329,7 +330,7 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
     });
     const subagentBindings = await resolveSubagentProviders({
       definitions: subagentCatalog.definitions,
-      providers: providers.providers,
+      providers: allProviders,
       getSecret,
       resolveModel: async (pinned, pinnedModelId) => {
         const row = providers.providers.find((candidate) => candidate.id === pinned.id);
@@ -342,10 +343,8 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
       if (!row.enabled) continue;
       for (const binding of row.models ?? []) {
         if (!binding.availableForSubagents) continue;
-        let key = `${row.vendorKey ?? row.name}/${binding.id}`;
-        if (subagentBindings.providers[key]?.id && subagentBindings.providers[key].id !== row.id) {
-          key = `${row.id}/${binding.id}`;
-        }
+        const key = `${row.id}/${binding.id}`;
+        if (subagentBindings.failures[key]) continue;
         if (subagentBindings.providers[key]) {
           subagentModelKeys.push(key);
           continue;
@@ -424,6 +423,7 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
         trustedExtensions: [],
         subagents: subagentCatalog.definitions,
         subagentProviders: subagentBindings.providers,
+        subagentFailures: subagentBindings.failures,
         subagentModelKeys,
       },
     };

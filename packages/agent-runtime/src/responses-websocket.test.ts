@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ModelBinding } from "@pi-desktop/shared";
 import { normalizeContext, type Message, type Model } from "@earendil-works/pi-ai";
 import { stream } from "@earendil-works/pi-ai/api/openai-responses";
 import { ResponsesWebSocket } from "./responses-websocket.js";
@@ -55,23 +56,41 @@ const tool: Message = { role: "toolResult", toolCallId: "call_1|fc_1", toolName:
 const next: Message = { role: "user", content: "继续", timestamp: 3 };
 const session = new ResponsesWebSocket();
 const http = vi.fn<typeof fetch>();
-async function request(messages: Message[], mode: "websocket" | "auto" = "auto", apiKey = "test") {
+async function request(messages: Message[], mode: "websocket" | "auto" = "auto", apiKey = "test", responsesWsIdleMinutes?: ModelBinding["responsesWsIdleMinutes"]) {
   const { signal } = new AbortController();
   session.begin(signal);
   const message = await stream(model, normalizeContext({ messages: convertToLlm(messages) }), {
-    signal, apiKey, sessionId: "session", maxRetries: 0, fetch: session.transport(model, "provider", mode, http),
+    signal, apiKey, sessionId: "session", maxRetries: 0, fetch: session.transport(model, "provider", { responsesTransport: mode, responsesWsIdleMinutes }, http),
   }).result();
   return { message, transfer: session.finish(model, message, signal) };
 }
 
 afterEach(() => {
   session.close();
+  vi.useRealTimers();
   wire.terminal = undefined;
   Object.assign(wire, { frames: [], connections: 0, reject: false, disconnect: false, expired: false });
   http.mockReset();
 });
 
 describe("普通 Responses WebSocket", () => {
+  it("默认保活 30 分钟，复用后按新时长重新计时，0 不主动关闭", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await request([user]);
+    vi.advanceTimersByTime(29 * 60_000);
+    await request([next], "auto", "test", 5);
+    vi.advanceTimersByTime(4 * 60_000);
+    expect(wire.connections).toBe(1);
+    await request([next]);
+    expect(wire.connections).toBe(1);
+    vi.advanceTimersByTime(30 * 60_000);
+    await request([next], "websocket", "test", 0);
+    expect(wire.connections).toBe(2);
+    vi.advanceTimersByTime(120 * 60_000);
+    await request([next]);
+    expect(wire.connections).toBe(2);
+  });
+
   it("媒体仅发一次，工具结果和后续对话均通过上一轮 ID 续接", async () => {
     const first = await request([user]);
     expect(first.message.stopReason).toBe("toolUse");

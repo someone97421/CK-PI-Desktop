@@ -228,6 +228,9 @@ export type LiveContextWindowMetadata = Pick<
 >;
 export type LiveContextWindowEntry = LiveContextWindow | number;
 
+export const RESPONSES_WS_IDLE_MINUTES = [5, 15, 30, 60, 0] as const;
+export const DEFAULT_RESPONSES_WS_IDLE_MINUTES = 30;
+
 /** Provider-local model settings persisted with the provider configuration. */
 export type ModelBinding = {
   id: string;
@@ -268,6 +271,8 @@ export type ModelBinding = {
   supportsVideo?: boolean | null;
   /** 普通 Responses 请求的传输方式，未设置时使用 HTTP SSE。 */
   responsesTransport?: "http" | "auto" | "websocket";
+  /** 0 表示不因空闲主动关闭连接。 */
+  responsesWsIdleMinutes?: (typeof RESPONSES_WS_IDLE_MINUTES)[number];
   /** Responses 图片与音频分别默认使用 Base64，不继承视频设置。 */
   imageTransport?: VideoTransport;
   audioTransport?: AudioTransport;

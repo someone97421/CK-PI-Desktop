@@ -13,6 +13,8 @@ import { useTranslation } from "react-i18next";
 import {
   NAMED_ENDPOINT_PRESETS,
   OPENCODE_GO_API_STYLE,
+  DEFAULT_RESPONSES_WS_IDLE_MINUTES,
+  RESPONSES_WS_IDLE_MINUTES,
   normalizeApiStyle,
   type PluginProviderCatalogMeta,
   type CatalogApiStyle,
@@ -144,6 +146,10 @@ export function ProviderSetupDialog({
     const first = models[0]?.responsesTransport ?? "http";
     // 导入的绑定可能各不相同，用户统一选择之前保留各自的设置。
     return models.every((model) => (model.responsesTransport ?? "http") === first) ? first : undefined;
+  });
+  const [wsIdleMinutes, setWsIdleMinutes] = useState<ModelBinding["responsesWsIdleMinutes"]>(() => {
+    const first = models[0]?.responsesWsIdleMinutes ?? DEFAULT_RESPONSES_WS_IDLE_MINUTES;
+    return models.every(model => (model.responsesWsIdleMinutes ?? DEFAULT_RESPONSES_WS_IDLE_MINUTES) === first) ? first : undefined;
   });
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -410,7 +416,11 @@ export function ProviderSetupDialog({
       return;
     }
     const persisted = resolvedApiStyle === "responses" && responsesTransport
-      ? selection.bindingsToPersist.map((model) => ({ ...model, responsesTransport: responsesTransport === "http" ? undefined : responsesTransport }))
+      ? selection.bindingsToPersist.map((model) => ({
+          ...model,
+          responsesTransport: responsesTransport === "http" ? undefined : responsesTransport,
+          responsesWsIdleMinutes: wsIdleMinutes === DEFAULT_RESPONSES_WS_IDLE_MINUTES ? undefined : wsIdleMinutes ?? model.responsesWsIdleMinutes,
+        }))
       : selection.bindingsToPersist;
     // Removing a configured model releases its image binding even when the
     // capability checkbox was untouched. Ordinary provider edits keep their
@@ -589,6 +599,24 @@ export function ProviderSetupDialog({
                   { id: "http", label: "HTTP SSE" },
                   { id: "auto", label: t("settings.responsesTransportAuto") },
                   { id: "websocket", label: "WebSocket" },
+                ]}
+              />
+            </div>
+          ) : null}
+          {resolvedApiStyle === "responses" && (responsesTransport === "auto" || responsesTransport === "websocket") ? (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm text-text-secondary">{t("settings.responsesWsIdle")}</span>
+              <SettingsMenuSelect
+                label={t("settings.responsesWsIdle")}
+                value={wsIdleMinutes?.toString() ?? "mixed"}
+                disabled={saving}
+                onChange={(id) => setWsIdleMinutes(RESPONSES_WS_IDLE_MINUTES.find(minutes => String(minutes) === id))}
+                options={[
+                  ...(wsIdleMinutes === undefined ? [{ id: "mixed", label: t("settings.responsesTransportMixed"), disabled: true }] : []),
+                  ...RESPONSES_WS_IDLE_MINUTES.map(minutes => ({
+                    id: String(minutes),
+                    label: minutes === 0 ? t("settings.responsesWsIdleNever") : t("settings.responsesWsIdleMinutes", { minutes }),
+                  })),
                 ]}
               />
             </div>

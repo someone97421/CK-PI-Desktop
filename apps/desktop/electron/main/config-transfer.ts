@@ -1,4 +1,4 @@
-import { mergeFileHostingSettings } from "@pi-desktop/shared";
+import { mergeFileHostingSettings, stableSubagentPins } from "@pi-desktop/shared";
 import { promises as fs } from "node:fs";
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -286,18 +286,21 @@ export async function importConfig({ host, saveSettings, appearanceMedia, valida
       const slash = value.indexOf("/");
       if (slash < 1) throw new Error("子智能体模型绑定格式不正确");
       const providerPart = value.slice(0, slash);
-      // 常规绑定使用 vendorKey / 名称，本身可移植；只有消歧用的 UUID 需要映射。
+      // 同机恢复先认原账号，跨机再按导出引用映射到本机 ID。
+      if (providerPart.startsWith("mcp:") || providers.some(row => row.id === providerPart)) return value;
       return refs.has(providerPart) ? `${resolveProvider(providerPart)}/${value.slice(slash + 1)}` : value;
     };
     for (const agent of file.subagents.owned) add(`子智能体 · ${agent.id}`, existing.has(agent.id), async () => {
       const { id, ...input } = agent;
       const subagent = {
         ...input,
-        model: pin(input.model ?? ""),
-        fallbackModels: (input.fallbackModels ?? []).map(pin),
-        fallbackThinkingLevels: Object.fromEntries(
-          Object.entries(input.fallbackThinkingLevels ?? {}).map(([model, level]) => [pin(model), level]),
-        ),
+        ...stableSubagentPins({
+          model: pin(input.model ?? ""),
+          fallbackModels: (input.fallbackModels ?? []).map(pin),
+          fallbackThinkingLevels: Object.fromEntries(
+            Object.entries(input.fallbackThinkingLevels ?? {}).map(([model, level]) => [pin(model), level]),
+          ),
+        }, providers),
       };
       const saved = await host.call<{ subagent: UserSubagentRecord | null }>(existing.has(id) ? "agents.update" : "agents.create", { id, subagent });
       if (!saved.subagent) throw new Error("子智能体保存失败");

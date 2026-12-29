@@ -45,7 +45,7 @@ test("every launch resolves the subagent catalog and its pinned models", () => {
     sessionLaunchSource,
     /userDocuments: await activeUserSubagentDocuments\(projectPath\),/,
   );
-  assert.match(sessionLaunchSource, /await resolveSubagentProviders\(\{/);
+  assert.match(sessionLaunchSource, /await resolvePins\(subagentCatalog\.definitions,/);
   assert.match(sessionLaunchSource, /const subagents =[\s\S]*?subagentCatalog\.definitions/);
   assert.match(sessionLaunchSource, /\n\s+subagents,\n/);
   assert.match(sessionLaunchSource, /subagentProviders: subagentBindings\.providers,/);
@@ -60,12 +60,9 @@ test("subagent models use the exact stored binding for thinking capability", () 
     /const effectiveSubagentModelConfig = \([\s\S]*?modelsDevCatalog\.configureAccount\(provider\)[\s\S]*?modelsDevCatalog\.modelConfigFor\(/,
   );
   assert.match(desktopSidecarSource, /effectiveSubagentModelConfig\(/);
-  assert.match(sessionLaunchSource, /effectiveSubagentModelConfig\(row, pinnedModelId, vendor\.modelConfig\)/);
-  assert.match(sessionLaunchSource, /effectiveSubagentModelConfig\(row, binding\.id, catalogModelConfig\)/);
-  assert.match(
-    sessionLaunchSource,
-    /const configuredProvider = providers\.providers\.find\([\s\S]*?effectiveSubagentModelConfig\(/,
-  );
+  assert.match(sessionLaunchSource, /effectiveSubagentModelConfig\(row, id, vendor\.modelConfig\)/);
+  assert.match(sessionLaunchSource, /effectiveSubagentModelConfig\(\{ \.\.\.row, baseUrl, apiStyle \}, binding\.id, catalogModelConfig\)/);
+  assert.match(sessionLaunchSource, /effectiveSubagentModelConfig\(row, id, catalogModelConfigFor\(/);
 });
 
 test("the sidecar forwards subagent bindings and the independent override opt-in to the runtime", () => {

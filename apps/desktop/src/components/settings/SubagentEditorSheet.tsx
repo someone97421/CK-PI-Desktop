@@ -425,8 +425,8 @@ function ModelField({
     [modelChoices, plugins, workspace],
   );
   const modelGroups = useMemo(() => groupSubagentModelChoices(choices), [choices]);
-  const modelValue = subagentModelSelectValue(draft.model, choices);
-  const orphanModel = subagentModelOrphanPin(draft.model, choices);
+  const modelValue = subagentModelSelectValue(draft.model, choices, providers);
+  const orphanModel = subagentModelOrphanPin(draft.model, choices, providers);
 
   return (
     <>

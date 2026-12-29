@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { WebSocket, getGlobalDispatcher } from "undici";
 import { normalizeContext, type Api, type AssistantMessage, type FetchFunction, type Model } from "@earendil-works/pi-ai";
 import { convertResponsesMessages } from "@earendil-works/pi-ai/api/openai-responses-shared";
-import type { MessageUsage, ModelBinding } from "@pi-desktop/shared";
+import { DEFAULT_RESPONSES_WS_IDLE_MINUTES, type MessageUsage, type ModelBinding } from "@pi-desktop/shared";
 import { convertToLlm } from "./pi-runtime-messages.js";
 
 type Transfer = NonNullable<NonNullable<MessageUsage["modelCall"]>["responsesTransfer"]>;
@@ -56,10 +56,10 @@ export class ResponsesWebSocket {
 
   get sentBytes() { return this.transfer?.sentBytes; }
 
-  private keepAlive(connection: Connection) {
-    connection.idle = setTimeout(() => {
-      if (this.connection === connection) this.close();
-    }, 300_000).unref();
+  private keepAlive(connection: Connection, minutes = DEFAULT_RESPONSES_WS_IDLE_MINUTES) {
+    const expire = () => { if (this.connection === connection) this.close(); };
+    connection.socket.onclose = expire;
+    connection.idle = minutes === 0 ? undefined : setTimeout(expire, minutes * 60_000).unref();
   }
 
   close() {
@@ -68,6 +68,7 @@ export class ResponsesWebSocket {
     this.pending = undefined;
     if (connection) {
       clearTimeout(connection.idle);
+      connection.socket.onclose = null;
       connection.socket.close();
     }
   }
@@ -99,7 +100,8 @@ export class ResponsesWebSocket {
     return this.transfer;
   }
 
-  transport(model: Model<Api>, providerId: string, mode: ModelBinding["responsesTransport"], http: FetchFunction = globalThis.fetch): FetchFunction {
+  transport(model: Model<Api>, providerId: string, config: Pick<ModelBinding, "responsesTransport" | "responsesWsIdleMinutes"> | undefined, http: FetchFunction = globalThis.fetch): FetchFunction {
+    const mode = config?.responsesTransport;
     if (model.api !== "openai-responses" || (mode !== "auto" && mode !== "websocket")) {
       this.close();
       return http;
@@ -226,7 +228,7 @@ export class ResponsesWebSocket {
                 detach();
                 controller.close();
                 if (event.type !== "response.completed") this.close();
-                else this.keepAlive(connection);
+                else this.keepAlive(connection, config?.responsesWsIdleMinutes);
               }
             } catch (error) { fail(error); }
           };

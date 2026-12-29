@@ -50,6 +50,7 @@ export function copyProviderConfiguration(provider: ProviderPublic, name: string
       ...(model.supportsAudio !== undefined ? { supportsAudio: model.supportsAudio } : {}),
       ...(model.supportsVideo !== undefined ? { supportsVideo: model.supportsVideo } : {}),
       ...(model.responsesTransport !== undefined ? { responsesTransport: model.responsesTransport } : {}),
+      ...(model.responsesWsIdleMinutes !== undefined ? { responsesWsIdleMinutes: model.responsesWsIdleMinutes } : {}),
       ...(model.imageTransport !== undefined ? { imageTransport: model.imageTransport } : {}),
       ...(model.audioTransport !== undefined ? { audioTransport: model.audioTransport } : {}),
       ...(model.videoTransport === "base64" || model.videoTransport === "url" ? { videoTransport: model.videoTransport } : {}),

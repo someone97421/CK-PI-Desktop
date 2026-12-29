@@ -42,6 +42,7 @@ export type ModelConfig = {
   supportsAudio?: boolean;
   supportsVideo?: boolean;
   responsesTransport?: ModelBinding["responsesTransport"];
+  responsesWsIdleMinutes?: ModelBinding["responsesWsIdleMinutes"];
   imageTransport?: VideoTransport;
   audioTransport?: AudioTransport;
   videoTransport?: VideoTransport;

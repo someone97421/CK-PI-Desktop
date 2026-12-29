@@ -23,6 +23,8 @@ import {
   normalizeSubagentName,
   parseSubagentDefinition,
   subagentModelKey,
+  subagentPinProvider,
+  modelWireIdsEqual,
   subagentPinnedProviders,
   OAUTH_AUTH_KIND,
   type SubagentDefinition,
@@ -349,45 +351,20 @@ export type SubagentProviderSource = {
   vendorKey?: string;
   baseUrl?: string;
   defaultModelId?: string;
+  models?: readonly { id: string }[];
   authKind?: string;
   apiStyle?: string;
 };
 
-/** Loose spelling used when matching a pin against a provider name. */
-function providerAlias(value: string): string {
-  return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
-}
+export const findSubagentProviderSource = subagentPinProvider;
 
-/**
- * Match a pin's `providerId` against configured providers.
- *
- * Stored provider ids are UUIDs, so a hand-written definition almost never
- * names one. The vendor key (`anthropic`) and the display name are what a
- * person actually writes, and both are accepted. Vendor or name aliases that
- * match more than one row are not guessed.
- */
-export function findSubagentProviderSource<T extends SubagentProviderSource>(
-  providerId: string,
-  providers: readonly T[],
-): T | undefined {
-  const alias = providerAlias(providerId);
-  const exact = providers.find((provider) => provider.id === providerId);
-  if (exact) return exact;
-  const vendorMatches = providers.filter(
-    (provider) => providerAlias(provider.vendorKey ?? "") === alias,
-  );
-  if (vendorMatches.length === 1) return vendorMatches[0];
-  const nameMatches = providers.filter(
-    (provider) => providerAlias(provider.name) === alias,
-  );
-  return nameMatches.length === 1 ? nameMatches[0] : undefined;
-}
 
 /** Why `findSubagentProviderSource` returned nothing: missing vs ambiguous. */
 export function subagentProviderLookupError(
   providerId: string,
   providers: readonly Pick<SubagentProviderSource, "id" | "name" | "vendorKey">[],
 ): string {
+  const providerAlias = (value: string) => value.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
   const alias = providerAlias(providerId);
   const vendorMatches = providers.filter(
     (provider) => providerAlias(provider.vendorKey ?? "") === alias,
@@ -395,21 +372,13 @@ export function subagentProviderLookupError(
   const nameMatches = providers.filter(
     (provider) => providerAlias(provider.name) === alias,
   );
-  if (vendorMatches.length > 1 || nameMatches.length > 1) {
+  if (alias && new Set([...vendorMatches, ...nameMatches]).size > 1) {
     return `provider alias "${providerId}" matches multiple accounts; use the exact provider id`;
   }
   return `no provider matches "${providerId}"`;
 }
 
-/**
- * Resolve every distinct model pin into a provider binding the sidecar can
- * use, keyed by `subagentModelKey`.
- *
- * A pin that cannot be resolved is deliberately left out of the map instead of
- * falling back to the session provider: a definition that asks for a cheap
- * model must not silently start spending the expensive one. The runtime turns
- * the missing entry into a tool error naming the pin.
- */
+/** 每个候选独立解析，单个失败不阻断后续绑定；不自动借用主会话账号。 */
 export async function resolveSubagentProviders(input: {
   definitions: readonly SubagentDefinition[];
   providers: readonly SubagentProviderSource[];
@@ -427,9 +396,11 @@ export async function resolveSubagentProviders(input: {
 }): Promise<{
   providers: Record<string, RuntimeProviderConfig>;
   diagnostics: string[];
+  failures: Record<string, string>;
 }> {
   const resolved: Record<string, RuntimeProviderConfig> = {};
   const diagnostics: string[] = [];
+  const failures: Record<string, string> = {};
   const allowed = subagentPinnedProviders(input.definitions.map((definition) => ({
     ...definition,
     model: definition.model?.providerId.startsWith("mcp:") ? undefined : definition.model,
@@ -444,21 +415,28 @@ export async function resolveSubagentProviders(input: {
   for (const { name, pin } of pins) {
     const key = subagentModelKey(pin);
     if (pin.providerId.startsWith("mcp:")) continue;
-    if (resolved[key]) continue;
+    if (resolved[key] || failures[key]) continue;
+    const unavailable = (reason: string) => {
+      failures[key] = reason;
+      diagnostics.push(`${name}: ${reason}`);
+    };
     if (!allowed.includes(pin.providerId)) {
-      diagnostics.push(
-        `${name}: too many pinned providers, ignoring "${key}"`,
-      );
+      unavailable(`too many pinned providers, ignoring "${key}"`);
       continue;
     }
     const provider = findSubagentProviderSource(pin.providerId, input.providers);
     if (!provider || provider.enabled === false) {
-      diagnostics.push(
-        `${name}: no enabled provider matches "${pin.providerId}"`,
-      );
+      unavailable(provider ? `provider "${provider.name}" is disabled` : subagentProviderLookupError(pin.providerId, input.providers));
       continue;
     }
     const isVendorAccount = provider.authKind === OAUTH_AUTH_KIND;
+    // 旧版手写别名允许指定目录外模型；按账号 ID 选择的模型则跟踪该账号的绑定。
+    if (pin.providerId === provider.id && !isVendorAccount && provider.models &&
+        !provider.models.some(model => modelWireIdsEqual(model.id, pin.modelId)) &&
+        !(provider.models.length === 0 && provider.defaultModelId && modelWireIdsEqual(provider.defaultModelId, pin.modelId))) {
+      unavailable(`model "${pin.modelId}" is not configured on "${provider.name}"`);
+      continue;
+    }
     if (!isVendorAccount && !secrets.has(provider.id)) {
       try {
         secrets.set(provider.id, await input.getSecret(provider.id));
@@ -468,7 +446,7 @@ export async function resolveSubagentProviders(input: {
     }
     const apiKey = secrets.get(provider.id) ?? "";
     if (!apiKey && !isVendorAccount && provider.authKind !== "none") {
-      diagnostics.push(`${name}: provider "${provider.name}" has no API key`);
+      unavailable(`provider "${provider.name}" has no API key`);
       continue;
     }
     // A vendor account resolves the pinned model against the signed-in
@@ -482,15 +460,22 @@ export async function resolveSubagentProviders(input: {
         binding = undefined;
       }
       if (!binding) {
-        diagnostics.push(
-          `${name}: vendor account "${provider.name}" does not offer "${pin.modelId}"`,
-        );
+        unavailable(`vendor account "${provider.name}" does not offer "${pin.modelId}"`);
         continue;
       }
     }
-    const resolvedModel = !isVendorAccount
-      ? await input.resolveModel?.(provider, pin.modelId)
-      : undefined;
+    let resolvedModel;
+    if (!isVendorAccount && input.resolveModel) {
+      try {
+        resolvedModel = await input.resolveModel(provider, pin.modelId);
+      } catch {
+        resolvedModel = undefined;
+      }
+      if (!resolvedModel) {
+        unavailable(`model "${pin.modelId}" could not be resolved on "${provider.name}"`);
+        continue;
+      }
+    }
     const modelConfig =
       binding?.modelConfig ??
       resolvedModel?.modelConfig ??
@@ -516,5 +501,5 @@ export async function resolveSubagentProviders(input: {
       ...(modelConfig ? { modelConfig } : {}),
     };
   }
-  return { providers: resolved, diagnostics };
+  return { providers: resolved, diagnostics, failures };
 }
