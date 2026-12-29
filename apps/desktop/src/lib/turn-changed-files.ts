@@ -1,5 +1,5 @@
 import type { ReviewChangeStatus, UiMessage } from "@pi-desktop/shared";
-import { reviewChangeFromMessage } from "./workspace-review.ts";
+import { reviewChangeMetadata } from "./workspace-review.ts";
 
 /** Rows shown before the per-turn summary folds the rest into `+N more`. */
 export const TURN_CHANGES_VISIBLE_LIMIT = 12;
@@ -36,11 +36,11 @@ function directoryOf(path: string): string {
  * otherwise any creation makes it `A`, and everything else is `M`.
  */
 export function summarizeTurnChanges(tools: readonly UiMessage[]): TurnChangesSummary {
-  const entries: Array<{ message: UiMessage; change: NonNullable<ReturnType<typeof reviewChangeFromMessage>> }> = [];
+  const entries: Array<{ message: UiMessage; change: NonNullable<ReturnType<typeof reviewChangeMetadata>> }> = [];
   const seen = new Set<string>();
   let hasDelegate = false;
   for (const message of tools) {
-    const change = reviewChangeFromMessage(message);
+    const change = reviewChangeMetadata(message);
     if (!change || seen.has(change.snapshotId)) continue;
     seen.add(change.snapshotId);
     if (message.parentToolCallId) hasDelegate = true;

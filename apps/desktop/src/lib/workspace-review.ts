@@ -79,7 +79,7 @@ function parseHunks(value: unknown): DiffHunk[] {
  * Read the durable change record embedded in one successful tool message.
  * The message owns this evidence; no current Git state is consulted.
  */
-export function reviewChangeFromMessage(message: UiMessage): ReviewChange | null {
+export function reviewChangeMetadata(message: UiMessage): Omit<ReviewChange, "hunks"> | null {
   if (
     message.role !== "tool" ||
     message.toolStatus !== "success" ||
@@ -127,12 +127,18 @@ export function reviewChangeFromMessage(message: UiMessage): ReviewChange | null
     state: state as ReviewChangeState,
     additions,
     deletions,
-    hunks: parseHunks(review.hunks),
     ...(review.binary === true ? { binary: true } : {}),
     ...(review.truncated === true ? { truncated: true } : {}),
     reversible: review.reversible === true,
     ...(typeof review.root === "string" ? { root: review.root } : {}),
   };
+}
+
+export function reviewChangeFromMessage(message: UiMessage): ReviewChange | null {
+  const metadata = reviewChangeMetadata(message);
+  if (!metadata) return null;
+  const review = recordValue(toolResultDetails(message)?.review);
+  return { ...metadata, hunks: parseHunks(review?.hunks) };
 }
 
 export function reviewChangesFromMessages(

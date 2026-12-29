@@ -4291,6 +4291,15 @@
   color: var(--ds-text-primary);
 }
 
+.process-activity-group > .tool-activity-header > .diff-counts {
+  margin-inline-start: auto;
+  font-size: var(--text-xs-plus);
+}
+
+.process-activity-group > .tool-activity-header > .diff-counts + .tool-activity-caret {
+  margin-inline-start: 0;
+}
+
 .process-activity-body {
   position: relative;
   min-width: 0;

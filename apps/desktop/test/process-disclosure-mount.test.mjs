@@ -128,6 +128,7 @@ test("a folded activity group keeps its header but mounts no children", () => {
   assert.match(folded, /class="process-activity-body" hidden=""/);
   assert.doesNotMatch(folded, /data-child-probe/, "folded activity group mounted its children");
   assert.match(folded, /tool-activity-header/);
+  assert.doesNotMatch(folded, /diff-counts/);
 
   const open = render(
     createElement(ProcessActivityGroup, {
@@ -152,6 +153,26 @@ test("a folded activity group keeps its header but mounts no children", () => {
   );
   assert.match(parentCollapsed, /class="process-activity-body" hidden=""/);
   assert.doesNotMatch(parentCollapsed, /data-child-probe/);
+});
+
+test("折叠操作组按快照汇总直接与脚本内的编辑，展开时不重复显示", () => {
+  const edit = (id, additions, deletions) => ({
+    ...tool(id).message, toolName: "Edit", toolStatus: "success",
+    toolResult: { details: { root: "workspace", review: {
+      version: 1, snapshotId: id, messageId: id, path: "file.ts", operation: "edit",
+      status: "modified", state: "active", additions, deletions,
+    } } },
+  });
+  const first = edit("a", 3, 2);
+  const items = [
+    { kind: "tool", message: first },
+    { kind: "tool", message: { ...tool("script").message, toolName: "codemode" }, nested: [first, edit("b", 4, 1)] },
+    { kind: "tool", message: { ...edit("failed", 100, 100), toolStatus: "error" } },
+  ];
+  const group = open => render(createElement(ProcessActivityGroup, { items, active: false, disclosure: disclosure(open) }));
+  const folded = group(false);
+  assert.match(folded, /class="diff-count-add">\+7<\/span><span class="diff-count-del">−3<\/span>/);
+  assert.doesNotMatch(group(true), /diff-counts/);
 });
 
 test("a singleton group mounts its children when its parent is visible", () => {

@@ -8,6 +8,7 @@ import {
   activityReportPhrase,
 } from "../../../lib/activity-group-label";
 import { cachedActivitySummary } from "../../../lib/transcript-activity-summary";
+import { summarizeTurnChanges } from "../../../lib/turn-changed-files";
 import { IconChevronRight, IconSparkles } from "../../../components/icons";
 import { DisclosureCollapseRail } from "./shared";
 import { DisclosureScope, type useAutomaticDisclosure } from "./disclosure";
@@ -47,6 +48,15 @@ export function ProcessActivityGroup({
       ops: activityOpsText(summary.tools, summary.thinking, t),
     };
   }, [items, t]);
+  const changes = useMemo(() => {
+    if (!grouped || open) return null;
+    const tools = items.flatMap(item => {
+      if (item.kind !== "tool") return [];
+      return item.nested?.length ? item.nested : [item.message];
+    });
+    const { additions, deletions } = summarizeTurnChanges(tools);
+    return additions || deletions ? { additions, deletions } : null;
+  }, [grouped, open, items]);
   if (items.length === 0) return null;
   return (
     <div className={`process-activity-group${grouped ? " grouped" : " singleton"}${open ? " open" : ""}`}>
@@ -72,6 +82,12 @@ export function ProcessActivityGroup({
           ) : null}
           {active ? <span className="tool-activity-count">{t("chat.running")}</span> : null}
           {!open && <FoldedScriptEffects items={items} />}
+          {changes && (
+            <span className="diff-counts" aria-label={t("chat.reviewChangeCounts", changes)}>
+              {changes.additions > 0 && <span className="diff-count-add">+{changes.additions}</span>}
+              {changes.deletions > 0 && <span className="diff-count-del">−{changes.deletions}</span>}
+            </span>
+          )}
           <span className="tool-activity-caret" aria-hidden><IconChevronRight size={12} /></span>
         </button>
       ) : null}
