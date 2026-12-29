@@ -2,30 +2,30 @@
 const turn = 2 * Math.PI;
 const formations = [
   // 分头出发：三角展开，依次点头。
-  (i: number, t: number) => [28 * (i - 1), (i === 1 ? -26 : 15) + 4 * Math.sin(turn * (t - i / 3))],
+  (i, t) => [28 * (i - 1), (i === 1 ? -26 : 15) + 4 * Math.sin(turn * (t - i / 3))],
   // 接力：从左到右依次跃起。
-  (i: number, t: number) => {
+  (i, t) => {
     const hop = Math.max(0, 1 - Math.abs(t - 0.2 - i * 0.3) / 0.2);
     return [32 * (i - 1), 10 - 34 * Math.sin(hop * Math.PI / 2)];
   },
   // 环绕：保持间距公转，脸始终朝上。
-  (i: number, t: number) => {
+  (i, t) => {
     const angle = turn * (i / 3 + t);
     return [29 * Math.sin(angle), -29 * Math.cos(angle)];
   },
   // 穿梭：沿横向的 8 字轨道交错换位。
-  (i: number, t: number) => {
+  (i, t) => {
     const angle = turn * (i / 3 - t);
     return [32 * Math.sin(angle), 19 * Math.sin(2 * angle)];
   },
 ];
 
-function smooth(value: number) {
+function smooth(value) {
   const t = Math.min(1, Math.max(0, value));
   return t * t * (3 - 2 * t);
 }
 
-export function splitOrb(button: HTMLButtonElement, round: number) {
+export function splitOrb(button, round) {
   const [main, ...agents] = Array.from(button.children);
   const formation = formations[round % formations.length];
   const duration = 2400;

@@ -3,12 +3,13 @@ import { useTranslation } from "react-i18next";
 import type { AppSettings, AppearanceMediaKind } from "@pi-desktop/shared";
 import { api } from "../../lib/api";
 import { refreshAppearanceMedia, useAppearanceMedia } from "../../lib/appearance-media";
-import { useSlotEntries } from "../../plugins/renderer-slots/use-slots";
+import { SlotBoundary, slotElement } from "../../plugins/renderer-slots/use-slots";
+import { useHomeMascots } from "../../hooks/use-home-mascots";
+import { DEFAULT_MASCOT_SLOT, homeMascotSource } from "../../lib/home-mascot";
 import { IconSparkles } from "../icons";
 import { Button, HelpIcon, Select } from "../ui";
 import { SettingsCard, SettingsRange, SettingsRow } from "../../features/settings/primitives";
 import defaultIcon from "../../assets/brand/logo-dark.png";
-import { GlowOrb } from "../GlowOrb";
 
 type Action = `${AppearanceMediaKind}:choose` | `${AppearanceMediaKind}:reset` | "icon:apply";
 
@@ -18,9 +19,9 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
 }) {
   const { t } = useTranslation();
   const media = useAppearanceMedia();
-  const mascots = useSlotEntries("homeMascot");
+  const { mascots, builtin, settings: mascotSettings } = useHomeMascots();
   const preferred = settings.homeMascotSource ?? "media";
-  const source = preferred === "media" && !media.home ? "builtin" : preferred;
+  const source = homeMascotSource(preferred, !!media.home, mascots.map((item) => item.id));
   const plugin = mascots.find((entry) => entry.id === source);
   const [busy, setBusy] = useState<Action | null>(null);
   const [error, setError] = useState<AppearanceMediaKind | null>(null);
@@ -65,7 +66,7 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
     if (value === "media" && !media.home) {
       void update("home", "choose");
     } else {
-      void saveSettings({ homeMascotSource: value }).catch(() => undefined);
+      void saveSettings({ homeMascotSource: value === DEFAULT_MASCOT_SLOT ? "builtin" : value }).catch(() => undefined);
     }
   }
 
@@ -96,11 +97,14 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
         return (
           <div key={kind} className="appearance-media-control" role="group" aria-label={title}>
             <div className="appearance-media-preview" aria-hidden="true">
-              {kind === "home" && plugin ? (
+              {kind === "home" && builtin && plugin === builtin ? (
+                <SlotBoundary key={builtin.sequence} entry={builtin}>
+                  {slotElement(builtin, { size: 40, active: false, interactive: false, settings: mascotSettings })}
+                </SlotBoundary>
+              ) : kind === "home" && plugin ? (
                 <IconSparkles size={22} />
-              ) : kind === "home" && (!asset || previewFailed) ? (
-                <GlowOrb size={40} active={false} />
-              ) : asset?.mimeType.startsWith("video/") && !previewFailed ? (
+              ) : kind === "home" && (!asset || previewFailed) ? null
+                : asset?.mimeType.startsWith("video/") && !previewFailed ? (
                 <video key={asset.url} src={asset.url} autoPlay muted loop playsInline disablePictureInPicture onError={onPreviewError} />
               ) : (
                 <img src={asset && !previewFailed ? asset.url : defaultIcon} alt="" onError={onPreviewError} />
@@ -111,12 +115,10 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
               {kind === "home" ? (
                 <Select className="appearance-mascot-source" aria-label={title} disabled={!!busy}
                   value={source} onChange={(event) => selectSource(event.target.value)}>
-                  <option value="builtin">{t("settings.homeOrb")}</option>
+                  {!source && <option value="" disabled>{t("settings.homeNoMedia")}</option>}
+                  {builtin && <option value={builtin.id}>{t("settings.homeOrb")}</option>}
                   <option value="media">{media.home?.originalName ?? t("settings.homePickMedia")}</option>
-                  {source !== "builtin" && source !== "media" && !plugin && (
-                    <option disabled value={source}>{t("settings.homePluginUnavailable", { id: source })}</option>
-                  )}
-                  {mascots.map((entry) => (
+                  {mascots.filter((entry) => entry !== builtin).map((entry) => (
                     <option key={entry.id} value={entry.id}>{entry.label} · {entry.pluginId}</option>
                   ))}
                 </Select>
@@ -151,7 +153,7 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
           </div>
         );
       })}
-      <SettingsRow title={t("settings.customMediaSize")}>
+      {source && <SettingsRow title={t("settings.customMediaSize")}>
         <div className="appearance-media-size">
           <SettingsRange min={64} max={500} step={4}
             label={t("settings.customMediaSize")}
@@ -159,7 +161,7 @@ export function AppearanceMediaSection({ settings, saveSettings }: {
             onChange={(value) => void saveSettings({ homeMediaSize: value }).catch(() => undefined)} />
           <span>{settings.homeMediaSize ?? 256} px</span>
         </div>
-      </SettingsRow>
+      </SettingsRow>}
     </SettingsCard>
   );
 }

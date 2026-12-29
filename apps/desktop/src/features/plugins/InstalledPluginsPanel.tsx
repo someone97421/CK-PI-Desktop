@@ -1,3 +1,4 @@
+import { DEFAULT_MASCOT_PLUGIN } from "../../lib/home-mascot";
 import { Button, TooltipButton, cx } from "../../components/ui";
 import {
   IconCircleAlert,
@@ -96,7 +97,7 @@ export function InstalledPluginsPanel({
                     {group.rows.map((plugin) => {
                       const broken = group.id === "attention";
                       const isSettingsPanel =
-                        plugin.id === "local.codex-pet" || plugin.id === "ck.follow-up";
+                        plugin.id === "local.codex-pet" || plugin.id === "ck.follow-up" || plugin.id === DEFAULT_MASCOT_PLUGIN;
                       const canOpenPanel = plugin.enabled && Boolean(plugin.ui?.panel);
                       const menuOpen = rowMenu === plugin.id;
                       const update = plugin.updateAvailable;
@@ -209,7 +210,7 @@ export function InstalledPluginsPanel({
                                 {t(isSettingsPanel ? "plugins.openSettings" : "plugins.openPanel")}
                               </Button>
                             ) : null}
-                            {plugin.enabled && plugin.settings?.length ? (
+                            {plugin.enabled && plugin.settings?.length && !(isSettingsPanel && canOpenPanel) ? (
                               <TooltipButton
                                 type="button"
                                 className="plugins-icon-btn"

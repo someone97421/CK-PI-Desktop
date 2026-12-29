@@ -2,12 +2,12 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { PluginHomeMascotSlotProps } from "@pi-desktop/plugin-sdk";
 import type { SlotEntry } from "../plugins/renderer-slots/registry";
-import { SlotBoundary, slotElement, useSlotEntries } from "../plugins/renderer-slots/use-slots";
+import { SlotBoundary, slotElement } from "../plugins/renderer-slots/use-slots";
 import { useAppStore } from "../stores/app-store";
 import { useAppearanceMedia } from "../lib/appearance-media";
 import { useThemeMode } from "../hooks/use-theme-mode";
-import { GlowOrb, OrbLight, orbColors } from "./GlowOrb";
-import { splitOrb } from "./orb-split";
+import { useHomeMascots } from "../hooks/use-home-mascots";
+import { homeMascotSource } from "../lib/home-mascot";
 
 function watchPlayback(update: () => void) {
   update();
@@ -41,44 +41,10 @@ function useMascotPlayback() {
   return { hidden, focused, reducedMotion };
 }
 
-function HomeOrb({ size, visible }: { size: number; visible: boolean }) {
+function PluginMascot({ entry, size, visible, settings }: {
+  entry: SlotEntry; size: number; visible: boolean; settings?: Record<string, unknown>;
+}) {
   const { t } = useTranslation();
-  const { hidden, focused, reducedMotion } = useMascotPlayback();
-  const active = visible && !hidden && focused && !reducedMotion;
-  const round = useRef(0);
-  const animations = useRef<Animation[]>([]);
-
-  useEffect(() => {
-    if (!active) return;
-    return () => {
-      animations.current.forEach((animation) => animation.cancel());
-      animations.current = [];
-    };
-  }, [active]);
-
-  return (
-    <button
-      type="button"
-      className="home-orb"
-      aria-label={t("chat.splitOrb")}
-      disabled={reducedMotion}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={({ currentTarget }) => {
-        if (!active || animations.current.some((animation) => animation.playState === "running")) return;
-        animations.current = splitOrb(currentTarget, round.current++);
-      }}
-    >
-      <GlowOrb size={size} active={active} />
-      {orbColors.map((color) => (
-        <span key={color} className="orb-agent" aria-hidden>
-          <OrbLight color={color} size={size} />
-        </span>
-      ))}
-    </button>
-  );
-}
-
-function PluginMascot({ entry, size, visible }: { entry: SlotEntry; size: number; visible: boolean }) {
   const theme = useThemeMode();
   const { hidden, focused, reducedMotion } = useMascotPlayback();
   const stage = useRef<HTMLDivElement>(null);
@@ -86,7 +52,7 @@ function PluginMascot({ entry, size, visible }: { entry: SlotEntry; size: number
   const interactive = visible && !hidden && focused;
 
   useEffect(() => {
-    if (!interactive) return;
+    if (!interactive || settings) return;
     const track = ({ clientX, clientY }: PointerEvent) => { pointer.current = { clientX, clientY }; };
     const clear = () => { pointer.current = null; };
     window.addEventListener("pointermove", track, true);
@@ -100,7 +66,7 @@ function PluginMascot({ entry, size, visible }: { entry: SlotEntry; size: number
       document.documentElement.removeEventListener("pointerleave", clear);
       window.removeEventListener("pointercancel", clear, true);
     };
-  }, [interactive]);
+  }, [interactive, settings]);
 
   // 不在高频移动事件中测量布局；读取时再换算，滚动、缩放后仍与当前画面一致。
   const getPointer = useCallback(() => {
@@ -119,9 +85,7 @@ function PluginMascot({ entry, size, visible }: { entry: SlotEntry; size: number
   };
   return (
     <div className="home-mascot-stage" ref={stage}>
-      <Suspense fallback={<GlowOrb size={size} active={false} />}>
-        {slotElement(entry, props)}
-      </Suspense>
+      {slotElement(entry, settings ? { ...props, settings, label: t("chat.splitOrb") } : props)}
     </div>
   );
 }
@@ -129,13 +93,14 @@ function PluginMascot({ entry, size, visible }: { entry: SlotEntry; size: number
 export function HomeMascotLogo({ visible = true }: { visible?: boolean }) {
   const asset = useAppearanceMedia().home;
   const [failedUrl, setFailedUrl] = useState<string>();
-  const source = useAppStore((state) => state.settings?.homeMascotSource ?? "media");
-  const plugin = useSlotEntries("homeMascot").find((entry) => entry.id === source);
-  const home = source === "media" && asset?.url !== failedUrl ? asset : null;
+  const preferred = useAppStore((state) => state.settings?.homeMascotSource);
+  const { mascots, builtin, settings } = useHomeMascots();
+  const source = homeMascotSource(preferred, !!asset && asset.url !== failedUrl, mascots.map((item) => item.id));
+  const plugin = mascots.find((entry) => entry.id === source);
+  const home = source === "media" ? asset : null;
   const size = useAppStore((state) => state.settings?.homeMediaSize ?? 256);
   const videoRef = useRef<HTMLVideoElement>(null);
   const videoUrl = home?.mimeType.startsWith("video/") ? home.url : undefined;
-  const orb = <HomeOrb size={size} visible={visible} />;
 
   useEffect(() => {
     const video = videoRef.current;
@@ -152,6 +117,12 @@ export function HomeMascotLogo({ visible = true }: { visible?: boolean }) {
     });
   }, [videoUrl, visible]);
 
+  if (!home && !plugin) return null;
+  const fallback = builtin && plugin !== builtin ? (
+    <SlotBoundary key={builtin.sequence} entry={builtin}>
+      <PluginMascot entry={builtin} size={size} visible={visible} settings={settings} />
+    </SlotBoundary>
+  ) : null;
   return (
     <div
       className="home-mascot-logo"
@@ -166,10 +137,12 @@ export function HomeMascotLogo({ visible = true }: { visible?: boolean }) {
         <img className="home-mascot-media" src={home.url} alt="" width={size} height={size} draggable={false}
           onError={() => setFailedUrl(home.url)} />
       ) : plugin ? (
-        <SlotBoundary key={plugin.sequence} entry={plugin} fallback={orb}>
-          <PluginMascot entry={plugin} size={size} visible={visible} />
+        <SlotBoundary key={plugin.sequence} entry={plugin} fallback={fallback}>
+          <Suspense fallback={fallback}>
+            <PluginMascot entry={plugin} size={size} visible={visible} settings={plugin === builtin ? settings : undefined} />
+          </Suspense>
         </SlotBoundary>
-      ) : orb}
+      ) : null}
     </div>
   );
 }

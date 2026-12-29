@@ -10,6 +10,7 @@ import {
   normalizeBaseMode,
   PROTOCOL_VERSION,
 } from "@pi-desktop/shared";
+import { DEFAULT_MASCOT_PLUGIN } from "../lib/home-mascot";
 import { api } from "../lib/api";
 import { migrateQuickPhrases } from "../lib/quick-phrases";
 import { rememberProject } from "../lib/recent-projects";
@@ -288,7 +289,14 @@ export const useAppStore = create<AppState>((set, get) => {
         api.listProviders(),
         api.getProject(),
         api.getOnboarding(),
-        api.listPlugins(),
+        api.listPlugins().then((result) => {
+          // 开屏只提前加载默认动画；其余插件等工作区与启动快照一起就绪。
+          if (generation === bootstrapGeneration && !get().ready) {
+            const mascot = result.plugins.find((plugin) => plugin.id === DEFAULT_MASCOT_PLUGIN);
+            if (mascot?.enabled && mascot.renderer) set({ plugins: [mascot] });
+          }
+          return result;
+        }),
         api.listNotifications({ limit: 200 }),
         api.pendingPlans(),
       ]);

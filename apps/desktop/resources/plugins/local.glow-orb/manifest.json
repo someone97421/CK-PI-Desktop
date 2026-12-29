@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "local.glow-orb",
+  "name": "粉紫小光团",
+  "version": "1.0.0",
+  "enabledByDefault": true,
+  "description": "默认开屏与首页光团，点击可分身。可调播放速度、外扩距离与四个光团的色相。",
+  "main": "main.cjs",
+  "renderer": "renderer.js",
+  "permissions": ["renderer.extension", "ui.panel"],
+  "activationEvents": ["onStartup"],
+  "ui": { "panel": "renderer/index.html", "title": "粉紫小光团", "width": 560, "height": 690 },
+  "i18n": {
+    "en": { "name": "Glow Orb", "description": "An interactive orb for startup and home. Adjust speed, glow spread and the four hues." }
+  },
+  "contributes": {
+    "settings": [
+      { "key": "speed", "title": "播放速度", "type": "number", "default": 1 },
+      { "key": "spread", "title": "外扩距离 (%)", "type": "number", "default": 100 },
+      { "key": "mainHue", "title": "主光团色相 (°)", "type": "number", "default": 0 },
+      { "key": "pinkHue", "title": "粉色分身色相 (°)", "type": "number", "default": 0 },
+      { "key": "purpleHue", "title": "紫色分身色相 (°)", "type": "number", "default": 0 },
+      { "key": "blueHue", "title": "蓝色分身色相 (°)", "type": "number", "default": 0 }
+    ]
+  }
+}

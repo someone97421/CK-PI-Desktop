@@ -93,6 +93,8 @@
 
 旧子代理实时摘要缺少 `executionId` 时用 `delegationId` 匹配首次执行。旧设置入口 `general`、`ai` 分别落到外观、智能体行为；带搜索锚点时按设置项归属跳转。未配置 `sidebarModules` 的模块默认显示，关闭定时任务入口不影响调度。模式包兼容已由 COMPAT-033 取代。
 
+首页动画沿用 `homeMascotSource`，`builtin` 对应默认光团插件，`media` 或缺省仍优先显示已有自定义媒体，第三方动画 ID 不变。关闭光团不会改写来源或删除文件；无可用自定义内容时不显示。开屏自定义视频和图标、系统应用图标均独立于插件开关。
+
 `session.moveProject` 沿用原有目录字符串，显式 `projectPath: null` 表示脱离项目；缺失或空白仍报错，旧 Host 不支持脱离。未首发的项目草稿切到临时空间时只转交输入与会话配置，不迁移原项目会话。`fsResolveRef` 可随临时草稿传入与文件索引相同的 `temporaryWorkspacePath`，已落库会话仍以 `sessionId` 为准。
 
 快捷短语改存应用设置 `quickPhrases`，无需变更数据库结构。仅桌面端在字段缺失时读取旧 `localStorage` 键 `pi.desktop.quickPhrases`，保留原 ID 和顺序，保存成功且旧值未变化后才清除旧键；空数组不重新导入。旧版不读取数据库中的短语，回退前需另行备份。核查入口：[快捷短语迁移](../apps/desktop/src/lib/quick-phrases.ts)。

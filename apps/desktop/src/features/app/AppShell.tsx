@@ -366,7 +366,6 @@ export function AppShell() {
         ) : null}
         <SearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} />
         <ToastHost anchorElement={page === "settings" ? null : toastAnchor} />
-        <PluginRendererHost />
         <ExtensionPromptHost />
         {page === "settings" ? <UpdateBanner /> : null}
       </>
@@ -389,6 +388,7 @@ export function AppShell() {
       style={{ "--ds-sidebar-width": `${sidebarWidth}px` } as CSSProperties}
     >
       <div className="app-scenic-backdrop" aria-hidden />
+      <PluginRendererHost />
       {shell}
       {/* Outside pane stacking; skip splash so the band cannot cover boot chrome. */}
       {/* `showSplash` stays true for as long as the shell is not ready, so a

@@ -1,13 +1,15 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppearanceMedia } from "../lib/appearance-media";
-import { GlowOrb } from "./GlowOrb";
+import { useHomeMascots } from "../hooks/use-home-mascots";
+import { SlotBoundary, slotElement } from "../plugins/renderer-slots/use-slots";
 import { cx } from "./ui";
 
 /** Full-window boot surface shown until host/settings bootstrap finishes. */
 export function StartupSplash({ exiting = false }: { exiting?: boolean }) {
   const { t } = useTranslation();
   const { icon } = useAppearanceMedia();
+  const { builtin, settings } = useHomeMascots();
   const [failedUrl, setFailedUrl] = useState<string>();
 
   return (
@@ -24,11 +26,13 @@ export function StartupSplash({ exiting = false }: { exiting?: boolean }) {
             <img className="brand-logo" src={icon.url} alt="" width={64} height={64}
               draggable={false} onError={() => setFailedUrl(icon.url)} />
           </div>
-        ) : (
-          <div className="startup-orb" aria-hidden>
-            <GlowOrb size={100} />
-          </div>
-        )}
+        ) : builtin ? (
+          <SlotBoundary key={builtin.sequence} entry={builtin}>
+            <div className="startup-mascot" aria-hidden>
+              {slotElement(builtin, { size: 100, settings, active: true, interactive: false })}
+            </div>
+          </SlotBoundary>
+        ) : null}
         <div className="startup-splash-copy">
           <div className="startup-splash-name">{t("app.shellName")}</div>
           <div className="startup-splash-tagline">{t("app.tagline")}</div>

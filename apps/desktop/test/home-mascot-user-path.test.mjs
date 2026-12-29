@@ -24,9 +24,23 @@ test("首页媒体播放、插件动画切换、指针坐标及异常回退", {
       import { createRoot } from "react-dom/client";
       import { flushSync } from "react-dom";
       import { HomeMascotLogo } from "./components/HomeMascotLogo";
+      import { StartupSplash } from "./components/StartupSplash";
+      import { onLoad } from "../resources/plugins/local.glow-orb/renderer.js";
       import { slotRegistry } from "./plugins/renderer-slots/registry";
+      import { injectPluginStyle } from "./plugins/renderer-slots/style-injection";
       const motion = Object.assign(new EventTarget(), { matches: false });
       window.matchMedia = () => motion;
+      const orb = { id: "local.glow-orb", scope: { mode: "global", projects: [] }, status: "ready", enabled: true };
+      window.plugins = [orb];
+      let unregister;
+      const loadOrb = () => onLoad({
+        slots: { register(entry) {
+          if (entry.slot !== "homeMascot" || entry.id !== "orb") throw new Error("光球插槽不匹配");
+          unregister = slotRegistry.register(orb.id, entry, []);
+          return unregister;
+        } },
+        ui: { injectStyle: css => injectPluginStyle(orb.id, css) },
+      });
       let focused = false, hidden = false, playing = false;
       document.hasFocus = () => focused;
       Object.defineProperty(document, "hidden", { get: () => hidden });
@@ -37,8 +51,9 @@ test("首页媒体播放、插件动画切换、指针坐标及异常回退", {
         window.home = home;
         flushSync(() => root.render(<HomeMascotLogo />));
       };
-      const hasOrb = () => !!document.querySelector(".home-mascot-logo .startup-orb-light") && !document.querySelector("#orbit");
-      window.probe = () => {
+      const hasOrb = () => !!document.querySelector(".home-mascot-logo .home-orb[aria-label] .startup-orb-light") && !document.querySelector("#orbit");
+      window.probe = async () => {
+        await loadOrb();
         render(null);
         const defaultOrb = hasOrb();
         render({ mimeType: "video/webm", url: "demo.webm" });
@@ -125,18 +140,58 @@ test("首页媒体播放、插件动画切换、指针坐标及异常回退", {
         unused();
         return { saved, initial, points, cleared, paused, reduced, unloaded, fallback, recovered, builtin, restored, unusedLoads };
       };
+      window.toggleProbe = () => {
+        const empty = () => !document.querySelector(".home-mascot-logo");
+        const splash = (icon) => {
+          window.icon = icon;
+          flushSync(() => root.render(<StartupSplash />));
+          return !!document.querySelector(".startup-splash .startup-orb-light");
+        };
+        const splashOrb = splash(null);
+        const customIcon = !splash({ url: "icon.png" }) && document.images[0].getAttribute("src") === "icon.png";
+        window.plugins = [{ ...orb, enabled: false }];
+        const splashOff = !splash(null);
+        const media = { mimeType: "image/png", url: "custom.png" };
+        window.source = "builtin";
+        render(media);
+        const disabledMedia = document.images[0].getAttribute("src");
+        flushSync(() => document.images[0].dispatchEvent(new Event("error")));
+        const failedEmpty = empty();
+        window.source = undefined;
+        render(null);
+        const disabledEmpty = empty();
+        window.source = "demo:orbit";
+        render(null);
+        const thirdParty = !!document.querySelector("#orbit");
+        window.plugins = [orb];
+        window.source = "builtin";
+        render(null);
+        const enabled = hasOrb();
+        const controls = { speed: 2, spread: 150, mainHue: 40, pinkHue: -60, purpleHue: 90, blueHue: 150 };
+        window.plugins = [{ ...orb, settings: Object.entries(controls).map(([key, value]) => ({ key, value })) }];
+        render(null);
+        const button = document.querySelector(".home-orb");
+        const values = [button.style.getPropertyValue("--orb-speed"), button.style.getPropertyValue("--orb-inset"),
+          ...Array.from(button.querySelectorAll(".startup-orb-light"), node => node.style.getPropertyValue("--orb-hue"))];
+        flushSync(() => unregister());
+        const unloadedEmpty = empty();
+        render({ ...media, url: "other.png" });
+        const unloadedMedia = document.images[0].getAttribute("src");
+        return { splashOrb, customIcon, splashOff, disabledMedia, failedEmpty, disabledEmpty, thirdParty, enabled, values, unloadedEmpty, unloadedMedia };
+      };
     ` },
     bundle: true, jsx: "automatic", outfile: join(temp, "probe.js"),
+    nodePaths: [join(src, "../node_modules")],
     alias: { "@pi-desktop/plugin-sdk": join(root, "packages/plugin-sdk/src/index.ts") },
     define: { "process.env.NODE_ENV": '"production"' },
     plugins: [{
       name: "home-fixture",
       setup(build) {
         build.onLoad({ filter: /[/\\]app-store\.tsx?$/ }, () => ({
-          contents: "export const useAppStore = select => select({ settings: { homeMediaSize: 192, homeMascotSource: window.source } });",
+          contents: "export const useAppStore = select => select({ plugins: window.plugins, settings: { homeMediaSize: 192, homeMascotSource: window.source } });",
         }));
         build.onLoad({ filter: /[/\\]appearance-media\.tsx?$/ }, () => ({
-          contents: "export const useAppearanceMedia = () => ({ home: window.home });",
+          contents: "export const useAppearanceMedia = () => ({ home: window.home, icon: window.icon });",
         }));
       },
     }],
@@ -162,6 +217,12 @@ test("首页媒体播放、插件动画切换、指针坐标及异常回退", {
         points: [[16, 64, true, true, true], [250, 48, false, true, true]], cleared: true,
         paused: [false, false], reduced: [true, false], unloaded: true, fallback: true,
         recovered: true, builtin: true, restored: "saved.png", unusedLoads: 0,
+      });
+      assert.deepEqual(await win.webContents.executeJavaScript("window.toggleProbe()"), {
+        splashOrb: true, customIcon: true, splashOff: true, disabledMedia: "custom.png",
+        failedEmpty: true, disabledEmpty: true, thirdParty: true, enabled: true,
+        values: ["2", "-11px", "40deg", "-60deg", "90deg", "150deg"],
+        unloadedEmpty: true, unloadedMedia: "other.png",
       });
       console.log("Mascot checks passed");
       app.exit(0);

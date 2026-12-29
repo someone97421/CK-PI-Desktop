@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="pi-plugin-chrome" content="v2">
+  <title>粉紫小光团</title>
+  <link rel="stylesheet" href="panel.css">
+  <script type="module" src="panel.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1 data-text="title">粉紫小光团</h1>
+      <p data-text="split">点击光团分身</p>
+    </header>
+    <div id="preview"><p aria-busy="true" data-text="loading">读取中…</p></div>
+    <section aria-labelledby="motion">
+      <h2 id="motion" data-text="motion">动效</h2>
+      <div class="control">
+        <label for="speed" data-text="speed">动画速度</label>
+        <input type="range" id="speed" min="0.25" max="3" step="0.01" value="1">
+        <output for="speed">1.00×</output>
+      </div>
+      <div class="control">
+        <label for="spread" data-text="spread">外扩距离</label>
+        <input type="range" id="spread" min="0" max="200" value="100">
+        <output for="spread">100%</output>
+      </div>
+    </section>
+    <section aria-labelledby="hue">
+      <h2 id="hue" data-text="hue">色相偏移</h2>
+      <div class="control hue" data-hue="292">
+        <label for="mainHue" data-text="mainHue">主圈</label>
+        <input type="range" id="mainHue" min="-180" max="180" value="0">
+        <output for="mainHue">0°</output>
+      </div>
+      <div class="control hue" data-hue="328">
+        <label for="pinkHue" data-text="pinkHue">粉球</label>
+        <input type="range" id="pinkHue" min="-180" max="180" value="0">
+        <output for="pinkHue">0°</output>
+      </div>
+      <div class="control hue" data-hue="270">
+        <label for="purpleHue" data-text="purpleHue">紫球</label>
+        <input type="range" id="purpleHue" min="-180" max="180" value="0">
+        <output for="purpleHue">0°</output>
+      </div>
+      <div class="control hue" data-hue="217">
+        <label for="blueHue" data-text="blueHue">蓝球</label>
+        <input type="range" id="blueHue" min="-180" max="180" value="0">
+        <output for="blueHue">0°</output>
+      </div>
+    </section>
+    <footer>
+      <button type="button" id="reset" data-text="reset" disabled>恢复默认</button>
+      <p id="status" role="status"></p>
+      <button type="button" id="save" data-text="save" disabled>保存</button>
+    </footer>
+  </main>
+</body>
+</html>

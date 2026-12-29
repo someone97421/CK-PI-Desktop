@@ -18,7 +18,9 @@ const [app, main, splash, css, english, chinese] = await Promise.all([
 test("boot path renders a branded startup splash instead of plain status text", () => {
   assert.match(splash, /export function StartupSplash/);
   assert.match(splash, /data-testid="startup-splash"/);
-  assert.match(splash, /<GlowOrb size=\{100\} \/>/);
+  assert.doesNotMatch(splash, /<GlowOrb\b/);
+  assert.match(splash, /<SlotBoundary\b/);
+  assert.match(splash, /slotElement\(/);
   assert.match(splash, /src=\{icon\.url\}/);
   assert.match(splash, /t\("app\.shellName"\)/);
   assert.match(splash, /t\("app\.tagline"\)/);

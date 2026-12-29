@@ -54,9 +54,9 @@ test("app chrome uses the shared brand asset without branding the composer input
   await access(new URL("../src/assets/brand/logo-dark.png", import.meta.url));
   assert.match(chatSurface, /<HomeMascotLogo visible=\{visible\} \/>/);
   assert.match(mascotLogo, /className="home-mascot-logo"/);
-  assert.match(mascotLogo, /<HomeOrb size=\{size\} visible=\{visible\} \/>/);
-  assert.match(mascotLogo, /<GlowOrb size=\{size\} active=\{active\}/);
-  assert.match(mascotLogo, /aria-label=\{t\("chat\.splitOrb"\)\}/);
+  assert.doesNotMatch(mascotLogo, /<HomeOrb\b|<GlowOrb\b/);
+  assert.match(mascotLogo, /<SlotBoundary\b/);
+  assert.match(mascotLogo, /slotElement\(/);
   assert.match(mascotLogo, /useAppearanceMedia\(\)\.home/);
   assert.match(mascotLogo, /homeMediaSize \?\? 256/);
   assert.match(mascotLogo, /setFailedUrl\(home\.url\)/);
@@ -71,7 +71,7 @@ test("app chrome uses the shared brand asset without branding the composer input
     styles,
     /\.home-mascot-logo\s*\{[\s\S]*?display:\s*block;[\s\S]*?width:\s*256px;[\s\S]*?height:\s*256px;/,
   );
-  assert.match(styles, /@keyframes startup-orb-flow/);
+  assert.doesNotMatch(styles, /@keyframes startup-orb-flow/);
   assert.doesNotMatch(styles, /@keyframes home-mascot-orbit|@keyframes home-mascot-breathe|@keyframes home-mascot-blink/);
   assert.doesNotMatch(composer, /<BrandLogo/);
   assert.doesNotMatch(composer, /composer-thread-mark/);
@@ -82,4 +82,14 @@ test("app chrome uses the shared brand asset without branding the composer input
   assert.match(sidebar, /IconNewSession/);
   assert.match(app, /<IconNewSession\s+size=\{15\}/);
   assert.doesNotMatch(sidebar, /IconCompose|IconPiMark|IconPiHome/);
+});
+
+test("光球插件默认启用并自带动画样式", async () => {
+  const [manifest, styles] = await Promise.all([
+    read("../resources/plugins/local.glow-orb/manifest.json").then(JSON.parse),
+    read("../resources/plugins/local.glow-orb/styles.js"),
+  ]);
+  assert.equal(manifest.id, "local.glow-orb");
+  assert.equal(manifest.enabledByDefault, true);
+  assert.match(styles, /@keyframes startup-orb-flow/);
 });
