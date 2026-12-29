@@ -266,6 +266,8 @@ export type ModelBinding = {
   /** 音视频输入能力，由用户显式启用。 */
   supportsAudio?: boolean | null;
   supportsVideo?: boolean | null;
+  /** 普通 Responses 请求的传输方式，未设置时使用 HTTP SSE。 */
+  responsesTransport?: "http" | "auto" | "websocket";
   /** Responses 图片与音频分别默认使用 Base64，不继承视频设置。 */
   imageTransport?: VideoTransport;
   audioTransport?: AudioTransport;

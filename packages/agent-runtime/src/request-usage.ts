@@ -3,6 +3,8 @@ import type { Api, AssistantMessage, AssistantMessageEventStream, Model } from "
 import type { MessageUsage, SessionThinkingLevel, UsageProvenance } from "@pi-desktop/shared";
 import { usageFromPi, usageToPi } from "./agent-messages.js";
 
+type ModelCall = NonNullable<MessageUsage["modelCall"]>;
+
 /** Native rates must be present and finite before a zero cost can mean free use. */
 export function nativeCostStatus(cost: Model<Api>["cost"] | undefined): UsageProvenance["costStatus"] {
   if (!cost) return undefined;
@@ -48,6 +50,7 @@ export function accountModelStream(
     thinkingLevel?: SessionThinkingLevel;
     costStatus?: UsageProvenance["costStatus"];
     nativeCost?: Model<Api>["cost"];
+    finishTransfer?: (message: AssistantMessage) => ModelCall["responsesTransfer"];
     onUsage?: UsageObserver;
   } = {},
 ): AssistantMessageEventStream {
@@ -62,8 +65,10 @@ export function accountModelStream(
   let reported = false;
   const account = (message: AssistantMessage): AssistantMessage => {
     if (reported) return message;
+    const responsesTransfer = options.finishTransfer?.(message);
     const modelCall = {
       durationMs: elapsed(),
+      ...(responsesTransfer ? { responsesTransfer } : {}),
       ...(firstTokenMs !== undefined ? { firstTokenMs } : {}),
       ...(message.stopReason !== "pending" ? { stopReason: message.stopReason } : {}),
     };

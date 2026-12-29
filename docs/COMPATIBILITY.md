@@ -282,6 +282,8 @@
 
 Responses 新增可选的 `imageTransport`（`base64` / `url`）和 `audioTransport`。两者缺省均为 `base64`，不继承 `videoTransport`，无需迁移旧数据或修改 schema。音频的 `base64` 使用 `audio_url` Data URI，`data-format` 使用 `input_audio` 对象；仅对支持音频外链的网关显式选择 `url`。同步含新字段的配置需要接收端支持这些字段。
 
+普通 Responses 的主会话可在供应商设置统一选择 `responsesTransport`，随模型绑定保存。旧配置缺省仍走 HTTP SSE；`auto` 在握手失败且未发送请求时回落 HTTP，`websocket` 不回落。续接状态只保存在当前连接，历史消息仍完整保存；旧用量记录没有 `modelCall.responsesTransfer` 时不展示传输统计。同步开启 WebSocket 的配置需要接收端识别新字段，无需数据库迁移。
+
 录音 WAV 与普通音频使用同一能力和传输设置。显式选用音频外链（含 Gemini 共用的音视频外链）时，录音也会上传至已配置的文件托管。旧检查点的 `voice` 标记不再影响发送。
 
 `maxInlineAudioMB`、`maxInlineVideoMB` 按原始单文件大小计算（1 MB = 1,000,000 字节），未配置的旧模型也使用 10/20 MB 默认值。URL 回退到 Base64 时同样生效。通过 SSH 同步自定义上限时，接收端须支持这两个字段。

@@ -27,6 +27,7 @@ import { OverlayBackdrop, Button, Field, HelpIcon, Input, portalOverlay } from "
 import { ProviderHeadersEditor } from "./ProviderHeadersEditor";
 import { useProviderModels } from "./useProviderModels";
 import { ModelSelectionPanes, useModelSelection } from "./ModelSelectionPanes";
+import { SettingsMenuSelect } from "./SettingsMenuSelect";
 import { ProviderConnectionFields } from "./ProviderConnectionFields";
 import { useProbeFeedback } from "./useProbeFeedback";
 import { ServiceChooser } from "./ServiceChooser";
@@ -139,6 +140,11 @@ export function ProviderSetupDialog({
   const [headerPairs, setHeaderPairs] = useState(() => recordToPairs(initialDraft?.headers ?? provider?.headers));
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [models, setModels] = useState<ModelBinding[]>(initialDraft?.models ?? provider?.models ?? []);
+  const [responsesTransport, setResponsesTransport] = useState<ModelBinding["responsesTransport"]>(() => {
+    const first = models[0]?.responsesTransport ?? "http";
+    // 导入的绑定可能各不相同，用户统一选择之前保留各自的设置。
+    return models.every((model) => (model.responsesTransport ?? "http") === first) ? first : undefined;
+  });
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const showToast = useAppStore((state) => state.showToast);
@@ -403,7 +409,9 @@ export function ProviderSetupDialog({
       setBaseUrlTouched(true);
       return;
     }
-    const persisted = selection.bindingsToPersist;
+    const persisted = resolvedApiStyle === "responses" && responsesTransport
+      ? selection.bindingsToPersist.map((model) => ({ ...model, responsesTransport: responsesTransport === "http" ? undefined : responsesTransport }))
+      : selection.bindingsToPersist;
     // Removing a configured model releases its image binding even when the
     // capability checkbox was untouched. Ordinary provider edits keep their
     // existing save path when the image selection did not change.
@@ -568,7 +576,23 @@ export function ProviderSetupDialog({
             accountOnlyApiStyle={accountOnlyApiStyle}
             requiresApiStyleChoice={requiresApiStyleChoice}
           />
-
+          {resolvedApiStyle === "responses" ? (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm text-text-secondary">{t("settings.responsesTransport")}</span>
+              <SettingsMenuSelect
+                label={t("settings.responsesTransport")}
+                value={responsesTransport ?? "mixed"}
+                disabled={saving}
+                onChange={(id) => setResponsesTransport(id as ModelBinding["responsesTransport"])}
+                options={[
+                  ...(!responsesTransport ? [{ id: "mixed", label: t("settings.responsesTransportMixed"), disabled: true }] : []),
+                  { id: "http", label: "HTTP SSE" },
+                  { id: "auto", label: t("settings.responsesTransportAuto") },
+                  { id: "websocket", label: "WebSocket" },
+                ]}
+              />
+            </div>
+          ) : null}
         </div>
 
         <ModelSelectionPanes

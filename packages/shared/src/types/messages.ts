@@ -23,6 +23,15 @@ export type MessageUsageCost = {
 export type ModelCall = {
   durationMs: number;
   firstTokenMs?: number;
+  /** 主会话 WS/自动模式的请求载荷，字节数含 HTTP 回落；复用次数是 WS 发送次数的子集。 */
+  responsesTransfer?: {
+    fullBytes: number;
+    sentBytes: number;
+    full: number;
+    incremental: number;
+    reused: number;
+    fallback: number;
+  };
   stopReason?: "stop" | "length" | "toolUse" | "error" | "aborted" | "deferred";
 };
 

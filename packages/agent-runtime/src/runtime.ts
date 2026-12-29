@@ -5,6 +5,7 @@ import { readMediaToolResult, type ToolInputCapabilities } from "./read-media.js
 import { mediaStore } from "./media-store.js";
 import { compact } from "./pi-runtime-compaction-summary.js";
 import { withCompactionRequestHeaders } from "./compaction-request.js";
+import { ResponsesWebSocket } from "./responses-websocket.js";
 import type { CompactionRequestShape } from "./compaction-diagnostics.js";
 import { COMPACTION_SUMMARY_RETRY_POLICY, estimateSummaryPromptTokens } from "./compaction-summary-input.js";
 import { checkModelRequestBudget, LocalContextLimitError, nextAutoCompactAt, prepareModelRequestContext, validateModelRequestContext, withModelToolDeclarations } from "./model-request-context.js";
@@ -2051,6 +2052,7 @@ export class DesktopAgentRuntime {
   private providerResponseStatus?: number;
   private readonly attachmentRecovery?: AttachmentRecovery;
   private providerRetryHeaders?: Record<string, string>;
+  private readonly responsesSocket = new ResponsesWebSocket();
   /**
    * Size and message count of the provider attempt in flight. A failed request
    * has to be correlatable with how much context it carried, and on a network
@@ -2436,10 +2438,10 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
               fetch: providerRequestFetch(
                 m.api,
                 captureProviderResponse(
-                  options?.fetch,
+                  this.responsesSocket.transport(m, provider.id, provider.modelConfig?.responsesTransport, options?.fetch),
                   (response, requestBytes, failure) => {
                     this.providerResponseStatus = response?.status;
-                    this.providerRequestBytes = requestBytes;
+                    this.providerRequestBytes = this.responsesSocket.sentBytes ?? requestBytes;
                     this.providerFetchFailure = failure;
                     if (failure) this.recoverProviderTransport(failure);
                     // A gateway 502/503 can also state Retry-After, so keep headers
@@ -2528,6 +2530,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
           };
           const applied = this.modelSwitch.dispatched(binding);
           if (applied) this.emit({ type: "status", status: this.getStatus() }, usageTurnId);
+          this.responsesSocket.begin(timedOptions.signal);
           const stream = accountModelStream(m, () =>
             thinkingLevel === "omit"
               ? models.stream(omitThinkingModel(m), input, timedOptions)
@@ -2535,6 +2538,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
               providerId: provider.id,
               thinkingLevel,
               nativeCost: provider.modelConfig?.nativeCost,
+              finishTransfer: message => this.responsesSocket.finish(m, message, timedOptions.signal),
               onUsage: (usage) => {
                 // 只统计主代理的请求用量，压缩等内部请求使用独立回调。
                 if (usageTurnId !== undefined && usageTurnId === this.turnId) {
@@ -7843,6 +7847,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     error: ReturnType<typeof classifyAgentError>,
     _phase: "request" | "stream",
   ): number | undefined {
+    if (this.responsesSocket.sent) return undefined;
     const attempt = nextProviderRetryAttempt(error, this.providerRetryAttempt, this.providerRetryCount);
     if (attempt !== undefined) this.providerRetryAttempt = attempt;
     return attempt;
@@ -10855,6 +10860,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     this.finishRunClock();
     this.invalidateCacheWarming();
     this.modelSwitch.clear();
+    this.responsesSocket.close();
     const runner = this.extensionRunner;
     this.extensionRunner = undefined;
     const closingExtensions = runner?.dispose();

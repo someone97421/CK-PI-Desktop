@@ -975,6 +975,9 @@ function bindingFromGenericModel(
       (maxTokens === undefined ? base.maxTokensSource : "user"),
     ...(typeof record?.supportsAudio === "boolean" ? { supportsAudio: record.supportsAudio } : {}),
     ...(typeof record?.supportsVideo === "boolean" ? { supportsVideo: record.supportsVideo } : {}),
+    ...(record?.responsesTransport === "http" || record?.responsesTransport === "auto" || record?.responsesTransport === "websocket"
+      ? { responsesTransport: record.responsesTransport }
+      : {}),
     ...(record?.imageTransport === "base64" || record?.imageTransport === "url"
       ? { imageTransport: record.imageTransport }
       : {}),

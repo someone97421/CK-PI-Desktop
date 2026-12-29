@@ -1,5 +1,6 @@
 import { getSupportedThinkingLevels, type Api, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type {
+  ModelBinding,
   ModelCost,
   ModelExperimentalMetadata,
   ModelInterleaved,
@@ -40,6 +41,7 @@ export type ModelConfig = {
   attachment?: boolean;
   supportsAudio?: boolean;
   supportsVideo?: boolean;
+  responsesTransport?: ModelBinding["responsesTransport"];
   imageTransport?: VideoTransport;
   audioTransport?: AudioTransport;
   videoTransport?: VideoTransport;

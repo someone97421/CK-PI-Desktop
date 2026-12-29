@@ -251,6 +251,7 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
       "settings.apiKey",
       "settings.baseUrl",
       "settings.apiStyle",
+      "settings.responsesTransport",
       "settings.imageInput",
       "settings.imageTransport",
       "settings.audioTransport",

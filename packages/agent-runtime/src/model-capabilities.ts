@@ -122,6 +122,7 @@ export function modelConfigWithBinding(
         | "supportsDocuments"
         | "supportsAudio"
         | "supportsVideo"
+        | "responsesTransport"
         | "imageTransport"
         | "audioTransport"
         | "videoTransport"
@@ -223,6 +224,7 @@ export function modelConfigWithBinding(
     ...modalityOverride(model, binding),
     supportsAudio: binding.supportsAudio === true,
     supportsVideo: binding.supportsVideo === true,
+    responsesTransport: binding.responsesTransport,
     imageTransport: binding.imageTransport ?? "base64",
     audioTransport: binding.audioTransport ?? "base64",
     videoTransport: binding.videoTransport ?? "base64",

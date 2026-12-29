@@ -1,0 +1,140 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { normalizeContext, type Message, type Model } from "@earendil-works/pi-ai";
+import { stream } from "@earendil-works/pi-ai/api/openai-responses";
+import { ResponsesWebSocket } from "./responses-websocket.js";
+import { convertToLlm } from "./pi-runtime-messages.js";
+
+// 只替换网络端点；请求体、助手消息投影和流解析使用真实的普通 Responses 适配器。
+const wire = vi.hoisted(() => ({
+  frames: [] as string[], connections: 0, reject: false, disconnect: false, expired: false,
+  terminal: undefined as unknown,
+}));
+vi.mock("undici", async importOriginal => ({
+  ...await importOriginal<typeof import("undici")>(),
+  WebSocket: class {
+    static OPEN = 1;
+    readyState = 1;
+    onopen?: () => void;
+    onclose?: () => void;
+    onerror?: () => void;
+    onmessage?: (event: { data: string }) => void;
+    constructor() {
+      wire.connections++;
+      queueMicrotask(() => wire.reject ? this.onerror?.() : this.onopen?.());
+    }
+    close() { this.readyState = 3; }
+    send(data: string) {
+      wire.frames.push(data);
+      queueMicrotask(() => {
+        if (wire.disconnect) return this.onclose?.();
+        const emit = (event: unknown) => this.onmessage?.({ data: JSON.stringify(event) });
+        if (wire.terminal) return emit(wire.terminal);
+        if (wire.expired && JSON.parse(data).previous_response_id) {
+          return emit({ type: "error", error: { code: "previous_response_not_found" } });
+        }
+        const n = wire.frames.length;
+        const item = n === 1
+          ? { type: "function_call", id: "fc_1", call_id: "call_1", name: "Read", arguments: '{"path":"a","limit":10}', status: "completed" }
+          : { type: "message", id: `msg_${n}`, role: "assistant", status: "completed", content: [{ type: "output_text", text: "好的", annotations: [] }] };
+        emit({ type: "response.created", response: { id: `resp_${n}` } });
+        emit({ type: "response.output_item.added", output_index: 0, item });
+        emit({ type: "response.output_item.done", output_index: 0, item });
+        emit({ type: "response.completed", response: { id: `resp_${n}`, status: "completed", output: [item] } });
+      });
+    }
+  },
+}));
+
+const model: Model<"openai-responses"> = {
+  api: "openai-responses", provider: "gateway", id: "test", name: "test", baseUrl: "https://gateway.invalid/v1",
+  reasoning: false, input: ["text", "image"], contextWindow: 128000, maxTokens: 4096,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+};
+const user: Message = { role: "user", content: [{ type: "image", mimeType: "image/png", data: "AAAA".repeat(1000) }], timestamp: 1 };
+const tool: Message = { role: "toolResult", toolCallId: "call_1|fc_1", toolName: "Read", content: [{ type: "text", text: "内容" }], isError: false, timestamp: 2 };
+const next: Message = { role: "user", content: "继续", timestamp: 3 };
+const session = new ResponsesWebSocket();
+const http = vi.fn<typeof fetch>();
+async function request(messages: Message[], mode: "websocket" | "auto" = "auto", apiKey = "test") {
+  const { signal } = new AbortController();
+  session.begin(signal);
+  const message = await stream(model, normalizeContext({ messages: convertToLlm(messages) }), {
+    signal, apiKey, sessionId: "session", maxRetries: 0, fetch: session.transport(model, "provider", mode, http),
+  }).result();
+  return { message, transfer: session.finish(model, message, signal) };
+}
+
+afterEach(() => {
+  session.close();
+  wire.terminal = undefined;
+  Object.assign(wire, { frames: [], connections: 0, reject: false, disconnect: false, expired: false });
+  http.mockReset();
+});
+
+describe("普通 Responses WebSocket", () => {
+  it("媒体仅发一次，工具结果和后续对话均通过上一轮 ID 续接", async () => {
+    const first = await request([user]);
+    expect(first.message.stopReason).toBe("toolUse");
+    const second = await request([user, first.message, tool]);
+    const third = await request([user, first.message, tool, second.message, next]);
+    expect(wire.connections).toBe(1);
+    expect(wire.frames[0]).toContain("data:image/png;base64,");
+    expect(JSON.parse(wire.frames[1])).toMatchObject({ type: "response.create", store: false, prompt_cache_key: "session",
+      previous_response_id: "resp_1", input: [{ type: "function_call_output" }] });
+    expect(JSON.parse(wire.frames[2])).toMatchObject({ previous_response_id: "resp_2", input: [{ role: "user" }] });
+    expect(wire.frames.slice(1).join("")).not.toContain("base64");
+    expect(third.transfer).toMatchObject({ incremental: 1, reused: 1, sentBytes: Buffer.byteLength(wire.frames[2]) });
+    expect(third.transfer!.fullBytes).toBeGreaterThan(third.transfer!.sentBytes);
+  });
+
+  it("历史改动后重发全量，凭据变更后重连", async () => {
+    const { message } = await request([user]);
+    await request([next, message, tool]);
+    expect(JSON.parse(wire.frames[1])).not.toHaveProperty("previous_response_id");
+    await request([user], "auto", "another");
+    expect(wire.connections).toBe(2);
+  });
+
+  it("续接明确失效时只恢复一次，统计包括被拒绝的载荷", async () => {
+    const { message } = await request([user]);
+    wire.expired = true;
+    const result = await request([user, message, tool]);
+    expect(wire.frames).toHaveLength(3);
+    expect(JSON.parse(wire.frames[2])).not.toHaveProperty("previous_response_id");
+    expect(result.transfer).toMatchObject({ incremental: 1, full: 1, sentBytes: Buffer.byteLength(wire.frames.slice(1).join("")) });
+  });
+
+  it("仅自动模式在握手失败时回落，默认 HTTP 保持原 fetch", async () => {
+    expect(session.transport(model, "provider", undefined, http)).toBe(http);
+    wire.reject = true;
+    http.mockResolvedValue(new Response("", { status: 403 }));
+    await request([user], "websocket");
+    expect(http).not.toHaveBeenCalled();
+    expect((await request([user])).transfer?.fallback).toBe(1);
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  it("已发送后断线不回落，并阻止外层重试", async () => {
+    wire.disconnect = true;
+    const result = await request([user]);
+    expect(result.message.stopReason).toBe("error");
+    expect(session.sent).toBe(true);
+    expect(wire.frames).toHaveLength(1);
+    expect(http).not.toHaveBeenCalled();
+  });
+});
+
+it("网关首帧明确拒绝时向 SDK 传回状态和错误信息", async () => {
+  wire.terminal = { type: "error", status: 429, error: { code: "rate_limit_exceeded", message: "限流测试" } };
+  const { message } = await request([user]);
+  expect(message.errorMessage).toContain("限流测试");
+  expect(session.sent).toBe(false);
+  expect(http).not.toHaveBeenCalled();
+});
+
+it("上游取消时保留已报告用量，不把取消当作完成", async () => {
+  wire.terminal = { type: "response.done", response: { status: "cancelled", usage: { input_tokens: 18, output_tokens: 2 } } };
+  const { message } = await request([user]);
+  expect(message.errorMessage).toContain("cancelled");
+  expect(message.usage.input).toBe(18);
+});

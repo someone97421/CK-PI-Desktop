@@ -119,6 +119,15 @@ pub struct ProviderUpdateInput {
     pub enabled: Option<bool>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ResponsesTransport {
+    Auto,
+    WebSocket,
+    #[serde(other)]
+    Http,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum VideoTransport {
@@ -207,6 +216,8 @@ pub struct ModelBinding {
     pub supports_audio: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_video: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responses_transport: Option<ResponsesTransport>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

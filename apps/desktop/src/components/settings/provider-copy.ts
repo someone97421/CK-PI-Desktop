@@ -49,6 +49,7 @@ export function copyProviderConfiguration(provider: ProviderPublic, name: string
       ...(model.supportsDocuments !== undefined ? { supportsDocuments: model.supportsDocuments } : {}),
       ...(model.supportsAudio !== undefined ? { supportsAudio: model.supportsAudio } : {}),
       ...(model.supportsVideo !== undefined ? { supportsVideo: model.supportsVideo } : {}),
+      ...(model.responsesTransport !== undefined ? { responsesTransport: model.responsesTransport } : {}),
       ...(model.imageTransport !== undefined ? { imageTransport: model.imageTransport } : {}),
       ...(model.audioTransport !== undefined ? { audioTransport: model.audioTransport } : {}),
       ...(model.videoTransport === "base64" || model.videoTransport === "url" ? { videoTransport: model.videoTransport } : {}),

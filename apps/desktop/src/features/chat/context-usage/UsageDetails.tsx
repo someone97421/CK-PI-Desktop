@@ -4,6 +4,7 @@ import { formatCompactTokenCount, summarizeModelCalls, type MessageUsage, type T
 import { IconChevronRight, IconZap } from "../../../components/icons";
 import { Button } from "../../../components/ui";
 import { calculateCacheRate, turnUsageBreakdown } from "../../../lib/context-usage";
+import { formatSessionBytes } from "../../../lib/session-storage";
 import type { UsageCostText } from "./usage-cost-text";
 
 type Tone = "input" | "output" | "hit" | "miss" | "write";
@@ -149,6 +150,21 @@ function ModelUsageDetails({ models, total }: { models: readonly TaskModelUsage[
   );
 }
 
+function transferTotals(usage: MessageUsage) {
+  const totals = { fullBytes: 0, sentBytes: 0, full: 0, incremental: 0, reused: 0, fallback: 0 };
+  for (const record of usage.operations?.length ? usage.operations : [usage]) {
+    const transfer = record.modelCall?.responsesTransfer;
+    if (!transfer) continue;
+    totals.fullBytes += transfer.fullBytes;
+    totals.sentBytes += transfer.sentBytes;
+    totals.full += transfer.full;
+    totals.incremental += transfer.incremental;
+    totals.reused += transfer.reused;
+    totals.fallback += transfer.fallback;
+  }
+  return totals.fullBytes > 0 ? totals : undefined;
+}
+
 export const UsageDetails = memo(function UsageDetails({ usage, mainUsage, cost, usageByModel, replyStreamTps }: {
   usage: MessageUsage;
   mainUsage?: MessageUsage;
@@ -161,6 +177,7 @@ export const UsageDetails = memo(function UsageDetails({ usage, mainUsage, cost,
   const percent = new Intl.NumberFormat(i18n.language, { style: "percent", maximumFractionDigits: 1 }).format;
   const { inputTokens, cacheReadTokens, cacheWriteTokens, totalTokens } = turnUsageBreakdown(usage);
   const mainTokens = mainUsage && turnUsageBreakdown(mainUsage).totalTokens;
+  const transfer = transferTotals(mainUsage ?? usage);
   const input = inputTokens + cacheReadTokens + cacheWriteTokens;
   const cacheRate = calculateCacheRate(inputTokens, usage.cacheReadTokens, cacheWriteTokens);
   const cache = [
@@ -200,6 +217,14 @@ export const UsageDetails = memo(function UsageDetails({ usage, mainUsage, cost,
             <span key={tone}><i data-tone={tone} />{label} {percent(tokens / input)}</span>
           ))}
         </div>
+      </div>}
+      {transfer && <div className="usage-group">
+        <Metric label={t("chat.usageWsSavings")}><strong>{percent(1 - transfer.sentBytes / transfer.fullBytes)}</strong></Metric>
+        <Metric sub label={t("chat.usageFullPayload")}>{formatSessionBytes(transfer.fullBytes)}</Metric>
+        <Metric sub label={t("chat.usageSentPayload")}>{formatSessionBytes(transfer.sentBytes)}</Metric>
+        <Metric sub label={t("chat.usageWsSends")}>{number(transfer.full)} / {number(transfer.incremental)}</Metric>
+        <Metric sub label={t("chat.usageWsReuse")}>{number(transfer.reused)}</Metric>
+        <Metric sub label={t("chat.usageHttpFallback")}>{number(transfer.fallback)}</Metric>
       </div>}
       {cost && <div className="usage-group turn-usage-cost">
         <Metric label={t("chat.usageCost")}><strong>{cost.text}</strong></Metric>
