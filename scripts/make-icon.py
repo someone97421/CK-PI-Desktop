@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""从项目根目录 ico.png 派生所有平台及界面的小恐龙图标。
+"""从项目根目录 ico.png 派生各平台图标和界面品牌图。
 
   apps/desktop/build/icon.iconset/  - all macOS iconset sizes
   apps/desktop/build/icon.icns      - via `iconutil` (macOS only)
@@ -17,7 +17,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "apps" / "desktop" / "build"
@@ -31,7 +31,7 @@ def main() -> None:
         raise FileNotFoundError(f"canonical logo is missing: {SOURCE}")
 
     with Image.open(SOURCE) as source:
-        artwork = ImageOps.contain(source.convert("RGBA"), (BASE, BASE), Image.Resampling.NEAREST)
+        artwork = ImageOps.contain(source.convert("RGBA"), (BASE, BASE), Image.Resampling.LANCZOS)
     master = Image.new("RGBA", (BASE, BASE), (0, 0, 0, 0))
     master.paste(artwork, ((BASE - artwork.width) // 2, (BASE - artwork.height) // 2))
 
@@ -41,7 +41,7 @@ def main() -> None:
     renderer = ROOT / "apps" / "desktop" / "src" / "assets" / "brand"
     renderer.mkdir(parents=True, exist_ok=True)
     for name in ("logo-light.png", "logo-dark.png"):
-        master.resize((128, 128), Image.Resampling.NEAREST).save(renderer / name)
+        master.resize((128, 128), Image.Resampling.LANCZOS).save(renderer / name)
     windows_icon = BUILD / "icon.ico"
     master.save(
         windows_icon,
@@ -58,23 +58,21 @@ def main() -> None:
     package_icon = BUILD / "icon.png"
     master.resize((512, 512), Image.LANCZOS).save(package_icon)
 
-    # macOS menu bar icons are template images: the system tints the opaque
-    # pixels, so the tray asset has to be a transparent monochrome silhouette.
-    # Deriving that from the alpha channel keeps this independent of the
-    # artwork, which the previous hardcoded crop was not.
+    # macOS 菜单栏只显示单色轮廓，去掉外层光雾并镂空深色眼睛。
     alpha = master.getchannel("A")
     if alpha.getbbox() is None:
         raise ValueError("canonical logo is fully transparent")
-    tray_alpha = alpha.point(lambda value: 255 if value >= 24 else 0)
+    tray_alpha = alpha.point(lambda value: 255 if value >= 128 else 0)
+    tray_alpha = ImageChops.multiply(tray_alpha, master.convert("L").point(lambda value: 0 if value < 64 else 255))
     tray_icon_mac = Image.new("RGBA", master.size, (0, 0, 0, 0))
     tray_icon_mac.putalpha(tray_alpha)
-    mark_bounds = tray_alpha.getbbox()
+    mark_bounds = alpha.point(lambda value: 255 if value >= 24 else 0).getbbox()
     if mark_bounds is None:
         raise ValueError("canonical logo does not contain an opaque mark")
     tray_icon_path = BUILD / "tray-icon.png"
     ImageOps.pad(master.crop(mark_bounds), (512, 512), Image.Resampling.LANCZOS).save(tray_icon_path)
 
-    mark = tray_icon_mac.crop(mark_bounds)
+    mark = tray_icon_mac.crop(tray_alpha.getbbox())
     side = max(mark.size)
     square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
     square.paste(mark, ((side - mark.width) // 2, (side - mark.height) // 2))

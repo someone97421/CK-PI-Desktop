@@ -6,7 +6,7 @@ import { SlotBoundary, slotElement, useSlotEntries } from "../plugins/renderer-s
 import { useAppStore } from "../stores/app-store";
 import { useAppearanceMedia } from "../lib/appearance-media";
 import { useThemeMode } from "../hooks/use-theme-mode";
-import { GlowOrb } from "./GlowOrb";
+import { GlowOrb, OrbLight, orbColors } from "./GlowOrb";
 import { splitOrb } from "./orb-split";
 
 function watchPlayback(update: () => void) {
@@ -69,9 +69,11 @@ function HomeOrb({ size, visible }: { size: number; visible: boolean }) {
       }}
     >
       <GlowOrb size={size} active={active} />
-      <span className="orb-agent pink" aria-hidden />
-      <span className="orb-agent purple" aria-hidden />
-      <span className="orb-agent blue" aria-hidden />
+      {orbColors.map((color) => (
+        <span key={color} className="orb-agent" aria-hidden>
+          <OrbLight color={color} size={size} />
+        </span>
+      ))}
     </button>
   );
 }

@@ -48,6 +48,7 @@ export function splitOrb(button: HTMLButtonElement, round: number) {
       const [x, y] = formation(i, smooth((t - 0.2) / 0.6));
       const scale = 0.52 - 0.14 * spread;
       return {
+        display: "grid", // 只在分身期间启动小球内部的光雾动画。
         opacity: smooth((edge - 0.095) / 0.08),
         color: `rgb(36 20 47 / ${eyes})`,
         transform: `translate(${x * spread}%, ${y * spread}%) scale(${scale})`,

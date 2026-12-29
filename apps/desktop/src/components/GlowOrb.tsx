@@ -1,5 +1,16 @@
 import { useEffect, useRef } from "react";
 
+export const orbColors = ["pink", "purple", "blue"] as const;
+
+export function OrbLight({ color, size = 100 }: { color?: typeof orbColors[number]; size?: number }) {
+  return (
+    <span className="startup-orb-light" style={{ scale: size / 100 }}>
+      {(color ? [color] : orbColors).map((hue) => <span key={hue} className={`orb-plume ${hue}`} />)}
+      <i />
+    </span>
+  );
+}
+
 /** 开屏、首页和外观预览共用同一套光团轮廓。 */
 export function GlowOrb({ size, active = true }: { size: number; active?: boolean }) {
   const field = useRef<HTMLSpanElement>(null);
@@ -34,7 +45,7 @@ export function GlowOrb({ size, active = true }: { size: number; active?: boolea
     <span ref={field} className="startup-orb-field" aria-hidden data-paused={!active}
       style={{ width: size, height: size }}>
       <span className="startup-orb-body" style={{ scale: size / 100 }}>
-        <span className="startup-orb-light"><span /><i /></span>
+        <OrbLight />
       </span>
     </span>
   );

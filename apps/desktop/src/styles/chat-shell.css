@@ -926,15 +926,19 @@
   inset: 0;
   opacity: 0;
   pointer-events: none;
-  background:
-    radial-gradient(ellipse 44% 43%, var(--agent-core) 6%, transparent 84%),
-    radial-gradient(ellipse 49% 45% at 50% 51%, var(--agent-tint) 50%, transparent 96%),
-    radial-gradient(ellipse 42% 48% at 47% 48%, var(--agent-tint) 40%, transparent 98%);
+  display: none;
+  place-content: center;
 }
 
-.orb-agent.pink { --agent-core: #ffe2f0; --agent-tint: #ff74b3; }
-.orb-agent.purple { --agent-core: #f1e0ff; --agent-tint: #b184ff; }
-.orb-agent.blue { --agent-core: #d7f6ff; --agent-tint: #58b6ff; }
+.orb-agent .startup-orb-light {
+  position: relative;
+  inset: auto;
+  width: 96px;
+  height: 96px;
+  filter: blur(5px);
+}
+
+.orb-agent .orb-plume { --tempo: 0.39; }
 
 .orb-agent::after {
   content: "";
