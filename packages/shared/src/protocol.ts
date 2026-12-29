@@ -53,6 +53,7 @@ export type WorkPanelTabMenuRequest = {
 
 export const WINDOW_CONTROL_ACTIONS = [
   "getState",
+  "toggleAlwaysOnTop",
   "minimize",
   "toggleMaximize",
   "close",
@@ -148,6 +149,8 @@ export const IPC = {
     sessionSearch: "pi-desktop/session/search",
     sessionSearchContext: "pi-desktop/session/searchContext",
     sessionGet: "pi-desktop/session/get",
+    sessionExportRead: "pi-desktop/session/exportRead",
+    sessionExportSave: "pi-desktop/session/exportSave",
     sessionGitContext: "pi-desktop/session/gitContext",
     sessionContextFiles: "pi-desktop/session/contextFiles",
     sessionCollaboration: "pi-desktop/session/collaboration",

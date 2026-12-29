@@ -3,7 +3,7 @@ import type { AppState } from "../stores/app-state";
 import { isRemoteSession } from "./remote-session-safety.ts";
 import { sessionProjectKey } from "./project-identity.ts";
 import { normalizeProjectPath } from "./sidebar-session-groups.ts";
-import { FILE_MANAGER_PLUGIN_TAB, hasPluginView, pluginWorkPanelTab, type WorkPanelContext, type WorkPanelTab } from "./work-panel-tabs.ts";
+import { FILE_MANAGER_PLUGIN_TAB, ensureWorkPanelEntry, hasPluginView, pluginWorkPanelTab, type WorkPanelContext, type WorkPanelTab } from "./work-panel-tabs.ts";
 
 const entry = pluginWorkPanelTab(FILE_MANAGER_PLUGIN_TAB.pluginId, FILE_MANAGER_PLUGIN_TAB.viewId);
 type Defaults = Pick<AppState, "fileManagerProjects" | "fileManagerTabReceipts">;
@@ -28,9 +28,7 @@ export function receiveFileManagerEntry(state: AppState, session: SessionSummary
   if (!session || !key || !state.fileManagerProjects.has(key) || state.fileManagerTabReceipts[session.id] === key ||
       !hasPluginView(state.pluginViews, FILE_MANAGER_PLUGIN_TAB)) return null;
   return {
-    context: context.tabs.some((tab) => tab.id === entry.id) ? context : {
-      ...context, tabs: [...context.tabs, entry], activeTabId: context.activeTabId ?? entry.id,
-    },
+    context: ensureWorkPanelEntry(context, entry),
     receipts: { ...state.fileManagerTabReceipts, [session.id]: key },
   };
 }

@@ -181,7 +181,7 @@ test("the work panel shortcut closes the panel it opened", () => {
   assert.match(storeSource, /toggleWorkPanel:\s*\(\) => \{/);
   const toggleBody = storeSource.slice(
     storeSource.indexOf("toggleWorkPanel: () => {"),
-    storeSource.indexOf("openWorkPanelTabForSession: (sessionId, tab) => {"),
+    storeSource.indexOf("openWorkPanelTabForSession: ("),
   );
   assert.match(toggleBody, /get\(\)\.workPanelOpen/);
   assert.match(toggleBody, /collapseWorkPanel\(\)/);

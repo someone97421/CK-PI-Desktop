@@ -4,7 +4,7 @@ import type { UiMessage } from "@pi-desktop/shared";
 import { useOpenChatFileRef } from "../../../hooks/use-preview-target";
 import { api } from "../../../lib/api";
 import { useReferencedImageDataUrl } from "../../../lib/use-referenced-image-data-url";
-import { toolResultPayload } from "../../../lib/tool-presentation";
+import { generatedImageResults, type GeneratedImageRef } from "./model";
 import { useSlotSessionId } from "../../../plugins/renderer-slots/use-slots";
 import { useAppStore } from "../../../stores/app-store";
 import { Button, TooltipButton } from "../../../components/ui";
@@ -13,8 +13,6 @@ import { CopyGeneratedImageButton, useGeneratedImageContextMenu } from "./CopyGe
 import { ImageViewer } from "./ImageViewer";
 import { ImageViewerThumbnail, type LocalImageViewerItem } from "./ImageViewerThumbnail";
 import { generatedImageDownloadName } from "./generated-image-download";
-
-type GeneratedImageRef = { path: string; mimeType?: string; index: number };
 
 /** A generated file opens in the side panel by path and reveals without completion. */
 function useGeneratedImageViewerItem() {
@@ -89,18 +87,7 @@ export function GeneratedImages({ message }: { message: UiMessage }) {
   const focusReturnRef = useRef<HTMLElement | null>(null);
   const viewerItem = useGeneratedImageViewerItem();
   if (message.toolName !== "GenerateImages") return null;
-  const payload = toolResultPayload(message);
-  const record =
-    payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
-  const results =
-    record?.kind === "generated-images" && Array.isArray(record.results) ? record.results : [];
-  const images: GeneratedImageRef[] = results.flatMap((raw, index) => {
-    if (!raw || typeof raw !== "object") return [];
-    const item = raw as Record<string, unknown>;
-    return item.status === "succeeded" && typeof item.path === "string"
-      ? [{ path: item.path, index, mimeType: typeof item.mimeType === "string" ? item.mimeType : undefined }]
-      : [];
-  });
+  const { record, results, images } = generatedImageResults(message);
   const items = images.map(viewerItem);
   const selectedPosition = Math.min(selectedImageIndex, Math.max(0, images.length - 1));
   const selectedImage = images[selectedPosition];

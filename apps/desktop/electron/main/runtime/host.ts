@@ -1,4 +1,5 @@
 import { isBuiltinMode, type BuiltinMode } from "@pi-desktop/shared";
+import { hasTerminalSession, TERMINAL_VIEW } from "../../../shared/terminal-view";
 import { toolBinding } from "./tool-binding";
 import { ErrorCodes, IPC, type AgentEventEnvelope, type PlanExecutionFinishStatus, type Risk } from "@pi-desktop/shared";
 import { assertLinuxGlibcSupported } from "../linux-glibc";
@@ -442,6 +443,10 @@ export function createHostRuntime({
           logger.app("plugin", "warn", "plugin execution resolve failed", {
             data: String(e),
           });
+        }
+        if (tool?.pluginId === TERMINAL_VIEW.pluginId && q.sessionId && payload.ok && hasTerminalSession(payload.content)) {
+          // 只同步入口，终端输出和内部会话仍由插件自己管理。
+          sendToRenderer(IPC.event.pluginViewReveal, { ...TERMINAL_VIEW, sessionId: q.sessionId, background: true });
         }
         for (const toast of plugins.drainToasts()) {
           sendToRenderer(IPC.event.toast, { message: toast });

@@ -30,6 +30,7 @@ import {
 } from "../window-shape";
 import { applyWindowCornerRadius, usesWindows11NativeCorners } from "../window-native-corners";
 import { applyMainWindowBackground } from "../window-background";
+import { isWindowPinned, toggleWindowPin } from "../window-pin";
 import type { IpcRegistrar } from "./types";
 
 export type WindowIpcDependencies = {
@@ -204,10 +205,13 @@ export function registerWindowIpc({
       process.platform === "darwin" && isMacosWindowTranslucent();
     const mainWindow = getMainWindow();
     if (!mainWindow || mainWindow.isDestroyed()) {
-      return { maximized: false, macosWindowTranslucency };
+      return { maximized: false, fullScreen: false, alwaysOnTop: false, macosWindowTranslucency };
     }
     switch (input.action as WindowControlAction) {
       case "getState":
+        break;
+      case "toggleAlwaysOnTop":
+        toggleWindowPin(mainWindow);
         break;
       case "minimize":
         mainWindow.minimize();
@@ -218,10 +222,13 @@ export function registerWindowIpc({
       // the fullscreen-first rule and leave both flags set.
       case "toggleMaximize":
       case "close":
-        return executeNativeMenuAction(input.action as NativeMenuAction);
+        await executeNativeMenuAction(input.action as NativeMenuAction);
+        break;
     }
     return {
       maximized: !mainWindow.isDestroyed() && mainWindow.isMaximized(),
+      fullScreen: !mainWindow.isDestroyed() && mainWindow.isFullScreen(),
+      alwaysOnTop: isWindowPinned(mainWindow),
       // The surface this window was created with, so a Settings switch can tell
       // whether the stored preference has taken effect (#1064 / ADR 0332).
       macosWindowTranslucency,

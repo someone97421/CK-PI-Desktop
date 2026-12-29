@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, webUtils } from "electron";
+import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import { IPC, IPC_WHITELIST } from "@pi-desktop/shared/protocol";
 // Narrow subpath, not the package barrel: the preload is a single bundled file
 // for a sandboxed renderer, so it must not pull the whole shared surface in.
@@ -97,6 +97,15 @@ const api = {
 ipcRenderer.on(RENDERER_HEALTH_PORT, ({ ports }) => {
   if (ports.length === 1) attachRendererHealthPort(ports[0], window);
 });
+
+if (process.platform === "darwin") {
+  // 页面缩放不改变原生红绿灯的尺寸，图钉和标题栏留白也要按原生尺寸布局。
+  const syncNativeScale = () => {
+    document.documentElement.style.setProperty("--ds-native-scale", String(1 / webFrame.getZoomFactor()));
+  };
+  window.addEventListener("DOMContentLoaded", syncNativeScale, { once: true });
+  window.addEventListener("resize", syncNativeScale);
+}
 
 if (location.pathname.endsWith("/voice-float.html")) {
   contextBridge.exposeInMainWorld("voiceFloat", {

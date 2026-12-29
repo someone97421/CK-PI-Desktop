@@ -50,7 +50,7 @@ test("the renderer publishes the native footprint before first paint", () => {
   );
   assert.match(
     bootstrap,
-    /if \(document\.documentElement\.dataset\.platform === "darwin"\) \{\s*document\.documentElement\.style\.setProperty\(\s*"--ds-traffic-light-edge",\s*`\$\{MAC_TRAFFIC_LIGHT_EDGE_DIP\}px`,\s*\);\s*\}/,
+    /if \(document\.documentElement\.dataset\.platform === "darwin"\) \{\s*document\.documentElement\.style\.setProperty\(\s*"--ds-traffic-light-edge",\s*`\$\{MAC_TRAFFIC_LIGHT_EDGE_DIP\}px`,?\s*\);\s*\}/,
   );
 });
 
@@ -72,8 +72,10 @@ test("every shell surface reserves the shared lead inset", () => {
   // One composition, on the platform that has the buttons.
   assert.match(
     chromeSource,
-    /:root\[data-platform="darwin"\] \{\s*--ds-window-lead-inset: calc\(\s*var\(--ds-traffic-light-edge\) \+ var\(--ds-traffic-light-gap\)\s*\);/,
+    /:root\[data-platform="darwin"\] \{\s*--ds-window-lead-inset: calc\(\s*\(var\(--ds-traffic-light-edge\) \+ 38px\) \* var\(--ds-native-scale, 1\) \+ var\(--ds-traffic-light-gap\)\s*\);/,
   );
+  assert.match(chromeSource, /\.window-pin-mac \{[^}]*left: calc\(var\(--ds-traffic-light-edge\) \+ 6px\);/);
+  assert.match(chromeSource, /\.window-pin-mac \{[^}]*zoom: var\(--ds-native-scale, 1\);/);
   assert.equal(
     [...globalStyles.matchAll(/--ds-window-lead-inset:\s*calc\(/g)].length,
     1,

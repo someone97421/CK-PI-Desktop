@@ -1,4 +1,5 @@
 import { newPluginViewOpenIntent } from "../../lib/plugin-view-open-request";
+import { TERMINAL_VIEW } from "../../../shared/terminal-view";
 import { requestToggleSessionContext, setContextWorkPanelMaximized } from "../chat/context/context-pane";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSidebarTransition } from "./useSidebarTransition";
@@ -60,6 +61,7 @@ const MODIFIER_ONLY_KEYS = new Set([
   "Meta",
   "Shift",
 ]);
+const terminalTab = pluginWorkPanelTab(TERMINAL_VIEW.pluginId, TERMINAL_VIEW.viewId);
 
 export function useAppShellRuntime() {
   const projection = webProjectionEnabled(document.documentElement.dataset);
@@ -81,6 +83,8 @@ export function useAppShellRuntime() {
   const closeSubagentPanel = useAppStore((s) => s.closeSubagentPanel);
   usePluginPageGuard();
   const workPanelOpen = useAppStore((s) => s.workPanelOpen);
+  const terminalTitle = useAppStore((s) => !s.workPanelOpen && s.workPanelTabs.some((tab) => tab.id === terminalTab.id)
+    ? s.pluginViews.find((view) => view.ref === terminalTab.resource)?.title : undefined);
   const workPanelWidth = useAppStore((s) => s.workPanelWidth);
   const subagentPanelOpen = Boolean(
     page === "chat" &&
@@ -821,13 +825,18 @@ export function useAppShellRuntime() {
         state.openWorkPanelTabForSession(state.activeSessionId, browserPluginTab(path));
       }
     });
-    // IPC 在途期间也可能切换会话；只有仍在查看的本地会话才打开视图。
+    // 后台入口只记在发起调用的会话；主动展示仍需确认用户没有切走。
     const offPluginViewReveal = api.onPluginViewReveal((event) => {
       const state = useAppStore.getState();
+      const tab = pluginWorkPanelTab(event.pluginId, event.viewId);
+      if (event.background) {
+        state.openWorkPanelTabForSession(event.sessionId, tab, "background");
+        return;
+      }
       if (state.page !== "chat" || state.activeSessionId !== event.sessionId) return;
       if (isRemoteSession(state.sessions.find((session) => session.id === event.sessionId))) return;
       state.openWorkPanelTabForSession(event.sessionId, {
-        ...pluginWorkPanelTab(event.pluginId, event.viewId),
+        ...tab,
         ...(event.location ? { location: event.location, openRequest: newPluginViewOpenIntent() } : {}),
       });
     });
@@ -1220,7 +1229,8 @@ export function useAppShellRuntime() {
         shortcutPlatform,
       ).join(shortcutPlatform === "darwin" ? "" : "+")
     : "";
-  const workPanelToggleLabel = t("nav.toggleWorkPanel");
+  const showTerminalHint = Boolean(terminalTitle && !presentedWorkPanelOpen && !subagentPanelOpen);
+  const workPanelToggleLabel = showTerminalHint ? `${t("nav.toggleWorkPanel")} · ${terminalTitle}` : t("nav.toggleWorkPanel");
   const workPanelToggleTooltip = workPanelToggleShortcut
     ? `${workPanelToggleLabel} ${workPanelToggleShortcut}`
     : workPanelToggleLabel;
@@ -1238,6 +1248,7 @@ export function useAppShellRuntime() {
     subagentPanelOpen,
     closeSubagentPanel,
     workPanelOpen,
+    showTerminalHint,
     searchOpen,
     setSearchOpen,
     sidebarCollapsed,

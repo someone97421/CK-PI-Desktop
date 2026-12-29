@@ -36,6 +36,7 @@ import {
   type WorkPanelReservationState,
 } from "../work-panel-window";
 import { readWindowState, writeWindowState } from "../window-preferences";
+import { isWindowPinned } from "../window-pin";
 import { suppressLinuxFramelessSystemMenu } from "../frameless-system-menu";
 import { installEditableContextMenu } from "../application-menu";
 import { readAppearanceIconPath } from "../appearance-media";
@@ -947,8 +948,10 @@ export async function createWindow({
       return;
     }
     const electronBounds = window.getBounds();
-    const cg = readCgBounds();
-    if (!cg && cgHelperAvailable) missingCgStreak += 1;
+    // 手动置顶会改变窗口层级，不能把 CG 查不到窗口误判成被台前调度收起。
+    const pinned = isWindowPinned(window);
+    const cg = pinned ? null : readCgBounds();
+    if (!pinned && !cg && cgHelperAvailable) missingCgStreak += 1;
     else missingCgStreak = 0;
     const minimumRecoveryWidth = Math.min(
       windowMinWidth,
@@ -971,8 +974,7 @@ export async function createWindow({
         screen.getDisplayMatching(electronBounds).workArea,
       );
       window.setMinimumSize(minimum.width, minimum.height);
-      // Prefer normal layer so CG helpers and Stage Manager stay stable.
-      window.setAlwaysOnTop(false);
+      if (!pinned) window.setAlwaysOnTop(false);
       window.show();
       window.focus();
       window.moveTop();
@@ -994,7 +996,7 @@ export async function createWindow({
       windowState.workPanelUserMovePending = false;
       applyWorkPanelReservation();
       // Only macOS runs the watchdog that releases this temporary recovery pin.
-      if (process.platform === "darwin" && (shelved || electronTiny)) {
+      if (!pinned && process.platform === "darwin" && (shelved || electronTiny)) {
         window.setAlwaysOnTop(true, "floating");
         pinUntil = Date.now() + 4000;
       } else {
@@ -1169,9 +1171,10 @@ export async function createWindow({
     }
     if (window.isMinimized() || !window.isVisible()) return;
     ensureStableBounds(false);
-    if (Date.now() > pinUntil) {
+    if (pinUntil > 0 && Date.now() > pinUntil) {
       try {
-        window.setAlwaysOnTop(false);
+        if (!isWindowPinned(window)) window.setAlwaysOnTop(false);
+        pinUntil = 0;
       } catch {
         // ignore
       }

@@ -10,6 +10,7 @@ import {
   WINDOW_MIN_WIDTH,
 } from "../electron/main/work-panel-window.ts";
 import { readMainModule } from "./helpers/source-contracts.mjs";
+import { isWindowPinned, toggleWindowPin } from "../electron/main/window-pin.ts";
 
 const source = await readMainModule("bootstrap/window.ts");
 // Execute the production recovery, event wiring and watchdog without booting Electron.
@@ -34,6 +35,7 @@ function createRecoveryWindow(platform, { tiny = false, visible = true, minimize
     getBounds: () => ({ ...bounds }),
     restore: () => { minimized = false; calls.push("restore"); },
     setMinimumSize: () => calls.push("minimum"),
+    isAlwaysOnTop: () => topmost,
     setAlwaysOnTop: (value) => { topmost = value; calls.push(value ? "pin" : "unpin"); },
     show: () => { visible = true; calls.push("show"); },
     hide: () => { visible = false; calls.push("hide"); },
@@ -55,6 +57,7 @@ function createRecoveryWindow(platform, { tiny = false, visible = true, minimize
     windowMinHeight: 560,
     windowBoundsSettleMs: 300,
     isLiveWindow: () => true,
+    isWindowPinned,
     screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) },
     clampMinimumSizeToWorkArea,
     emptyWorkPanelReservationState,
@@ -100,7 +103,30 @@ test("macOS 定时检查保留用户收窄后的窗口", () => {
   }
 });
 
+test("macOS 恢复窗口时临时置顶不点亮图钉，手动置顶后不被定时清理", () => {
+  const app = createRecoveryWindow("darwin", { tiny: true });
+  app.window.emit("show");
+  assert.equal(app.topmost, true);
+  assert.equal(isWindowPinned(app.window), false);
+  toggleWindowPin(app.window);
+  app.advance(9000);
+  assert.equal(app.topmost, true);
+  assert.equal(isWindowPinned(app.window), true);
+});
+
 for (const platform of ["win32", "linux", "darwin"]) {
+  test(`${platform}: 恢复窗口保留手动置顶，再点图钉取消`, () => {
+    const app = createRecoveryWindow(platform, { tiny: true });
+    toggleWindowPin(app.window);
+    app.window.emit("restore");
+    app.advance(9000);
+    assert.equal(app.topmost, true);
+    assert.equal(app.calls.includes("unpin"), false);
+    toggleWindowPin(app.window);
+    assert.equal(app.topmost, false);
+    assert.equal(isWindowPinned(app.window), false);
+  });
+
   for (const event of ["show", "focus", "restore"]) {
     test(`${platform}: ${event} recovers tiny geometry with platform-owned pin cleanup`, () => {
       const app = createRecoveryWindow(platform, { tiny: true });

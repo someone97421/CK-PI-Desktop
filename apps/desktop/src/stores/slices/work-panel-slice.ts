@@ -14,6 +14,7 @@ import {
   closeWorkPanelTabState,
   createWorkPanelFileRequest,
   emptyWorkPanelContext,
+  ensureWorkPanelEntry,
   fileWorkPanelTab,
   newWorkPanelTab,
   normalizeWorkPanelFilePath,
@@ -262,11 +263,12 @@ export function createWorkPanelSlice({
     state.openWorkPanel();
   },
 
-  openWorkPanelTabForSession: (sessionId, tab) => {
+  openWorkPanelTabForSession: (sessionId, tab, mode) => {
     if (!sessionId) return;
     const current = get();
     const session = current.sessions.find((item) => item.id === sessionId);
     if (isRemoteSession(session) || sessionId.startsWith("remote:")) {
+      if (mode === "background") return;
       // A remote session has no local tab strip: a file open becomes a
       // read-only preview request for the remote workspace view. Tool and
       // plugin surfaces stay local-only, so their tabs stay closed as before.
@@ -293,6 +295,14 @@ export function createWorkPanelSlice({
       const context = affectsVisibleSession
         ? currentWorkPanelContext(state)
         : state.workPanelContexts[sessionId] ?? emptyWorkPanelContext();
+      if (mode === "background") {
+        const next = ensureWorkPanelEntry(context, tab);
+        if (next === context) return state;
+        return {
+          workPanelContexts: { ...state.workPanelContexts, [sessionId]: next },
+          ...(affectsVisibleSession ? { workPanelTabs: next.tabs, activeWorkPanelTabId: next.activeTabId } : {}),
+        };
+      }
       const next = openWorkPanelTabState(
         {
           tabs: context.tabs,

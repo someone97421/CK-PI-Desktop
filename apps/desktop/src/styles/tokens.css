@@ -225,8 +225,8 @@
   --ds-preview-action-lane-width: calc(
     2 * var(--ds-work-panel-toggle-size) + 4px + 8px
   );
-  /* Keep an 8px visual buffer between work-panel actions and window chrome. */
-  --ds-window-controls-width: 120px;
+  /* 四个 32px 按钮、三个 4px 间隔、两侧各 8px。 */
+  --ds-window-controls-width: 156px;
   /* macOS traffic lights sit at the window's top-left. Their footprint is
      native geometry, injected at boot from @pi-desktop/shared (window-chrome.ts)
      so it cannot drift from the position electron/main/bootstrap/window.ts

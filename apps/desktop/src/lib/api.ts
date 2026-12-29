@@ -3,6 +3,7 @@ import type { FileHostingTestInput, FileHostingTestResult } from "@pi-desktop/sh
 import { fileHostingWriteError, isAppearanceSettings, isProviderRetryCount, normalizeAppearance, normalizeFileHostingSettings, normalizeSidebarModulePreferences, readProviderRetryCount, sidebarModulesWriteError, withoutRetiredSettings } from "@pi-desktop/shared";
 import { resolveLocale } from "@pi-desktop/i18n";
 import type { RequestWait } from "../../shared/request-wait";
+import type { SessionExportFile, SessionExportHistory } from "../../shared/session-export";
 import type { ReviewContextLines, ReviewContextResult, ReviewTurnsPage, ReviewChangesPage } from "@pi-desktop/shared";
 type ClipboardDirectoryPaste = {
   items: Array<{ kind: "directory"; path: string; name: string } | { kind: "file"; name: string }>;
@@ -862,6 +863,8 @@ export const api = {
       ...result,
       session: normalizeSessionDetail(result.session),
     })),
+  readSessionExport: (id: string) => invoke<SessionExportHistory>(IPC.invoke.sessionExportRead, id),
+  saveSessionExport: (file: SessionExportFile) => invoke<boolean>(IPC.invoke.sessionExportSave, file),
   listSessionCollaborations: () => invoke<import("@pi-desktop/shared").SessionCollaborationList>(IPC.invoke.sessionCollaborationList),
   getSessionCollaboration: (sessionId: string) =>
     invoke<SessionCollaborationSummary>(IPC.invoke.sessionCollaboration, { sessionId }),
@@ -1954,7 +1957,7 @@ export const api = {
       { theme, color, cornerRadius },
     ),
   windowControl: (action: WindowControlAction) =>
-    invoke<{ maximized: boolean; macosWindowTranslucency: boolean }>(
+    invoke<{ maximized: boolean; fullScreen: boolean; alwaysOnTop: boolean; macosWindowTranslucency: boolean }>(
       IPC.invoke.windowControl,
       { action },
     ),
@@ -2075,9 +2078,7 @@ export const api = {
     );
   },
   /**
-   * A plugin asked to show one of its own views in a session's work panel
-   * (`pi.ui.revealView`). The shell owns tabs, so it opens the tab for the
-   * session the main process already validated as the active one.
+   * 插件主动展示视图时只处理当前会话；宿主也可为调用工具的会话静默补上标签。
    */
   onPluginViewReveal: (
     listener: (event: {
@@ -2085,6 +2086,7 @@ export const api = {
       viewId: string;
       sessionId: string;
       location?: string;
+      background?: boolean;
     }) => void,
   ) => {
     if (!window.piDesktop?.on) return () => undefined;
@@ -2094,6 +2096,7 @@ export const api = {
         viewId?: unknown;
         sessionId?: unknown;
         location?: unknown;
+        background?: unknown;
       };
       if (
         typeof event?.pluginId !== "string" ||
@@ -2106,6 +2109,7 @@ export const api = {
         pluginId: event.pluginId,
         viewId: event.viewId,
         sessionId: event.sessionId,
+        ...(event.background === true ? { background: true } : {}),
         ...(typeof event.location === "string" && event.location ? { location: event.location } : {}),
       });
     });

@@ -55,7 +55,19 @@ export function delegateThinkingLevel(message: UiMessage): ThinkingLevel | undef
   return value as ThinkingLevel;
 }
 
-/**
- * Copies a run row's command from its head. The expanded body holds only the
- * output, so this is the one place the command can be taken from (D226).
- */
+export type GeneratedImageRef = { path: string; mimeType?: string; index: number };
+
+/** 卡片和导出使用相同的成功结果，不把失败项或生成参数当作图片。 */
+export function generatedImageResults(message: UiMessage) {
+  const payload = toolResultPayload(message);
+  const record = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
+  const results = record?.kind === "generated-images" && Array.isArray(record.results) ? record.results : [];
+  const images: GeneratedImageRef[] = results.flatMap((raw, index) => {
+    if (!raw || typeof raw !== "object") return [];
+    const item = raw as Record<string, unknown>;
+    return item.status === "succeeded" && typeof item.path === "string"
+      ? [{ path: item.path, index, mimeType: typeof item.mimeType === "string" ? item.mimeType : undefined }]
+      : [];
+  });
+  return { record, results, images };
+}

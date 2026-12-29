@@ -31,6 +31,7 @@ import {
 } from "../lib/sidebar-floating-menu";
 import { useTranslation } from "react-i18next";
 import { api } from "../lib/api";
+import { exportFormats, type ExportFormat } from "../../shared/session-export";
 import { formatSessionBytes, notifySessionStorageUpdated } from "../lib/session-storage";
 import { formatSessionLastReplyDate } from "../lib/sidebar-session-date";
 import { SessionHoverCard } from "../features/sessions/SessionHoverCard";
@@ -115,6 +116,7 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconCopy,
+  IconDownload,
   IconCircleAlert,
   IconNewSession,
   IconFolder,
@@ -1407,6 +1409,17 @@ export function Sidebar({
     }
   };
 
+  const exportConversation = async (session: SessionSummary, format: ExportFormat) => {
+    showToast(t("nav.exportingSession"));
+    try {
+      const { exportSession } = await import("../lib/session-export");
+      const saved = await exportSession(session, taskTitle(session.title), format, i18n.language.startsWith("zh"));
+      if (saved) showToast(t("nav.exportedSession", { format: exportFormats[format] }), { variant: "success" });
+    } catch (error) {
+      reportError(t("nav.exportSessionFailed", { reason: error instanceof Error ? error.message : String(error) }));
+    }
+  };
+
   const copyConversationId = async (session: SessionSummary) => {
     try {
       await navigator.clipboard.writeText(session.id);
@@ -1743,6 +1756,18 @@ export function Sidebar({
               }),
             ],
           }),
+          ...(!isRemoteSession(session) && document.documentElement.dataset.webRemote !== "true"
+            ? [sidebarMenuSubmenu({
+                id: "session-export",
+                label: t("nav.exportAs"),
+                icon: <IconDownload size={14} />,
+                items: (["md", "pdf", "json"] as const).map((format) => sidebarMenuAction({
+                  id: `export-${format}`,
+                  label: exportFormats[format],
+                  onSelect: () => void exportConversation(session, format),
+                })),
+              })]
+            : []),
           ...(settings?.developerMode === true && !isRemoteSession(session)
             ? [
                 sidebarMenuAction({
@@ -1805,6 +1830,7 @@ export function Sidebar({
       copyConversationId,
       copySessionPath,
       copySessionLink,
+      exportConversation,
       forkSession,
       openSessionPath,
       requestDeleteSession,

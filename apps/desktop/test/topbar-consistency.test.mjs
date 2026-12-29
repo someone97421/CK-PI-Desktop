@@ -25,7 +25,7 @@ test("window chrome reserves the same titlebar height and native control band", 
   const controls = styleBlock("\\.window-controls");
   assert.match(controls, /height:\s*var\(--ds-toolbar-height\);/);
   assert.match(controls, /width:\s*var\(--ds-window-controls-width\);/);
-  assert.match(stylesSource, /--ds-window-controls-width:\s*120px;/);
+  assert.match(stylesSource, /--ds-window-controls-width:\s*156px;/);
   assert.match(stylesSource, /--ds-toolbar-height:\s*46px;/);
 });
 

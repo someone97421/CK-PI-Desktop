@@ -1,4 +1,6 @@
-import { app, shell } from "electron";
+import { app, BrowserWindow, shell } from "electron";
+import { readExportHistory, saveSessionExport } from "../session-export";
+import type { SessionExportFile } from "../../../shared/session-export";
 import type { ModeCatalogService } from "../runtime/mode-catalog";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { mkdirSync } from "node:fs";
@@ -407,6 +409,19 @@ export function registerSessionIpc({
       };
     },
   );
+  registrar.handleWithEvent(IPC.invoke.sessionExportRead, async (event, id: string) => {
+    registrar.assertMainWindowSender(event);
+    const currentHost = getHost();
+    if (!currentHost) throw new Error("host unavailable");
+    const pending = await persistenceOutbox.pendingMessages(id);
+    return readExportHistory(currentHost, id, pending);
+  });
+  registrar.handleWithEvent(IPC.invoke.sessionExportSave, async (event, file: SessionExportFile) => {
+    registrar.assertMainWindowSender(event);
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    if (!owner) throw new Error("main window unavailable");
+    return saveSessionExport(owner, file);
+  });
   handle(
     IPC.invoke.sessionGet,
     async (

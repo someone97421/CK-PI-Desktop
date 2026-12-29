@@ -12,6 +12,8 @@ const {
   pluginWorkPanelTab,
   toolWorkPanelTab,
 } = await import("../src/lib/work-panel-tabs.ts");
+const { TERMINAL_VIEW, hasTerminalSession } = await import("../shared/terminal-view.ts");
+const terminal = pluginWorkPanelTab(TERMINAL_VIEW.pluginId, TERMINAL_VIEW.viewId);
 
 const projectView = {
   pluginId: "example",
@@ -66,6 +68,46 @@ function setup(overrides = {}) {
   };
   return { get, set, select };
 }
+
+test("仅实际存在终端会话的成功结果补入口", () => {
+  assert.ok(hasTerminalSession({ ok: true, sessionId: "pty-1" }));
+  assert.ok(hasTerminalSession({ ok: true, sessions: [{ id: "pty-1" }] }));
+  for (const result of [null, { ok: false, sessionId: "pty-1" }, { ok: true, sessions: [] },
+    { ok: true, sessionId: "pty-1", closed: true }, { ok: true, sessionId: "*", closed: 0 }, { ok: true, settings: {} }]) {
+    assert.equal(hasTerminalSession(result), false);
+  }
+});
+
+test("助手使用终端只补一个标签，收起时不展开，打开时不切走当前文件", () => {
+  const { get } = setup({ workPanelRevealNonce: 0 });
+  get().openWorkPanelTabForSession("A", terminal, "background");
+  get().openWorkPanelTabForSession("A", terminal, "background");
+  assert.deepEqual(get().workPanelTabs, [terminal]);
+  assert.equal(get().workPanelOpen, false);
+  assert.equal(get().workPanelRevealNonce, 0);
+  get().openWorkPanel();
+  assert.equal(get().activeWorkPanelTabId, terminal.id);
+  get().closeWorkPanelTab(terminal.id);
+  const file = fileWorkPanelTab("src/App.tsx");
+  get().openWorkPanelTab(file);
+  const { workPanelFileRequest, workPanelRevealNonce } = get();
+  get().openWorkPanelTabForSession("A", terminal, "background");
+  assert.deepEqual(get().workPanelTabs, [file, terminal]);
+  assert.equal(get().activeWorkPanelTabId, file.id);
+  assert.equal(get().workPanelFileRequest, workPanelFileRequest);
+  assert.equal(get().workPanelRevealNonce, workPanelRevealNonce);
+});
+
+test("后台终端归调用方会话，切回时仍收起，不给远程主机会话添加本机入口", () => {
+  const { get, select } = setup();
+  get().openWorkPanelTabForSession("B", terminal, "background");
+  get().openWorkPanelTabForSession("remote:other", terminal, "background");
+  assert.deepEqual(get().workPanelTabs, []);
+  assert.equal(get().workPanelContexts["remote:other"], undefined);
+  select("B");
+  assert.deepEqual(get().workPanelTabs, [terminal]);
+  assert.equal(get().workPanelOpen, false);
+});
 
 test("closing the final tab collapses the panel and keeps the width preference", () => {
   const { get } = setup();

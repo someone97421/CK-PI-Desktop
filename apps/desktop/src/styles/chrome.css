@@ -980,6 +980,17 @@
   height: 15px;
 }
 
+.app-work-panel-toggle-icon[data-terminal]::after {
+  content: "";
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ds-accent);
+}
+
 .app-work-panel-toggle-icon > svg {
   position: absolute;
   inset: 0;
@@ -1010,7 +1021,7 @@
  * title's offset from it, so the two can never drift apart. */
 :root[data-platform="darwin"] {
   --ds-window-lead-inset: calc(
-    var(--ds-traffic-light-edge) + var(--ds-traffic-light-gap)
+    (var(--ds-traffic-light-edge) + 38px) * var(--ds-native-scale, 1) + var(--ds-traffic-light-gap)
   );
 }
 
@@ -1035,16 +1046,7 @@
  */
 .conversation-topbar .ct-lead {
   position: absolute;
-  /*
-   * The title's edge is `padding-left`; this button must stay exactly 36px to
-   * its left (28px button + .ct-left's 8px gap) at EVERY frame, not just at the
-   * two endpoints. Deriving `left` from the same inset keeps both ranges
-   * identical (112px on darwin, 36px elsewhere), so the pair interpolates in
-   * lockstep. Offsetting instead of transitioning 12px->88px matters: that range
-   * is only 76px against padding's 112px, and the icon drifts onto the title
-   * mid-flight. Expanded it lands off the pane's left edge, where it is
-   * invisible anyway, and slides in rather than materialising over the title.
-   */
+  /* 和标题共用窗口左侧留白，确保展开、收起时两者间距一致。 */
   left: calc(var(--ct-lead-inset) - 36px);
   top: 0;
   bottom: 0;
@@ -1346,6 +1348,21 @@
   }
 }
 
+.window-pin-mac {
+  position: fixed;
+  top: 0;
+  left: calc(var(--ds-traffic-light-edge) + 6px);
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  height: var(--ds-toolbar-height);
+  zoom: var(--ds-native-scale, 1);
+}
+
+:root[data-fullscreen="true"] .window-pin-mac {
+  display: none;
+}
+
 .window-controls {
   --window-drag-region: no-drag;
   -webkit-app-region: no-drag;
@@ -1426,6 +1443,15 @@
 
 .window-control-btn svg {
   flex: none;
+}
+
+.window-control-pin[aria-pressed="true"] {
+  color: var(--ds-accent);
+  background: color-mix(in oklab, var(--ds-accent) 12%, transparent);
+}
+
+.window-control-pin[aria-pressed="true"] svg {
+  fill: currentColor;
 }
 
 .window-control-btn.window-control-close:hover {

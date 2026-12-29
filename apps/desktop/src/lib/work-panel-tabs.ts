@@ -72,6 +72,12 @@ export function emptyWorkPanelContext(): WorkPanelContext {
   return { open: false, tabs: [], activeTabId: null, fileRequest: null };
 }
 
+/** 仅补入口，不展开面板、不切换已有标签，也不重放打开请求。 */
+export function ensureWorkPanelEntry(context: WorkPanelContext, tab: WorkPanelTab): WorkPanelContext {
+  if (context.tabs.some((existing) => existing.id === tab.id)) return context;
+  return { ...context, tabs: [...context.tabs, tab], activeTabId: context.activeTabId ?? tab.id };
+}
+
 export function switchWorkPanelContextState(
   contexts: Record<string, WorkPanelContext>,
   currentSessionId: string | undefined,

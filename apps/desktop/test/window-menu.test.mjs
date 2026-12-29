@@ -220,7 +220,9 @@ test("Windows and Linux use menu-free frameless chrome with window controls", ()
     stylesSource,
     /\.window-controls\s*\{[^}]*border-bottom:/s,
   );
-  assert.match(stylesSource, /--ds-window-controls-width:\s*120px;/);
+  assert.match(stylesSource, /--ds-window-controls-width:\s*156px;/);
+  assert.match(controlsSource, /windowControl\("toggleAlwaysOnTop"\)/);
+  assert.match(controlsSource, /\{pin\}[\s\S]*?windowControl\("minimize"\)/);
   assert.match(
     stylesSource,
     /:root\[data-platform="win32"\] \.main-titlebar,[\s\S]*:root\[data-platform="linux"\] \.settings-titlebar\s*\{[^}]*right:\s*var\(--ds-window-controls-width\);/,

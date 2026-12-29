@@ -73,6 +73,7 @@ export function AppShell() {
     subagentPanelOpen,
     closeSubagentPanel,
     workPanelOpen,
+    showTerminalHint,
     searchOpen,
     setSearchOpen,
     sidebarCollapsed,
@@ -352,7 +353,7 @@ export function AppShell() {
               disabled={!activeSessionId && !presentedWorkPanelOpen && !workPanelExiting}
               onClick={togglePresentedWorkPanel}
             >
-              <span className="app-work-panel-toggle-icon" aria-hidden>
+              <span className="app-work-panel-toggle-icon" data-terminal={showTerminalHint || undefined} aria-hidden>
                 <IconPanel size={15} />
                 <IconPanelOpen size={15} />
               </span>

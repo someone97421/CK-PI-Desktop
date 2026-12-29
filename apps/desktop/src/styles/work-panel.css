@@ -171,9 +171,7 @@
   margin-right: var(--ds-window-controls-width);
 }
 
-/* The header is a clipped tab strip plus a fixed add trigger. On Windows/Linux
-   the shared control lane and 120px margin reserve the toggle and native
-   controls without allowing the strip to claim either hit target. */
+/* 标签栏可裁剪，但不能侵占面板开关和窗口控制按钮的点击区域。 */
 .work-panel-tab-strip-wrap {
   display: flex;
   min-width: 0;
