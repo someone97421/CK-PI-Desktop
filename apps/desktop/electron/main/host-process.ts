@@ -10,7 +10,7 @@ import {
   GlibcUnsupportedError,
   glibcMissingSymbol,
 } from "./linux-glibc";
-import { DbSchemaTooNewError, parseSchemaTooNew } from "./host-boot-diagnostics";
+import { DatabaseStartupError, DbSchemaTooNewError, parseSchemaTooNew } from "./host-boot-diagnostics";
 import { redactValue } from "./logger";
 import { getModuleDirectory } from "./module-path";
 import { resolveHostBinary } from "./host-binary";
@@ -90,7 +90,9 @@ function fallbackStderrLogger(text: string): void {
  * boot refusals the renderer phrases.
  */
 export class HostProcess extends RuntimeHostProcess {
-  constructor(dataDir: string, onStderr?: StderrHandler) {
+  databaseFailure?: DatabaseStartupError;
+
+  constructor(dataDir: string, onStderr?: StderrHandler, reopenDatabase = false) {
     const builtinPlugins = resolveBuiltinPluginsDir();
     super({
       binaryPath: resolveHostBinary(),
@@ -100,10 +102,13 @@ export class HostProcess extends RuntimeHostProcess {
       // host-core simply reconciles its registry against it (ADR 0105).
       env: {
         PI_DESKTOP_ELECTRON_PID: String(process.pid),
+        PI_DESKTOP_REOPEN_DB: reopenDatabase ? "1" : undefined,
         ...(builtinPlugins ? { PI_DESKTOP_BUILTIN_PLUGINS_DIR: builtinPlugins } : {}),
       },
       onStderr: onStderr ?? fallbackStderrLogger,
       diagnoseFailure: diagnoseHostFailure,
     });
+    // 先于运行时的退出监听器记录原因，握手失败和退出回调共用一次判定。
+    this.onExit(({ code }) => { this.databaseFailure = DatabaseStartupError.fromExit(code); });
   }
 }

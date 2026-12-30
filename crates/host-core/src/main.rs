@@ -64,6 +64,44 @@ use crate::state::AppState;
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+// 与桌面端 host-boot-diagnostics.ts 对应。退出码不受 stderr 分块、截断或退出时序影响。
+fn database_exit_code(error: &anyhow::Error) -> Option<i32> {
+    use rusqlite::ErrorCode;
+    if error.is::<db::UnexpectedDatabaseVersion>() {
+        return Some(82);
+    }
+    let rusqlite::Error::SqliteFailure(failure, _) = error.downcast_ref::<rusqlite::Error>()?
+    else {
+        return None;
+    };
+    match failure.code {
+        ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase => Some(81),
+        ErrorCode::CannotOpen
+        | ErrorCode::SystemIoFailure
+        | ErrorCode::ReadOnly
+        | ErrorCode::DiskFull => Some(82),
+        _ => None,
+    }
+}
+
+fn open_state(data_dir: &std::path::Path, restarting: bool) -> anyhow::Result<AppState> {
+    // 先打开原库，再创建辅助目录，不能在消失的挂载点下重新铺一套目录。
+    let existing = restarting
+        .then(|| db::Database::reopen_in_dir(data_dir))
+        .transpose()?;
+    std::fs::create_dir_all(data_dir.join("logs"))?;
+    std::fs::create_dir_all(data_dir.join("plugins/installed"))?;
+    std::fs::create_dir_all(data_dir.join("plugins/data"))?;
+    std::fs::create_dir_all(data_dir.join("plugins/market"))?;
+    std::fs::create_dir_all(data_dir.join("plugins/cache/download"))?;
+    std::fs::create_dir_all(data_dir.join("cache"))?;
+    std::fs::create_dir_all(data_dir.join("scratch"))?;
+    match existing {
+        Some(db) => AppState::from_database(data_dir, db),
+        None => AppState::open(data_dir),
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
@@ -102,16 +140,17 @@ async fn main() -> anyhow::Result<()> {
                 .join(".pi-desktop")
         });
 
-    std::fs::create_dir_all(&data_dir)?;
-    std::fs::create_dir_all(data_dir.join("logs"))?;
-    std::fs::create_dir_all(data_dir.join("plugins/installed"))?;
-    std::fs::create_dir_all(data_dir.join("plugins/data"))?;
-    std::fs::create_dir_all(data_dir.join("plugins/market"))?;
-    std::fs::create_dir_all(data_dir.join("plugins/cache/download"))?;
-    std::fs::create_dir_all(data_dir.join("cache"))?;
-    std::fs::create_dir_all(data_dir.join("scratch"))?;
-
-    let state = Arc::new(Mutex::new(AppState::open(&data_dir)?));
+    let restarting = std::env::var_os("PI_DESKTOP_REOPEN_DB").is_some();
+    let state = match open_state(&data_dir, restarting) {
+        Ok(state) => Arc::new(Mutex::new(state)),
+        Err(error) => {
+            if let Some(code) = database_exit_code(&error) {
+                eprintln!("数据库启动失败：{error:#}");
+                std::process::exit(code);
+            }
+            return Err(error);
+        }
+    };
     tracing::info!(path = %data_dir.display(), "host-core starting");
     {
         // Sweep orphaned session scratch dirs left behind by crashes or

@@ -4054,6 +4054,9 @@ sklm: {
     fatal: "无法连接本地服务",
     unsupportedGlibc:
       "当前 Linux 构建需要 glibc 2.35 或更高版本（Ubuntu 22.04、Debian 12、Fedora 36+）。",
+    dbStartupFailed: "无法打开本地数据库",
+    dbCorrupt: "数据库可能已损坏，已停止自动重试。请退出应用，保留 pi.sqlite 和同目录的 pi.sqlite-wal、pi.sqlite-shm（如有），在副本上修复。",
+    dbUnavailable: "无法访问原数据库，已停止自动重试。请退出应用，检查数据盘连接、原路径、可用空间和写入权限后重新打开。",
     dbSchemaTooNew:
       "当前这是一个助手比本地数据更旧（数据库 schema {{found}}，此版本仅支持 {{supported}}）。请安装上次打开这些数据的更新版本，或更高版本。",
     archMismatch:

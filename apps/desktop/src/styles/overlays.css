@@ -665,6 +665,18 @@
   color: var(--ds-text-primary);
   white-space: nowrap;
 }
+.backend-banner.database-failure {
+  width: min(640px, calc(100% - 24px));
+  box-sizing: border-box;
+  flex-wrap: wrap;
+  padding-block: 12px;
+  border-radius: var(--radius-lg-plus);
+}
+.backend-banner.database-failure .backend-dot + span {
+  flex: 1 1 320px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .backend-banner .backend-dot {
   width: 8px;
   height: 8px;

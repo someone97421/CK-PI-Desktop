@@ -97,6 +97,7 @@ export function AppShell() {
     workPanelMaximized,
     toggleWorkPanelMaximize,
     backendDown,
+    databaseHint,
     archMismatch,
     setArchMismatch,
     showSplash,
@@ -131,6 +132,7 @@ export function AppShell() {
         onRetry={retryStartup}
         retrying={startupRetrying}
         down={backendDown}
+        databaseHint={databaseHint}
       />
     );
 
@@ -231,7 +233,7 @@ export function AppShell() {
 
                 {backendDown && (
                   <div
-                    className={`backend-banner no-drag ${backendDown.fatal ? "fatal" : "warn"}`}
+                    className={cx("backend-banner no-drag", backendDown.fatal ? "fatal" : "warn", databaseHint && "database-failure")}
                     role="status"
                   >
                     <span className="backend-dot" aria-hidden />
@@ -244,9 +246,18 @@ export function AppShell() {
                                 found: backendDown.schema?.found ?? "?",
                                 supported: backendDown.schema?.supported ?? "?",
                               })
-                            : t("status.fatal")
+                            : databaseHint ?? t("status.fatal")
                         : t("status.restarting")}
                     </span>
+                    {backendDown.message === "DB_CORRUPT" && (
+                      <button type="button" className="backend-action" onClick={() => {
+                        void api.openDataDirectory().catch((error) => {
+                          useAppStore.getState().showToast(String(error), { variant: "error" });
+                        });
+                      }}>
+                        {t("settings.storage.open")}
+                      </button>
+                    )}
                     {backendDown.fatal && (
                       <button
                         type="button"

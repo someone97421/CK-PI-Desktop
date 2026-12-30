@@ -151,15 +151,35 @@ impl Database {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
+        let conn = Connection::open(path).context("open sqlite")?;
+        Self::initialize(path, conn)
+    }
+
+    // 同一次桌面会话已经打开过当前版本的库。掉盘时不能重建目录、创建空库或触发旧库重置。
+    pub(crate) fn reopen_in_dir(data_dir: &Path) -> Result<Self> {
+        let path = data_dir.join("pi.sqlite");
+        let conn = Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .context("reopen sqlite")?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version != SCHEMA_VERSION {
+            return Err(super::UnexpectedDatabaseVersion(version).into());
+        }
+        Self::initialize(&path, conn)
+    }
+
+    fn initialize(path: &Path, conn: Connection) -> Result<Self> {
         let data_dir = match path.parent() {
             Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
             _ => std::path::PathBuf::from("."),
         };
-        let conn = Connection::open(path).context("open sqlite")?;
         conn.execute_batch(
             r#"
         PRAGMA journal_mode = WAL;
-        PRAGMA synchronous = NORMAL;
+        PRAGMA synchronous = FULL;
+        PRAGMA checkpoint_fullfsync = ON;
         PRAGMA foreign_keys = ON;
         PRAGMA busy_timeout = 5000;
         PRAGMA temp_store = MEMORY;

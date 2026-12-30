@@ -4123,6 +4123,9 @@ importConfirm: "Imported extensions run inside the agent process with the same a
     fatal: "Can't reach the local service",
     unsupportedGlibc:
       "This Linux build needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36+).",
+    dbStartupFailed: "Cannot open the local database",
+    dbCorrupt: "The database may be damaged. Automatic retries have stopped. Quit the app, keep pi.sqlite and any pi.sqlite-wal and pi.sqlite-shm files together, and repair a copy.",
+    dbUnavailable: "The original database is unavailable. Automatic retries have stopped. Quit the app and check the drive, path, free space and write permissions before reopening.",
     dbSchemaTooNew:
       "This this-is-a-agent is older than your local data (data schema {{found}}, this build supports {{supported}}). Install the newer this-is-a-agent that last opened this data, or a later version.",
     archMismatch:

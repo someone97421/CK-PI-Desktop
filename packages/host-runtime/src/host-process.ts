@@ -101,6 +101,7 @@ export class HostProcess {
   private closed = false;
   private exitNotified = false;
   private exitObserved = false;
+  private handshaking = false;
   private exitPromise: Promise<void>;
   private resolveExit!: () => void;
   private disposePromise?: Promise<void>;
@@ -216,6 +217,9 @@ export class HostProcess {
     intentional: boolean;
   }) {
     if (this.exitNotified) return;
+    // 握手写入可能先收到 EPIPE。此时不能用空退出码消耗一次性监听器，
+    // 否则真正的进程退出事件无法传达数据库等启动故障。
+    if (this.handshaking && !this.exitObserved) return;
     this.exitNotified = true;
     for (const h of this.exitHandlers) h(info);
     this.exitHandlers.clear();
@@ -408,7 +412,15 @@ export class HostProcess {
   }
 
   async handshake(): Promise<void> {
-    await this.call("app.handshake", { protocolVersion: PROTOCOL_VERSION });
+    this.handshaking = true;
+    try {
+      await this.call("app.handshake", { protocolVersion: PROTOCOL_VERSION });
+    } catch (error) {
+      if (this.closed && !this.exitObserved) await this.dispose();
+      throw error;
+    } finally {
+      this.handshaking = false;
+    }
   }
 
   async dispose(): Promise<void> {

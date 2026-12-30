@@ -126,7 +126,10 @@ impl AppState {
     }
 
     pub fn open(data_dir: &std::path::Path) -> Result<Self> {
-        let db = Database::open_in_dir(data_dir)?;
+        Self::from_database(data_dir, Database::open_in_dir(data_dir)?)
+    }
+
+    pub(crate) fn from_database(data_dir: &std::path::Path, db: Database) -> Result<Self> {
         crate::plugin_agent::recover_pending_saves(&db)?;
         if let Err(error) = crate::plugin_agent::sweep_workspaces(data_dir) {
             tracing::warn!(%error, "plugin agent workspace startup cleanup failed");

@@ -14,7 +14,7 @@ const privatePayload = "private text 中🙂\u2028\u2029";
 type Request = { id: string; method: string; params: { id?: string; sessionId?: string } };
 const frame = (value: unknown) => `${JSON.stringify(value)}\n`;
 
-function fixture() {
+function fixture(exitCode = 0) {
   const child = new childProcess.ChildProcess();
   const stdin = new PassThrough();
   const stdout = new PassThrough();
@@ -23,7 +23,7 @@ function fixture() {
   stdin.on("end", () => {
     stdout.end();
     stderr.end();
-    child.emit("exit", 0, null);
+    child.emit("exit", exitCode, null);
   });
   const requests: Request[] = [];
   stdin.setEncoding("utf8");
@@ -38,12 +38,24 @@ function fixture() {
     onStderr: () => {},
   });
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  return { host, stdout, requests, warn };
+  return { host, stdin, stdout, requests, warn };
 }
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
+});
+
+it.each([81, 82])("握手管道先断开时只通知一次真实退出码 %i", async (code) => {
+  const { host, stdin } = fixture(code);
+  const exits: Array<number | null> = [];
+  host.onExit((event) => exits.push(event.code));
+  const pending = host.handshake();
+  // 传输错误先到，清理时 stdin 的 end 事件才触发模拟进程退出。
+  stdin.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+  await expect(pending).rejects.toMatchObject({ errorCode: "HOST_UNAVAILABLE" });
+  expect(exits).toEqual([code]);
+  await host.dispose();
 });
 
 it("rejects only the matching session RPC and keeps the same child available", async () => {

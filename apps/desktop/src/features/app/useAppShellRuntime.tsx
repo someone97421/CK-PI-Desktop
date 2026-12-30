@@ -821,11 +821,15 @@ export function useAppShellRuntime() {
     const offPluginViewReveal = api.onPluginViewReveal((event) => {
       const state = useAppStore.getState();
       const tab = pluginWorkPanelTab(event.pluginId, event.viewId);
-      if (event.background) {
+      const currentChat = state.page === "chat" && state.activeSessionId === event.sessionId;
+      // 新终端可展开收起的面板，但不打断正在查看的内容或切换中的对话。
+      const keepPanel = tab.id === terminalTab.id && !event.location
+        && (!currentChat || state.selectingSessionId || state.workPanelOpen);
+      if (event.background || keepPanel) {
         state.openWorkPanelTabForSession(event.sessionId, tab, "background");
         return;
       }
-      if (state.page !== "chat" || state.activeSessionId !== event.sessionId) return;
+      if (!currentChat) return;
       if (isRemoteSession(state.sessions.find((session) => session.id === event.sessionId))) return;
       state.openWorkPanelTabForSession(event.sessionId, {
         ...tab,
@@ -1157,11 +1161,15 @@ export function useAppShellRuntime() {
   }, [ready]);
 
   const {
-    phase: startupPhase,
+    phase: watchdogPhase,
     waitedMs: startupWaitedMs,
     retry: retryStartup,
     retrying: startupRetrying,
   } = useStartupWatchdog(ready);
+  const databaseHint = backendDown?.message === "DB_CORRUPT"
+    ? t("status.dbCorrupt")
+    : backendDown?.message === "DB_UNAVAILABLE" ? t("status.dbUnavailable") : undefined;
+  const startupPhase = !ready && databaseHint ? "stalled" : watchdogPhase;
   const startupAnimation = useStartupAnimation(ready);
   // Whether a boot surface still stands between the user and the shell. The
   // reveal is deliberately outside it: the mask is already transparent to input
@@ -1264,6 +1272,7 @@ export function useAppShellRuntime() {
     workPanelMaximized,
     toggleWorkPanelMaximize,
     backendDown,
+    databaseHint,
     archMismatch,
     setArchMismatch,
     showSplash,

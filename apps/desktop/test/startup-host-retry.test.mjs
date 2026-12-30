@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
+import { DatabaseStartupError } from "../electron/main/host-boot-diagnostics.ts";
 
 const source = await readFile(new URL("../electron/main/runtime/lifecycle.ts", import.meta.url), "utf8");
 const ast = ts.createSourceFile("lifecycle.ts", source, ts.ScriptTarget.Latest, true);
@@ -86,6 +87,7 @@ function recoveryFixture() {
     mkdirSync() {}, join() {}, APP_NAME: "fixture", APP_VERSION: "0", PROTOCOL_VERSION: 11,
     ErrorCodes: { HOST_UNAVAILABLE: "HOST_UNAVAILABLE", AGENT_UNAVAILABLE: "AGENT_UNAVAILABLE" },
     IPC: { event: { hostStatus: "status", pluginChanged: "plugin" } },
+    DatabaseStartupError, detectRuntimeArch: () => ({ mismatch: false }),
     syncPluginDisplayLocale: async () => {}, schemaTooNewOf: () => null, isGlibcUnsupportedError: () => false,
   };
   const body = ts.transpileModule(lifecycle.getText(ast).replace(/^export /, ""), {
@@ -98,6 +100,7 @@ function recoveryFixture() {
     sendToRenderer: (channel, value) => { if (channel === "status") events.push(value); },
     startHost: async () => {
       calls.push("start-host");
+      if (controls.databaseFailure) throw controls.databaseFailure;
       state.host = { isAvailable: () => true, call: async (method) => { calls.push(method); return {}; } };
     },
     startSidecar: async () => {
@@ -112,6 +115,26 @@ function recoveryFixture() {
   runtime.observePower(power);
   return { runtime, power, state, calls, events, controls };
 }
+
+test("数据库损坏与存储不可用均停止重启，冷启动和运行中给出一致的提示", async () => {
+  assert.equal(DatabaseStartupError.fromExit(1), undefined);
+  assert.equal(DatabaseStartupError.fromExit(null), undefined);
+  for (const [code, message] of [[81, "DB_CORRUPT"], [82, "DB_UNAVAILABLE"]]) {
+    const { runtime, state, calls, events, controls } = recoveryFixture();
+    const failure = DatabaseStartupError.fromExit(code);
+    const status = { ok: false, component: "host", fatal: true, message };
+    assert.deepEqual(runtime.bootHostStatus(failure), status);
+    await runtime.bootBackends();
+    calls.length = 0;
+    state.host = null;
+    controls.databaseFailure = failure;
+    await runtime.superviseRestart("host");
+    controls.now += 120_001;
+    await assert.rejects(runtime.ensurePromptRuntime(), { errorCode: "HOST_UNAVAILABLE" });
+    assert.deepEqual(calls, ["start-host"]);
+    assert.deepEqual(events, [status]);
+  }
+});
 
 test("锁屏不干扰进程，唤醒与发送共享一次恢复，不重放任务", async () => {
   const { runtime, power, state, calls, events } = recoveryFixture();

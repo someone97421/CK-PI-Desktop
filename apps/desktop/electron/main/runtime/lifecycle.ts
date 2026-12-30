@@ -12,6 +12,7 @@ import {
 import { isGlibcUnsupportedError, GLIBC_UNSUPPORTED_STATUS } from "../linux-glibc";
 import {
   DB_SCHEMA_TOO_NEW_STATUS,
+  DatabaseStartupError,
   detectRuntimeArch,
   schemaTooNewOf,
 } from "../host-boot-diagnostics";
@@ -96,6 +97,10 @@ export function createRuntimeLifecycle({
         schema,
       };
     }
+    if (error instanceof DatabaseStartupError) {
+      logger.app("runtime", "error", "database startup failed", { data: error.status });
+      return { ok: false, component: kind, fatal: true, message: error.status };
+    }
     if (isGlibcUnsupportedError(error)) {
       logger.app("runtime", "error", "linux glibc is below the packaged host floor", {
         code: ErrorCodes.HOST_UNAVAILABLE,
@@ -140,7 +145,8 @@ export function createRuntimeLifecycle({
         throw new Error(`${kind} exited during restart`);
       }
     },
-    isUnrecoverable: (error) => Boolean(schemaTooNewOf(error)) || isGlibcUnsupportedError(error),
+    isUnrecoverable: (error) => Boolean(schemaTooNewOf(error)) || isGlibcUnsupportedError(error)
+      || error instanceof DatabaseStartupError,
     isShuttingDown: isQuitting,
     onEvent: (event) => {
       const { kind } = event;
@@ -261,6 +267,8 @@ export function createRuntimeLifecycle({
       if (schema) {
         status.message = DB_SCHEMA_TOO_NEW_STATUS;
         status.schema = schema;
+      } else if (bootError instanceof DatabaseStartupError) {
+        status.message = bootError.status;
       } else if (isGlibcUnsupportedError(bootError)) {
         status.message = GLIBC_UNSUPPORTED_STATUS;
       } else {

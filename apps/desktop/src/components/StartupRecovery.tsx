@@ -29,6 +29,7 @@ export function StartupRecovery({
   onRetry,
   retrying,
   down,
+  databaseHint,
 }: {
   phase: StartupPhase;
   /** Waited time, read when the report is copied — never during render. */
@@ -38,9 +39,11 @@ export function StartupRecovery({
   retrying?: boolean;
   /** What the main process last reported as down, when it reported anything. */
   down?: { component?: string; message?: string } | null;
+  databaseHint?: string;
 }) {
   const { t, i18n } = useTranslation();
   const [copyState, setCopyState] = useState<CopyState>("idle");
+  const [directoryError, setDirectoryError] = useState<string>();
 
   if (phase === "starting") return null;
   const stalled = phase === "stalled";
@@ -107,10 +110,10 @@ export function StartupRecovery({
           <BrandLogo size={44} />
         </div>
         <h1 id="startup-recovery-title" className="startup-recovery-title">
-          {stalled ? t("startup.stalledTitle") : t("startup.slowTitle")}
+          {databaseHint ? t("status.dbStartupFailed") : stalled ? t("startup.stalledTitle") : t("startup.slowTitle")}
         </h1>
         <p id="startup-recovery-body" className="startup-recovery-body">
-          {stalled ? t("startup.stalledBody") : t("startup.slowBody")}
+          {databaseHint ?? (stalled ? t("startup.stalledBody") : t("startup.slowBody"))}
         </p>
         {stalled ? null : (
           /* The splash's own track: while the wait is still legitimately in
@@ -119,8 +122,17 @@ export function StartupRecovery({
             <span className="startup-splash-bar" />
           </div>
         )}
+        {directoryError && <p role="alert">{directoryError}</p>}
         <div className="startup-recovery-actions no-drag">
-          {stalled && (
+          {down?.message === "DB_CORRUPT" && (
+            <button type="button" className="btn btn-primary" onClick={() => {
+              setDirectoryError(undefined);
+              void api.openDataDirectory().catch((error) => setDirectoryError(String(error)));
+            }}>
+              {t("settings.storage.open")}
+            </button>
+          )}
+          {stalled && !databaseHint && (
             <button
               type="button"
               className="btn btn-primary"

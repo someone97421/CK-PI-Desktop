@@ -450,8 +450,12 @@ export function createHostRuntime({
           });
         }
         if (tool?.pluginId === TERMINAL_VIEW.pluginId && q.sessionId && payload.ok && hasTerminalSession(payload.content)) {
-          // 只同步入口，终端输出和内部会话仍由插件自己管理。
-          sendToRenderer(IPC.event.pluginViewReveal, { ...TERMINAL_VIEW, sessionId: q.sessionId, background: true });
+          // 仅主对话新建终端时建议展示，后续交互和后台任务只同步入口。
+          const created = tool.name === "session" && q.args !== null && typeof q.args === "object"
+            && "action" in q.args && q.args.action === "create";
+          sendToRenderer(IPC.event.pluginViewReveal, {
+            ...TERMINAL_VIEW, sessionId: q.sessionId, background: backgroundSubagent || !created,
+          });
         }
         for (const toast of plugins.drainToasts()) {
           sendToRenderer(IPC.event.toast, { message: toast });
@@ -514,7 +518,8 @@ export function createHostRuntime({
     if (runtimeState.host !== h) return;
     logger.flushChild("host");
     runtimeState.host = null;
-    if (intentional || isQuitting()) return;
+    // 数据库启动失败由正在等待握手的调用方处理，不能从退出回调再启动一轮。
+    if (intentional || isQuitting() || h.databaseFailure) return;
     for (const [executionId, sessionId] of claimedExecutionSessions) {
       if (approvedExecutionIdsBySession.get(sessionId) === executionId) {
         // Captured before the teardown awaits: the turn this interrupted is the
@@ -551,15 +556,17 @@ export function createHostRuntime({
     void superviseRestart("host");
   });
   };
+  let databaseOpened = false;
   const startHost = async (): Promise<void> => {
 
   assertLinuxGlibcSupported();
   const systemProxyRelayUrl = await ensureSystemProxyRelay();
-  const h = new HostProcess(dataDir, (text) => logger.child("host", text));
+  const h = new HostProcess(dataDir, (text) => logger.child("host", text), databaseOpened);
   wireHost(h);
   runtimeState.host = h;
   try {
     await h.handshake();
+    databaseOpened = true;
     plugins.globalVoice?.sync();
     await h.call("network.configureSystemProxyRelay", {
       url: systemProxyRelayUrl,
@@ -586,7 +593,7 @@ export function createHostRuntime({
     if (runtimeState.host === h) runtimeState.host = null;
     logger.flushChild("host");
     await h.dispose();
-    throw error;
+    throw h.databaseFailure ?? error;
   }
   };
   return { wireHost, startHost };

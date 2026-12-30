@@ -1,6 +1,59 @@
 use super::*;
 
 #[test]
+fn restart_requires_an_existing_initialized_database() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("disconnected");
+    let error = crate::open_state(&dir, true).err().unwrap();
+    assert_eq!(crate::database_exit_code(&error), Some(82));
+    assert!(!dir.exists());
+
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("pi.sqlite");
+    let error = Database::reopen_in_dir(&dir).err().unwrap();
+    assert_eq!(crate::database_exit_code(&error), Some(82));
+    assert!(!path.exists());
+    std::fs::write(&path, []).unwrap();
+    let error = Database::reopen_in_dir(&dir).err().unwrap();
+    assert_eq!(crate::database_exit_code(&error), Some(82));
+    assert_eq!(path.metadata().unwrap().len(), 0);
+
+    drop(Database::open_in_dir(&dir).unwrap());
+    let db = Database::reopen_in_dir(&dir).unwrap();
+    for (pragma, expected) in [("synchronous", 2), ("checkpoint_fullfsync", 1)] {
+        let actual: i64 = db
+            .conn
+            .pragma_query_value(None, pragma, |row| row.get(0))
+            .unwrap();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn truncated_database_is_reported_without_reinitializing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pi.sqlite");
+    let db = Database::open(&path).unwrap();
+    let page_size: u64 = db
+        .conn
+        .query_row("PRAGMA page_size", [], |r| r.get(0))
+        .unwrap();
+    drop(db);
+    let truncated = path.metadata().unwrap().len() - 13 * page_size;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(truncated)
+        .unwrap();
+    for restarting in [false, true] {
+        let error = crate::open_state(dir.path(), restarting).err().unwrap();
+        assert_eq!(crate::database_exit_code(&error), Some(81), "{error:#}");
+        assert_eq!(path.metadata().unwrap().len(), truncated);
+    }
+}
+
+#[test]
 fn project_memory_is_path_scoped_and_bounded() {
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join("first");

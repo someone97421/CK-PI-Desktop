@@ -12,6 +12,10 @@ pub(crate) use std::path::{Path, PathBuf};
 /// Current SQLite schema version.
 pub const SCHEMA_VERSION: i64 = 46;
 
+#[derive(Debug, thiserror::Error)]
+#[error("后端重启时数据库版本发生变化：{0}，预期 {SCHEMA_VERSION}")]
+pub(crate) struct UnexpectedDatabaseVersion(pub i64);
+
 /// Absolute approval deadline for a newly submitted Plan or Goal proposal.
 pub const PLAN_APPROVAL_TIMEOUT_MS: i64 = 30 * 60 * 1000;
 

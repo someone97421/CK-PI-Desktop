@@ -193,7 +193,8 @@ test("the recovery surface stays operable with no backend at all", () => {
   assert.match(recovery, /api\.quitApp\(\)/);
   // The stalled state offers the retry; the slow state must not, because the
   // startup it is waiting for is still in flight.
-  assert.match(recovery, /\{stalled && \(/);
+  assert.match(recovery, /\{stalled && !databaseHint && \(/);
+  assert.match(recovery, /down\?\.message === "DB_CORRUPT"[\s\S]*api\.openDataDirectory\(\)/);
   assert.match(recovery, /t\("errors\.action\.retry"\)/);
   assert.match(recovery, /t\("status\.openLogs"\)/);
   assert.match(recovery, /t\("tray\.quit"\)/);

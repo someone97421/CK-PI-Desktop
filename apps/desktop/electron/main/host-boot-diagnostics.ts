@@ -14,6 +14,22 @@ import { machine as osMachine } from "node:os";
 export const DB_SCHEMA_TOO_NEW_STATUS = "DB_SCHEMA_TOO_NEW";
 export const ARCH_MISMATCH_STATUS = "ARCH_MISMATCH";
 
+// 对应 host-core 启动失败退出码；普通崩溃和临时锁竞争走原来的重试策略。
+export class DatabaseStartupError extends Error {
+  readonly status: "DB_CORRUPT" | "DB_UNAVAILABLE";
+
+  constructor(status: DatabaseStartupError["status"]) {
+    super(status);
+    this.status = status;
+  }
+
+  static fromExit(code: number | null): DatabaseStartupError | undefined {
+    if (code === 81) return new DatabaseStartupError("DB_CORRUPT");
+    if (code === 82) return new DatabaseStartupError("DB_UNAVAILABLE");
+    return undefined;
+  }
+}
+
 export type SchemaTooNew = { found: number; supported: number };
 
 const SCHEMA_TOO_NEW_RE =
