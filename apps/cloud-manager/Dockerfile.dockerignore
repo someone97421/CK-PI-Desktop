@@ -1,0 +1,10 @@
+**
+!apps/cloud-manager/*.mjs
+!apps/cloud-manager/public/**
+!apps/desktop/src/styles/tokens.css
+!apps/desktop/src/styles/ui-kit.css
+!apps/desktop/src/assets/brand/logo-*.png
+!apps/desktop/shared/appearance-palette.ts
+!apps/desktop/shared/font-stacks.ts
+!packages/shared/src/appearance.ts
+!packages/shared/src/font-size.ts

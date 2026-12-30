@@ -8,7 +8,7 @@ import type { CloudFileOptions } from "./index";
 import { change, downloadUrl, list, upload, type Listing } from "./transport";
 
 const shortcuts = [
-  ["workspace", "工作区", "Workspace"], ["uploads", "上传", "Uploads"],
+  ["workspace", "工作区", "Workspace"], ["projects", "我的项目", "Projects"], ["uploads", "上传", "Uploads"],
   ["downloads", "下载", "Downloads"], ["outputs", "输出", "Outputs"], ["home", "主目录", "Home"],
 ];
 const join = (dir: string, name: string) => `${dir.replace(/\/$/, "")}/${name}`;
@@ -124,7 +124,13 @@ export function CloudPanel({ options, dialog, manage, finish }: Props) {
   }
 
   function mutate(action: "mkdir" | "extract" | "zip", source: string) {
-    void run(async () => `${t("已创建", "Created")}: ${(await change(action, source)).path}`);
+    void run(async () => {
+      const created = await change(action, source);
+      if (directory && action === "mkdir") {
+        setSelected(current => multiple ? [...current, created.path] : [created.path]);
+      }
+      return `${t("已创建", "Created")}: ${created.path}`;
+    });
   }
 
   function send(input: HTMLInputElement) {

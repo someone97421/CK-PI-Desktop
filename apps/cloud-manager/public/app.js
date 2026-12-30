@@ -1,5 +1,10 @@
 'use strict';
 
+const scheme = matchMedia('(prefers-color-scheme: light)');
+const syncTheme = () => { document.documentElement.dataset.theme = scheme.matches ? 'light' : 'dark'; };
+syncTheme();
+scheme.addEventListener('change', syncTheme);
+
 const $ = selector => document.querySelector(selector);
 const login = $('#login');
 const dialog = $('dialog');
@@ -28,7 +33,7 @@ const owner = id => state.users.find(user => user.id === id)?.name ?? (id === st
 const routeName = id => !id ? '跟随默认' : id === 'direct' ? '直连' : state.proxies.find(p => p.id === id)?.name ?? '线路不可用';
 
 function button(label, action, style = '', disabled = false) {
-  const node = el('button', style, label);
+  const node = el('button', style === 'primary' ? 'btn btn-primary' : `btn btn-secondary ${style}`, label);
   node.type = 'button';
   node.disabled = disabled;
   node.onclick = () => action(node);
@@ -145,7 +150,7 @@ async function save(action, data, message = '已保存') {
 }
 
 function field(label, name, value = '', options = {}) {
-  const input = Object.assign(el('input',''), { name, value, required:true, autocomplete:'off' }, options);
+  const input = Object.assign(el('input','field-input'), { name, value, required:true, autocomplete:'off' }, options);
   return el('label','',label,input);
 }
 function check(text, name, checked, value = 'on') {
@@ -153,7 +158,7 @@ function check(text, name, checked, value = 'on') {
   return el('label','check',input,text);
 }
 function select(label, name, choices, value) {
-  const input = el('select','');
+  const input = el('select','field-select');
   input.name = name;
   for (const [id, text] of choices) input.add(new Option(text, id, false, id === value));
   return el('label','',label,input);
@@ -166,7 +171,7 @@ function modal(title, fields, submit, label = '保存', danger = false) {
   const ok = $('#editor [type=submit]');
   ok.hidden = !submit;
   ok.textContent = label;
-  ok.className = danger ? 'destroy' : 'primary';
+  ok.className = danger ? 'btn destroy' : 'btn btn-primary';
   $('#cancel').textContent = submit ? '取消' : '关闭';
   editor.onsubmit = event => {
     event.preventDefault();
@@ -223,7 +228,7 @@ function editProxy(proxy) {
   }));
 }
 function importProxies() {
-  const area = Object.assign(el('textarea',''), { name:'text', required:true, rows:6, autocomplete:'off', spellcheck:false });
+  const area = Object.assign(el('textarea','field-textarea'), { name:'text', required:true, rows:6, autocomplete:'off', spellcheck:false });
   modal('批量导入公共线路', [el('label','','代理 URL，每行一条',area)],
     form => save('import', {text:form.get('text')}, '已导入线路'), '导入');
 }
@@ -308,7 +313,7 @@ function editEnvironment({id,name}, info) {
   const rows = box('variables');
   function addVariable(key = '', value = '') {
     const name = field('变量名','key',key,{placeholder:'NAME', spellcheck:false});
-    const data = Object.assign(el('textarea',''), {name:'value',rows:1,value,spellcheck:false,autocomplete:'off'});
+    const data = Object.assign(el('textarea','field-textarea'), {name:'value',rows:1,value,spellcheck:false,autocomplete:'off'});
     const row = box('env-row',name,el('label','','值',data),button('移除', () => row.remove()));
     rows.append(row);
   }
@@ -337,7 +342,7 @@ function instanceCard(item) {
   } else {
     controls.append(button(status === 'starting' ? '启动中…' : '启动', node => run(node, () => save('start',{id},'已请求启动'), '启动中…'), 'primary', status === 'starting'));
   }
-  const card = el('article','', box('row',box('',box('badges',el('h3','',name),el('span',`badge ${status}`,statusNames[status])),
+  const card = el('article','panel-card', box('row',box('',box('badges',el('h3','',name),el('span',`badge badge-${({running:'success',starting:'warning',error:'error'})[status] || 'neutral'}`,statusNames[status])),
     hint(`所属用户 · ${owner(item.ownerId)}`)), controls),
     box('stats',stat('CPU',item.cpu == null ? '—' : `${item.cpu.toFixed(1)}%`),stat('内存',memory(item.memory)),
       stat('默认线路',routeName(routes.default)),stat('浏览器',routeName(routes.browser)),stat('模型',routeName(routes.model))));
@@ -364,7 +369,7 @@ function userCard(user) {
     },user.enabled ? '已停用访问，实例任务不受影响' : '已启用账号'))),
     button('删除账号', () => confirmAction(user,'delete-user','删除账号','将无法再登录。',true),'danger',count > 0));
   }
-  return el('article','',box('row',box('',box('badges',el('h3','',user.name),el('span',user.enabled ? 'badge running' : 'badge',user.enabled ? '已启用' : '已停用')),
+  return el('article','panel-card',box('row',box('',box('badges',el('h3','',user.name),el('span',user.enabled ? 'badge badge-success' : 'badge badge-neutral',user.enabled ? '已启用' : '已停用')),
     hint(`${user.admin ? '管理员' : '普通用户'} · ${count} 个实例${count && !user.admin ? ' · 删除账号前需先转移实例' : ''}`)),actions));
 }
 function proxyCard(proxy) {
@@ -374,7 +379,7 @@ function proxyCard(proxy) {
   }
   const scope = proxy.ownerId ? `私人 · ${owner(proxy.ownerId)}` : !state.me.admin ? '公共' :
     `公共 · ${proxy.users.length ? proxy.users.map(owner).join('、') : '所有人可用'}`;
-  return el('article','',box('row',box('',box('badges',el('h3','',proxy.name),el('span','badge',proxy.scheme)),hint(scope)),actions));
+  return el('article','panel-card',box('row',box('',box('badges',el('h3','',proxy.name),el('span','badge badge-neutral',proxy.scheme)),hint(scope)),actions));
 }
 
 function render(animate = false) {
@@ -439,7 +444,15 @@ $('#refresh').onclick = event => run(event.currentTarget, () => refresh(), '刷�
 $('#logout').onclick = event => run(event.currentTarget, async () => {
   if (await api('logout',{})) signedOut();
 });
-const signIn = $('#login button');
+const signIn = $('#login [type=submit]');
+const reveal = $('#reveal');
+function showPassword(visible) {
+  $('#password').type = visible ? 'text' : 'password';
+  reveal.setAttribute('aria-label',visible ? '隐藏密码' : '显示密码');
+  reveal.setAttribute('aria-pressed', String(visible));
+}
+reveal.onclick = () => showPassword($('#password').type === 'password');
+login.onreset = () => showPassword(false);
 signIn.textContent = '登录';
 login.onsubmit = event => {
   event.preventDefault();

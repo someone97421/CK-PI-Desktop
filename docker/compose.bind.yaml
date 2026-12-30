@@ -1,0 +1,18 @@
+# 与 compose.yaml 叠加使用；宿主机须先建好 manager、instances 两个目录。
+services:
+  manager:
+    environment:
+      CLOUD_INSTANCES_DIR: ${CLOUD_DATA_ROOT:?请指定数据根目录}/instances
+    volumes:
+      - type: bind
+        source: ${CLOUD_DATA_ROOT}/instances
+        target: /var/lib/ck-instances
+        bind:
+          create_host_path: false
+volumes:
+  manager-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${CLOUD_DATA_ROOT}/manager

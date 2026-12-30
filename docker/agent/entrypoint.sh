@@ -8,7 +8,7 @@ set -eu
     printf '%s' "$CK_CLOUD_SECRET" > "$secret"
     mv -fT "$secret" /data/.cloud-secret
 )
-mkdir -p "$HOME/Downloads" "$XDG_CONFIG_HOME" "$PI_DESKTOP_DATA_DIR" /data/workspace /data/uploads /data/downloads /data/outputs
+mkdir -p "$HOME/Downloads" "$XDG_CONFIG_HOME" "$PI_DESKTOP_DATA_DIR" /data/workspace /data/projects /data/uploads /data/downloads /data/outputs
 
 # 按 NUL 分隔读取受控环境并逐项 export，绝不 source/eval 用户配置；初始化失败也不阻断启动。
 while IFS= read -r -d '' assignment; do

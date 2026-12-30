@@ -12,15 +12,13 @@ docker compose -f docker/compose.yaml --profile build build
 docker compose -f docker/compose.yaml up -d manager
 ```
 
-如果本机已保留 `:workspace` 试用镜像，无需重新构建。设置好 `CLOUD_PASSWORD` 后运行：
+本机使用固定的 `:local` 标签。全新部署需要将管理数据和工作区映射到宿主机时，先在仓库外创建 `CloudAgent.env`，写入 `CLOUD_DATA_ROOT`（宿主机绝对路径）和 `CLOUD_PASSWORD`，并在数据根目录下建好 `manager`、`instances`。后续启动、升级和停止都要带上相同的两个 Compose 文件和环境文件：
 
 ```bash
-export CLOUD_MANAGER_IMAGE=this-is-a-agent-cloud-manager:workspace
-export CLOUD_AGENT_IMAGE=this-is-a-agent-cloud:workspace
-docker compose -f docker/compose.yaml up -d --no-build manager
+docker compose --env-file /数据根目录/CloudAgent.env -f docker/compose.yaml -f docker/compose.bind.yaml up -d --no-build manager
 ```
 
-切换标签不会创建新的数据卷，也不会自动升级已有助手容器。默认不指定标签变量时仍使用 `:local`。
+此模式用本地驱动的 bind 卷，`manager/` 存平台数据，`instances/<实例 ID>/` 对应助手的 `/data`，其中 `workspace/` 为默认工作区、`projects/` 为新项目目录。宿主机和容器的读写、删除实时互通。管理员销毁实例会一并删除该实例的宿主机数据目录。不要在已有部署上直接切换卷模式或变更根目录；挂载磁盘后再启动 Docker。首次启用前请确认没有同名旧卷。
 
 使用 `http://localhost:8787` 登录（默认账号 `admin`），不要改成 IP。用支持 `*.localhost` 的浏览器。在「实例」创建助手，等待状态变成「运行中」后进入。左上或页面中的返回入口可回管理中心。给别人使用时，先创建平台账号，再创建或转移实例。**转移会把整个工作区、会话、模型配置和已登录浏览器一并交接**，不等同于复制空白环境。
 
@@ -34,6 +32,8 @@ docker compose -f docker/compose.yaml up -d --no-build manager
 ## 云端工作区与环境
 
 - 新实例没有当前项目时，使用 `/data/workspace`。管理中心的「我的文件」和助手顶部的同名入口打开同一个面板；支持输入实例内的绝对路径。快捷目录包括工作区、`/data/uploads`、`/data/downloads`、`/data/outputs` 和 `/data/home`。旧版 `~/Downloads` 的内容保留原位。只有 `/data` 下的数据随卷保留。
+- 「新建项目」只需输入名称，自动在「我的文件 → 我的项目」（`/data/projects`）下建独立目录。重名时目录追加 ` (1)`、` (2)`，不覆盖原文件。高级选项可更改保存位置、使用已有目录或从 Git 克隆。已有项目不迁移，改显示名不改目录名。
+- 后续通过「编辑项目 → 添加文件夹」追加目录。选择器默认进入主目录，新建子文件夹后会自动勾选，确认选择并保存项目即可。也可以选择其他位置的已有目录作为附加目录，原文件不会被移动。取消编辑不会删除已手动创建的文件夹。
 - 上传文件或文件夹到当前路径，重名文件自动编号；文件夹按文件逐个传输，不含空目录，中途取消不会回滚已完成的文件。可下载整个目录为 ZIP，或在「更多」中压缩、解压、复制路径。ZIP 不跟随目录内的软链接，不用于系统备份。传输不经过聊天附件；反代需允许预期的上传体积、响应时长和流式转发。
 - 内置浏览器下载自动保存到 `/data/downloads`，在面板中查看近期进度和实际路径；重启后文件保留，进度记录不保留。通过助手网页发起的选文件、选项目目录和另存为，选择的是**服务器路径**。本机文件可先上传再选择。第三方程序自带的图形窗口不在接管范围内。
 - 通用 Python 虚拟环境在 `/data/env/python`，使用 `python -m pip install` 或 `uv pip install`；项目可另设 `.venv`。Python 次版本不兼容时保留旧目录，改用 `python-主.次` 环境，按项目依赖清单重新安装。`npm install -g` 使用 `/data/env/node`，个人命令可放 `/data/env/bin`。容器仍以非 root 运行。
@@ -41,7 +41,7 @@ docker compose -f docker/compose.yaml up -d --no-build manager
 
 ## 离线备份与迁移
 
-适用于默认 `ck-cloud` Compose 项目。管理员在主机使用 Python 3 和 Docker CLI，源端、目标端都需已构建管理镜像。备份包含平台账号、线路、所有实例的完整数据卷及敏感凭据，不含镜像、宿主机反代或容器可写层。仅恢复可信备份，保存在仓库外。
+适用于默认 `ck-cloud` Compose 项目。管理员在主机使用 Python 3 和 Docker CLI，源端、目标端都需已构建管理镜像。备份包含平台账号、线路、所有实例的完整数据卷及敏感凭据，不含镜像、宿主机反代或容器可写层。仅恢复可信备份，保存在仓库外。下述恢复命令创建普通命名卷；若要保留外置盘映射，请在停机后直接复制 `manager/` 和 `instances/`（保留权限与符号链接），在空白主机按映射模式部署。
 
 1. 先在管理中心停止全部实例，再运行 `docker compose -f docker/compose.yaml stop manager`。备份期间保持停机。
 2. `python3 docker/backup.py backup /备份路径/新目录`。完成后将整个目录含 `sha256.json` 复制到目标主机。若只做备份，可重新启动原管理中心和实例。

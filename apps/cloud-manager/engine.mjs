@@ -1,6 +1,8 @@
 import http from 'node:http';
 import { hostname } from 'node:os';
 import { readFileSync } from 'node:fs';
+import { chown, mkdir, realpath, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 
 // 只对管理中心生成的实例 ID 操作。镜像、卷、命令、挂载和网络均不接受客户端输入。
 const label = 'xyz.someone97421.cloud.instance';
@@ -39,6 +41,34 @@ function owned(agent, resource) {
 }
 const inspect = async agent => owned(agent, await docker('GET', `${path(agent)}/json`, null, true));
 
+// 管理中心和 Docker 守护进程看到同一目录的不同路径。未指定宿主机目录时沿用普通命名卷。
+const instancesDir = process.env.CLOUD_INSTANCES_DIR;
+function instanceDir(agent) {
+  if (!/^[a-f0-9]{24}$/.test(agent.id)) throw new Error('实例 ID 无效');
+  return join('/var/lib/ck-instances', agent.id);
+}
+
+async function dataVolume(agent) {
+  const data = owned(agent, await docker('GET', `/volumes/${volume(agent)}`, null, true));
+  if (data && instancesDir && data.Options?.device !== join(instancesDir, agent.id)) {
+    throw new Error('实例数据卷路径与部署配置不一致，请先核对挂载');
+  }
+  return data;
+}
+
+async function ensureVolume(agent, Labels) {
+  if (await dataVolume(agent)) return;
+  const config = { Name: volume(agent), Labels };
+  if (instancesDir) {
+    const dir = instanceDir(agent);
+    await mkdir(dir, { recursive: true });
+    if (await realpath(dir) !== dir) throw new Error('实例数据目录不是独立目录');
+    await chown(dir, 1000, 1000);
+    config.DriverOpts = { type: 'none', o: 'bind', device: join(instancesDir, agent.id) };
+  }
+  owned(agent, await docker('POST', '/volumes/create', config));
+}
+
 // 每个实例一张独立桥接网络，只有管理中心同时接入各网络；重建管理中心时重新接入。
 export async function connect(agent) {
   const name = net(agent);
@@ -55,8 +85,7 @@ export async function start(agent) {
   if (current?.State.Running) return;
   if (!current) {
     const Labels = { [label]: agent.id };
-    const data = owned(agent, await docker('GET', `/volumes/${volume(agent)}`, null, true));
-    if (!data) await docker('POST', '/volumes/create', { Name: volume(agent), Labels });
+    await ensureVolume(agent, Labels);
     await docker('POST', `/containers/create?name=${host(agent)}`, {
       Image: process.env.CLOUD_AGENT_IMAGE, Labels,
       Env: [`CK_CLOUD_SECRET=${agent.secret}`, `TZ=${process.env.TZ || 'Asia/Shanghai'}`,
@@ -89,8 +118,11 @@ export async function remove(agent, destroyData) {
     }
     await docker('DELETE', `/networks/${net(agent)}`);
   }
-  if (owned(agent, await docker('GET', `/volumes/${volume(agent)}`, null, true))) {
+  const data = await dataVolume(agent);
+  if (data) {
     await docker('DELETE', `/volumes/${volume(agent)}`);
+    // 移除 bind 卷仅解除挂载，管理员明确销毁实例时还需清除对应的独立目录。
+    if (instancesDir) await rm(instanceDir(agent), { recursive: true, force: true });
   }
 }
 

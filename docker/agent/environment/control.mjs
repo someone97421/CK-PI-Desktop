@@ -163,7 +163,7 @@ async function diagnose() {
     duRows(warnings),
     probeTools(), systemName(),
     fs.statfs('/data'),
-    Promise.all(['/data', '/data/workspace', '/data/uploads', '/data/downloads', '/data/outputs', ENV, NPM_PREFIX].map(async (p) => {
+    Promise.all(['/data', '/data/workspace', '/data/projects', '/data/uploads', '/data/downloads', '/data/outputs', ENV, NPM_PREFIX].map(async (p) => {
       try { await fs.access(p, constants.W_OK); return [p, true]; } catch { return [p, false]; }
     })),
     readConfig().catch(error => {
@@ -174,7 +174,7 @@ async function diagnose() {
   const sizes = new Map(rows.map(([p, bytes]) => [path.resolve(p), bytes]));
   const size = (p) => sizes.get(p) || 0;
   const storage = {
-    工作区: size('/data/workspace'), 上传文件: size('/data/uploads'),
+    工作区: size('/data/workspace'), 我的项目: size('/data/projects'), 上传文件: size('/data/uploads'),
     下载文件: size('/data/downloads') + size(legacy), 输出文件: size('/data/outputs'),
     运行环境: size(ENV), 包缓存: size('/data/cache'),
     应用数据: Math.max(0, size(home) - size(legacy)),

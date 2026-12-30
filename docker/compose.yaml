@@ -1,7 +1,9 @@
 name: ck-cloud
 services:
   manager:
-    build: ../apps/cloud-manager
+    build:
+      context: ..
+      dockerfile: apps/cloud-manager/Dockerfile
     image: ${CLOUD_MANAGER_IMAGE:-this-is-a-agent-cloud-manager:local}
     restart: unless-stopped
     init: true
