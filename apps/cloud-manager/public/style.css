@@ -61,8 +61,14 @@ body:has(>dialog[open]) { overflow-y:hidden }
 dialog.dialog { width:min(480px,94%); max-height:90dvh; color:inherit }
 dialog::backdrop { background:var(--ds-scrim) }
 dialog:has(pre) { width:min(800px,94%) }
-dialog:has(.environment) { width:min(680px,94%) }
-.environment,.variables { display:grid; gap:12px }
+dialog:has(.environment,.mcp) { width:min(680px,94%) }
+.environment,.variables,.mcp { display:grid; gap:12px }
+.mcp h3 { padding-top:12px; border-top:1px solid var(--ds-border-subtle) }
+.mcp fieldset { display:grid; gap:8px }
+.mcp-create { align-items:end }
+.mcp-create label,.mcp-value code { flex:1 1 180px }
+.mcp-value code { font:var(--text-md)/var(--leading-body) var(--font-mono); user-select:all }
+#editor[inert] .mcp .check { opacity:.5 }
 .environment summary { cursor:pointer; font-weight:var(--font-weight-medium) }
 .environment details { border-top:1px solid var(--ds-border-subtle); padding-top:12px }
 .environment details > :not(summary) { display:block; margin-top:10px }

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { platform, random } from '../platform.mjs';
 import { gateway } from '../gateway.mjs';
+import { cloudMcp } from '../mcp.mjs';
 
 async function setup(t) {
   const dir = mkdtempSync(join(process.env.PI_SCRATCH_DIR || tmpdir(), 'cloud-test-'));
@@ -96,4 +97,79 @@ test('不监听端口：一次性入口、跨实例访问、转移后旧会话�
   assert.equal((await send('/_cloud/context', null, entry.cookie, host)).status, 404);
   await send('/api/user', { id: a.id, name: a.name, enabled: false }, admin);
   assert.equal((await send('/api/state', null, owner)).status, 401);
+});
+
+test('休眠保留到期时间；忙碌、访问和手动停止优先于定时唤醒', async t => {
+  const { app, a, calls, change, reload } = await setup(t);
+  const [item] = app.instances;
+  const now = Date.now();
+  let time = now;
+  t.mock.method(Date, 'now', () => time);
+  const report = { busy: true, nextWakeAt: now + 15 * 60_000 };
+  app.engine.control = async () => report;
+  app.engine.ready = async () => true;
+  await change(a, 'idle', { id: item.id, idleMinutes: 1 });
+  calls.length = 0;
+  time += 61_000;
+  await app.power.sweep();
+  assert.equal(item.sleeping, undefined);
+  report.busy = false;
+  const release = app.power.hold(item);
+  await assert.rejects(change(a, 'sleep', item), /使用/);
+  release();
+  time += 61_000;
+  await app.power.sweep();
+  assert.equal(item.sleeping.nextWakeAt, report.nextWakeAt - 120_000);
+  const restored = await reload();
+  time = item.sleeping.nextWakeAt;
+  await restored.power.sweep();
+  assert.deepEqual(calls, [['stop', item.id], ['start', item.id]]);
+  await restored.change(a, 'stop', item, () => {});
+  await restored.power.sweep();
+  assert.equal(calls.at(-1)[0], 'stop');
+  assert.equal(restored.instances[0].sleeping, undefined);
+});
+
+test('云 MCP 不为鉴权、工具发现和心跳启动实例；并发业务只启动一次，转移清除凭据', async t => {
+  const { app, admin, a, b, calls, change, reload } = await setup(t);
+  const [item] = app.instances;
+  app.engine.control = async () => ({ busy: false, nextWakeAt: null });
+  app.engine.ready = async () => true;
+  const origin = new URL('https://cloud.example');
+  const connector = cloudMcp(app, origin, () => ({ connect() {}, close() {}, invoke: async () => ({ projects: [] }) }));
+  t.after(() => connector.close());
+  await connector.panel(item, { channel: 'mcp.configure', input: { enabled: true, oauthEnabled: true } });
+  const { keys: [key], keyUrl } = await connector.panel(item, { channel: 'mcp.key.create', input: { name: '测试' } });
+  assert.ok(!JSON.stringify(await app.state(a)).includes(key.key));
+  const saved = await reload();
+  assert.ok(!JSON.stringify(saved.instances).includes(key.key));
+  const other = cloudMcp(saved, origin);
+  assert.equal((await other.panel(saved.instances[0], { channel: 'mcp.status' })).keys[0].key, key.key);
+  other.close();
+  await change(a, 'sleep', item);
+  calls.length = 0;
+  let session;
+  async function rpc(method, name, token = key.key) {
+    const req = Readable.from([Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { name } }))]);
+    Object.assign(req, { url: '/mcp', method: 'POST', headers: { host: new URL(keyUrl).host,
+      'content-type': 'application/json', authorization: `Bearer ${token}`, 'mcp-session-id': session } });
+    let status, body;
+    await connector.handle(req, { setHeader(k, v) { if (k === 'Mcp-Session-Id') session = v; },
+      writeHead(code) { status = code; }, end(raw) { body = JSON.parse(raw); } });
+    return { status, ...body };
+  }
+  assert.equal((await rpc('initialize', undefined, 'invalid')).status, 401);
+  assert.ok((await rpc('initialize')).result.capabilities);
+  const list = (await rpc('tools/list')).result.tools.map(tool => tool.name);
+  assert.ok(list.includes('instance_status') && !list.includes('instance_sleep'));
+  await rpc('ping');
+  assert.equal((await rpc('tools/call', 'instance_status')).result.structuredContent.status, 'sleeping');
+  assert.ok((await rpc('tools/call', 'instance_wake')).result.isError);
+  assert.deepEqual(calls, []);
+  const results = await Promise.all([rpc('tools/call', 'list_projects'), rpc('tools/call', 'list_projects')]);
+  assert.ok(results.every(r => r.result.structuredContent));
+  assert.deepEqual(calls, [['start', item.id]]);
+  await app.change(admin, 'instance', { id: item.id, name: item.name, ownerId: b.id }, connector.invalidate);
+  await assert.rejects(rpc('ping'), /未开放/);
+  assert.deepEqual((await connector.panel(item, { channel: 'mcp.status' })).keys, []);
 });

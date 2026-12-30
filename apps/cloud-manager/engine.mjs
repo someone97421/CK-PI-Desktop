@@ -126,16 +126,20 @@ export async function remove(agent, destroyData) {
   }
 }
 
+export function ready(agent) {
+  return fetch(`http://${host(agent)}:7878/api/health`, { signal: AbortSignal.timeout(2000), redirect: 'error' })
+    .then(async r => r.ok && (await r.json()).result?.passwordConfigured).catch(() => false);
+}
+
 const samples = new Map();
 export async function status(agent) {
   const current = await inspect(agent);
   if (!current) return { status: 'missing' };
   const state = current.State;
   if (!state.Running) return { status: state.ExitCode ? 'error' : 'stopped', error: state.ExitCode ? `退出码 ${state.ExitCode}` : '' };
-  const [stats, ready] = await Promise.all([
+  const [stats, healthy] = await Promise.all([
     docker('GET', `${path(agent)}/stats?stream=false&one-shot=true`),
-    fetch(`http://${host(agent)}:7878/api/health`, { signal: AbortSignal.timeout(2000), redirect: 'error' })
-      .then(async r => r.ok && (await r.json()).result?.passwordConfigured).catch(() => false),
+    ready(agent),
   ]);
   const prev = samples.get(agent.id);
   const now = stats.cpu_stats;
@@ -143,8 +147,8 @@ export async function status(agent) {
   const elapsed = now.system_cpu_usage - prev?.system_cpu_usage;
   const used = now.cpu_usage.total_usage - prev?.cpu_usage.total_usage;
   const cpu = elapsed > 0 && used >= 0 ? Math.round(1000 * used / elapsed * (now.online_cpus || 1)) / 10 : null;
-  const stalled = !ready && Date.now() - Date.parse(state.StartedAt) > 120000;
-  return { cpu, memory: stats.memory_stats.usage, status: ready ? 'running' : stalled ? 'error' : 'starting',
+  const stalled = !healthy && Date.now() - Date.parse(state.StartedAt) > 120000;
+  return { cpu, memory: stats.memory_stats.usage, status: healthy ? 'running' : stalled ? 'error' : 'starting',
     error: stalled ? '助手远控未就绪，请查看日志' : '' };
 }
 

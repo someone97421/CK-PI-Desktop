@@ -1,3 +1,4 @@
+import { createPower } from './power.mjs';
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -43,6 +44,7 @@ export async function platform(dir, engine, admin, password) {
     save();
   }
   const { users, instances, proxies } = data;
+  const power = createPower(engine, instances, save);
   const user = id => byId(users, id);
   function instance(me, id) {
     const item = byId(instances, id);
@@ -62,7 +64,9 @@ export async function platform(dir, engine, admin, password) {
       let status;
       try { status = await engine.status(i); } catch { status = { status: 'error', error: '无法读取 Docker 状态' }; }
       if (!visible(me, i) || !instances.includes(i)) return null;
-      return { id: i.id, name: i.name, ownerId: i.ownerId, routes: i.routes, ...status, error: i.error || status.error };
+      return { id: i.id, name: i.name, ownerId: i.ownerId, routes: i.routes, ...status,
+        idleMinutes: i.idleMinutes ?? 0, nextWakeAt: i.sleeping?.nextWakeAt ?? null,
+        status: i.sleeping ? 'sleeping' : status.status, error: i.error || status.error };
     }));
     const accounts = users.filter(u => me.admin || u === me).map(({ id, name, admin, enabled }) => ({ id, name, admin, enabled }));
     return { me: accounts.find(u => u.id === me.id), users: accounts, instances: list.filter(Boolean),
@@ -116,14 +120,16 @@ export async function platform(dir, engine, admin, password) {
           check(!proxies.some(p => Object.values(item.routes).includes(p.id) && !available(p, ownerId)), '请先更换为新用户可用的网络');
           revoke({ instanceId: id });
           item.site = random(12);
+          delete item.mcp;
+          power.touch(item);
           item.ownerId = ownerId;
         }
         item.name = name;
       } else {
-        const item = { id: random(12), site: random(12), secret: random(), name, ownerId, routes: direct() };
+        const item = { id: random(12), site: random(12), secret: random(), name, ownerId, routes: direct(), idleMinutes: 30 };
         instances.push(item);
         save(); // 在 Docker 产生资源前先记住归属，失败也能重试或清理。
-        await lifecycle(item, 'start');
+        await power.exclusive(item, () => lifecycle(item, 'start'));
       }
     } else if (action === 'import') {
       const rows = String(input.text ?? '').split(/\r?\n/).map(s => s.trim()).filter(Boolean).map(parseProxy);
@@ -162,16 +168,27 @@ export async function platform(dir, engine, admin, password) {
         try { return await engine.control(item, action, config); }
         catch (error) { check(false, `环境操作失败，请确认助手已升级并运行：${error.message}`, 502); }
       }
-      if (action === 'routes') {
+      if (action === 'idle') {
+        check(Number.isSafeInteger(input.idleMinutes) && input.idleMinutes >= 0, '请填写非负整数分钟');
+        item.idleMinutes = input.idleMinutes;
+        power.touch(item);
+      } else if (action === 'sleep') {
+        await power.sleep(item, false, () => me.enabled && visible(me, item));
+      } else if (action === 'routes') {
         await applyRoutes(item, { default: input.default, browser: input.browser, model: input.model });
       } else if (action === 'probe-instance') return engine.control(item, 'probe', {});
       else if (action === 'logs') return { text: await engine.logs(item) };
       else {
         if (action === 'delete-instance' || action === 'remove') admin();
         check(['start', 'stop', 'restart', 'delete-instance', 'remove'].includes(action), '未知操作');
-        if (action !== 'start') revoke({ instanceId: id });
-        await lifecycle(item, action);
-        if (action === 'delete-instance') instances.splice(instances.indexOf(item), 1);
+        await power.exclusive(item, async () => {
+          if (action !== 'start') revoke({ instanceId: id });
+          await lifecycle(item, action);
+          if (action === 'delete-instance') {
+            instances.splice(instances.indexOf(item), 1);
+            revoke({ instanceId: id }); // 清理 Docker 移除期间重新建立的连接。
+          }
+        });
       }
     }
     save();
@@ -182,6 +199,8 @@ export async function platform(dir, engine, admin, password) {
       if (action === 'remove' || action === 'delete-instance') await engine.remove(item, action === 'delete-instance');
       if (action === 'stop' || action === 'restart') await engine.stop(item);
       if (action === 'start' || action === 'restart') await engine.start(item);
+      delete item.sleeping;
+      power.touch(item);
       delete item.error;
     } catch (error) {
       item.error = error.message;
@@ -189,5 +208,5 @@ export async function platform(dir, engine, admin, password) {
       check(false, item.error, 502);
     }
   }
-  return { login, state, change, instance, user, instances };
+  return { login, state, change, instance, user, instances, power, save, dir, engine };
 }

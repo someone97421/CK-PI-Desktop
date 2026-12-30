@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { installNetwork } from './network/install.mjs';
 import { installFiles } from './files/install.mjs';
 import { installProjects } from './projects/install.mjs';
+import { installActivity } from './activity/install.mjs';
 
 const root = process.cwd();
 if (process.env.CK_CLOUD_BUILD !== '1' || existsSync(resolve(root, '.git'))) {
@@ -87,3 +88,38 @@ replace(settings, '<NetworkProxySection settings={settings} saveSettings={saveSe
 await installNetwork(replace, root);
 installFiles(replace, root);
 installProjects(replace, root);
+installActivity(replace);
+
+// 只记录真实交互，不把 WebSocket、后台轮询或浏览器投射当作人在使用。
+replace(bridge, '  token = context.token;', `  token = context.token;
+  let reported = 0;
+  function reportActivity(event: Event) {
+    if (!event.isTrusted || Date.now() - reported < 10_000) return;
+    reported = Date.now();
+    void fetch('/_cloud/activity', { method: 'POST' }).then(response => {
+      if (response.status === 401) location.replace('/_cloud/manage');
+    }).catch(() => { reported = 0; });
+  }
+  for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
+    window.addEventListener(event, reportActivity, { capture: true, passive: true });
+  }`);
+
+const peer = readFileSync(new URL('mcp.cjs', import.meta.url), 'utf8');
+replace(plugin, 'function onDesktopEvent(event) { connector?.onDesktopEvent(event); }', `${peer}
+function onDesktopEvent(event) { cloudSend({ event }); connector?.onDesktopEvent(event); }`);
+replace(plugin, 'function onTurnEnded(event) { if (active)', 'function onTurnEnded(event) { cloudSend({ ended: event }); if (active)');
+replace(plugin, '      mcp: {\n        handle:', `      mcp: {
+        attachCloudPeer,
+        handle:`);
+replace(plugin, 'async function suspend() {', `async function suspend() {
+  cloudPeer?.terminate();`);
+const upgrade = '    if (isCanvasRequest(url)) return pluginViews.upgradeCanvas(req, socket, head, url);';
+replace('plugins/lan-remote-control/server/index.cjs', upgrade, `    if (url.pathname === '/_cloud/execute') {
+      if (req.headers.origin || req.headers.authorization !== 'Bearer ' + fs.readFileSync('/data/.cloud-secret', 'utf8')) {
+        return rejectUpgrade(socket, 403, 'FORBIDDEN');
+      }
+      const Server = loadWebSocketServer();
+      const bridge = new Server({ noServer: true, clientTracking: false });
+      return bridge.handleUpgrade(req, socket, head, mcp.attachCloudPeer);
+    }
+${upgrade}`);

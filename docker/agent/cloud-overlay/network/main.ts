@@ -4,6 +4,7 @@ import { isIP } from "node:net";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { installCloudFiles, downloads, answer } from './cloud-files';
+import { cloudActivity } from './cloud-activity';
 
 const routesPath = "/data/cloud-routes.json";
 type Routes = { default: string; browser: string; model: string };
@@ -113,6 +114,7 @@ async function listenCloudNetwork() {
   const { files } = await load('files/files');
   const { environment } = await load('control');
   let pending = Promise.resolve();
+  let transfers = 0;
   const server = createServer(async (req, res) => {
     function send(status: number, value: object) {
       res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
@@ -120,7 +122,11 @@ async function listenCloudNetwork() {
     }
     const secret = process.env.CK_CLOUD_SECRET;
     if (!secret || req.headers.authorization !== `Bearer ${secret}`) return send(401, { error: "认证失败" });
-    if (req.url?.startsWith('/_cloud/files/')) return files(req, res, downloads, answer);
+    if (req.url?.startsWith('/_cloud/files/')) {
+      transfers++;
+      try { return await files(req, res, downloads, answer); }
+      finally { transfers--; }
+    }
     if (req.method !== 'POST' || !req.url) return send(404, { error: '接口不存在' });
     try {
       req.setEncoding("utf8");
@@ -128,6 +134,10 @@ async function listenCloudNetwork() {
       for await (const chunk of req) raw += chunk;
       const body = JSON.parse(raw);
       if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error();
+      if (req.url === '/activity') {
+        const report = await cloudActivity();
+        return send(200, { ...report, busy: report.busy || transfers > 0 });
+      }
       if (['/diagnose', '/configure', '/clear-cache'].includes(req.url)) {
         try {
           const result = await environment(req.url.slice(1), body);

@@ -23,7 +23,7 @@ function normalizeConfig(input = {}) {
   return { enabled: input.enabled === true, allowLan: input.allowLan === true, oauthEnabled: input.oauthEnabled === true, externalBaseUrl: externalBase(input.externalBaseUrl ?? ""), proxyMode, proxyUrl };
 }
 
-function createConnector({ desktop, config = defaults, getPort, verifyCredentials, saveConfig, version = "1", credentials, sendWebhook, getDataPath }) {
+function createConnector({ desktop, config = defaults, getPort, verifyCredentials, saveConfig, version = "1", credentials, sendWebhook, getDataPath, adaptTools }) {
   let settings = normalizeConfig(config);
   let running = true;
   let failure = null;
@@ -77,7 +77,8 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
     },
   });
   const events = createRunEvents({ desktop, onEvent: (event) => publish(event) });
-  const tools = createTools({ desktop, events });
+  const baseTools = createTools({ desktop, events });
+  const tools = adaptTools ? adaptTools(baseTools) : baseTools;
   const completion = createCompletionEvents({
     receipts: createCompletionReceipts(getDataPath),
     store, active: () => running && settings.enabled && settings.oauthEnabled, send: sendWebhook,
@@ -327,6 +328,7 @@ function createConnector({ desktop, config = defaults, getPort, verifyCredential
     },
     wantsLan: () => running && settings.enabled && settings.allowLan,
     onDesktopEvent: (event) => events.onDesktopEvent(event),
+    onDesktopDisconnected: events.disconnected,
     onTurnEnded: completion.turnEnded,
     async configure(input) {
       const next = normalizeConfig({ ...settings, ...input });

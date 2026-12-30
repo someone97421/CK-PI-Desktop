@@ -311,7 +311,11 @@ function createRunEvents({ desktop, onEvent }) {
     return closing;
   }
 
-  return { ensure, get, snapshot, onDesktopEvent, close, retain };
+  function disconnected() {
+    for (const id of sessions.keys()) resetSessionRuns(id, "subscription_evicted");
+    sessions.clear();
+  }
+  return { ensure, get, snapshot, onDesktopEvent, disconnected, close, retain };
 }
 
 module.exports = { createRunEvents };

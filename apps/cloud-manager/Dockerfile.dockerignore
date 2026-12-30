@@ -8,3 +8,8 @@
 !apps/desktop/shared/font-stacks.ts
 !packages/shared/src/appearance.ts
 !packages/shared/src/font-size.ts
+!plugins/lan-remote-control/package.json
+!plugins/lan-remote-control/package-lock.json
+!plugins/lan-remote-control/mcp/*.cjs
+!plugins/lan-remote-control/server/http.cjs
+!plugins/lan-remote-control/server/network.cjs

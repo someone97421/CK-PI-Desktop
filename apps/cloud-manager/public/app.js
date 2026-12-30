@@ -12,7 +12,8 @@ const editor = $('#editor');
 const list = $('#list');
 const tabs = document.querySelectorAll('[data-tab]');
 const probes = new Map();
-const statusNames = { running:'运行中', stopped:'已停止', missing:'容器已移除', starting:'启动中', error:'异常' };
+const statusNames = { running:'运行中', sleeping:'休眠中', stopped:'已停止', missing:'容器已移除', starting:'启动中', error:'异常' };
+const canEnter = item => item.status === 'running' || item.status === 'sleeping';
 let state;
 let tab = 'instances';
 let busy = false;
@@ -40,10 +41,10 @@ function button(label, action, style = '', disabled = false) {
   return node;
 }
 
-function notify(text) {
+function notify(text, persistent = false) {
   clearTimeout(toastTimer);
   $('#toast').textContent = text;
-  toastTimer = setTimeout(() => { $('#toast').textContent = ''; }, 3200);
+  if (!persistent) toastTimer = setTimeout(() => { $('#toast').textContent = ''; }, 3200);
 }
 
 function signedOut(message = '') {
@@ -118,15 +119,17 @@ async function refresh(autoEnter = false, signal) {
   $('#console').hidden = false;
   $('#time').textContent = `${clock()} 更新`;
   if (changed) render(first);
-  if (autoEnter && !next.me.admin && next.instances.length === 1 && next.instances[0].status === 'running'
+  if (autoEnter && !next.me.admin && next.instances.length === 1 && canEnter(next.instances[0])
       && new URLSearchParams(location.search).get('manage') !== '1') {
     await enter(next.instances[0]);
   }
 }
 
 async function enter(item, files = false) {
-  notify(`正在进入 ${item.name} · ${owner(item.ownerId)}`);
-  const result = await api('enter', {id:item.id, files});
+  const sleeping = item.status === 'sleeping';
+  const target = `${item.name} · ${owner(item.ownerId)}`;
+  notify(sleeping ? `正在唤醒 ${target}，请稍候…` : `正在进入 ${target}`, sleeping);
+  const result = await api('enter', {id:item.id, files}).finally(() => { if (sleeping) notify(''); });
   if (!result) return;
   const url = new URL(result.url, location.href);
   if (url.protocol !== location.protocol || !url.host.endsWith('.' + location.host)) throw new Error('助手入口地址异常。');
@@ -213,8 +216,20 @@ function editInstance(item) {
   modal(item ? '编辑与转移实例' : '新建实例', [
     field('实例名称','name',item?.name),
     select('所属用户','ownerId',state.users.map(u => [u.id, u.name + (u.enabled ? '' : '（已停用）')]), item?.ownerId ?? state.me.id),
-    hint((item ? '转移后新用户可访问原实例数据。' : '创建后将自动启动。') + '请告知用户：管理员可访问会话、文件和已登录的网页。')
+    hint((item ? '转移会清空云 MCP 授权，新用户可访问原实例数据。' : '创建后自动启动，默认空闲 30 分钟后休眠。') + '请告知用户：管理员可访问会话、文件和已登录的网页。')
   ], form => save('instance', {id:item?.id, name:form.get('name').trim(), ownerId:form.get('ownerId')}), item ? '保存' : '创建并启动');
+}
+function editIdle({id, name, idleMinutes}) {
+  const presets = [0,15,30,60,180];
+  const choices = presets.map(n => [String(n), n ? `${n} 分钟` : '永不']);
+  const preset = presets.includes(idleMinutes);
+  const mode = select('空闲多久后自动休眠','mode',[...choices,['custom','自定义']],preset ? String(idleMinutes) : 'custom');
+  const custom = field('分钟数','minutes',preset ? '' : idleMinutes,{type:'number',min:1,step:1});
+  const sync = () => { custom.hidden = custom.querySelector('input').disabled = mode.querySelector('select').value !== 'custom'; };
+  mode.onchange = sync;
+  sync();
+  modal(`自动休眠 · ${name}`,[mode,custom,hint('休眠后进入助手或文件时会自动唤醒。')],
+    form => save('idle',{id,idleMinutes:Number(form.get('minutes') ?? form.get('mode'))}));
 }
 function editProxy(proxy) {
   const shared = state.me.admin && !proxy?.ownerId;
@@ -329,25 +344,118 @@ function editEnvironment({id,name}, info) {
       return save('configure',{id,timezone:form.get('timezone').trim(),variables},'环境已保存，重启实例后生效');
     }, '保存环境');
 }
+function mcpValue(label, value, secret = false) {
+  const code = el('code','',secret ? '••••••••' : value);
+  const row = box('actions mcp-value',code);
+  if (secret) row.append(button('显示', node => {
+    const show = node.textContent === '显示';
+    code.textContent = show ? value : '••••••••';
+    node.textContent = show ? '隐藏' : '显示';
+  }));
+  row.append(button(`复制${label}`, async node => {
+    try {
+      await navigator.clipboard.writeText(value);
+      node.textContent = '已复制';
+      setTimeout(() => { node.textContent = `复制${label}`; }, 1400);
+    } catch { window.prompt(`请手动复制${label}`,value); }
+  }));
+  return row;
+}
+async function manageMcp({id,name,ownerId}) {
+  const request = (channel,input = {}) => api('mcp',{id,channel,input});
+  const initial = await request('mcp.status');
+  if (!initial) return;
+  const panel = box('mcp');
+  const keyName = field('Key 名称','keyName','',{maxLength:128,required:false,placeholder:'例如：工作电脑'});
+  const input = keyName.querySelector('input');
+  const create = button('创建 Key',node => update(node,'mcp.key.create',{name:input.value.trim()}),'primary',true);
+  input.oninput = () => { create.disabled = !input.value.trim(); };
+  input.onkeydown = event => {
+    if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); create.click(); }
+  };
+  const reload = button('刷新',node => update(node,'mcp.status',{}));
+  async function update(trigger,channel,data,toggle) {
+    await run(trigger,async () => {
+      const result = await request(channel,data);
+      if (!result) return;
+      if (trigger === create) input.value = '';
+      renderPanel(result);
+    },channel === 'mcp.status' ? '刷新中…' : '保存中…');
+    input.oninput();
+    if (!dialog.open) return;
+    if ($('#editor .error').textContent) {
+      if (toggle) toggle.checked = !toggle.checked;
+      return;
+    }
+    if (toggle) editor.elements.namedItem(toggle.name)?.focus();
+    else if (trigger === create) panel.querySelector('fieldset button')?.focus();
+    else reload.focus();
+  }
+  function toggle(text,name,checked,channel,data) {
+    const label = check(text,name,checked);
+    const control = label.querySelector('input');
+    control.onchange = () => update(reload,channel,data(control.checked),control);
+    return label;
+  }
+  function record(entry,kind) {
+    const permissions = {read:'可读',messages:'收发消息',edit:'编辑',terminal:'终端'};
+    const options = Object.entries(permissions).map(([flag,text]) =>
+      toggle(text,`${entry.id}-${flag}`,entry.permissions[flag],`mcp.${kind}.update`,
+        checked => ({id:entry.id,permissions:{[flag]:checked}})));
+    const revoke = button('撤销',node => {
+      if (confirm(`确定撤销「${entry.name}」的访问权限？`)) update(node,`mcp.${kind}.revoke`,{id:entry.id});
+    },'danger');
+    const used = entry.lastUsedAt ? `上次使用 ${new Date(entry.lastUsedAt).toLocaleString('zh-CN')}` : '尚未使用';
+    const group = el('fieldset','',el('legend','',entry.name),hint(used));
+    if (kind === 'key') group.append(mcpValue(' Key',entry.key,true));
+    group.append(box('row',box('actions',...options),revoke));
+    return group;
+  }
+  function renderPanel({enabled,oauthEnabled,keyUrl,oauthUrl,keys,grants}) {
+    const settings = box('actions',toggle('启用云 MCP','enabled',enabled,'mcp.configure',
+      checked => ({enabled:checked,oauthEnabled})));
+    if (oauthUrl) settings.append(toggle('启用 OAuth','oauthEnabled',oauthEnabled,'mcp.configure',
+      checked => ({enabled,oauthEnabled:checked})));
+    panel.replaceChildren(box('row',settings,reload),hint('开关和权限更改后立即保存。'),
+      el('h3','','Key 接入'),mcpValue('地址',keyUrl),box('actions mcp-create',keyName,create),
+      ...keys.slice().reverse().map(key => record(key,'key')),el('h3','','OAuth 授权'),
+      hint(oauthUrl ? `使用所属用户「${owner(ownerId)}」的平台账号登录。` : 'OAuth 需要 HTTPS 地址。'));
+    if (oauthUrl) panel.append(mcpValue('地址',oauthUrl));
+    panel.append(...grants.map(grant => record(grant,'grant')));
+    if (!grants.length) panel.append(hint('暂无 OAuth 授权'));
+  }
+  renderPanel(initial);
+  modal(`云 MCP · ${name}`,[panel]);
+}
+
 function instanceCard(item) {
   const { id, name, status, routes } = item;
   const running = status === 'running';
   const controls = box('actions');
-  if (running) {
-    controls.append(button('进入助手', node => run(node, () => enter(item), '进入中…'), 'primary'),
-      button('我的文件',node => run(node, () => enter(item,true),'进入中…')),
-      button('环境诊断',node => run(node, () => diagnostics(item),'检测中…')),
-      button('重启', () => confirmAction(item,'restart','重启实例','将暂时断开连接，并中断正在执行的任务。')),
-      button('停止', () => confirmAction(item,'stop','停止实例','将停止运行，保留数据。')));
+  if (canEnter(item)) {
+    const pending = running ? '进入中…' : '唤醒中…';
+    controls.append(button('进入助手', node => run(node, () => enter(item), pending), 'primary'),
+      button('我的文件',node => run(node, () => enter(item,true),pending)));
+    if (running) {
+      controls.append(button('环境诊断',node => run(node, () => diagnostics(item),'检测中…')),
+        button('重启', () => confirmAction(item,'restart','重启实例','将暂时断开连接，并中断正在执行的任务。')),
+        button('休眠', node => run(node, () => save('sleep',{id},'已休眠'),'休眠中…')));
+    } else {
+      controls.append(button('唤醒',node => run(node, () => save('start',{id},'已请求唤醒'),'唤醒中…')));
+    }
+    controls.append(button('停止', () => confirmAction(item,'stop','停止实例','将保留数据，停止后需手动启动。')));
   } else {
     controls.append(button(status === 'starting' ? '启动中…' : '启动', node => run(node, () => save('start',{id},'已请求启动'), '启动中…'), 'primary', status === 'starting'));
   }
   const card = el('article','panel-card', box('row',box('',box('badges',el('h3','',name),el('span',`badge badge-${({running:'success',starting:'warning',error:'error'})[status] || 'neutral'}`,statusNames[status])),
     hint(`所属用户 · ${owner(item.ownerId)}`)), controls),
     box('stats',stat('CPU',item.cpu == null ? '—' : `${item.cpu.toFixed(1)}%`),stat('内存',memory(item.memory)),
-      stat('默认线路',routeName(routes.default)),stat('浏览器',routeName(routes.browser)),stat('模型',routeName(routes.model))));
+      stat('默认线路',routeName(routes.default)),stat('浏览器',routeName(routes.browser)),stat('模型',routeName(routes.model)),
+      stat('自动休眠',item.idleMinutes ? `空闲 ${item.idleMinutes} 分钟` : '永不')));
+  if (item.nextWakeAt != null) card.querySelector('.stats').append(stat('下次唤醒',new Date(item.nextWakeAt).toLocaleString('zh-CN')));
   if (item.error) card.append(box('error',`最近错误：${item.error}`));
-  const actions = box('actions',button('网络线路', () => editRoutes(item)),probeControl(item,true));
+  const actions = box('actions',button('自动休眠', () => editIdle(item)),button('云 MCP', node => run(node, () => manageMcp(item),'读取中…')),
+    button('网络线路', () => editRoutes(item)),probeControl(item,true));
   const management = box('actions');
   if (state.me.admin) {
     management.append(button('日志', node => run(node, async () => {

@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { check, random } from './platform.mjs';
 import { host } from './engine.mjs';
+import { cloudMcp } from './mcp.mjs';
 
 function json(res, body, status = 200) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -77,6 +78,8 @@ function forward(req, res, grant, head, sandbox = false) {
 
 export function gateway(platform, origin, assets, openDevice = device) {
   const secure = origin.protocol === 'https:';
+  const { power } = platform;
+  const mcp = cloudMcp(platform, origin);
   const key = secure ? '__Host-ck-cloud' : 'ck-cloud';
   const sessions = new Map(), tickets = new Map(), grants = new Map();
   const site = (item, session) => `${item.site}-${session.alias}.${origin.host}`;
@@ -84,7 +87,8 @@ export function gateway(platform, origin, assets, openDevice = device) {
   const cookie = req => req.headers.cookie?.split(/;\s*/).find(s => s.startsWith(key + '='))?.slice(key.length + 1);
   const set = (res, value) => res.setHeader('Set-Cookie', `${key}=${value}; Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`);
   const redirect = (res, location) => { res.writeHead(303, { location, 'cache-control': 'no-store' }); res.end(); };
-  function revoke({ userId, session, instanceId }) {
+  function revoke({ userId, session, instanceId, sleeping }) {
+    if (!sleeping && (instanceId || userId)) mcp.invalidate({ instanceId, userId });
     const match = s => s === session || s.me.id === userId;
     for (const [id, s] of sessions) if (match(s)) sessions.delete(id);
     for (const [id, t] of tickets) if (match(t.session) || t.item.id === instanceId) tickets.delete(id);
@@ -96,6 +100,7 @@ export function gateway(platform, origin, assets, openDevice = device) {
         redirect: 'error', signal: AbortSignal.timeout(3000) }).then(r => r.body?.cancel()).catch(() => {});
     }
   }
+  power.disconnect = item => revoke({ instanceId: item.id, sleeping: true });
   const live = s => s?.me.enabled && s.until > Date.now() && sessions.get(s.id) === s;
   const valid = g => g && live(g.session) && platform.instances.includes(g.item) && (g.session.me.admin || g.session.me.id === g.item.ownerId);
   // 沙箱里的插件不能携带 Cookie。只转发 V2 自己签发的视图、预览及画布能力路径，
@@ -113,6 +118,9 @@ export function gateway(platform, origin, assets, openDevice = device) {
     for (const [id, t] of tickets) if (t.until <= Date.now()) tickets.delete(id);
   }, 60000);
   timer.unref();
+  const schedule = () => { void power.sweep(); mcp.watch(); };
+  const scheduler = setInterval(schedule, 15_000);
+  scheduler.unref();
   let mutations = Promise.resolve();
   async function manager(req, res, path) {
     res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
@@ -149,6 +157,8 @@ export function gateway(platform, origin, assets, openDevice = device) {
     }
     if (action === 'enter') {
       const item = platform.instance(session.me, input.id);
+      const siteId = item.site;
+      await power.use(item, () => live(session) && item.site === siteId);
       const ticket = random();
       tickets.set(ticket, { item, session, files: input.files === true, until: Date.now() + 60000 });
       return json(res, { ticket, url: `${origin.protocol}//${site(item, session)}/_cloud/enter` });
@@ -156,13 +166,15 @@ export function gateway(platform, origin, assets, openDevice = device) {
     if (action === 'diagnose') {
       const item = platform.instance(session.me, input.id);
       const siteId = item.site;
-      const info = await platform.change(session.me, action, input, revoke);
+      const release = power.hold(item);
+      const info = await platform.change(session.me, action, input, revoke).finally(release);
       check(live(session) && platform.instances.includes(item) && item.site === siteId, '登录或实例归属已变更', 403);
       return json(res, info);
     }
     // 只串行化管理操作，不阻塞正在转发的对话、文件和浏览器投射。
     const task = mutations.then(() => {
       check(live(session), '登录已失效', 401);
+      if (action === 'mcp') return mcp.panel(platform.instance(session.me, input.id), input);
       return platform.change(session.me, action, input, revoke);
     });
     mutations = task.catch(() => {});
@@ -171,6 +183,7 @@ export function gateway(platform, origin, assets, openDevice = device) {
   async function route(req, res) {
     const path = req.url.split('?')[0];
     if (req.headers.host === origin.host) return manager(req, res, path);
+    if (req.headers.host?.startsWith('mcp-')) return mcp.handle(req, res);
     const item = platform.instances.find(i => req.headers.host?.startsWith(i.site + '-') && req.headers.host.endsWith('.' + origin.host));
     check(item, '域名或实例不存在', 404);
     if (path === '/_cloud/manage') return redirect(res, manage);
@@ -182,7 +195,8 @@ export function gateway(platform, origin, assets, openDevice = device) {
       check(valid(t) && t.item === item && t.until > Date.now() && site(item, t.session) === req.headers.host, '入口已失效，请重新进入', 403);
       let grant = [...grants.values()].find(g => g.session === t.session && g.item === item);
       if (!grant) {
-        const token = await openDevice(item, t.session.me.name);
+        const token = await power.use(item, () => valid(t) && site(item, t.session) === req.headers.host,
+          () => openDevice(item, t.session.me.name));
         check(valid(t) && site(item, t.session) === req.headers.host, '实例归属或登录已变更', 403);
         grant = { id: random(), item, token, session: t.session, active: new Set() };
         grants.set(grant.id, grant);
@@ -204,6 +218,13 @@ export function gateway(platform, origin, assets, openDevice = device) {
     }
     if (path === '/_cloud/context') return json(res, { token: grant.token, name: item.name, owner: platform.user(item.ownerId).name });
     if (!['HEAD', 'GET'].includes(req.method)) check(req.headers.origin === `${origin.protocol}//${req.headers.host}`, '请求来源无效', 403);
+    if (path === '/_cloud/activity' && req.method === 'POST') {
+      power.touch(item);
+      return json(res, {});
+    }
+    if ((path.startsWith('/_cloud/files/') && !path.endsWith('/list')) || path === '/api/upload' || path === '/api/file') {
+      res.once('close', power.hold(item));
+    }
     forward(req, res, grant);
   }
   const server = http.createServer((req, res) => {
@@ -225,6 +246,7 @@ export function gateway(platform, origin, assets, openDevice = device) {
       forward(req, socket, grant, head);
     } catch { socket.destroy(); }
   });
-  server.on('close', () => clearInterval(timer));
+  server.once('listening', schedule);
+  server.on('close', () => { clearInterval(timer); clearInterval(scheduler); mcp.close(); });
   return server;
 }
