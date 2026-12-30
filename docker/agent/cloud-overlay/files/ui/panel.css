@@ -1,0 +1,97 @@
+dialog.cloud-files {
+  width: min(720px, 96vw);
+  height: min(680px, 90dvh);
+  max-width: 100vw;
+  max-height: 100dvh;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--ds-border-default);
+  border-radius: var(--radius-lg);
+  background: var(--ds-bg-primary);
+  color: var(--ds-text-primary);
+  box-shadow: var(--ds-shadow-dialog);
+  font-size: var(--text-md);
+  overscroll-behavior: contain;
+}
+.cloud-files::backdrop { background: color-mix(in oklab, black 44%, transparent); }
+.cf-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 16px;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  accent-color: var(--ds-accent);
+}
+.cf-panel > * { flex: none; min-width: 0; }
+.cf-bar { display: flex; align-items: center; gap: 4px; }
+.cf-bar h2 { flex: 1; font-size: var(--text-base-plus); font-weight: var(--font-weight-semibold); }
+.cf-bar svg { flex: none; width: 16px; height: 16px; }
+.cf-panel .field-input { min-width: 0; width: 100%; }
+.cf-bar :is(button:not(.btn), a, label) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: none;
+  padding: 4px 8px;
+  min-height: 32px;
+  border-radius: var(--radius-xs);
+  color: var(--ds-text-secondary);
+  text-decoration: none;
+}
+.cf-bar :is(button:not(.btn):enabled, a, label):hover { background: var(--ds-bg-hover); color: var(--ds-text-primary); }
+.cf-bar :is([aria-current], [aria-expanded="true"], button:not(.btn):enabled:active, a:active),
+.cf-list [data-selected="true"] { background: var(--ds-bg-active); color: var(--ds-text-primary); }
+.cf-panel :focus-visible { outline: 2px solid var(--ds-focus); outline-offset: -2px; }
+.cf-panel :is(nav, .cf-tools, .cf-actions) { flex-wrap: wrap; }
+.cf-tools, .cf-actions, .cf-footer span, .cf-transfers, .cf-panel p {
+  font-size: var(--text-sm-plus);
+  color: var(--ds-text-secondary);
+}
+.cf-tools button { background: var(--ds-tile); }
+.cf-panel :is(p, details) { padding: 4px 8px; max-height: 18dvh; overflow: auto; user-select: text; }
+.cf-panel [role="alert"] { color: var(--ds-error); }
+.cf-panel progress { display: block; width: 100%; height: 8px; margin-top: 4px; }
+.cf-transfers summary { cursor: pointer; }
+.cf-transfers a { color: var(--ds-text-primary); text-decoration: underline; }
+.cf-panel .cf-list {
+  flex: 1 0 120px;
+  overflow: auto;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  background: var(--ds-tile);
+}
+.cf-list li { border-radius: var(--radius-sm); }
+.cf-list li:not([data-selected]) { text-align: center; padding: 40px 8px; color: var(--ds-text-secondary); }
+.cf-list .cf-bar .cf-entry {
+  flex: 1;
+  min-width: 0;
+  min-height: 52px;
+  text-align: start;
+  color: var(--ds-text-primary);
+}
+.cf-entry span, .cf-footer span { flex: 1; min-width: 0; }
+.cf-entry span { white-space: pre-wrap; }
+.cf-entry small { display: block; font-size: var(--text-xs-plus); color: var(--ds-text-secondary); }
+.cf-list :is(label, input) { cursor: pointer; }
+.cf-list input { width: 16px; height: 16px; }
+.cf-actions { justify-content: flex-end; padding: 4px; }
+.cf-footer { display: grid; gap: 8px; }
+@media (max-width: 600px), (max-height: 480px) {
+  dialog.cloud-files { width: 100vw; height: 100dvh; border: none; border-radius: 0; }
+  .cf-panel { padding: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom)); gap: 4px; }
+  .cf-panel .field-input { font-size: max(1rem, var(--text-base)); }
+  .cf-bar :is(button:not(.btn), a, label) { min-height: 40px; min-width: 40px; }
+  .cf-panel .cf-tools button { flex: 1; flex-direction: column; gap: 4px; min-width: 0; padding: 8px 4px; }
+  .cf-panel nav button { flex: auto; }
+  .cf-list .cf-bar { gap: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cloud-files[open] { animation: cf-open 180ms cubic-bezier(.2,.85,.3,1.12); }
+  .cf-list li:nth-child(-n+4) { animation: cf-open 140ms cubic-bezier(.2,.85,.3,1.12) backwards; }
+  .cf-list li:nth-child(2) { animation-delay: 16ms; }
+  .cf-list li:nth-child(3) { animation-delay: 32ms; }
+  .cf-list li:nth-child(4) { animation-delay: 48ms; }
+}
+@keyframes cf-open { from { opacity: 0; transform: translateY(4px); } }

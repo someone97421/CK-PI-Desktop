@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#102d2a">
+  <title>这是一个助手 · Cloud</title>
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <svg width="0" height="0" aria-hidden="true" class="symbols">
+    <symbol id="cloud" viewBox="0 0 40 40">
+      <path d="M12 31a9 9 0 0 1-1-18 11 11 0 0 1 21 4 7 7 0 0 1-2 14Z" fill="none" stroke="currentColor" stroke-width="3"/>
+      <path d="M17 19v4m8-4v4" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+    </symbol>
+  </svg>
+  <main id="welcome">
+    <section class="login-box">
+      <div class="cover">
+        <div class="brand"><svg aria-hidden="true"><use href="#cloud"/></svg>这是一个助手 <span>· Cloud</span></div>
+        <svg viewBox="0 0 320 220" aria-hidden="true" class="map">
+          <g fill="none" stroke="#78debf" stroke-width="1.5">
+            <ellipse cx="160" cy="110" rx="150" ry="64" transform="rotate(-18 160 110)" opacity=".6"/>
+            <ellipse cx="160" cy="110" rx="150" ry="64" transform="rotate(18 160 110)" opacity=".25"/>
+            <circle cx="160" cy="110" r="96" stroke-dasharray="3 7" opacity=".45"/>
+            <circle cx="160" cy="110" r="58" fill="#104a40"/>
+          </g>
+          <g fill="#adffe0"><circle cx="64" cy="110" r="6"/><circle cx="255" cy="43" r="4"/><circle cx="232" cy="173" r="5"/></g>
+          <use href="#cloud" x="120" y="70" width="80" height="80" color="#acffdf"/>
+        </svg>
+        <strong>云端助手管理中心</strong>
+      </div>
+      <form id="login">
+        <h1>登录</h1>
+        <label>平台账号<input name="name" autocomplete="username" required placeholder="输入账号名"></label>
+        <label>密码<input name="password" type="password" autocomplete="current-password" required placeholder="输入密码"></label>
+        <button class="primary" type="submit" disabled>正在连接…</button>
+        <div role="alert" class="error"></div>
+        <small>管理员可协助排障，并访问实例中的会话、文件和已登录的网页。</small>
+      </form>
+    </section>
+  </main>
+  <div id="console" hidden>
+    <header><div class="wrap bar">
+      <div class="brand"><svg aria-hidden="true"><use href="#cloud"/></svg>这是一个助手 <span>· Cloud</span></div>
+      <nav aria-label="管理中心">
+        <button data-tab="instances">助手实例</button>
+        <button data-tab="proxies">代理线路</button>
+        <button data-tab="users" hidden>用户管理</button>
+      </nav>
+      <div class="account"><span id="identity"></span><button id="logout">退出登录</button></div>
+    </div></header>
+    <main class="wrap dashboard">
+      <div class="row">
+        <h1 id="title"></h1>
+        <div class="actions"><small id="time"></small><button id="refresh">刷新</button><div id="tools" class="actions"></div></div>
+      </div>
+      <div id="failure" class="error" role="alert"></div>
+      <div id="summary"></div>
+      <div id="list"></div>
+    </main>
+  </div>
+  <dialog aria-labelledby="heading">
+    <form id="editor">
+      <div class="row"><h2 id="heading"></h2><button type="button" aria-label="关闭" id="close">×</button></div>
+      <div id="fields"></div>
+      <div role="alert" class="error"></div>
+      <footer class="actions"><button type="button" id="cancel">取消</button><button type="submit" class="primary">保存</button></footer>
+    </form>
+  </dialog>
+  <div role="status" id="toast"></div>
+</body>
+</html>

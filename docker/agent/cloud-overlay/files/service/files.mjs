@@ -1,0 +1,127 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { link, mkdir, readdir, realpath, rm, stat } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
+
+async function unique(path, create) {
+  const ext = extname(path);
+  for (let n = 0; ; n++) {
+    const target = n ? join(dirname(path), `${basename(path, ext)} (${n})${ext}`) : path;
+    try { await create(target); return target; }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  }
+}
+
+// 只发布已完成的文件；同目录硬链接原子占名，断线不留下半个同名成果。
+async function writeFile(path, produce) {
+  const temp = join(dirname(path), `.${randomUUID()}.part`);
+  const out = createWriteStream(temp, { flags: 'wx', mode: 0o600 });
+  await once(out, 'open');
+  try {
+    await produce(out);
+    return await unique(path, target => link(temp, target));
+  } finally {
+    out.destroy();
+    await rm(temp, { force: true });
+  }
+}
+
+async function archive(path, output, dest) {
+  const script = fileURLToPath(new URL('./archive.py', import.meta.url));
+  const proc = spawn('/usr/bin/python3', ['-I', script, path, ...(dest ? [dest] : [])], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const done = once(proc, 'close').then(([code]) => {
+    if (code !== 0) throw new Error(dest ? '解压失败，请检查 ZIP 路径、格式及剩余空间' : '压缩失败，请检查文件权限和磁盘空间');
+  });
+  try {
+    if (!output) return await done;
+    await Promise.all([done, pipeline(proc.stdout, output, { end: false })]);
+    const finished = once(output, 'finish');
+    output.end();
+    await finished;
+  } finally { if (proc.exitCode === null) proc.kill(); }
+}
+
+async function list(path) {
+  const names = await readdir(path);
+  const entries = [];
+  for (let start = 0; start < names.length; start += 64) {
+    await Promise.all(names.slice(start, start + 64).map(async name => {
+      try {
+        const file = await stat(join(path, name));
+        if (file.isDirectory() || file.isFile()) entries.push({ name, directory: file.isDirectory(), size: file.size, mtime: file.mtimeMs });
+      } catch (error) {
+        if (!['ENOENT', 'EACCES', 'ELOOP'].includes(error.code)) throw error;
+      }
+    }));
+  }
+  return entries;
+}
+
+async function download(path, res) {
+  const file = await stat(path);
+  if (!file.isDirectory() && !file.isFile()) throw new Error('请选择文件或目录');
+  const name = basename(path) + (file.isDirectory() ? '.zip' : '');
+  res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(name).replace(/'/g, '%27')}`);
+  res.setHeader('Content-Type', file.isDirectory() ? 'application/zip' : 'application/octet-stream');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (file.isDirectory()) return archive(path, res);
+  res.setHeader('Content-Length', file.size);
+  await pipeline(createReadStream(path), res);
+}
+
+export async function files(req, res, downloads, answer) {
+  res.setHeader('Cache-Control', 'no-store');
+  const send = value => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify(value));
+  };
+  try {
+    const url = new URL(req.url, 'http://instance');
+    const action = url.pathname.slice('/_cloud/files/'.length);
+    const reading = req.method === 'GET';
+    if (!reading && req.method !== 'POST') throw new Error('不支持的请求');
+    let input;
+    if (reading || action === 'upload') input = { path: url.searchParams.get('path') };
+    else {
+      let raw = '';
+      req.setEncoding('utf8');
+      for await (const chunk of req) raw += chunk;
+      input = JSON.parse(raw);
+      if (action === 'answer') return send(await answer(input));
+    }
+    if (typeof input.path !== 'string' || !isAbsolute(input.path) || input.path.includes('\0')) throw new Error('请使用实例内的绝对路径');
+    const path = resolve(input.path);
+    if (reading && action === 'list') return send({ path, entries: await list(path), downloads });
+    if (path === '/') throw new Error('请先选择具体的文件或目录');
+    if (reading && action === 'download') return await download(path, res);
+    if (reading) throw new Error('未知读取操作');
+    if (action === 'mkdir') return send({ path: await unique(path, target => mkdir(target)) });
+    if (action === 'upload') {
+      await mkdir(dirname(path), { recursive: true });
+      return send({ path: await writeFile(path, out => pipeline(req, out)) });
+    }
+    if (action === 'zip') {
+      const source = await realpath(path);
+      return send({ path: await writeFile(source + '.zip', out => archive(source, out)) });
+    }
+    if (action === 'extract') {
+      if (!(await stat(path)).isFile()) throw new Error('请选择 ZIP 文件');
+      const base = basename(path, extname(path));
+      const dest = await unique(join(dirname(path), ['.', '..'].includes(base) ? '解压' : base), target => mkdir(target));
+      try { await archive(path, null, dest); }
+      catch (error) { await rm(dest, { recursive: true, force: true }); throw error; }
+      return send({ path: dest });
+    }
+    throw new Error('未知文件操作');
+  } catch (error) {
+    if (res.headersSent || res.destroyed) return res.destroy();
+    res.removeHeader('Content-Disposition');
+    res.removeHeader('Content-Length');
+    res.statusCode = 400;
+    send({ error: req.url === '/_cloud/files/answer' ? { message: error.message } : error.message });
+  }
+}

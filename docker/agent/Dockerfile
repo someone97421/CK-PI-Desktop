@@ -1,0 +1,60 @@
+# 从仓库根目录构建；两个架构分别使用目标平台的 Node、Rust 和 Electron。
+FROM node:24-bookworm-slim AS node-base
+FROM rust:1.96-bookworm AS build
+COPY --from=node-base /usr/local/ /usr/local/
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    cmake libssl-dev pkg-config python3 && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY package.json ./
+RUN npm install -g "$(node -p 'require("./package.json").packageManager.split("+")[0]')"
+COPY . .
+# 不传宿主 .npmrc，只保留仓库需要的安装选项。
+RUN printf '%s\n' shamefully-hoist=true strict-peer-dependencies=false auto-install-peers=true > .npmrc \
+    && pnpm install --frozen-lockfile
+RUN CK_CLOUD_BUILD=1 node docker/agent/cloud-overlay/apply.mjs
+ARG THIS_IS_A_AGENT_BUILD_TIME
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/root/.cache/electron,sharing=locked \
+    --mount=type=cache,target=/root/.cache/electron-builder,sharing=locked \
+    export THIS_IS_A_AGENT_BUILD_TIME="${THIS_IS_A_AGENT_BUILD_TIME:-$(date -u +%FT%TZ)}" \
+    && THIS_IS_A_AGENT_OUTPUT_DIR=/pack pnpm run pack \
+    && mv /pack/*/linux*-unpacked /agent \
+    && test -x /agent/this-is-a-agent \
+    && test -x /agent/resources/bin/pi-desktop-host-core \
+    && test -x /agent/resources/browse/browse \
+    && node -e 'for (const f of process.argv.slice(1)) { const fs = require("node:fs"), b = Buffer.alloc(20); fs.readSync(fs.openSync(f,"r"), b); if (b.readUInt16LE(18) !== { x64:62, arm64:183 }[process.arch]) throw Error("Linux 架构不匹配："+f); }' /agent/this-is-a-agent /agent/resources/bin/pi-desktop-host-core /agent/resources/browse/browse \
+    && test -x "/agent/resources/plugins/cc.fee.pi-terminal/bin/linux-$(node -p process.arch)/fancy-pty-helper"
+
+FROM node-base AS runtime
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean \
+    && apt-get -o Acquire::Retries=5 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+    ca-certificates git curl python3 python3-pip python3-venv python-is-python3 ripgrep procps tini xvfb tzdata \
+    ffmpeg wget jq zip unzip p7zip-full sqlite3 \
+    fonts-noto-cjk fonts-noto-color-emoji fonts-liberation \
+    libasound2 libgbm1 libgtk-3-0 libnss3 libxss1 libxtst6 libsecret-1-0 \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv /opt/uv && /opt/uv/bin/pip install --no-cache-dir uv \
+    && ln -s /opt/uv/bin/uv /usr/local/bin/uv && ln -s /opt/uv/bin/uvx /usr/local/bin/uvx
+COPY --from=build /agent/ /opt/agent/
+COPY --chmod=755 docker/agent/entrypoint.sh /usr/local/bin/agent-entrypoint
+COPY --chmod=644 docker/agent/environment/control.mjs /opt/cloud/control.mjs
+COPY --chmod=644 docker/agent/environment/startup.mjs /opt/cloud/startup.mjs
+COPY --chmod=644 docker/agent/environment/profile.sh /etc/profile.d/zz-cloud-env.sh
+COPY docker/agent/cloud-overlay/files/service/ /opt/cloud/files/
+ENV HOME=/data/home XDG_CONFIG_HOME=/data/home/.config \
+    PI_DESKTOP_DATA_DIR=/data/home/.pi-desktop LANG=C.UTF-8 SHELL=/bin/bash \
+    PI_DESKTOP_SEED_WORKSPACE=/data/workspace \
+    NPM_CONFIG_PREFIX=/data/env/node NPM_CONFIG_CACHE=/data/cache/npm \
+    PIP_CACHE_DIR=/data/cache/pip UV_CACHE_DIR=/data/cache/uv
+RUN chmod 4755 /opt/agent/chrome-sandbox \
+    && chmod 755 /opt/cloud /opt/cloud/files \
+    && usermod -d "$HOME" node \
+    && install -d -o node -g node /data "$HOME" /data/workspace /data/uploads /data/downloads /data/outputs \
+        "$HOME/Downloads" /data/env /data/env/bin /data/env/node /data/env/node/bin /data/cache /data/cache/npm /data/cache/pip /data/cache/uv
+USER node
+WORKDIR /data/workspace
+VOLUME ["/data"]
+EXPOSE 7878
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/agent-entrypoint"]
+CMD ["/opt/agent/this-is-a-agent"]

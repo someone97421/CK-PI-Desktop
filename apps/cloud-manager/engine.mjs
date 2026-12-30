@@ -1,0 +1,144 @@
+import http from 'node:http';
+import { hostname } from 'node:os';
+import { readFileSync } from 'node:fs';
+
+// 只对管理中心生成的实例 ID 操作。镜像、卷、命令、挂载和网络均不接受客户端输入。
+const label = 'xyz.someone97421.cloud.instance';
+export const host = agent => `ck-agent-${agent.id}`;
+const net = agent => `ck-net-${agent.id}`;
+const volume = agent => `ck-data-${agent.id}`;
+const path = agent => `/containers/${host(agent)}`;
+
+function docker(method, url, body, optional = false) {
+  return new Promise((resolve, reject) => {
+    const request = http.request({ socketPath: '/var/run/docker.sock', path: '/v1.47' + url, method,
+      headers: body ? { 'content-type': 'application/json' } : {}, signal: AbortSignal.timeout(65000) }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('error', reject);
+      res.on('end', () => {
+        const raw = Buffer.concat(chunks);
+        if (optional && res.statusCode === 404) return resolve(null);
+        if (res.statusCode >= 400) {
+          const detail = res.statusCode === 404 && url.includes('/create') ? '，请先构建助手镜像' : '';
+          return reject(new Error(`Docker ${method} ${url.split('?')[0]} 失败 (${res.statusCode})${detail}`));
+        }
+        if (url.includes('/logs?')) return resolve(raw);
+        try { resolve(raw.length ? JSON.parse(raw) : null); } catch (error) { reject(error); }
+      });
+    });
+    request.on('error', reject);
+    request.end(body && JSON.stringify(body));
+  });
+}
+
+function owned(agent, resource) {
+  const labels = resource?.Config?.Labels ?? resource?.Labels;
+  if (resource && labels?.[label] !== agent.id) throw new Error('同名 Docker 资源不属于该实例');
+  return resource;
+}
+const inspect = async agent => owned(agent, await docker('GET', `${path(agent)}/json`, null, true));
+
+// 每个实例一张独立桥接网络，只有管理中心同时接入各网络；重建管理中心时重新接入。
+export async function connect(agent) {
+  const name = net(agent);
+  const network = owned(agent, await docker('GET', `/networks/${name}`, null, true));
+  if (!network) await docker('POST', '/networks/create', { Name: name, Driver: 'bridge', Labels: { [label]: agent.id } });
+  if (!Object.keys(network?.Containers ?? {}).some(id => id.startsWith(hostname()))) {
+    await docker('POST', `/networks/${name}/connect`, { Container: hostname() });
+  }
+}
+
+export async function start(agent) {
+  const current = await inspect(agent);
+  await connect(agent);
+  if (current?.State.Running) return;
+  if (!current) {
+    const Labels = { [label]: agent.id };
+    const data = owned(agent, await docker('GET', `/volumes/${volume(agent)}`, null, true));
+    if (!data) await docker('POST', '/volumes/create', { Name: volume(agent), Labels });
+    await docker('POST', `/containers/create?name=${host(agent)}`, {
+      Image: process.env.CLOUD_AGENT_IMAGE, Labels,
+      Env: [`CK_CLOUD_SECRET=${agent.secret}`, `TZ=${process.env.TZ || 'Asia/Shanghai'}`,
+        `CK_CLOUD_PROBE_URL=${process.env.CK_CLOUD_PROBE_URL || ''}`],
+      HostConfig: {
+        NetworkMode: net(agent), ShmSize: 1024 ** 3,
+        SecurityOpt: ['seccomp=' + readFileSync(new URL('./chromium-seccomp.json', import.meta.url), 'utf8')],
+        Mounts: [{ Type: 'volume', Source: volume(agent), Target: '/data' }],
+        RestartPolicy: { Name: 'unless-stopped' },
+        LogConfig: { Type: 'json-file', Config: { 'max-size': '10m', 'max-file': '3' } },
+      },
+    });
+  }
+  await docker('POST', `${path(agent)}/start`);
+}
+
+export async function stop(agent) {
+  if ((await inspect(agent))?.State.Running) await docker('POST', `${path(agent)}/stop?t=45`);
+}
+
+export async function remove(agent, destroyData) {
+  samples.delete(agent.id);
+  await stop(agent);
+  if (await inspect(agent)) await docker('DELETE', path(agent));
+  if (!destroyData) return;
+  const network = owned(agent, await docker('GET', `/networks/${net(agent)}`, null, true));
+  if (network) {
+    if (Object.keys(network.Containers ?? {}).some(id => id.startsWith(hostname()))) {
+      await docker('POST', `/networks/${net(agent)}/disconnect`, { Container: hostname() });
+    }
+    await docker('DELETE', `/networks/${net(agent)}`);
+  }
+  if (owned(agent, await docker('GET', `/volumes/${volume(agent)}`, null, true))) {
+    await docker('DELETE', `/volumes/${volume(agent)}`);
+  }
+}
+
+const samples = new Map();
+export async function status(agent) {
+  const current = await inspect(agent);
+  if (!current) return { status: 'missing' };
+  const state = current.State;
+  if (!state.Running) return { status: state.ExitCode ? 'error' : 'stopped', error: state.ExitCode ? `退出码 ${state.ExitCode}` : '' };
+  const [stats, ready] = await Promise.all([
+    docker('GET', `${path(agent)}/stats?stream=false&one-shot=true`),
+    fetch(`http://${host(agent)}:7878/api/health`, { signal: AbortSignal.timeout(2000), redirect: 'error' })
+      .then(async r => r.ok && (await r.json()).result?.passwordConfigured).catch(() => false),
+  ]);
+  const prev = samples.get(agent.id);
+  const now = stats.cpu_stats;
+  samples.set(agent.id, now);
+  const elapsed = now.system_cpu_usage - prev?.system_cpu_usage;
+  const used = now.cpu_usage.total_usage - prev?.cpu_usage.total_usage;
+  const cpu = elapsed > 0 && used >= 0 ? Math.round(1000 * used / elapsed * (now.online_cpus || 1)) / 10 : null;
+  const stalled = !ready && Date.now() - Date.parse(state.StartedAt) > 120000;
+  return { cpu, memory: stats.memory_stats.usage, status: ready ? 'running' : stalled ? 'error' : 'starting',
+    error: stalled ? '助手远控未就绪，请查看日志' : '' };
+}
+
+export async function logs(agent) {
+  if (!await inspect(agent)) return '尚未创建容器';
+  const raw = await docker('GET', `${path(agent)}/logs?stdout=1&stderr=1&tail=150`);
+  let text = '';
+  for (let i = 0; i + 8 <= raw.length;) {
+    const size = raw.readUInt32BE(i + 4);
+    text += raw.toString('utf8', i + 8, i + 8 + size);
+    i += size + 8;
+  }
+  return text.replaceAll(agent.secret, '***').replace(/(\w+:\/\/)[^/\s]+@/g, '$1***@').slice(-65536);
+}
+
+export async function control(agent, action, body) {
+  const response = await fetch(`http://${host(agent)}:7879/${action}`, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(action === 'diagnose' ? 90000 : 20000),
+    headers: { authorization: `Bearer ${agent.secret}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const failure = await response.json().catch(() => null);
+    throw new Error(failure?.error || '实例控制接口不可用');
+  }
+  const result = await response.json();
+  if (action === 'probe') return { ip: result.ip, ms: result.ms };
+  return result;
+}

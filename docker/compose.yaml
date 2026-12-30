@@ -1,0 +1,30 @@
+name: ck-cloud
+services:
+  manager:
+    build: ../apps/cloud-manager
+    image: ${CLOUD_MANAGER_IMAGE:-this-is-a-agent-cloud-manager:local}
+    restart: unless-stopped
+    init: true
+    environment:
+      CLOUD_ORIGIN: ${CLOUD_ORIGIN:-http://localhost:8787}
+      CLOUD_ADMIN: ${CLOUD_ADMIN:-admin}
+      CLOUD_PASSWORD: ${CLOUD_PASSWORD:?请设置首次启动的管理员密码}
+      CLOUD_AGENT_IMAGE: ${CLOUD_AGENT_IMAGE:-this-is-a-agent-cloud:local}
+      CK_CLOUD_PROBE_URL: ${CK_CLOUD_PROBE_URL:-https://api.ipify.org?format=json}
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      - "${CLOUD_BIND:-127.0.0.1:8787}:8787"
+    volumes:
+      - manager-data:/var/lib/ck-cloud
+      - /var/run/docker.sock:/var/run/docker.sock
+  # 只构建镜像。运行中的实例由管理中心创建，不跟随 compose down 被移除。
+  agent-image:
+    profiles: [build]
+    image: ${CLOUD_AGENT_IMAGE:-this-is-a-agent-cloud:local}
+    build:
+      context: ..
+      dockerfile: docker/agent/Dockerfile
+      args:
+        THIS_IS_A_AGENT_BUILD_TIME: ${THIS_IS_A_AGENT_BUILD_TIME:-}
+volumes:
+  manager-data:
