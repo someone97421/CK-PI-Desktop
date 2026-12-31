@@ -10,6 +10,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { formatCompactTokenCount, type MessageUsage, type TaskModelUsage } from "@pi-desktop/shared";
 import { placeTurnUsage } from "../../../lib/context-inspector-position";
+import type { RequestUsage } from "../../../lib/request-usage-history";
 import { Button } from "../../../components/ui";
 import { IconChevronDown } from "../../../components/icons";
 import { UsageDetails } from "../context-usage/UsageDetails";
@@ -83,6 +84,8 @@ export function TurnUsageCapsule({
   throughput,
   replyStreamTps,
   estimated = false,
+  taskLabel,
+  taskSegments,
 }: {
   usage: MessageUsage;
   mainUsage?: MessageUsage;
@@ -91,6 +94,8 @@ export function TurnUsageCapsule({
   throughput?: number;
   replyStreamTps?: number;
   estimated?: boolean;
+  taskLabel?: string;
+  taskSegments?: RequestUsage["taskSegments"];
 }) {
   const { t, i18n } = useTranslation();
   const panelId = useId();
@@ -103,8 +108,8 @@ export function TurnUsageCapsule({
   const keyboardFocus = useRef(false);
   const hovered = useRef(false);
 
-  const breakdown = turnUsageBreakdown(mainUsage ?? usage);
-  const split = mainUsage && breakdown.totalTokens < turnUsageBreakdown(usage).totalTokens;
+  const breakdown = turnUsageBreakdown(usage);
+  const split = mainUsage && turnUsageBreakdown(mainUsage).totalTokens < breakdown.totalTokens;
   const compactTotal = formatCompactTokenCount(breakdown.totalTokens);
   const speed =
     throughput === undefined
@@ -223,7 +228,8 @@ export function TurnUsageCapsule({
       onFocus={(event) => { keyboardFocus.current = event.target.matches(":focus-visible"); show(); }}
       onBlur={blur}
     >
-      <UsageDetails usage={usage} cost={cost} usageByModel={usageByModel} mainUsage={mainUsage} replyStreamTps={replyStreamTps} />
+      <UsageDetails usage={usage} cost={cost} usageByModel={usageByModel} mainUsage={mainUsage}
+        replyStreamTps={replyStreamTps} taskSegments={taskSegments} />
     </div>
   ) : null;
 
@@ -238,7 +244,7 @@ export function TurnUsageCapsule({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        aria-label={t("chat.usageTurnAria", { speed, count: compactTotal }) +
+        aria-label={(taskLabel ? `${taskLabel} · ` : "") + t("chat.usageTurnAria", { speed, count: compactTotal }) +
           (inlineCost ? ` ${t("chat.usageCost")} ${inlineCost.text}` : "")}
         onPointerEnter={(event) => {
           if (event.pointerType === "touch") return;
@@ -261,11 +267,12 @@ export function TurnUsageCapsule({
         onClick={show}
       >
         <CompositionBar breakdown={breakdown} />
+        {taskLabel && <span className="turn-usage-duration">{taskLabel} ·</span>}
         <span className="turn-usage-speed">{speed}</span>
         <span className="turn-usage-separator" aria-hidden="true">
           ·
         </span>
-        <span className="turn-usage-total">{split ? `${t("chat.usageMainAgent")} ` : ""}{compactTotal}</span>
+        <span className="turn-usage-total">{split ? `${t("chat.usageTotal")} ` : ""}{compactTotal}</span>
         {inlineCost ? (
           <>
             <span className="turn-usage-separator" aria-hidden="true">

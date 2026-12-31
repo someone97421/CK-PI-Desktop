@@ -271,10 +271,19 @@ window.usageCostProbe = async () => {
   const renderModels = (inputTokens) => flushSync(() => rootNode.render(<TurnUsageCapsule
     usage={{ inputTokens, cacheReadTokens: 10, cacheWriteTokens: 1, outputTokens: 3, totalTokens: 9 }}
     mainUsage={{ inputTokens: 4, outputTokens: 1, totalTokens: 5 }}
+    taskLabel="Worked for 0m 15s" taskSegments={[
+      { durationMs: 10000, tokens: 15, status: "completed" },
+      { durationMs: 5000, tokens: 5, status: "completed" },
+    ]}
     usageByModel={models} />));
   renderModels(6);
   flushSync(() => document.querySelector(".turn-usage-capsule").click());
-  check(document.querySelector(".turn-usage-total").textContent === "Main agent 5", "外层应显示主代理全程用量");
+  check(document.querySelector(".turn-usage-total").textContent === "Total 20", "胶囊应显示含子代理与缓存的合计");
+  check(document.querySelector(".turn-usage-duration").textContent.includes("15s"), "胶囊缺少任务用时");
+  const segments = [...document.querySelectorAll(".usage-details .usage-metric")]
+    .filter(row => row.firstElementChild.textContent.startsWith("Segment "));
+  check(segments.length === 2 && segments[0].lastElementChild.textContent === "10s · 15" &&
+    segments[1].lastElementChild.textContent === "5s · 5", "浮层应保留各段用量和用时");
   check(document.querySelector(".usage-details-heading strong").textContent === "20", "浮层合计应包含所有模型");
   const [large, small] = document.querySelectorAll(".usage-model-toggle");
   check(large.querySelector(".usage-model-name").textContent === "large high/medium" &&

@@ -4,6 +4,8 @@ import { formatCompactTokenCount, summarizeModelCalls, type MessageUsage, type T
 import { IconChevronRight, IconZap } from "../../../components/icons";
 import { Button } from "../../../components/ui";
 import { calculateCacheRate, turnUsageBreakdown } from "../../../lib/context-usage";
+import type { RequestUsage } from "../../../lib/request-usage-history";
+import { formatToolDuration } from "../../../lib/tool-display";
 import { formatSessionBytes } from "../../../lib/session-storage";
 import type { UsageCostText } from "./usage-cost-text";
 
@@ -165,12 +167,13 @@ function transferTotals(usage: MessageUsage) {
   return totals.fullBytes > 0 ? totals : undefined;
 }
 
-export const UsageDetails = memo(function UsageDetails({ usage, mainUsage, cost, usageByModel, replyStreamTps }: {
+export const UsageDetails = memo(function UsageDetails({ usage, mainUsage, cost, usageByModel, replyStreamTps, taskSegments }: {
   usage: MessageUsage;
   mainUsage?: MessageUsage;
   cost?: UsageCostText;
   usageByModel?: readonly TaskModelUsage[];
   replyStreamTps?: number;
+  taskSegments?: RequestUsage["taskSegments"];
 }) {
   const { t, i18n } = useTranslation();
   const number = new Intl.NumberFormat(i18n.language).format;
@@ -197,6 +200,15 @@ export const UsageDetails = memo(function UsageDetails({ usage, mainUsage, cost,
           <Metric label={t("chat.usageOtherAgents")}>{number(totalTokens - mainTokens)}</Metric>
         </div>
       )}
+      {taskSegments && taskSegments.length > 1 && <div className="usage-group">
+        {taskSegments.map(({ durationMs, estimated, tokens, status }, index) => (
+          <Metric key={index} label={t("chat.usageSegment", { index: index + 1 })}>
+            {status === "failed" || status === "aborted" ? `${t(`chat.taskDelivery.${status}`)} · ` : ""}
+            {durationMs !== undefined && `${estimated ? "≈ " : ""}${formatToolDuration(Math.round(durationMs / 1000))} · `}
+            {tokens === undefined ? t("chat.taskDelivery.tokensUnknown") : number(tokens)}
+          </Metric>
+        ))}
+      </div>}
       {usageByModel && <ModelUsageDetails models={usageByModel} total={totalTokens} />}
       <TokenMetrics usage={usage} />
       {replyStreamTps !== undefined && <Metric label={t("chat.usageReplyStreamSpeed")}>

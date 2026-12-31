@@ -22,7 +22,10 @@ test("the capsule renders only from turn usage and replaces the legacy chip", ()
   assert.match(shared, /turnUsageBreakdown\(usage\)\.totalTokens > 0/);
   assert.match(shared, /usage && showTurnUsage/);
   assert.match(shared, /estimated=\{streamRate\?\.estimated\}/);
-  assert.match(capsule, /turnUsageBreakdown\(mainUsage \?\? usage\)/);
+  assert.match(capsule, /const breakdown = turnUsageBreakdown\(usage\)/);
+  assert.match(capsule, /turn-usage-duration/);
+  assert.match(shared, /taskSegments=\{taskSegments\}/);
+  assert.match(details, /chat\.usageSegment/);
   assert.match(capsule, /estimated\s*\?/);
   assert.match(capsule, /chat\.usageThroughputEstimated/);
   assert.match(shared, /const showThroughput = !usage && throughput !== undefined/);

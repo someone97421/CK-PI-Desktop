@@ -1,6 +1,6 @@
 import { isTranscriptElementShown } from "./transcript-reading-position";
 
-const BLOCKS = ".task-process-summary, .tool-activity-header, .prose-chat p, .prose-chat li, .prose-chat pre, .prose-chat h1, .prose-chat h2, .prose-chat h3, .message-user-text";
+const BLOCKS = ".tool-activity-header, .prose-chat p, .prose-chat li, .prose-chat pre, .prose-chat h1, .prose-chat h2, .prose-chat h3, .message-user-text";
 
 export type TranscriptTextAnchor = {
   element: HTMLElement;

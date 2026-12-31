@@ -1,7 +1,7 @@
 import { useSlotSessionId } from "../../../plugins/renderer-slots/use-slots";
 import { useLiveSubagentIndex } from "../subagents/live-subagents-store";
 import { memo, useMemo, useRef } from "react";
-import type { AgentActivity, MessageUsage } from "@pi-desktop/shared";
+import type { AgentActivity } from "@pi-desktop/shared";
 import { ReviewChangeCard } from "../../../components/ReviewChangeCard";
 import { reuseReadonlyMap, type AssistantTurnEntry } from "../../../lib/assistant-turns";
 import { collectDelegationStatuses, collectDelegationTimings, type SubagentOutcome } from "../../../lib/subagent-topology";
@@ -12,17 +12,14 @@ import { segmentTurnProcess } from "../../../lib/turn-process";
 import { useAppStore } from "../../../stores/app-store";
 import { AssistantTurnParts } from "./AssistantTurnParts";
 import { GeneratedImages } from "./GeneratedImages";
-import { TaskProcessDrawer } from "./TaskProcessDrawer";
+import "./task-delivery.css";
 import { ToolRow } from "./ToolRow";
 import { TurnProcess } from "./TurnProcess";
 
 export const AssistantTurnBody = memo(function AssistantTurnBody({
   entry, isActive, delegationsLive, runtimeActivity, outcome, defaultProcessOpen,
-  requestUsage, usageIncomplete,
 }: {
   entry: AssistantTurnEntry;
-  requestUsage?: MessageUsage;
-  usageIncomplete?: boolean;
   isActive: boolean;
   delegationsLive?: boolean;
   runtimeActivity?: AgentActivity;
@@ -77,45 +74,34 @@ export const AssistantTurnBody = memo(function AssistantTurnBody({
     .map((message) => <GeneratedImages key={message.id} message={message} />), [tools]);
   const partContext = {
     isActive: turnProcessActive, activePart, lastActivityPart, runtimeActivity,
-    turnDelegationStatuses, turnDelegationTimings, embedded: Boolean(settledTask) || !task,
+    turnDelegationStatuses, turnDelegationTimings, embedded: !task,
   };
 
   return <>
-    {settledTask ? (
-      <>
-        <TaskProcessDrawer key={settledTask.id} task={settledTask} processParts={process}
-          usage={requestUsage ?? summary.usage} usageIncomplete={usageIncomplete}
-          continues={entry.continues} requestTotalTokens={entry.requestTotalTokens}>
-          <AssistantTurnParts parts={process} {...partContext} />
-        </TaskProcessDrawer>
-        <AssistantTurnParts parts={responses} {...partContext} />
-      </>
-    ) : !task ? (
-      <>
-        <TurnProcess
-          turnId={entry.id} processParts={process} turnParts={entry.parts}
-          modelMessages={entry.modelMessages}
-          visibleSteps={visibleSteps} isActive={turnProcessActive}
-          defaultOpen={defaultProcessOpen}
-          failed={summary.hasError || outcome === "failed" || outcome === "timed_out" || outcome === "denied"}
-          stopped={summary.stopped || outcome === "stopped" || outcome === "aborted"} activity={runtimeActivity}
-        >
-          {segments.map((segment) => segment.kind === "run" ? (
-            <div className="turn-run-row" key={`run-${segment.key}`}>
-              <ToolRow imagesInTurn message={segment.item.message}
-                autoOpen={lastActivityPart?.kind === "activity" && lastActivityPart.items.at(-1) === segment.item}
-                {...(segment.item.delegate ? { delegate: segment.item.delegate } : {})} />
-              <ReviewChangeCard message={segment.item.message} />
-            </div>
-          ) : (
-            <AssistantTurnParts key={`process-${segment.key}`} parts={segment.parts} {...partContext} />
-          ))}
-        </TurnProcess>
-        <AssistantTurnParts parts={responses} {...partContext} />
-      </>
-    ) : (
+    {task ? (
       <AssistantTurnParts parts={process} {...partContext} />
+    ) : (
+      <TurnProcess
+        turnId={entry.id} processParts={process} turnParts={entry.parts}
+        modelMessages={entry.modelMessages}
+        visibleSteps={visibleSteps} isActive={turnProcessActive}
+        defaultOpen={defaultProcessOpen}
+        failed={summary.hasError || outcome === "failed" || outcome === "timed_out" || outcome === "denied"}
+        stopped={summary.stopped || outcome === "stopped" || outcome === "aborted"} activity={runtimeActivity}
+      >
+        {segments.map((segment) => segment.kind === "run" ? (
+          <div className="turn-run-row" key={`run-${segment.key}`}>
+            <ToolRow imagesInTurn message={segment.item.message}
+              autoOpen={lastActivityPart?.kind === "activity" && lastActivityPart.items.at(-1) === segment.item}
+              {...(segment.item.delegate ? { delegate: segment.item.delegate } : {})} />
+            <ReviewChangeCard message={segment.item.message} />
+          </div>
+        ) : (
+          <AssistantTurnParts key={`process-${segment.key}`} parts={segment.parts} {...partContext} />
+        ))}
+      </TurnProcess>
     )}
+    {(!task || settledTask) && <AssistantTurnParts parts={responses} {...partContext} />}
     {generatedImages}
   </>;
 });

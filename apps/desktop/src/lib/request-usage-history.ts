@@ -4,7 +4,7 @@ import { continuationSource } from "./continuation-source";
 import { getRequestSummary, type AssistantTurnSummary } from "./transcript-summary";
 
 export type RequestUsage = Pick<AssistantTurnSummary,
-  "usage" | "mainUsage" | "usageByModel" | "streamRate" | "legacyUsage" | "incomplete">;
+  "usage" | "mainUsage" | "usageByModel" | "streamRate" | "legacyUsage" | "incomplete" | "taskSegments">;
 
 type UsagePage = Pick<SessionDetail, "messages" | "messageStart" | "hasMoreBefore">;
 const turnOf = (row: UiMessage) => row.turnId ?? row.taskId ?? row.task?.id;
@@ -49,6 +49,6 @@ export async function loadRequestUsage(
   const { entries } = buildTranscriptEntries(rows.reverse());
   const last = entries.find(entry => entry.kind === "assistant-turn" && entry.task?.id === taskId);
   if (last?.kind !== "assistant-turn") return;
-  const { usage, mainUsage, usageByModel, streamRate, legacyUsage, incomplete } = getRequestSummary(last);
-  return { usage, mainUsage, usageByModel, streamRate, legacyUsage, incomplete };
+  const { usage, mainUsage, usageByModel, streamRate, legacyUsage, incomplete, taskSegments } = getRequestSummary(last);
+  return { usage, mainUsage, usageByModel, streamRate, legacyUsage, incomplete, taskSegments };
 }

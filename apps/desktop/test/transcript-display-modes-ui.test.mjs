@@ -34,18 +34,13 @@ test("command-first and fully-folded use distinct process segmentation", () => {
   assert.match(turnProcessSource, /coalesceProcessActivityParts\(parts\)/);
   assert.match(turnProcessSource, /isStandaloneRunActivity\(item\)/);
   assert.match(assistantTurnBodySource, /task \? \[\] : segmentTurnProcess\(process, displayMode\)/);
-  assert.match(assistantTurnBodySource, /<TaskProcessDrawer[\s\S]*?<AssistantTurnParts parts=\{process\}/);
 });
 
-test("过程区与浮层共享任务总量，模型旁另传主代理用量", async () => {
-  const drawer = await readTranscriptModule("TaskProcessDrawer.tsx");
-  assert.match(assistantTurnSource, /<AssistantTurnBody[^>]*requestUsage=\{usage\}/);
-  assert.match(assistantTurnBodySource, /<TaskProcessDrawer[^>]*usage=\{requestUsage \?\? summary\.usage\}/);
+test("任务直接展示过程分组，完成后在消息底部统一显示统计", () => {
+  assert.match(assistantTurnBodySource, /\{task \? \(\s*<AssistantTurnParts parts=\{process\}/);
+  assert.match(assistantTurnBodySource, /\(!task \|\| settledTask\) && <AssistantTurnParts parts=\{responses\}/);
   assert.match(assistantTurnSource, /<MessageMeta[^>]*usage=\{usage\}[^>]*mainUsage=\{mainUsage\}[^>]*usageByModel=\{totals\.usageByModel\}/);
-  assert.match(drawer, /requestTotalTokens \?\? turnUsageBreakdown\(usage\)/);
-  assert.match(drawer, /turnUsageBreakdown\(usage\)\.totalTokens/);
-  assert.match(drawer, /task\.usageIncomplete/);
-  assert.doesNotMatch(drawer, /usageByModel|sourceMessages|task-process-usage|summarizeUsageByModel/);
+  assert.match(assistantTurnSource, /taskSegments=\{totals\.taskSegments\}\s+incomplete=\{totals\.incomplete\}/);
 });
 
 test("reasoning rows start open only while they are still streaming", () => {

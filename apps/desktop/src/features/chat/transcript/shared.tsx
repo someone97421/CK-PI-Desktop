@@ -11,11 +11,9 @@ import {
 import { useTranslation } from "react-i18next";
 import type {
   MessageAttachment,
-  MessageUsage,
-  StreamRate,
-  TaskModelUsage,
   UiMessage,
 } from "@pi-desktop/shared";
+import type { RequestUsage } from "../../../lib/request-usage-history";
 import {
   fileLineLabel,
   formatCompactTokenCount,
@@ -174,24 +172,32 @@ export function MessageMeta({
   usageByModel,
   legacyUsage,
   streamRate,
-}: {
+  taskSegments,
+  incomplete,
+}: RequestUsage & {
   modelId?: string;
   /** Concrete model the provider reported serving the turn, when it differs. */
   responseModelId?: string;
-  usage?: MessageUsage;
-  mainUsage?: MessageUsage;
-  usageByModel?: readonly TaskModelUsage[];
-  legacyUsage?: MessageUsage[];
-  streamRate?: StreamRate;
 }) {
   const { t } = useTranslation();
   const throughput = streamRate?.tps;
+  const last = taskSegments?.at(-1);
+  const elapsed = taskSegments?.reduce<number | undefined>((sum, { durationMs }) =>
+    sum === undefined || durationMs === undefined ? undefined : sum + durationMs, 0);
+  const seconds = elapsed === undefined ? undefined : Math.round(elapsed / 1000);
+  const duration = seconds === undefined ? t("chat.taskDelivery.durationUnknown")
+    : t("chat.taskDelivery.duration", { minutes: Math.floor(seconds / 60), seconds: seconds % 60 });
+  const taskLabel = last && [
+    (seconds !== undefined && taskSegments?.some(segment => segment.estimated) ? "≈ " : "") + duration,
+    (last.status === "aborted" || last.status === "failed") && t(`chat.taskDelivery.${last.status}`),
+    incomplete && t("chat.taskDelivery.incomplete"),
+  ].filter(Boolean).join(" · ");
   // Completed turns with usage replace the legacy estimated-throughput chip
   // with the full turn capsule; only usage-less turns keep the estimate.
   const showTurnUsage =
     usage !== undefined && turnUsageBreakdown(usage).totalTokens > 0;
   const showThroughput = !usage && throughput !== undefined;
-  if (!modelId && !showThroughput && !showTurnUsage) {
+  if (!modelId && !showThroughput && !showTurnUsage && !taskLabel) {
     return null;
   }
   return (
@@ -220,7 +226,11 @@ export function MessageMeta({
           throughput={throughput}
           replyStreamTps={streamRate?.replyStreamTps}
           estimated={streamRate?.estimated}
+          taskLabel={taskLabel}
+          taskSegments={taskSegments}
         />
+      ) : taskLabel ? (
+        <span className="message-meta-chip task-usage">{taskLabel} · {t("chat.taskDelivery.tokensUnknown")}</span>
       ) : null}
       {showThroughput ? (
         <span className="message-meta-chip throughput">

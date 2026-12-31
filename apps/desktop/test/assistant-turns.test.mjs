@@ -120,6 +120,7 @@ test("一条指令的自动续轮合计含子代理，主代理与同模型子�
   const usage = n => ({ inputTokens: n * 7, cacheReadTokens: n * 2, outputTokens: n, totalTokens: n * 10 });
   const task = (id, main, child = 0, other = 0) => ({
     id, status: "completed", finalMessageId: `answer-${id}`, usage: usage(main + child + other),
+    startedAt: new Date(0).toISOString(), endedAt: new Date(main * 1000).toISOString(),
     usageByModel: [{ modelId: "primary", ...usage(main + child) },
       ...(other ? [{ modelId: "reviewer", ...usage(other) }] : [])],
   });
@@ -138,8 +139,8 @@ test("一条指令的自动续轮合计含子代理，主代理与同模型子�
   const summary = getRequestSummary(last);
   assert.equal(getAssistantTurnSummary(last).usage.totalTokens, 40);
   assert.equal(summary.usage.totalTokens, 200);
-  assert.equal(entries.find(entry => entry.task?.id === "root").requestTotalTokens, summary.usage.totalTokens);
-  assert.equal(entries.find(entry => entry.task?.id === "other").requestTotalTokens, undefined);
+  assert.deepEqual(summary.taskSegments.map(segment => [segment.tokens, segment.durationMs]),
+    [[150, 10000], [10, 1000], [40, 4000]]);
   assert.equal(summary.mainUsage.totalTokens, 150);
   assert.equal(summary.streamRate.tps, 5);
   assert.deepEqual(summary.usageByModel.map(row => [row.modelId, row.totalTokens]), [["primary", 180], ["reviewer", 20]]);
@@ -149,6 +150,7 @@ test("一条指令的自动续轮合计含子代理，主代理与同模型子�
   assert.deepEqual(loaded.usage, summary.usage);
   assert.deepEqual(loaded.mainUsage, summary.mainUsage);
   assert.deepEqual(loaded.usageByModel, summary.usageByModel);
+  assert.deepEqual(loaded.taskSegments, summary.taskSegments);
 });
 
 test("mixed provider replay keeps hidden usage, error costs and elapsed time without summing parallel workers", async () => {

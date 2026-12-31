@@ -1738,6 +1738,7 @@
 
 .message-meta {
   display: inline-flex;
+  max-width: 100%;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
@@ -1771,10 +1772,12 @@
    composition and exact counts live in the hover/focus popover. */
 .btn.turn-usage-capsule {
   display: inline-flex;
+  flex-wrap: wrap;
+  height: auto;
   min-height: 22px;
   max-width: 100%;
   align-items: center;
-  gap: 6px;
+  gap: 2px 6px;
   border: 0;
   border-radius: var(--radius-full);
   background: var(--ds-tile);
@@ -1790,6 +1793,12 @@
     background var(--motion-duration-fast) var(--motion-ease-out),
     color var(--motion-duration-fast) var(--motion-ease-out),
     box-shadow var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.message-meta-chip.task-usage,
+.turn-usage-duration {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .btn.turn-usage-capsule:hover:not(:disabled),

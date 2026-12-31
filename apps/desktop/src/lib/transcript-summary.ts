@@ -10,6 +10,7 @@ import {
   type AssistantTurnPart,
 } from "./assistant-turns";
 import { projectAssistantCommentary } from "./assistant-commentary";
+import { turnUsageBreakdown } from "./context-usage";
 import { delegateModelId, delegateThinkingLevel } from "../features/chat/transcript/model";
 
 const contentFacts = new WeakMap<UiMessage, { trimmedContent: string; hasContent: boolean }>();
@@ -61,6 +62,12 @@ export type AssistantTurnSummary = {
   usage?: MessageUsage;
   mainUsage?: MessageUsage;
   incomplete?: boolean;
+  taskSegments?: {
+    durationMs?: number;
+    estimated?: boolean;
+    tokens?: number;
+    status: NonNullable<UiMessage["task"]>["status"];
+  }[];
   usageByModel?: TaskModelUsage[];
   legacyUsage?: MessageUsage[];
   responseDurationMs?: number;
@@ -117,7 +124,8 @@ export function getRequestSummary(entry: AssistantTurnEntry): AssistantTurnSumma
       mainUsage: summarizeMessageUsage(modelMessages),
       usageByModel: withDelegateLevels(requestModels(parts, usage), parts),
       streamRate: summarizeStreamRate(modelMessages),
-      incomplete: segments.some(segment => segment.task && (segment.task.usageIncomplete || !segment.task.usage)),
+      taskSegments: parts.flatMap(part => part.taskSegments ?? []),
+      incomplete: parts.some(part => part.incomplete),
       // 被裁剪的回合账本不含 operations，费用也必须逐段保留，不能只传旧消息费用。
       legacyUsage: parts.flatMap(part => {
         if (!part.usage || part.usage.operationId) return [];
@@ -332,6 +340,13 @@ export function getAssistantTurnSummary(entry: AssistantTurnEntry): AssistantTur
       }
     }
     result.usageByModel = withDelegateLevels(result.usageByModel, [result]);
+    if (entry.task) {
+      result.incomplete = entry.task.usageIncomplete || !entry.task.usage;
+      result.taskSegments = [{
+        tokens: result.usage && turnUsageBreakdown(result.usage).totalTokens, status: entry.task.status,
+        durationMs: result.responseDurationMs, estimated: entry.task.estimatedDuration,
+      }];
+    }
   }
   summaries.set(entry, result);
   return result;

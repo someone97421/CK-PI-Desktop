@@ -70,7 +70,6 @@ function assistantTurnPropsEqual(
     previous.entry.anchorId !== next.entry.anchorId ||
     previous.entry.task !== next.entry.task ||
     previous.entry.continues !== next.entry.continues ||
-    previous.entry.requestTotalTokens !== next.entry.requestTotalTokens ||
     previous.entry.earlierSegments !== next.entry.earlierSegments ||
     previous.entry.reports !== next.entry.reports ||
     previous.entry.sourceMessages !== next.entry.sourceMessages ||
@@ -354,13 +353,12 @@ export const AssistantTurn = memo(function AssistantTurn({
     >
       <div className="message-col">
         <TurnFilePathsContext.Provider value={filePaths}>
-          <AssistantTurnBody entry={entry} isActive={isActive} delegationsLive={delegationsLive} runtimeActivity={runtimeActivity}
-            requestUsage={usage} usageIncomplete={totals.incomplete} />
+          <AssistantTurnBody entry={entry} isActive={isActive} delegationsLive={delegationsLive} runtimeActivity={runtimeActivity} />
         </TurnFilePathsContext.Provider>
         {/* Mounted with the reply slots, so a streaming turn never grows it;
             plugin entry extras stay beneath it. */}
         {complete && actionMessage ? <TurnChangesCard tools={changeTools} /> : null}
-        {!entry.continues && !isActive && (!task || settledTask) && (metaMessage || usage) ? (
+        {!entry.continues && !isActive && (!task || settledTask) ? (
           <MessageMeta
             modelId={modelId}
             responseModelId={responseModelId}
@@ -369,6 +367,8 @@ export const AssistantTurn = memo(function AssistantTurn({
             usageByModel={totals.usageByModel}
             legacyUsage={totals.legacyUsage}
             streamRate={streamRate}
+            taskSegments={totals.taskSegments}
+            incomplete={totals.incomplete}
           />
         ) : null}
         {(content || hasError) && actionMessage && !transcriptReadOnly ? (

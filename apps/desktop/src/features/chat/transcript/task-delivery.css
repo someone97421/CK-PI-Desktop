@@ -1,56 +1,9 @@
-/* 任务交付沿用聊天的语义主题、字体与圆角，间距采用 4/8px 节奏。 */
-.task-process-drawer,
-.task-process-content,
 .task-steering-message {
   min-width: 0;
-  max-width: 100%;
-}
-
-.task-process-drawer,
-.task-steering-message {
   width: 100%;
+  max-width: 100%;
   align-self: stretch;
   box-sizing: border-box;
-}
-
-.task-process-drawer {
-  margin-block: 8px 16px;
-  color: var(--ds-text-secondary);
-  font-size: var(--text-sm);
-}
-
-.task-process-summary {
-  padding: 8px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  overflow-wrap: anywhere;
-}
-
-.task-process-summary {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 10px 12px;
-  font-size: var(--text-sm);
-  line-height: var(--leading-body);
-  letter-spacing: 0.02em;
-}
-
-.task-process-summary > span {
-  padding-inline-start: 6px;
-}
-
-.task-process-summary:hover {
-  background: var(--ds-bg-hover);
-  color: var(--ds-text-primary);
-}
-
-.task-process-summary:active {
-  background: var(--ds-bg-active);
-}
-
-.task-process-summary:focus-visible {
-  outline: 2px solid var(--ds-focus);
-  outline-offset: 2px;
 }
 
 .task-steering-label {
@@ -62,31 +15,6 @@
   text-align: right;
 }
 
-.task-process-content {
-  padding: 8px 0 8px 12px;
-  border-inline-start: 1px solid var(--ds-border-default);
-}
-
-.task-process-content .message-row {
-  padding-inline: 0;
-}
-
-.task-process-content .message-col,
 .task-steering-message .message-col {
   min-width: 0;
-}
-
-.task-process-drawer[open] > .task-process-content {
-  animation: task-delivery-reveal 160ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@keyframes task-delivery-reveal {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .task-process-drawer[open] > .task-process-content {
-    animation: none;
-  }
 }
