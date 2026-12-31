@@ -71,6 +71,7 @@ import { resolveBuiltinPluginsDir, type HostProcess } from "../host-process";
 import type { createSessionLaunchRuntime } from "../runtime/session-launch";
 import { createBrowserPanelPicker, createBrowserPluginService } from "./browser-plugin-service";
 import { createPluginSessionContext } from "./plugin-session-context";
+import { chatWindowState } from "../bootstrap/chat-windows";
 import { artifactAnnouncements } from "./plugin-session-artifacts";
 import { createPluginSessionDirectory } from "./plugin-session-directory";
 import { createPluginProjectLister } from "./plugin-projects";
@@ -391,7 +392,10 @@ export function createPluginServices({
     if (changed) {
       const sessionId = typeof input.sessionId === "string" ? input.sessionId : undefined;
       if ((transcriptChanged || deleted) && sessionId) await invalidateCacheWarming(sessionId);
-      if (deleted && sessionId) pluginViews.closeContext({ sessionId });
+      if (deleted && sessionId) {
+        pluginViews.closeContext({ sessionId });
+        browserHost.forgetSession(sessionId);
+      }
       const payload = { reason: method, pluginId, ...(sessionId ? { sessionId } : {}) };
       sendToRenderer(IPC.event.sessionsChanged, payload);
       plugins.publishDesktopEvent({ kind: "session.changed", payload });
@@ -843,6 +847,7 @@ export function createPluginServices({
    * ever runs once this factory has returned.
    */
   const pluginSession = createPluginSessionContext({
+    getWindowSelection: () => chatWindowState(getMainWindow()),
     getActiveTurn,
     announce: (event, payload) => {
       composerSuggestion.noteActiveSessionChanged();

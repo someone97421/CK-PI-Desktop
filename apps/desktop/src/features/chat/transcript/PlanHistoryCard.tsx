@@ -53,7 +53,7 @@ export function PlanHistoryCard({ message, proposal, autoOpen = false, onUserInt
       onClick={() => { if (!artifactViewAllowed) return; onUserInteraction?.(); openTab(sessionId, preferredFileWorkPanelTab(path, views)); }}>
       {path}
     </Button>}
-    {disclosure.open && <div id={bodyId} className="plan-history-body">
+    {disclosure.open && <div id={bodyId} className="plan-history-body" ref={disclosure.bodyRef} {...disclosure.bodyEvents}>
       <Markdown source={proposal.markdown} baseDir={path?.slice(0, path.lastIndexOf("/"))} />
     </div>}
   </Panel>;

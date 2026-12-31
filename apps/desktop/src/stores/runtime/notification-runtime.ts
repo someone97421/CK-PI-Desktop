@@ -1,5 +1,6 @@
 import i18n from "i18next";
 import { api } from "../../lib/api";
+import { isAdditionalChatWindow } from "../../lib/chat-window";
 import { playNotificationChime } from "../../lib/notification-sound";
 import type { StoreGet } from "../slices/types";
 
@@ -31,7 +32,6 @@ export function createInteractivePromptNotifier(
       title = i18n.t("notifications.planApprovalTitle", { sessionTitle });
       body = i18n.t("notifications.planApprovalBody");
     }
-    playNotificationChime(get().settings?.notificationSounds, kind);
     if (kind === "ask") {
       get().showToast(`${title}: ${body}`, {
         variant: "info",
@@ -40,6 +40,8 @@ export function createInteractivePromptNotifier(
         sessionId,
       });
     }
+    if (isAdditionalChatWindow()) return;
+    playNotificationChime(get().settings?.notificationSounds, kind);
     void api
       .showNativeNotification({
         id: crypto.randomUUID(),

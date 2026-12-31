@@ -800,18 +800,17 @@ export function DisclosureCollapseRail({
 export const ThinkingRow = memo(function ThinkingRow({
   message,
   streaming,
-  autoOpen = false,
   onUserInteraction,
 }: {
   message: UiMessage;
   streaming: boolean;
-  autoOpen?: boolean;
   onUserInteraction?: () => void;
 }) {
   const { t } = useTranslation();
   const detailsId = useId();
   const revealRequest = useMessageRevealRequest(message.id);
-  const disclosure = useAutomaticDisclosure(autoOpen, revealRequest, disclosureKey("thinking", message.id));
+  const thinkingActive = isThinkingActive(message, streaming);
+  const disclosure = useAutomaticDisclosure(thinkingActive, revealRequest, disclosureKey("thinking", message.id));
   const { open, toggle: toggleDisclosure, collapse: collapseDisclosure } = disclosure;
   const titleRef = disclosure.titleRef;
   const toggleRow = useCallback(() => {
@@ -823,7 +822,6 @@ export const ThinkingRow = memo(function ThinkingRow({
     collapseDisclosure();
   }, [collapseDisclosure, onUserInteraction]);
   const text = thinkingText(message);
-  const thinkingActive = isThinkingActive(message, streaming);
   const proseRef = useRef<HTMLDivElement>(null);
   const followThinkingRef = useRef(true);
   useLayoutEffect(() => {
@@ -897,6 +895,5 @@ export const ThinkingRow = memo(function ThinkingRow({
 }, (previous, next) =>
   previous.message === next.message &&
   previous.streaming === next.streaming &&
-  previous.autoOpen === next.autoOpen &&
   previous.onUserInteraction === next.onUserInteraction,
 );

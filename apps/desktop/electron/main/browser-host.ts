@@ -1,4 +1,6 @@
 import type { BrowserWindow, WebContents } from "electron";
+import { invokingChatWindow, windowViewingSession } from "./bootstrap/chat-windows";
+import { currentViewWindow, withViewWindow } from "./view-window";
 import type { BrowserAction, BrowserState } from "@pi-desktop/shared";
 import type { BrowserPane } from "./browser-view";
 import type { BrowserCookieSyncResult } from "./browser-cookie-sync";
@@ -142,6 +144,7 @@ type BrowserRevealWaiter = {
 };
 
 type BrowserPage = {
+  owner: WindowBrowser;
   key: string;
   sessionId: string;
   tabId: string | null;
@@ -162,30 +165,120 @@ type BrowserPage = {
 
 /** Host-owned pages, keyed by conversation and resource tab. */
 export class BrowserHost {
-  private readonly deps: BrowserHostDeps;
+  private readonly windows = new Map<BrowserWindow | null, WindowBrowser>();
+  private readonly remote = new RemoteBrowser<BrowserPage>();
+
+  constructor(private readonly deps: BrowserHostDeps) {}
+
+  private create(window: BrowserWindow | null) {
+    // WebContents 的异步通知不会继承打开标签的 IPC 上下文。
+    const browser = new WindowBrowser({
+      ...this.deps,
+      onState: state => withViewWindow(window, () => this.deps.onState(state)),
+      onPresentationState: state => withViewWindow(window, () => this.deps.onPresentationState?.(state)),
+      onOpenUrl: (url, id) => withViewWindow(window, () => this.deps.onOpenUrl?.(url, id)),
+      onRevealView: this.deps.onRevealView && ((id, tab, input) =>
+        withViewWindow(window, () => this.deps.onRevealView?.(id, tab, input))),
+    }, window, this.remote);
+    this.windows.set(window, browser);
+    return browser;
+  }
+
+  private current(window = currentViewWindow()): WindowBrowser {
+    if (!window) return this.windows.values().next().value ?? this.create(null);
+    const browser = this.windows.get(window);
+    if (!browser) throw new Error("UNAVAILABLE: chat window closed");
+    return browser;
+  }
+
+  // 桌面和插件页面按调用方定位；后台操作按会话、标签寻找已有页面。
+  private forSession(id?: string, tab?: string): WindowBrowser {
+    if (!id || invokingChatWindow()) return this.current();
+    const preferred = this.current(windowViewingSession(id) ?? currentViewWindow());
+    if (preferred.hasPage(id, tab)) return preferred;
+    return [...this.windows.values()].find(browser => browser.hasPage(id, tab)) ?? preferred;
+  }
+
+  setWindow(window: BrowserWindow | null): void {
+    if (!window) {
+      const current = currentViewWindow() ?? this.windows.keys().next().value;
+      if (current) this.removeWindow(current);
+      else this.disposeGuest();
+    } else if (!this.windows.has(window)) this.create(window);
+  }
+
+  removeWindow(window: BrowserWindow): void {
+    const browser = this.windows.get(window);
+    this.windows.delete(window);
+    browser?.disposeGuest();
+  }
+
+  disposeGuest() { for (const browser of this.windows.values()) browser.disposeGuest(); }
+  dispose() { this.disposeGuest(); this.windows.clear(); }
+  releaseIdlePages() {
+    let count = 0;
+    for (const browser of this.windows.values()) count += browser.releaseIdlePages();
+    return count;
+  }
+
+  detachPresentation(window?: BrowserWindow) { this.current(window).detachPresentation(); }
+  setChromeSurface(surface: ChromeSurface | null) { this.current().setChromeSurface(surface); }
+  setChromeSession(id: string | undefined, tab?: string, location?: string) { return this.current().setChromeSession(id, tab, location); }
+  setGuestHole(pluginId: string, hole: unknown) { return this.current().setGuestHole(pluginId, hole); }
+  setGuestVisible(pluginId: string, visible: boolean) { this.current().setGuestVisible(pluginId, visible); }
+  setChromeAudioMuted(input?: Record<string, unknown>) { return this.current().setChromeAudioMuted(input); }
+  getContext() { return this.current().getContext(); }
+  getState() { return this.current().getState(); }
+  getPages(id: string) { return this.current().getPages(id); }
+  closeTab(id: string, tab: string | null) { this.current().closeTab(id, tab); }
+  closeSession(id: string) { this.current().closeSession(id); }
+  forgetSession(id: string) {
+    for (const browser of this.windows.values()) browser.closeSession(id);
+  }
+  cancelElementPick() { this.current().cancelElementPick(); }
+  pickElement(...args: Parameters<WindowBrowser["pickElement"]>) { return this.current().pickElement(...args); }
+  previewFile() { return this.current().previewFile(); }
+  getFileRoots(id?: string) { return this.deps.getFileRoots(id); }
+  reveal(id?: string) { return this.forSession(id).reveal(id); }
+  openTab(input: BrowserNavigateInput, id: string) { return this.forSession(id).openTab(input, id); }
+  navigate(input: BrowserNavigateInput, id?: string, tab?: string) { return this.forSession(id, tab).navigate(input, id, tab); }
+  action(action: BrowserAction, id?: string, tab?: string) { this.forSession(id, tab).action(action, id, tab); }
+  getStateForPlugin(id?: string, tab?: string) { return this.forSession(id, tab).getStateForPlugin(id, tab); }
+  openExternal(id?: string, tab?: string) { this.forSession(id, tab).openExternal(id, tab); }
+  remoteBrowser(id: string, streamId: string, request: unknown) { return this.forSession(id).remoteBrowser(id, streamId, request); }
+  syncCookies(...args: Parameters<WindowBrowser["syncCookies"]>) { return this.forSession(args[1], args[2]).syncCookies(...args); }
+  snapshot(id?: string, tab?: string) { return this.forSession(id, tab).snapshot(id, tab); }
+  screenshot(...args: Parameters<WindowBrowser["screenshot"]>) { return this.forSession(args[1], args[2]).screenshot(...args); }
+  click(uid: string, id?: string, tab?: string) { return this.forSession(id, tab).click(uid, id, tab); }
+  fill(uid: string, text: string, id?: string, tab?: string) { return this.forSession(id, tab).fill(uid, text, id, tab); }
+  evaluate(expression: string, id?: string, tab?: string) { return this.forSession(id, tab).evaluate(expression, id, tab); }
+  console(limit?: number, id?: string, tab?: string) { return this.forSession(id, tab).console(limit, id, tab); }
+  cdpCommand(method: string, params?: unknown, id?: string, tab?: string) { return this.forSession(id, tab).cdpCommand(method, params, id, tab); }
+}
+
+class WindowBrowser {
   private readonly pages = new Map<string, BrowserPage>();
   private readonly locations = new Map<string, string>();
   private readonly selectedTabs = new Map<string, string | null>();
   private readonly connectedTabs = new Map<string, string | null>();
   private readonly revealWaiters = new Set<BrowserRevealWaiter>();
   private active: BrowserPage | null = null;
-  private window: BrowserWindow | null = null;
   private chrome: ChromeSurface | null = null;
   private hole: BrowserRect | null = null;
   private holePluginId: string | null = null;
   private readonly elementPick = new BrowserElementPickSession();
-  private readonly remote = new RemoteBrowser<BrowserPage>();
   private idleSweep: ReturnType<typeof setInterval> | null = null;
 
-  constructor(deps: BrowserHostDeps) { this.deps = deps; }
+  constructor(
+    private readonly deps: BrowserHostDeps,
+    private readonly window: BrowserWindow | null,
+    private readonly remote: RemoteBrowser<BrowserPage>,
+  ) {}
 
   private now(): number { return this.deps.now?.() ?? Date.now(); }
 
-  setWindow(window: BrowserWindow | null): void {
-    this.window = window;
-    if (!window) { this.disposeGuest(); return; }
-    for (const page of this.pages.values()) page.pane.setWindow(window);
-    this.applyGuest();
+  hasPage(id: string, tab?: string) {
+    return tab === undefined ? this.selectedTabs.has(id) || this.connectedTabs.has(id) : this.pages.has(this.key(id, tab));
   }
 
   setChromeSurface(surface: ChromeSurface | null): void {
@@ -296,6 +389,7 @@ export class BrowserHost {
     const existing = this.pages.get(key);
     if (existing) return existing;
     const page: BrowserPage = {
+      owner: this,
       key, sessionId, tabId, cdp: new BrowserCdp(), state: null,
       started: false, navigationVersion: 0, navigating: null,
       usedAt: this.now(), operations: 0, released: false, restoring: null,
@@ -665,7 +759,7 @@ export class BrowserHost {
       case "next":
         return { ...await next(), state: this.stateFor(page) };
       case "navigate":
-        await this.navigatePage(page, input.url);
+        await page.owner.navigatePage(page, input.url);
         break;
       case "mouse": case "key": case "text":
         await page.cdp.send(this.requireWebContents(page), input.method, input.params);
@@ -832,8 +926,6 @@ export class BrowserHost {
       if (JSON.parse(key)[0] === sessionId) this.locations.delete(key);
     }
   }
-
-  dispose(): void { this.disposeGuest(); }
 
   /** Presentation is renderer-owned; page lifetime is not. */
   detachPresentation(): void {

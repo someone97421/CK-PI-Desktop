@@ -1,4 +1,5 @@
 import { dialog, type BrowserWindow, type WebContents } from "electron";
+import { isChatWindow } from "./chat-windows";
 import { catalogs, resolveLocale } from "@pi-desktop/i18n";
 import { IPC, type CloseBehavior, type LifecycleDialogChoice, type LifecycleDialogKind } from "@pi-desktop/shared";
 import type { Logger } from "../logger";
@@ -47,7 +48,7 @@ export function createCloseBehaviorRuntime({
   };
 
   const markLifecycleDialogRendererReady = (window: BrowserWindow): boolean => {
-    if (window !== state.mainWindow || window.isDestroyed()) return false;
+    if (!isChatWindow(window) || window.isDestroyed()) return false;
     const contents = window.webContents;
     if (contents.isDestroyed()) return false;
     if (!observedWebContents.has(contents)) {

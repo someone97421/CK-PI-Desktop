@@ -1,3 +1,4 @@
+import { isAdditionalChatWindow } from "../../lib/chat-window";
 import { resolveSessionAutoArchiveDays } from "../../lib/session-auto-archive";
 import type { SessionMeta } from "../../lib/sidebar-preferences";
 import type { AppState } from "../app-state";
@@ -65,6 +66,7 @@ export function createSessionArchiveActions(
       if (id) apply(new Set([id]), get().sessionMeta[id]?.archived ? "restore" : "archive");
     },
     scanSessionAutoArchive: ({ force, runningSessionIds } = {}) => {
+      if (isAdditionalChatWindow()) return;
       const state = get();
       const days = resolveSessionAutoArchiveDays(state.settings?.sessionAutoArchiveDays);
       if (!state.ready || !state.healthOk || !days) {

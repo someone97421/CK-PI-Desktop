@@ -54,6 +54,7 @@ import {
   composerDropItems,
   hasComposerFileDrag,
 } from "../lib/composer-drop";
+import { canOpenChatWindow, openChatWindow } from "../lib/chat-window";
 import {
   projectGroupKeyFromPoint,
   projectReorderInsertAfter,
@@ -117,6 +118,7 @@ import {
   IconChevronRight,
   IconCopy,
   IconDownload,
+  IconExternal,
   IconCircleAlert,
   IconNewSession,
   IconFolder,
@@ -236,6 +238,7 @@ export function Sidebar({
   onOpenConversation?: () => void;
 }) {
   const { t, i18n } = useTranslation();
+  const chatWindowsEnabled = canOpenChatWindow();
   const sessions = useAppStore((s) => s.sessions);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const selectingSessionId = useAppStore((s) => s.selectingSessionId);
@@ -1688,6 +1691,15 @@ export function Sidebar({
       return {
         label: t("nav.sessionActions", { defaultValue: "Session actions" }),
         items: [
+          ...(chatWindowsEnabled ? [sidebarMenuAction({
+            id: "open-session-in-new-window",
+            label: t("nav.openInNewWindow"),
+            icon: <IconExternal size={14} />,
+            onSelect: () => {
+              closeMenus(false);
+              openChatWindow(session.id);
+            },
+          })] : []),
           ...(native
             ? []
             : [
@@ -1825,6 +1837,8 @@ export function Sidebar({
     [
       armedDelete,
       archiveSession,
+      chatWindowsEnabled,
+      closeMenus,
       cleanSessionScratch,
       cleaningSessionIds,
       copyConversationId,
@@ -2043,22 +2057,48 @@ export function Sidebar({
     setDropProjectKey(null);
   }, []);
 
+  // 原生 dragend 无法区分拖到窗口外松手和按 Esc 取消。桌面端捕获指针，
+  // 只在实际收到 pointerup 时提交；网页端保留原生项目拖放。
+  const sessionPress = useRef<{ pointerId: number; x: number; y: number; armed: boolean } | null>(null);
+  const suppressSessionClick = useRef(false);
+  useEffect(() => {
+    if (!chatWindowsEnabled) return;
+    const cancel = () => {
+      if (!sessionPress.current) return;
+      suppressSessionClick.current = true;
+      sessionPress.current = null;
+      endSessionDrag();
+    };
+    const onLost = (event: PointerEvent) => {
+      if (event.pointerId === sessionPress.current?.pointerId) cancel();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") cancel();
+    };
+    window.addEventListener("lostpointercapture", onLost, true);
+    window.addEventListener("pointercancel", onLost, true);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("blur", cancel);
+    return () => {
+      window.removeEventListener("lostpointercapture", onLost, true);
+      window.removeEventListener("pointercancel", onLost, true);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("blur", cancel);
+    };
+  }, [chatWindowsEnabled, endSessionDrag]);
+
   // A dragged row can unmount before its own `dragend` fires (sort refresh,
   // archive, delete), which would otherwise leave the drag session and the
   // group highlight active for the next, unrelated drag.
   useEffect(() => {
-    if (!draggingSessionId) return;
-    const clearDragState = () => {
-      setDraggingSessionId(null);
-      setDropProjectKey(null);
-    };
-    window.addEventListener("dragend", clearDragState);
-    window.addEventListener("drop", clearDragState, true);
+    if (chatWindowsEnabled || !draggingSessionId) return;
+    window.addEventListener("dragend", endSessionDrag);
+    window.addEventListener("drop", endSessionDrag, true);
     return () => {
-      window.removeEventListener("dragend", clearDragState);
-      window.removeEventListener("drop", clearDragState, true);
+      window.removeEventListener("dragend", endSessionDrag);
+      window.removeEventListener("drop", endSessionDrag, true);
     };
-  }, [draggingSessionId]);
+  }, [chatWindowsEnabled, draggingSessionId, endSessionDrag]);
 
   const sessionIdFromDrag = (dataTransfer: DataTransfer): string | null => {
     try {
@@ -2188,30 +2228,83 @@ export function Sidebar({
           i18n.resolvedLanguage ?? i18n.language,
         )
       : "";
+    const isRowTarget = ({ target, currentTarget }: ReactMouseEvent<HTMLDivElement>) =>
+      target instanceof Element && currentTarget.contains(target) && !target.closest("button:not(.thread-item-main), [data-action]");
+    const dropProjectAt = ({ clientX, clientY }: ReactPointerEvent) => {
+      if (running || isRemoteSession(session)) return;
+      const target = projectGroupKeyFromPoint(clientX, clientY);
+      return target && target.key !== normalizedProjectPath ? projectEntriesByPath.get(target.key) : undefined;
+    };
+    const onRowClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+      if (!isRowTarget(event) || (suppressSessionClick.current && event.detail > 0)) return;
+      if (event.button !== 0 && !(chatWindowsEnabled && event.button === 1)) return;
+      // 已经多选时，Shift 继续扩展选区。
+      const newWindow = chatWindowsEnabled && (event.button === 1 ||
+        (selectedIds.size === 0 && event.shiftKey && !event.metaKey && !event.ctrlKey));
+      if (!newWindow && handleMultiSelectClick(event, session.id)) return;
+      cancelSessionPrefetch();
+      hideSessionHoverCard();
+      if (newWindow) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!deleting) openChatWindow(session.id);
+        return;
+      }
+      void (temporary ? selectTemporarySession(session.id) : selectProjectSession(session));
+    };
     return (
       <div
         key={session.id}
         className={`thread-item ${active ? "active" : ""} ${archived ? "archived" : ""} ${draggingSessionId === session.id ? "is-dragging" : ""} ${selectedIds.has(session.id) ? "selected" : ""}`}
         data-sidebar-session-row={session.id}
-        draggable={!running && !isRemoteSession(session)}
+        onPointerDown={(event) => {
+          suppressSessionClick.current = false;
+          if (!chatWindowsEnabled || deleting || !isRowTarget(event)) return;
+          if (event.button === 1) event.preventDefault();
+          if (event.button !== 0 || event.pointerType === "touch" || !event.isPrimary) return;
+          const button = event.target instanceof Element && event.target.closest(".thread-item-main");
+          (button || event.currentTarget).setPointerCapture(event.pointerId);
+          sessionPress.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, armed: false };
+        }}
+        onPointerMove={(event) => {
+          const press = sessionPress.current;
+          if (!press || press.pointerId !== event.pointerId) return;
+          if (!press.armed) {
+            if (!projectReorderShouldArm(event.clientX - press.x, event.clientY - press.y)) return;
+            press.armed = true;
+            suppressSessionClick.current = true;
+            cancelSessionPrefetch();
+            hideSessionHoverCard();
+            setDraggingSessionId(session.id);
+          }
+          setDropProjectKey(dropProjectAt(event)?.key ?? null);
+        }}
+        onPointerUp={(event) => {
+          const press = sessionPress.current;
+          if (!press || press.pointerId !== event.pointerId) return;
+          sessionPress.current = null;
+          if (!press.armed) return;
+          endSessionDrag();
+          if (deleting || event.button !== 0) return;
+          const { clientX, clientY } = event;
+          if (clientX < 0 || clientY < 0 || clientX >= window.innerWidth || clientY >= window.innerHeight) {
+            openChatWindow(session.id, true);
+            return;
+          }
+          const project = dropProjectAt(event);
+          if (project) void moveSessionToProject(session.id, project.path, project.name);
+        }}
+        draggable={!chatWindowsEnabled && !running && !isRemoteSession(session)}
         onDragStart={(event) => {
-          if (running || isRemoteSession(session)) {
+          if (chatWindowsEnabled || running || isRemoteSession(session)) {
             event.preventDefault();
             return;
           }
           beginSessionDrag(event, session.id);
         }}
         onDragEnd={endSessionDrag}
-        onClick={(event) => {
-          const target = event.target;
-          if (!(target instanceof Element) || !event.currentTarget.contains(target) || target.closest("button, [data-action]")) return;
-          if (handleMultiSelectClick(event, session.id)) return;
-          cancelSessionPrefetch();
-          hideSessionHoverCard();
-          void (temporary
-            ? selectTemporarySession(session.id)
-            : selectProjectSession(session));
-        }}
+        onClick={onRowClick}
+        onAuxClick={onRowClick}
         onContextMenu={(event) => {
           if (event.target instanceof Node && !event.currentTarget.contains(event.target)) return;
           event.preventDefault();
@@ -2251,14 +2344,6 @@ export function Sidebar({
             showSessionHoverCard(session, event.currentTarget, temporary)
           }
           onBlur={scheduleSessionHoverCardHide}
-          onClick={(event) => {
-            if (handleMultiSelectClick(event, session.id)) return;
-            cancelSessionPrefetch();
-            hideSessionHoverCard();
-            void (temporary
-              ? selectTemporarySession(session.id)
-              : selectProjectSession(session));
-          }}
           aria-current={active ? "page" : undefined}
           aria-describedby={sessionHoverCard?.session.id === session.id ? `session-hover-${session.id}` : undefined}
         >

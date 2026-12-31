@@ -3,6 +3,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { getModuleDirectory } from "../module-path";
+import { ChatWindowState, chatWindows, registerChatWindow } from "./chat-windows";
+import { createWorkPanelRuntime } from "./work-panel";
 import { createWindowRendererCrashLoopFallback } from "./renderer-crash-loop-window";
 import {
   APP_NAME,
@@ -31,9 +33,7 @@ import {
   WORK_PANEL_MAX_WIDTH,
   WORK_PANEL_MIN_WIDTH,
   windowBoundsEqual,
-  type DisplayTransition,
   type WindowBounds,
-  type WorkPanelReservationState,
 } from "../work-panel-window";
 import { readWindowState, writeWindowState } from "../window-preferences";
 import { isWindowPinned } from "../window-pin";
@@ -65,22 +65,9 @@ function windowsIconPath(dataDir: string): string | undefined {
 
 export type WindowLifecycleState = {
   mainWindow: BrowserWindow | null;
-  notificationViewingSessionId: string | null;
-  requestedWorkPanelReservation: number;
-  workPanelReservation: WorkPanelReservationState;
-  workPanelDisplayKey: string | null;
-  workPanelBaseBounds: WindowBounds | null;
-  workPanelLastAppliedBounds: WindowBounds | null;
-  expectedWorkPanelBounds: WindowBounds | null;
-  workPanelUserMovePending: boolean;
-  workPanelNativeResizeActive: boolean;
-  workPanelChatResizeTimer: NodeJS.Timeout | null;
-  workPanelChatResizeActive: boolean;
-  setWorkPanelChatWidthForWindow: ((width: number) => number) | null;
   pluginLauncherBinding: string | null;
   closePromptOpen: boolean;
   quitConfirmed: boolean;
-  menuRendererReadyGate: WindowMenuRendererReadyGate | null;
   quitting: boolean;
   tray: Tray | null;
   closeBehavior: CloseBehavior;
@@ -126,11 +113,8 @@ export type WindowLifecycleDependencies = {
   windowBoundsSettleMs: number;
   workPanelNativeResizeSettleMs: number;
   windowsAllowedToClose: WeakSet<BrowserWindow>;
-  applyWorkPanelReservation: () => WorkPanelReservationState;
-  markWorkPanelChatResizeActive: () => void;
-  workPanelMinimumWindowWidth: () => number;
-  observedWorkPanelBaseBounds: (windowBounds: WindowBounds, transition: DisplayTransition) => WindowBounds;
-  classifyDisplayTransition: (displayKey: string) => DisplayTransition;
+  chatResizeSettleMs: number;
+  placement?: { bounds: WindowBounds; cursor?: Electron.Point; sessionId?: string };
   resetMenuRendererReady: (window: BrowserWindow) => void;
   safeOpenExternal: (rawUrl: unknown) => Promise<void>;
   showPluginLauncher: () => Promise<void>;
@@ -145,18 +129,15 @@ export type WindowLifecycleDependencies = {
 
 export async function createWindow({
   showOnReady = true,
-  state: windowState,
+  state,
+  placement,
+  chatResizeSettleMs,
   dataDir,
   windowMinWidth,
   windowMinHeight,
   windowBoundsSettleMs,
   workPanelNativeResizeSettleMs,
   windowsAllowedToClose,
-  applyWorkPanelReservation,
-  markWorkPanelChatResizeActive,
-  workPanelMinimumWindowWidth,
-  observedWorkPanelBaseBounds,
-  classifyDisplayTransition,
   resetMenuRendererReady,
   safeOpenExternal,
   showPluginLauncher,
@@ -169,20 +150,13 @@ export async function createWindow({
   logger,
 }: WindowLifecycleDependencies): Promise<void> {
 
-  windowState.notificationViewingSessionId = null;
-  windowState.requestedWorkPanelReservation = 0;
-  windowState.workPanelReservation = emptyWorkPanelReservationState();
-  windowState.workPanelDisplayKey = null;
-  windowState.workPanelBaseBounds = null;
-  windowState.workPanelLastAppliedBounds = null;
-  windowState.expectedWorkPanelBounds = null;
-  windowState.workPanelUserMovePending = false;
-  windowState.workPanelNativeResizeActive = false;
-  if (windowState.workPanelChatResizeTimer) clearTimeout(windowState.workPanelChatResizeTimer);
-  windowState.workPanelChatResizeTimer = null;
-  windowState.workPanelChatResizeActive = false;
-  windowState.setWorkPanelChatWidthForWindow = null;
-  const savedState = await readWindowState(
+  const windowState = new ChatWindowState();
+  windowState.initialSessionId = placement?.sessionId;
+  const { applyWorkPanelReservation, markWorkPanelChatResizeActive, workPanelMinimumWindowWidth,
+    observedWorkPanelBaseBounds, classifyDisplayTransition } = createWorkPanelRuntime({
+    state: windowState, windowMinWidth, chatResizeSettleMs,
+  });
+  const savedState = placement?.bounds ?? await readWindowState(
     dataDir,
     windowMinWidth,
     windowMinHeight,
@@ -192,9 +166,8 @@ export async function createWindow({
   // back inside the target display so the window never restores off-screen
   // (issue #544). The minimum size is capped to the work area for the same
   // reason — a minimum wider than the screen would defeat the clamp.
-  const restoreDisplay = screen.getDisplayMatching(
-    savedState ?? { x: 0, y: 0, width: 1200, height: 800 },
-  );
+  const restoreDisplay = placement?.cursor ? screen.getDisplayNearestPoint(placement.cursor)
+    : screen.getDisplayMatching(savedState ?? { x: 0, y: 0, width: 1200, height: 800 });
   const restoreWorkArea = restoreDisplay.workArea;
   const restoredBounds = savedState
     ? clampBoundsToWorkArea(savedState, restoreWorkArea)
@@ -210,10 +183,10 @@ export async function createWindow({
   // Only the first window of the process plays the animation (D679). Claiming
   // it here, before `new BrowserWindow`, is what keeps a reopened window — and
   // a second window racing this one — on the brand splash instead.
-  const startupAnimation = windowState.startupAnimationPlayed
+  const startupAnimation = state.startupAnimationPlayed
     ? null
-    : windowState.startupAnimation;
-  if (startupAnimation) windowState.startupAnimationPlayed = true;
+    : state.startupAnimation;
+  if (startupAnimation) state.startupAnimationPlayed = true;
   const windows11NativeCorners = usesWindows11NativeCorners(
     process.platform,
     process.getSystemVersion(),
@@ -240,7 +213,7 @@ export async function createWindow({
           // 默认保留半透明材质；显式关闭后使用不透明背景。
           // Electron 在创建窗口时固定 transparent，因此设置于下次启动生效。
           ...macosWindowSurfaceOptions(
-            windowState.macosWindowTranslucency,
+            state.macosWindowTranslucency,
             initialWindowBackground,
           ),
         }
@@ -271,6 +244,7 @@ export async function createWindow({
       // available synchronously before the renderer's first paint.
       additionalArguments: [
         `--pi-desktop-locale=${app.getLocale()}`,
+        ...(placement ? ["--pi-additional-window"] : []),
         // The boot animation has to be on screen in the renderer's first
         // frame, so the descriptor travels as a creation argument like the
         // locale does; an IPC round-trip would land after the first paint.
@@ -281,12 +255,13 @@ export async function createWindow({
     },
   });
   const window = windowState.mainWindow;
+  registerChatWindow(window, windowState);
   if (process.platform === "win32") {
     if (windows11NativeCorners) {
       await installWindows11CornerController(
         window,
         DEFAULT_WINDOW_CORNER_RADIUS,
-        () => windowState.host,
+        () => state.host,
         screen,
         logger,
       );
@@ -298,7 +273,7 @@ export async function createWindow({
   // vibrancy material; painting the host palette here would flatten the glass
   // and quietly make the setting look broken. The opaque surface still takes
   // the colour on every platform.
-  if (!(process.platform === "darwin" && windowState.macosWindowTranslucency)) {
+  if (!(process.platform === "darwin" && state.macosWindowTranslucency)) {
     applyMainWindowBackground(
       window,
       process.platform,
@@ -325,7 +300,7 @@ export async function createWindow({
   // ordinary taskbar entry available for restore. Close-to-tray remains an
   // explicit close behavior handled below.
   window.on("minimize", () => {
-    if (windowState.quitting || !windowState.tray || process.platform !== "darwin") return;
+    if (state.quitting || !state.tray || process.platform !== "darwin" || [...chatWindows()].length > 1) return;
     window.hide();
   });
   let workPanelReconcileTimer: NodeJS.Timeout | null = null;
@@ -575,16 +550,16 @@ export async function createWindow({
   const rendererFile = join(getModuleDirectory(import.meta.url), "../renderer/index.html");
   const loadMainRenderer = () => rendererUrl ? window.loadURL(rendererUrl) : window.loadFile(rendererFile);
   installRendererMonitor(window, () => isLiveWindow() && !windowCloseAccepted &&
-    !windowState.quitting && !windowState.quitConfirmed && !windowState.closePromptOpen);
+    !state.quitting && !state.quitConfirmed && !state.closePromptOpen);
   window.webContents.on("did-start-loading", () => {
-    browserHost.detachPresentation();
+    browserHost.detachPresentation(window);
     windowState.notificationViewingSessionId = null;
     if (windowState.mainWindow === window) resetMenuRendererReady(window);
   });
   const canRecoverRenderer = () =>
-    !windowState.quitting && !windowCloseAccepted && isLiveWindow();
+    !state.quitting && !windowCloseAccepted && isLiveWindow();
   const crashLoopFallback = createWindowRendererCrashLoopFallback({
-    state: windowState,
+    state,
     dataDir,
     logger,
     isRendererStable: () => canRecoverRenderer() && !window.webContents.isCrashed(),
@@ -654,7 +629,7 @@ export async function createWindow({
     }
     const isPluginLauncherChord =
       process.platform === "win32" &&
-      windowState.pluginLauncherBinding === "Alt+Space" &&
+      state.pluginLauncherBinding === "Alt+Space" &&
       input.type === "keyDown" &&
       input.code === "Space" &&
       input.alt &&
@@ -667,7 +642,7 @@ export async function createWindow({
       if (!input.isAutoRepeat) void showPluginLauncher();
       return;
     }
-    if (input.type !== "keyDown" || !windowState.developerMode) return;
+    if (input.type !== "keyDown" || !state.developerMode) return;
     // `code` rather than `key`: Option+I on macOS produces a dead key.
     const isDevToolsChord =
       input.code === "F12" ||
@@ -848,7 +823,7 @@ export async function createWindow({
   pluginViews.setWindow(window);
   detachPluginViewOnRendererReload(
     window.webContents,
-    () => pluginViews.hideVisibleView(),
+    () => pluginViews.hideVisibleView(window),
   );
   window.on("closed", () => {
     screen.removeListener("display-metrics-changed", reconcileDisplayTopology);
@@ -873,14 +848,14 @@ export async function createWindow({
     }
     if (windowState.mainWindow !== window) return;
     windowState.mainWindow = null;
-    browserHost.setWindow(null);
-    pluginViews.setWindow(null);
+    browserHost.removeWindow(window);
+    pluginViews.removeWindow(window);
     if (
       process.platform !== "darwin" &&
-      windowState.pluginLauncherWindow &&
-      !windowState.pluginLauncherWindow.isDestroyed()
+      !state.mainWindow && state.pluginLauncherWindow &&
+      !state.pluginLauncherWindow.isDestroyed()
     ) {
-      windowState.pluginLauncherWindow.close();
+      state.pluginLauncherWindow.close();
     }
   });
 
@@ -1047,6 +1022,7 @@ export async function createWindow({
   let saveTimer: NodeJS.Timeout | null = null;
   const persistNormalWindowState = () => {
     if (
+      state.mainWindow !== window ||
       !isLiveWindow() ||
       boundsGuard ||
       windowState.workPanelNativeResizeActive ||
@@ -1107,7 +1083,7 @@ export async function createWindow({
     // default close.
     if (
       process.platform === "darwin" ||
-      windowState.quitting ||
+      state.quitting || [...chatWindows()].length > 1 ||
       windowsAllowedToClose.has(window)
     ) {
       windowCloseAccepted = true;
@@ -1115,23 +1091,23 @@ export async function createWindow({
     }
     event.preventDefault();
     void (async () => {
-      if (windowState.closeBehavior === "ask") {
-        if (windowState.closePromptOpen) return;
-        windowState.closePromptOpen = true;
+      if (state.closeBehavior === "ask") {
+        if (state.closePromptOpen) return;
+        state.closePromptOpen = true;
         try {
           const choice = await askCloseBehavior(window);
           if (!choice) return; // canceled: keep the window open
           applyCloseBehavior(choice);
         } finally {
-          windowState.closePromptOpen = false;
+          state.closePromptOpen = false;
         }
       }
-      if (windowState.closeBehavior === "tray") {
+      if (state.closeBehavior === "tray") {
         createTray();
         // The tray is the only way back to a hidden window; if the icon
         // could not be created, fall back to a real quit instead of
         // leaving the app invisible.
-        if (windowState.tray) {
+        if (state.tray) {
           window.hide();
           return;
         }
@@ -1140,7 +1116,7 @@ export async function createWindow({
       // rather than relying on `window-all-closed`, which stays silent while
       // the D216 tray is resident. Mark `quitConfirmed` because the user
       // already chose to quit in the close-behavior dialog above.
-      windowState.quitConfirmed = true;
+      state.quitConfirmed = true;
       windowsAllowedToClose.add(window);
       app.quit();
     })();
@@ -1329,12 +1305,12 @@ export async function createWindow({
             }
             // Provider fixture so settings/model-picker scenes have content.
             try {
-              const existing = await windowState.host?.call<{ providers?: unknown[] }>(
+              const existing = await state.host?.call<{ providers?: unknown[] }>(
                 "providers.list",
                 { includeDisabled: true },
               );
-              if (windowState.host && (existing?.providers?.length ?? 0) === 0) {
-                await windowState.host.call("providers.create", {
+              if (state.host && (existing?.providers?.length ?? 0) === 0) {
+                await state.host.call("providers.create", {
                   name: "OJ Gateway",
                   vendorKey: "custom",
                   type: "openai_compatible",
@@ -2237,7 +2213,10 @@ export async function createWindow({
     await loadMainRenderer();
   } catch (error) {
     // Recovery already owns this window if its initial load was interrupted by a renderer exit.
-    if (!rendererExitedDuringInitialLoad) throw error;
+    if (!rendererExitedDuringInitialLoad) {
+      if (placement && !window.isDestroyed()) window.destroy();
+      throw error;
+    }
     return;
   }
   if (rendererUrl && process.env.PI_DESKTOP_DEVTOOLS === "1" && isLiveWindow()) {

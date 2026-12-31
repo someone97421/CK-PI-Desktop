@@ -51,6 +51,8 @@ import { registerAgentImportIpc } from "./agent-import-ipc";
 import { registerRemoteHostIpc } from "./remote-host-ipc";
 import { fetchSkillMarketDocument, searchSkillMarket } from "../skill-market-catalog";
 import { registerWindowIpc } from "./window-ipc";
+import { chatWindows, chatWindowState, getActiveChatWindow, invokingChatWindow, withChatWindow } from "../bootstrap/chat-windows";
+import { sendToLiveRenderer } from "../renderer-send";
 import { registerWorktreeIpc } from "./worktree-ipc";
 import { createComposerTemplateLoader, registerWorkspaceIpc } from "./workspace-ipc";
 import { registerComposerIpc } from "./composer-ipc";
@@ -259,6 +261,31 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
   } = dependencies;
 
 
+  const sessionWrites = new Set<string>([
+    IPC.invoke.sessionCreate, IPC.invoke.sessionFork, IPC.invoke.sessionMoveProject, IPC.invoke.sessionImportRun,
+    IPC.invoke.sessionRename, IPC.invoke.sessionDelete, IPC.invoke.sessionDeriveTitle, IPC.invoke.sessionConfigure,
+    IPC.invoke.sessionConfigureModel, IPC.invoke.sessionDeleteMessage, IPC.invoke.sessionReplaceMessages,
+    IPC.invoke.sessionActivateRevision, IPC.invoke.sessionRetractPendingPrompt,
+  ]);
+  const notificationWrites = new Set<string>([
+    IPC.invoke.notificationClear, IPC.invoke.notificationMarkRead, IPC.invoke.notificationMarkAllRead,
+  ]);
+  // 本地写入的返回值只更新发起端；让其他窗口重读已落盘的数据，不重放操作。
+  function notifyPeers(channel: string, input: unknown) {
+    const settings = channel === IPC.invoke.settingsSet || channel === IPC.invoke.settingsImportConfig;
+    if (!settings && !sessionWrites.has(channel) && !notificationWrites.has(channel)) return;
+    const sender = invokingChatWindow();
+    if (!sender) return;
+    const id = typeof input === "string" ? input : input && typeof input === "object" && "sessionId" in input ? input.sessionId : undefined;
+    for (const window of chatWindows()) {
+      if (window === sender) continue;
+      if (settings) sendToLiveRenderer(window, IPC.event.settingsChanged, { reload: true });
+      else sendToLiveRenderer(window, IPC.event.sessionsChanged, {
+        reason: notificationWrites.has(channel) ? "window.notifications" : channel === IPC.invoke.sessionDelete ? "window.deleted" : "window.changed",
+        sessionId: typeof id === "string" ? id : undefined,
+      });
+    }
+  }
   const ipcHandlers = new Map<string, (...args: any[]) => Promise<any>>();
   const handle = (channel: string, fn: (...args: any[]) => Promise<any>) => {
     const handler = async (...args: any[]) => {
@@ -283,13 +310,15 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
       return handler(...args);
     });
     registeredIpcHandlers.set(channel, invoke);
-    ipcMain.handle(channel, (event, ...args) => {
+    ipcMain.handle(channel, (event, ...args) => withChatWindow(event.sender, async () => {
       if ((channel === IPC.invoke.agentPrompt || channel === IPC.invoke.agentSteer || channel === IPC.invoke.agentQueuePush) &&
           event.sender === getMainWindow()?.webContents && event.senderFrame === event.sender.mainFrame) {
         markComposerReferences(args[0]);
       }
-      return invoke(...args);
-    });
+      const result = await invoke(...args);
+      if (result.ok) notifyPeers(channel, args[0]);
+      return result;
+    }));
   };
   const internalEvents = new WeakSet<IpcMainInvokeEvent>();
   const internalSender = () => {
@@ -309,7 +338,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
       try { return await fn(event, ...args); }
       finally { internalEvents.delete(event); }
     }));
-    ipcMain.handle(channel, async (event, ...args) => wrap(() => fn(event, ...args)));
+    ipcMain.handle(channel, (event, ...args) => withChatWindow(event.sender, () => wrap(() => fn(event, ...args))));
   };
   const assertMainWindowSender = (event: IpcMainInvokeEvent): void => {
     if (internalEvents.has(event)) return;
@@ -321,6 +350,8 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
   };
 
   const optionalWorkspaceRoot = async (): Promise<string | null> => {
+    const local = chatWindowState(invokingChatWindow());
+    if (local?.workspace) return local.workspace.path;
     const currentHost = getHost();
     if (!currentHost) return null;
     try {
@@ -366,7 +397,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
   registerNotificationIpc({
     registrar,
     getHost,
-    getMainWindow,
+    getMainWindow: getActiveChatWindow,
     getViewingSessionId: getNotificationViewingSessionId,
     setViewingSessionId: (id, cacheWarming) => {
       setNotificationViewingSessionId(id);
@@ -407,6 +438,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     cancelSubagentDeliveries: dependencies.subagentContinuations?.cancel,
     onSessionDeleted: (sessionId) => {
       pluginViews.closeContext({ sessionId });
+      browserHost.forgetSession(sessionId);
       getAgentHostBridge()?.agentHost.forgetSession(sessionId);
       plugins.taskContinuations?.stop(sessionId);
       getAgentHostBridge()?.requests?.forget(sessionId);

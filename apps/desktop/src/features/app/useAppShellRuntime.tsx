@@ -22,6 +22,7 @@ import {
 import { useAppStore } from "../../stores/app-store";
 import { StartupAnimation } from "../../components/StartupAnimation";
 import { api } from "../../lib/api";
+import { canOpenChatWindow, isAdditionalChatWindow, openChatWindow } from "../../lib/chat-window";
 import { isRemoteSession } from "../../lib/remote-session-safety";
 import { accentInkTokens, applyAppearance, resolveAppearance } from "../../lib/appearance";
 import { installRendererApi } from "../../capture/renderer-api";
@@ -586,6 +587,11 @@ export function useAppShellRuntime() {
     // Host-originated settings writes (plugin `app.setTheme`) must reach the
     // renderer store or the shell keeps painting the previous preference.
     return api.onSettingsChanged((patch) => {
+      if (patch.reload === true) {
+        void api.getSettings().then(settings => useAppStore.setState({ settings }))
+          .catch(error => console.error("同步窗口设置失败", error));
+        return;
+      }
       if (patch.theme === undefined) return;
       const current = useAppStore.getState().settings;
       if (!current) return;
@@ -902,7 +908,7 @@ export function useAppShellRuntime() {
       // A host replay, renderer reload, or post-clear delayed event may refer
       // to a row that is already present/acknowledged. Do not surface a native
       // banner for an event the store intentionally rejected.
-      if (!accepted) return;
+      if (!accepted || isAdditionalChatWindow()) return;
       const failed = notification.kind === "task.failed";
       playNotificationChime(useAppStore.getState().settings?.notificationSounds, failed ? "taskFailed" : "taskCompleted");
       const title = t(
@@ -928,6 +934,11 @@ export function useAppShellRuntime() {
     const offRemoteInteractions = subscribeRemoteInteractions();
     const offSessionsChanged = api.onSessionsChanged((event) => {
       const store = useAppStore.getState();
+      if (event.reason === "window.notifications") {
+        void store.refreshNotifications().catch(error => console.error("同步通知失败", error));
+        return;
+      }
+      if (event.reason === "window.deleted" && event.sessionId) store.forgetDeletedSession(event.sessionId);
       const revealImportedProjects =
         event.reason === "plugin.session.import" ||
         event.reason === "plugin.session.importBatch";
@@ -949,6 +960,7 @@ export function useAppShellRuntime() {
             // but only when the user is looking at it and no turn owns it.
             const current = useAppStore.getState();
             if (
+              current.page === "chat" && !current.selectingSessionId &&
               current.activeSessionId === event.sessionId &&
               current.runningSessions[event.sessionId] !== true
             ) {
@@ -1013,7 +1025,17 @@ export function useAppShellRuntime() {
                 platform as ShortcutPlatform,
               ),
           );
-        if (!pluginShortcut) return;
+        if (!pluginShortcut) {
+          if (platform === "darwin" || !canOpenChatWindow() || e.defaultPrevented || !e.ctrlKey || e.metaKey || e.altKey) return;
+          const create = e.shiftKey && e.code === "KeyN";
+          if (!create && (e.shiftKey || e.code !== "KeyW")) return;
+          e.preventDefault();
+          if (!e.repeat) {
+            if (create) openChatWindow();
+            else void api.windowControl("close");
+          }
+          return;
+        }
         e.preventDefault();
         void api.executeCommand(pluginShortcut.setting.command!);
         return;

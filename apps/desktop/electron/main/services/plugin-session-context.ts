@@ -22,6 +22,7 @@ export type PluginActiveSessionSelection = {
 export type PluginSessionContextDependencies = {
   /** The live turn this session is running, straight from `activeTurns`. */
   getActiveTurn: (sessionId: string) => string | null;
+  getWindowSelection?: () => { pluginSession: PluginActiveSessionSelection | null; pluginRevision: number } | undefined;
   /** Fan-out to the three plugin surfaces: processes, panels, docked views. */
   announce: (event: "session:activated", payload: PluginActiveSession | null) => void;
   now?: () => number;
@@ -49,6 +50,7 @@ export type PluginSessionContext = ReturnType<typeof createPluginSessionContext>
 
 export function createPluginSessionContext({
   getActiveTurn,
+  getWindowSelection,
   announce,
   now = Date.now,
   log,
@@ -66,7 +68,7 @@ export function createPluginSessionContext({
   /** The last payload delivered, so identical snapshots stay silent. */
   let announced: string | null = null;
 
-  const snapshot = (): PluginActiveSession | null => {
+  const describe = (selection: PluginActiveSessionSelection | null): PluginActiveSession | null => {
     if (!selection) return null;
     const turnId = getActiveTurn(selection.sessionId);
     const started = turnStarts.get(selection.sessionId);
@@ -81,7 +83,7 @@ export function createPluginSessionContext({
   };
 
   const publish = (): void => {
-    const next = snapshot();
+    const next = describe(selection);
     const key = JSON.stringify(next);
     if (key === announced) return;
     announced = key;
@@ -100,9 +102,12 @@ export function createPluginSessionContext({
 
   return {
     /** The current snapshot, for `pi.session.getActive` and stale checks. */
-    snapshot,
+    snapshot: () => {
+      const local = getWindowSelection?.();
+      return describe(local ? local.pluginSession : selection);
+    },
     /** Changes only when the selected session or project changes. */
-    getSelectionRevision: () => selectionRevision,
+    getSelectionRevision: () => getWindowSelection?.()?.pluginRevision ?? selectionRevision,
     /**
      * The renderer reported a different selection, or none. Keeping the start
      * times of turns it already reported is deliberate: switching away and back

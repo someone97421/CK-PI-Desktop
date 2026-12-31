@@ -1,4 +1,4 @@
-import type { WindowLifecycleState } from "./window";
+import type { ChatWindowState } from "./chat-windows";
 import {
   baseWindowBounds,
   emptyWorkPanelReservationState,
@@ -9,7 +9,7 @@ import {
 } from "../work-panel-window";
 
 export type WorkPanelRuntimeDependencies = {
-  state: WindowLifecycleState;
+  state: ChatWindowState;
   windowMinWidth: number;
   chatResizeSettleMs: number;
 };

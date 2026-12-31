@@ -172,7 +172,7 @@ function SubagentTranscriptSurface({ sessionId, delegationId, selection }: Props
                         <div className="message-row assistant assistant-turn" key={`reply-${item.entry.id}`}>
                           <div className="message-col">
                             <AssistantTurnBody entry={item.entry} outcome={item === lastReply ? turnOutcome : undefined}
-                              defaultProcessOpen isActive={turnActive && item === turn.timeline.at(-1)} />
+                              isActive={turnActive && item === turn.timeline.at(-1)} />
                           </div>
                         </div>
                       ))}

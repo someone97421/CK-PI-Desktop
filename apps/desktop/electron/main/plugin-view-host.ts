@@ -10,6 +10,7 @@ import { builtinWindowBackground } from "@pi-desktop/shared";
 import { PLUGIN_VIEW_ACTIVATE, PLUGIN_VIEW_STANDBY_QUERY } from "../shared/plugin-view-standby";
 import type { PluginViewCaptureInput, PluginViewCaptureResult, PluginViewSelection } from "@pi-desktop/plugin-sdk";
 import { getModuleDirectory } from "./module-path";
+import { bindViewWindow, currentViewWindow, releaseViewWindow, withViewWindow } from "./view-window";
 import { parseAllowedExternalUrl } from "./safe-open-external";
 import { PanelSenders, pageGoneWithin } from "./plugin-panel-senders";
 import { SESSION_SCOPED_EVENTS } from "./plugin-session-scope";
@@ -156,6 +157,108 @@ function requestViewKey(request: PluginViewOpenRequest): string {
 }
 
 export class PluginViewHost {
+  private readonly windows = new Map<BrowserWindow | null, WindowViews>();
+  private fontScale = 1;
+  onSurface?: WindowViews["onSurface"];
+  onPanelDetached?: WindowViews["onPanelDetached"];
+  onEditorVisible?: WindowViews["onEditorVisible"];
+
+  constructor(private readonly onBlockedRequest?: PluginPanelBlockedRequest) {}
+
+  private create(window: BrowserWindow | null): WindowViews {
+    const views = new WindowViews(this.onBlockedRequest);
+    views.setFontScale(this.fontScale);
+    views.setWindow(window);
+    views.onSurface = surface => withViewWindow(window, () => this.onSurface?.(surface));
+    views.onPanelDetached = ref => withViewWindow(window, () => this.onPanelDetached?.(ref));
+    views.onEditorVisible = ref => withViewWindow(window, () => this.onEditorVisible?.(ref));
+    this.windows.set(window, views);
+    return views;
+  }
+
+  private current(window = currentViewWindow()): WindowViews {
+    if (!window) return this.windows.values().next().value ?? this.create(null);
+    const views = this.windows.get(window);
+    if (!views) throw new Error("UNAVAILABLE: chat window closed");
+    return views;
+  }
+
+  private forSender(senderId?: number) {
+    return senderId === undefined ? undefined : [...this.windows.values()].find(views => views.pluginIdForSender(senderId));
+  }
+
+  setWindow(window: BrowserWindow | null): void {
+    if (!window) {
+      const current = currentViewWindow() ?? this.windows.keys().next().value;
+      if (current) this.removeWindow(current);
+    } else if (!this.windows.has(window)) this.create(window);
+  }
+
+  removeWindow(window: BrowserWindow): void {
+    const views = this.windows.get(window);
+    if (!views) return;
+    this.windows.delete(window);
+    views.onSurface = undefined;
+    views.setWindow(null);
+    void views.dispose();
+  }
+
+  async dispose(): Promise<void> {
+    await Promise.all([...this.windows.values()].map(views => views.dispose()));
+    this.windows.clear();
+  }
+
+  broadcast(...args: Parameters<WindowViews["broadcast"]>) {
+    const [event] = args;
+    if (event === "browser:state" || event === "browser:pickReady" || event === "workspace:changed" || SESSION_SCOPED_EVENTS.has(event)) {
+      const window = currentViewWindow();
+      if (window) return this.windows.get(window)?.broadcast(...args);
+    }
+    for (const views of this.windows.values()) views.broadcast(...args);
+  }
+
+  setFontScale(scale: number) {
+    this.fontScale = scale;
+    for (const views of this.windows.values()) views.setFontScale(scale);
+  }
+
+  resyncZoom() { for (const views of this.windows.values()) views.resyncZoom(); }
+  closeContext(gone: { sessionId: string } | { projectPath: string }) {
+    for (const views of this.windows.values()) views.closeContext(gone);
+  }
+  closePlugin(pluginId: string) { for (const views of this.windows.values()) views.closePlugin(pluginId); }
+
+  hideVisibleView(window?: BrowserWindow) { this.current(window).hideVisibleView(); }
+  open(request: PluginViewOpenRequest) { this.current().open(request); }
+  prewarm(...args: Parameters<WindowViews["prewarm"]>) { this.current().prewarm(...args); }
+  setBounds(bounds: PluginViewBounds) { this.current().setBounds(bounds); }
+  setVisible(...args: Parameters<WindowViews["setVisible"]>) { this.current().setVisible(...args); }
+  has(...args: Parameters<WindowViews["has"]>) { return this.current().has(...args); }
+  capture(...args: Parameters<WindowViews["capture"]>) { return this.current().capture(...args); }
+  close(...args: Parameters<WindowViews["close"]>) { this.current().close(...args); }
+  notifyTabClosed(...args: Parameters<WindowViews["notifyTabClosed"]>) { this.current().notifyTabClosed(...args); }
+  openPairedPanel(request: PluginPanelOpenRequest, viewId: string) { this.current().openPairedPanel(request, viewId); }
+  closePairedPanel(pluginId: string) { this.current().closePairedPanel(pluginId); }
+  pluginIdForSender(id: number) { return this.forSender(id)?.pluginIdForSender(id) ?? null; }
+  workspacePathForSender(id: number) { return this.forSender(id)?.workspacePathForSender(id); }
+  visibleViewForSender(id: number | undefined) { return this.forSender(id)?.visibleViewForSender(id) ?? null; }
+  isVisibleViewSender(id: number | undefined, key: string, htmlPath?: string) {
+    return this.forSender(id)?.isVisibleViewSender(id, key, htmlPath) ?? false;
+  }
+  markEditor(id: number | undefined, editor: boolean) { this.forSender(id)?.markEditor(id, editor); }
+  panelForSender(pluginId: string, viewId: string, id?: number) {
+    return this.forSender(id)?.panelForSender(pluginId, viewId, id);
+  }
+  placementTarget(pluginId: string, id: number | undefined, placement: "docked" | "detached") {
+    return (this.forSender(id) ?? this.current()).placementTarget(pluginId, id, placement);
+  }
+  moveView(entry: LiveView, placement: "docked" | "detached") {
+    this.forSender(entry.view.webContents.id)?.moveView(entry, placement);
+  }
+}
+
+// 视图缓存、待显示页面、缩放与浮窗回调均绑定到创建它们的窗口，不随焦点变化。
+class WindowViews {
   private views = new Map<string, LiveView>();
   private selectedKeys = new Map<string, string>();
   private senderWorkspaces = new Map<number, string | null>();
@@ -525,9 +628,11 @@ export class PluginViewHost {
     // registered before the document loads and released only when the page is
     // gone — never when the host merely drops the cached surface around it.
     const senderId = view.webContents.id;
+    if (this.window) bindViewWindow(senderId, this.window);
     if (!standby) this.senders.register(senderId, request.pluginId);
     if (request.workspacePath !== undefined) this.senderWorkspaces.set(senderId, request.workspacePath);
     view.webContents.once("destroyed", () => {
+      releaseViewWindow(senderId);
       this.senders.release(senderId);
       this.senderWorkspaces.delete(senderId);
       if (this.views.get(key) === entry) this.destroy(key);

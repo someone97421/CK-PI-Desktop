@@ -1,4 +1,3 @@
-import { isCompletedSubagentReceipt } from "../../../lib/assistant-turns";
 import { SubagentSupervision, useSubagentExecution } from "./SubagentSupervision";
 import { subagentGuidance } from "../../../lib/subagent-guidance";
 import { SubagentGuidanceMessage } from "./SubagentGuidanceMessage";
@@ -30,6 +29,7 @@ import {
   getToolDisplayName,
   getToolSummary,
   getToolSummaryValue,
+  todoCallProgress,
   isDelegationStartTool,
   isSkippedTool,
 } from "../../../lib/tool-display";
@@ -97,7 +97,7 @@ type ToolRowProps = {
   delegate?: SubagentRun;
   /** Card treatment used when several Task calls form a delegation topology. */
   variant?: "default" | "topology";
-  /** Open the latest detailed-mode tool unless the user took over. */
+  /** 当前活动的末行才有资格自动展开，具体取决于调用状态。 */
   autoOpen?: boolean;
   /** The containing turn renders image results outside its process disclosure. */
   imagesInTurn?: boolean;
@@ -151,11 +151,12 @@ export const ToolRow = memo(function ToolRow(props: ToolRowProps) {
     variant === "default" && message.toolStatus !== "denied" && message.toolName?.startsWith("plugin_") ? message.toolName : undefined,
   );
   if (isSkippedTool(message)) return <SkippedToolRow message={message} />;
+  const autoOpen = props.autoOpen && message.toolStatus === "running";
   const proposal = planSubmission(message);
   if (proposal && variant === "default" && message.toolStatus !== "denied") {
-    return <PlanHistoryCard message={message} proposal={proposal} autoOpen={props.autoOpen} onUserInteraction={props.onUserInteraction} />;
+    return <PlanHistoryCard message={message} proposal={proposal} autoOpen={autoOpen} onUserInteraction={props.onUserInteraction} />;
   }
-  const hostRow = <HostToolRow {...props} />;
+  const hostRow = <HostToolRow {...props} autoOpen={autoOpen} />;
   return cardEntry ? (
     <PluginToolCard key={cardEntry.sequence} entry={cardEntry} message={message} fallback={hostRow} />
   ) : (
@@ -206,11 +207,9 @@ function HostToolRow({
   // (D227). Property reads only, so a streaming row can afford it every tick.
   const run = action === "run" && !skipped ? runOutcome(message) : null;
   const failed = status === "error" || run === "failed";
-  // 最后一个活动分组的末条工具默认展开，与思考内容的可见性无关。
-  // 失败和拒绝只显示在行标题中，不自动展开详情。
   const revealRequest = useMessageRevealRequest(message.id);
   const disclosure = useAutomaticDisclosure(
-    autoOpen && !failed && status !== "denied" && !isCompletedSubagentReceipt(message),
+    autoOpen && action !== "todo",
     revealRequest,
     disclosureKey("tool", message.id),
   );
@@ -228,7 +227,10 @@ function HostToolRow({
     status === "running" ? TOOL_RUNNING_KEYS[action] : TOOL_ACTION_KEYS[action],
   );
   const rawName = getToolDisplayName(message.toolName) || t("chat.tool");
-  const argSummary = getToolSummary(message.toolName, message.toolArgs);
+  const progress = action === "todo" && status === "success" ? todoCallProgress(message.toolArgs) : null;
+  const argSummary = progress?.allCancelled ? t("chat.todo.status.cancelled")
+    : progress?.total ? `${progress.completed}/${progress.total} ${t("chat.todo.status.completed")}`
+    : getToolSummary(message.toolName, message.toolArgs);
   const previewTarget = PREVIEWABLE_ACTIONS.has(action)
     ? getToolPreviewTarget(message.toolArgs, root)
     : null;
@@ -589,6 +591,7 @@ function HostToolRow({
       {inlineOpen && delegate ? (
         <SubagentRunRows
           run={delegate}
+          active={autoOpen}
           agentName={agentName}
           onCollapse={collapseRow}
         />
@@ -607,12 +610,14 @@ function HostToolRow({
  */
 export const SubagentRunRows = memo(function SubagentRunRows({
   run,
+  active,
   agentName,
   onCollapse,
   scrollable = true,
   variant = "inline",
 }: {
   run: SubagentRun;
+  active: boolean;
   agentName: string;
   onCollapse?: () => void;
   /** Side-panel mode lets the parent panel own the only scrollbar. */
@@ -651,16 +656,17 @@ export const SubagentRunRows = memo(function SubagentRunRows({
       <SubagentRunFollow
         headingId={headingId}
         items={run.items}
+        activeItem={active ? run.items.at(-1) : undefined}
         scrollable={scrollable}
       />
     </div>
   );
 });
 
-function SubagentToolMessage({ message }: { message: UiMessage }) {
+function SubagentToolMessage({ message, active }: { message: UiMessage; active: boolean }) {
   const guide = subagentGuidance(message);
   return guide ? <SubagentGuidanceMessage guide={guide} messageId={message.id} /> : <>
-    <ToolRow message={message} />
+    <ToolRow message={message} autoOpen={active} />
     <ReviewChangeCard message={message} />
   </>;
 }
@@ -673,10 +679,12 @@ function SubagentToolMessage({ message }: { message: UiMessage }) {
 function SubagentRunFollow({
   headingId,
   items,
+  activeItem,
   scrollable = true,
 }: {
   headingId: string;
   items: SubagentRunItem[];
+  activeItem?: SubagentRunItem;
   scrollable?: boolean;
 }) {
   const { t } = useTranslation();
@@ -721,14 +729,13 @@ function SubagentRunFollow({
                     asToolRow
                   />
                 ) : (
-                  <SubagentToolMessage key={item.message.id} message={item.message} />
+                  <SubagentToolMessage key={item.message.id} message={item.message} active={item === activeItem} />
                 )
               ) : item.kind === "thinking" ? (
                 <ThinkingRow
                   key={`thinking-${item.message.id}`}
                   message={item.message}
-                  streaming={item.message.status === "streaming"}
-                  autoOpen
+                  streaming={item === activeItem}
                 />
               ) : (
                 <div

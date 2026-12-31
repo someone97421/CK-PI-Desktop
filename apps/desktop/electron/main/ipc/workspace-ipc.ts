@@ -729,10 +729,7 @@ export function registerWorkspaceIpc({
     const remote = await remoteFileWorkspace(input.sessionId);
     if (remote) return readRemoteFiles(remote, "diff");
     if (!host) throw new Error("host unavailable");
-    const res = (await host.call("workspace.get")) as {
-      workspace: { path: string } | null;
-    };
-    const cwd = res.workspace?.path;
+    const cwd = currentWorkspacePath();
     if (!cwd) {
       return { repo: false, clean: true, files: [] };
     }
@@ -863,10 +860,7 @@ export function registerWorkspaceIpc({
     if ("temporaryWorkspacePath" in scope) {
       return { path: scope.temporaryWorkspacePath?.trim() || null, project: false };
     }
-    const owner = getHost();
-    const result = await owner?.call<{ workspace: ProjectWorkspace | null }>("workspace.get").catch(() => null);
-    const workspace = owner === getHost() ? result?.workspace : null;
-    return { path: workspace?.path ?? null, projectKey: workspace?.projectKey, project: true };
+    return { path: currentWorkspacePath(), projectKey: currentProjectKey(), project: true };
   };
 
   handle(IPC.invoke.fsList, async (input: FileWorkspaceScope & { path?: string } = {}) => {

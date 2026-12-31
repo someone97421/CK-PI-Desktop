@@ -129,8 +129,8 @@ test("the group header states composition and count and drops the issue badge", 
   // The count token is the part that never truncates.
   assert.match(styles, /\.tool-activity-count\.tool-activity-ops\s*\{[^}]*flex:\s*none;/);
   assert.match(styles, /\.tool-activity-label\s*\{[^}]*text-overflow:\s*ellipsis;/);
-  assert.match(activityGroup, /useAutomaticDisclosure\(\s*!receiptsOnly && \(hasSubagentTopology \|\| displayMode !== "fully-folded"\),\s*revealRequest/);
+  assert.match(activityGroup, /useAutomaticDisclosure\(\s*live && !receiptsOnly && \(hasSubagentTopology \|\| displayMode !== "fully-folded"\),\s*revealRequest/);
   assert.match(group, /onClick=\{disclosure.toggle\}/);
   assert.match(group, /onCollapse=\{disclosure.collapse\}/);
-  assert.match(items, /autoOpen=\{streaming\}/);
+  assert.match(items, /streaming=\{activeTail\}/);
 });

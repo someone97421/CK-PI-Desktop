@@ -92,8 +92,7 @@ test("stream rendering avoids duplicate frame state and coalesces following", ()
 });
 
 test("expanded live tool output stays local to the changed row", () => {
-  // No row opens itself, so only a row the user opened walks its payload and a
-  // Bash burst does not rerender every sibling.
+  // 只格式化已展开行的内容，避免连带刷新其他工具。
   assert.match(transcript, /const ToolRow = memo\(function ToolRow/);
   assert.match(transcript, /function toolRowPropsEqual\(/);
   assert.match(transcript, /if \(previous.variant !== "topology"\) return true;/);
@@ -114,9 +113,9 @@ test("tool errors stay local to their rows instead of failing the activity group
   assert.doesNotMatch(toolRow, /const hasFailure = items.some/);
   assert.doesNotMatch(toolRow, /processingFailedAfter/);
   assert.doesNotMatch(toolRow, /tool-activity-group[\s\S]*?failed/);
-  // Failures remain visible in the row header; no row opens its payload on its
-  // own, failed or not.
-  assert.match(toolRow, /const disclosure = useAutomaticDisclosure\(\s*false,\s*revealRequest,\s*disclosureKey\("tool", message\.id\),\s*\);/);
+  // 失败保留行头提示，不自动展示输出。
+  assert.match(toolRow, /props\.autoOpen && message\.toolStatus === "running"/);
+  assert.match(toolRow, /useAutomaticDisclosure\(\s*autoOpen && action !== "todo",\s*revealRequest/);
   assert.match(transcript, /bodyEvents: \{ onPointerDownCapture: claim, onFocusCapture: claim \}/);
   assert.match(toolRow, /status === "error"\s*\? t\("chat.toolFailed"\)/);
 });

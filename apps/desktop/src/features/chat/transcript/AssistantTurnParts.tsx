@@ -84,14 +84,13 @@ type PartContext = {
   isActive: boolean;
   embedded: boolean;
   activePart?: AssistantTurnPart;
-  lastActivityPart?: AssistantTurnPart;
   runtimeActivity?: AgentActivity;
   turnDelegationStatuses: ReadonlyMap<string, SubagentOutcome>;
   turnDelegationTimings: ReadonlyMap<string, SubagentTiming>;
 };
 
 const TurnPartBlock = memo(function TurnPartBlock({
-  block, isActive, embedded, activePart, lastActivityPart, runtimeActivity,
+  block, isActive, embedded, activePart, runtimeActivity,
   turnDelegationStatuses, turnDelegationTimings,
 }: PartContext & { block: RenderBlock<AssistantTurnPart> }) {
   const { t } = useTranslation();
@@ -104,7 +103,6 @@ const TurnPartBlock = memo(function TurnPartBlock({
       items={part.items}
       endedAt={part.endedAt}
       isActive={part === activePart}
-      isLast={part === lastActivityPart}
       runtimeActivity={part === activePart ? runtimeActivity : undefined}
       turnDelegationStatuses={turnDelegationStatuses}
       turnDelegationTimings={turnDelegationTimings}
@@ -133,16 +131,12 @@ export const AssistantTurnParts = memo(function AssistantTurnParts({ parts, ...c
     const activePart = activeSourcePart
       ? block.items.find((part) => partOwnsActivePart(part, activeSourcePart))
       : undefined;
-    const lastActivityPart = context.lastActivityPart
-      ? block.items.find((part) => partOwnsActivePart(part, context.lastActivityPart!))
-      : undefined;
     return <TurnPartBlock
       key={block.key}
       block={block}
       isActive={context.isActive}
       embedded={context.embedded}
       activePart={activePart}
-      lastActivityPart={lastActivityPart}
       runtimeActivity={activePart ? context.runtimeActivity : undefined}
       turnDelegationStatuses={context.turnDelegationStatuses}
       turnDelegationTimings={context.turnDelegationTimings}

@@ -23,7 +23,8 @@ import { installApplicationMenu } from "../application-menu";
 import { createTraySessions } from "../tray-sessions";
 import { createTaskbarUnreadBadge } from "../taskbar-unread-badge";
 import { createRendererStallRecovery } from "./renderer-stall";
-import { createWindow, type WindowLifecycleState } from "./window";
+import { createWindow, type WindowLifecycleDependencies, type WindowLifecycleState } from "./window";
+import { chatWindows, chatWindowState, invokingChatWindow, windowViewingSession } from "./chat-windows";
 import { windowToggleAction } from "./window-visibility";
 import type { BrowserHost } from "../browser-host";
 import type { Logger } from "../logger";
@@ -66,11 +67,7 @@ export type ApplicationLifecycleDependencies = {
   windowMinHeight: number;
   windowBoundsSettleMs: number;
   workPanelNativeResizeSettleMs: number;
-  applyWorkPanelReservation: () => any;
-  markWorkPanelChatResizeActive: () => void;
-  workPanelMinimumWindowWidth: () => number;
-  observedWorkPanelBaseBounds: (...args: any[]) => any;
-  classifyDisplayTransition: (...args: any[]) => any;
+  chatResizeSettleMs: number;
   sendToRenderer: (channel: string, payload: unknown) => void;
   safeOpenExternal: (rawUrl: unknown) => Promise<void>;
   showPluginLauncher: () => Promise<void>;
@@ -99,11 +96,7 @@ export function createApplicationLifecycle({
   windowMinHeight,
   windowBoundsSettleMs,
   workPanelNativeResizeSettleMs,
-  applyWorkPanelReservation,
-  markWorkPanelChatResizeActive,
-  workPanelMinimumWindowWidth,
-  observedWorkPanelBaseBounds,
-  classifyDisplayTransition,
+  chatResizeSettleMs,
   sendToRenderer,
   safeOpenExternal,
   showPluginLauncher,
@@ -221,7 +214,7 @@ export function createApplicationLifecycle({
   async function activateTraySession(sessionId: string | null) {
     const generation = ++trayActivationGeneration;
     await ensureWindow();
-    const window = state.mainWindow;
+    const window = (sessionId && windowViewingSession(sessionId)) || state.mainWindow;
     if (!window || window.isDestroyed() || !(await waitForMenuRenderer(window))) return;
     if (generation !== trayActivationGeneration) return;
     if (window.isMinimized()) window.restore();
@@ -363,12 +356,14 @@ export function createApplicationLifecycle({
 
 
   function resetMenuRendererReady(window: BrowserWindow) {
-    state.menuRendererReadyGate?.resolve();
+    const local = chatWindowState(window);
+    if (!local) return;
+    local.menuRendererReadyGate?.resolve();
     let resolve: () => void = () => undefined;
     const promise = new Promise<void>((ready) => {
       resolve = ready;
     });
-    state.menuRendererReadyGate = {
+    local.menuRendererReadyGate = {
       window,
       ready: false,
       promise,
@@ -377,21 +372,25 @@ export function createApplicationLifecycle({
   }
 
   function markMenuRendererReady(window: BrowserWindow): boolean {
-    const gate = state.menuRendererReadyGate;
-    if (gate?.window !== window || window.isDestroyed()) return false;
+    const local = chatWindowState(window);
+    const gate = local?.menuRendererReadyGate;
+    if (!local || gate?.window !== window || window.isDestroyed()) return false;
     gate.ready = true;
     gate.resolve();
+    if (local.initialSessionId) {
+      window.webContents.send(IPC.event.traySessionActivated, { sessionId: local.initialSessionId });
+      local.initialSessionId = undefined;
+    }
     return true;
   }
 
   async function waitForMenuRenderer(window: BrowserWindow): Promise<boolean> {
-    const gate = state.menuRendererReadyGate;
+    const gate = chatWindowState(window)?.menuRendererReadyGate;
     if (gate?.window !== window) return false;
     await gate.promise;
     return (
-      state.menuRendererReadyGate === gate &&
+      chatWindowState(window)?.menuRendererReadyGate === gate &&
       gate.ready &&
-      state.mainWindow === window &&
       !window.isDestroyed() &&
       !window.webContents.isDestroyed()
     );
@@ -408,7 +407,7 @@ export function createApplicationLifecycle({
     return true;
   }
 
-  function createWindowForLifecycle(showOnReady: boolean): Promise<void> {
+  function createWindowForLifecycle(showOnReady: boolean, placement?: WindowLifecycleDependencies["placement"]): Promise<void> {
     return createWindow({
       showOnReady,
       state,
@@ -419,11 +418,8 @@ export function createApplicationLifecycle({
       windowBoundsSettleMs,
       workPanelNativeResizeSettleMs,
       windowsAllowedToClose,
-      applyWorkPanelReservation,
-      markWorkPanelChatResizeActive,
-      workPanelMinimumWindowWidth,
-      observedWorkPanelBaseBounds,
-      classifyDisplayTransition,
+      placement,
+      chatResizeSettleMs,
       resetMenuRendererReady,
       safeOpenExternal,
       showPluginLauncher,
@@ -434,6 +430,23 @@ export function createApplicationLifecycle({
       pluginViews,
       logger,
     });
+  }
+
+  async function openChatWindow(source: BrowserWindow | null, sessionId?: string, detached = false) {
+    if (state.quitting) return;
+    if (!source) { await ensureWindow(); return; }
+    const cursor = detached ? screen.getCursorScreenPoint() : undefined;
+    if (cursor) {
+      for (const window of chatWindows()) {
+        if (!window.isVisible() || window.isMinimized()) continue;
+        const { x, y, width, height } = window.getBounds();
+        if (cursor.x >= x && cursor.x < x + width && cursor.y >= y && cursor.y < y + height) return;
+      }
+    }
+    const bounds = source.getNormalBounds();
+    bounds.x = cursor ? cursor.x - Math.round(bounds.width / 2) : bounds.x + 32;
+    bounds.y = cursor ? cursor.y - 24 : bounds.y + 32;
+    await createWindowForLifecycle(true, { bounds, cursor, sessionId });
   }
 
   async function ensureWindow(showOnReady = true): Promise<boolean> {
@@ -490,7 +503,7 @@ export function createApplicationLifecycle({
 
   function executeNativeMenuAction(
     action: NativeMenuAction,
-    target: BrowserWindow | null = state.mainWindow,
+    target: BrowserWindow | null = invokingChatWindow() ?? state.mainWindow,
   ) {
     if (action === "restoreMainWindow" || action === "toggleMainWindow") {
       if (action === "restoreMainWindow") restoreMainWindow();
@@ -759,6 +772,8 @@ export function createApplicationLifecycle({
     appState.appliedMenuSettings = signature;
     installApplicationMenu({
       locale,
+      newWindow: () => void openChatWindow(state.mainWindow).catch((error) =>
+        logger.app("lifecycle", "error", "新建窗口失败", { data: String(error) })),
       repairRemoteCredentials: appState.repairRemoteCredentials,
       keybindings,
       developerMode: devMode,
@@ -843,6 +858,7 @@ export function createApplicationLifecycle({
     markMenuRendererReady,
     waitForMenuRenderer,
     createWindowForLifecycle,
+    openChatWindow,
     ensureWindow,
     deliverApplicationMenuCommand,
     dispatchApplicationMenuCommand,

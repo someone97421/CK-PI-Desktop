@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { chatWindowState, invokingChatWindow } from "../bootstrap/chat-windows";
 import { IPC } from "@pi-desktop/shared";
 import type { HostProcess } from "../host-process";
 import type { IpcRegistrar } from "./types";
@@ -15,10 +16,9 @@ export function registerPullsIpc({
   registrar.handle(IPC.invoke.pullsList, async () => {
     const host = getHost();
     if (!host) throw new Error("host unavailable");
-    const res = (await host.call("workspace.get")) as {
-      workspace: { path: string; name: string } | null;
-    };
-    const cwd = res.workspace?.path;
+    const workspace = chatWindowState(invokingChatWindow())?.workspace
+      ?? (await host.call<{ workspace: { path: string } | null }>("workspace.get")).workspace;
+    const cwd = workspace?.path;
     if (!cwd) {
       return { pulls: [], error: "NO_WORKSPACE" as const };
     }

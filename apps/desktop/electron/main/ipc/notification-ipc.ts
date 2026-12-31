@@ -1,4 +1,5 @@
 import { Notification as SystemNotification } from "electron";
+import { windowViewingSession } from "../bootstrap/chat-windows";
 import { IPC } from "@pi-desktop/shared";
 import type { HostProcess } from "../host-process";
 import {
@@ -220,7 +221,7 @@ export function registerNotificationIpc({
       notification.once("close", () => releaseNotification(true));
       notification.once("failed", () => releaseNotification(false));
       notification.once("click", () => {
-        const window = getMainWindow();
+        const window = windowViewingSession(sessionId) ?? getMainWindow();
         try {
           if (!window || window.isDestroyed()) return;
           if (window.isMinimized()) window.restore();

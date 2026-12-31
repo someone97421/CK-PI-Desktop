@@ -36,14 +36,12 @@ export const HostedSearchRow = memo(function HostedSearchRow({
   round,
   streaming,
   replay,
-  autoOpen = false,
   onUserInteraction,
 }: {
   messageId: string;
   round: HostedSearchRound;
   streaming: boolean;
   replay?: HostedSearchReplayBlock[];
-  autoOpen?: boolean;
   onUserInteraction?: () => void;
 }) {
   const { t } = useTranslation();
@@ -51,7 +49,7 @@ export const HostedSearchRow = memo(function HostedSearchRow({
   const searching = streaming && round.status === "searching";
   const failed = round.status === "failed";
   const revealRequest = useMessageRevealRequest(messageId);
-  const disclosure = useAutomaticDisclosure(autoOpen && !failed, revealRequest, disclosureKey("hostedSearch", messageId, round.id));
+  const disclosure = useAutomaticDisclosure(searching, revealRequest, disclosureKey("hostedSearch", messageId, round.id));
   const { open, toggle: toggleDisclosure, collapse: collapseDisclosure } = disclosure;
   const titleRef = disclosure.titleRef;
   const toggleRow = useCallback(() => {
@@ -168,6 +166,5 @@ export const HostedSearchRow = memo(function HostedSearchRow({
   previous.round === next.round &&
   previous.streaming === next.streaming &&
   previous.replay === next.replay &&
-  previous.autoOpen === next.autoOpen &&
   previous.onUserInteraction === next.onUserInteraction,
 );

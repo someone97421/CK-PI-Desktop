@@ -19,7 +19,6 @@ function itemKey(item: AssistantActivityItem) {
 
 type ActivityItemsProps = {
   items: readonly AssistantActivityItem[];
-  isLast: boolean;
   isActive: boolean;
   delegateItems: DelegationActivityItem[];
   delegationStatuses: ReadonlyMap<string, SubagentOutcome>;
@@ -27,9 +26,9 @@ type ActivityItemsProps = {
   onUserInteraction: () => void;
 };
 
-type ActivityItemBlockProps = Omit<ActivityItemsProps, "items" | "delegateItems" | "delegationStatuses" | "delegationTimings"> & {
+type ActivityItemBlockProps = Pick<ActivityItemsProps, "onUserInteraction"> & {
   block: RenderBlock<AssistantActivityItem>;
-  lastItem?: AssistantActivityItem;
+  activeItem?: AssistantActivityItem;
   topologyItem?: AssistantActivityItem;
   delegateItems?: DelegationActivityItem[];
   delegationStatuses?: ReadonlyMap<string, SubagentOutcome>;
@@ -37,7 +36,7 @@ type ActivityItemBlockProps = Omit<ActivityItemsProps, "items" | "delegateItems"
 };
 
 const ActivityItemBlock = memo(function ActivityItemBlock({
-  block, isLast, isActive, lastItem, topologyItem,
+  block, activeItem, topologyItem,
   delegateItems, delegationStatuses, delegationTimings, onUserInteraction,
 }: ActivityItemBlockProps) {
   return <>{block.items.map((item) => {
@@ -51,7 +50,7 @@ const ActivityItemBlock = memo(function ActivityItemBlock({
         onUserInteraction={onUserInteraction}
       />;
     }
-    const autoOpenLatest = isLast && item === lastItem;
+    const activeTail = item === activeItem;
     if (item.kind === "tool") {
       if (item.message.toolName === "codemode" && !item.message.parentToolCallId && !isSkippedTool(item.message)) {
         return <ScriptActivityRow key={item.message.id} message={item.message} calls={item.nested} onUserInteraction={onUserInteraction} />;
@@ -64,7 +63,7 @@ const ActivityItemBlock = memo(function ActivityItemBlock({
         />;
       }
       return <Fragment key={item.message.id}>
-        <ToolRow imagesInTurn message={item.message} autoOpen={autoOpenLatest}
+        <ToolRow imagesInTurn message={item.message} autoOpen={activeTail}
           onUserInteraction={onUserInteraction} {...(item.delegate ? { delegate: item.delegate } : {})} />
         <ReviewChangeCard message={item.message} />
       </Fragment>;
@@ -74,16 +73,13 @@ const ActivityItemBlock = memo(function ActivityItemBlock({
       messageId={item.message.id}
       round={item.round}
       replay={item.message.hostedSearch?.replay}
-      streaming={isActive && item.message.status === "streaming"}
-      autoOpen={autoOpenLatest}
+      streaming={activeTail && item.message.status === "streaming"}
       onUserInteraction={onUserInteraction}
     />;
-    const streaming = isActive && item.message.status === "streaming";
     return <ThinkingRow
       key={`thinking-${item.message.id}`}
       message={item.message}
-      streaming={streaming}
-      autoOpen={streaming}
+      streaming={activeTail}
       onUserInteraction={onUserInteraction}
     />;
   })}</>;
@@ -91,17 +87,14 @@ const ActivityItemBlock = memo(function ActivityItemBlock({
 
 export const ActivityItems = memo(function ActivityItems({ items, ...context }: ActivityItemsProps) {
   const blocks = useRenderBlocks(items, itemKey);
-  const lastItem = items.at(-1);
+  const activeItem = context.isActive ? items.at(-1) : undefined;
   const topologyItem = context.delegateItems[0];
   return <>{blocks.map((block) => {
-    const ownsLast = lastItem !== undefined && block.items.includes(lastItem);
     const ownsTopology = topologyItem !== undefined && block.items.includes(topologyItem);
     return <ActivityItemBlock
       key={block.key}
       block={block}
-      isLast={ownsLast && context.isLast}
-      isActive={context.isActive}
-      lastItem={ownsLast ? lastItem : undefined}
+      activeItem={block.items.at(-1) === activeItem ? activeItem : undefined}
       topologyItem={ownsTopology ? topologyItem : undefined}
       delegateItems={ownsTopology ? context.delegateItems : undefined}
       delegationStatuses={ownsTopology ? context.delegationStatuses : undefined}

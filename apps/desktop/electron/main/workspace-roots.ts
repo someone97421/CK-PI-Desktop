@@ -1,3 +1,4 @@
+import { chatWindowState, invokingChatWindow } from "./bootstrap/chat-windows";
 import type {
   PluginWorkspaceInfo,
   PluginWorkspaceRoot,
@@ -22,7 +23,8 @@ let groups: ProjectGroupRecord[] | null = null;
 let activeProjectKey: string | undefined;
 
 export function currentProjectKey(): string | undefined {
-  return activeProjectKey;
+  const local = chatWindowState(invokingChatWindow())?.workspace;
+  return local ? local.projectKey : activeProjectKey;
 }
 
 export function setCurrentProjectKey(projectKey?: string): void {

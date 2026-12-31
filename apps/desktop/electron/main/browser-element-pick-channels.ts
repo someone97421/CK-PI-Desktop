@@ -1,3 +1,4 @@
+import { withViewSender } from "./view-window";
 import type { BrowserElementAttachment } from "@pi-desktop/shared";
 import { BROWSER_PLUGIN_ID } from "./browser-host";
 import type { AcceptPick } from "./browser-element-pick-session";
@@ -36,7 +37,7 @@ export type BrowserElementPickChannelDeps = {
 };
 
 export function createBrowserElementPickChannels({ host, canUseBrowser, report, publish }: BrowserElementPickChannelDeps) {
-  let active: { senderId: number; request: number } | undefined;
+  const active = new Map<number, { request: number }>();
   const handle = async (channel: string, payload: unknown, senderId?: number) => {
     if (senderId === undefined || !canUseBrowser(senderId)) {
       throw failure("PERMISSION_DENIED", "Element picking requires the visible built-in Browser.");
@@ -46,7 +47,7 @@ export function createBrowserElementPickChannels({ host, canUseBrowser, report, 
       throw failure("INVALID_ARGUMENT", "Missing Browser pick identity.");
     }
     if (channel === BROWSER_CANCEL_ELEMENT_PICK_CHANNEL) {
-      if (active?.senderId === senderId && active.request === request) host().cancelElementPick();
+      if (active.get(senderId)?.request === request) host().cancelElementPick();
       return { ok: true };
     }
     const current = () => {
@@ -56,20 +57,21 @@ export function createBrowserElementPickChannels({ host, canUseBrowser, report, 
     if (typeof sessionId !== "string" || !sessionId || typeof tabId !== "string" || !tabId || !current()) {
       throw failure("UNAVAILABLE", "The Browser page is no longer visible.");
     }
-    const owner = { senderId, request };
-    active = owner;
+    const owner = { request };
+    active.set(senderId, owner);
+    const ownsPick = () => active.get(senderId) === owner && current();
     try {
       const result = await host().pickElement(sessionId, tabId, async (element, signal) => {
-        if (active !== owner || !current() || signal.aborted ||
-            !await publish({ sessionId, markup: formatPickedElement(element) }, signal, () => active === owner && current())) {
+        if (signal.aborted || !await withViewSender(senderId, () => ownsPick() &&
+          publish({ sessionId, markup: formatPickedElement(element) }, signal, ownsPick))) {
           throw failure("UNAVAILABLE", "The Composer could not accept this element.");
         }
       }, ready => {
-        if (active === owner && current()) report(request, ready);
+        withViewSender(senderId, () => { if (ownsPick()) report(request, ready); });
       });
       return { status: result.status === "picked" ? "added" : "cancelled" } satisfies BrowserElementPickOutcome;
     } finally {
-      if (active === owner) active = undefined;
+      if (active.get(senderId) === owner) active.delete(senderId);
     }
   };
 

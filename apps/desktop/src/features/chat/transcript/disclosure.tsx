@@ -145,13 +145,15 @@ export function useAutomaticDisclosure<Title extends HTMLElement = HTMLButtonEle
   }, [derivedOpen]);
 
   const setManualOpen = useCallback((next: boolean) => {
-    scope.claim();
+    // 用户主动打开的详情不能被上层自动折叠遮住；仅阅读时仍用临时保护。
+    if (next) scope.reveal();
+    else scope.claim();
     notifyAnchor?.(titleRef.current);
     if (!next && bodyRef.current?.contains(document.activeElement)) {
       titleRef.current?.focus({ preventScroll: true });
     }
     choices.set(key, { ...choices.get(key), open: next });
-  }, [choices, key, notifyAnchor, scope.claim]);
+  }, [choices, key, notifyAnchor, scope.claim, scope.reveal]);
   const toggle = useCallback(() => setManualOpen(!currentOpen.current), [setManualOpen]);
   const collapse = useCallback(() => setManualOpen(false), [setManualOpen]);
 

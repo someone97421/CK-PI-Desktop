@@ -3,6 +3,7 @@ import { catalogs, resolveLocale } from "@pi-desktop/i18n";
 import { RENDERER_HEALTH_PORT } from "../../shared/renderer-health";
 import type { Logger } from "../logger";
 import { createRendererStallMonitor, PROBE_INTERVAL_MS } from "../renderer-stall-monitor";
+import { getActiveChatWindow } from "./chat-windows";
 
 /** A native escape hatch even if the page can no longer run its own controls. */
 export function createRendererStallRecovery(
@@ -10,7 +11,7 @@ export function createRendererStallRecovery(
   getLocale: () => string,
   getRunningSessionIds: () => Iterable<string>,
 ) {
-  let request: (() => void) | undefined;
+  const requests = new WeakMap<BrowserWindow, () => void>();
 
   function install(window: BrowserWindow, isCurrent: () => boolean) {
     const contents = window.webContents;
@@ -83,9 +84,9 @@ export function createRendererStallRecovery(
         window.focus();
         monitor.request();
       };
-      request = manual;
+      requests.set(window, manual);
       const disposeMonitor = () => {
-        if (request === manual) request = undefined;
+        requests.delete(window);
         monitor.dispose();
       };
       if (!channel) {
@@ -133,7 +134,10 @@ export function createRendererStallRecovery(
   return {
     install,
     trayItem: (label: string, restore: () => void) => ({
-      id: "renderer-recovery", label, click: () => (request ?? restore)(),
+      id: "renderer-recovery", label, click: () => {
+        const window = getActiveChatWindow();
+        ((window && requests.get(window)) ?? restore)();
+      },
     }),
   };
 }

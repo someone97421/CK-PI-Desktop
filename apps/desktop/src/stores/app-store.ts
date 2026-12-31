@@ -14,6 +14,7 @@ import { DEFAULT_MASCOT_PLUGIN } from "../lib/home-mascot";
 import { api } from "../lib/api";
 import { migrateQuickPhrases } from "../lib/quick-phrases";
 import { rememberProject } from "../lib/recent-projects";
+import { isAdditionalChatWindow } from "../lib/chat-window";
 import { temporaryDraftKey } from "../lib/composer-draft-cache";
 import {
   RETAINED_SESSION_PANE_LIMIT,
@@ -428,8 +429,9 @@ export const useAppStore = create<AppState>((set, get) => {
           get().pluginViews,
         );
       }
-      saveSidebarPreferences(preferencesFromState(get()));
-      if (currentWorkspace && activeProjectPath) {
+      const additionalWindow = isAdditionalChatWindow();
+      if (!additionalWindow) saveSidebarPreferences(preferencesFromState(get()));
+      if (!additionalWindow && currentWorkspace && activeProjectPath) {
         rememberProject({
           path: activeProjectPath,
           directory: currentWorkspace.projectKey ? currentWorkspace.path : undefined,
@@ -449,7 +451,7 @@ export const useAppStore = create<AppState>((set, get) => {
         await get().newSession({ projectPath: null, temporaryWorkspacePath: null, draftId });
         if (generation !== bootstrapGeneration) return;
         window.dispatchEvent(new CustomEvent("pi-desktop:sidepanel-ready", { detail: { draftKey: temporaryDraftKey(draftId) } }));
-      } else if (livePlanSessionId) {
+      } else if (!additionalWindow && livePlanSessionId) {
         await get().selectSession(livePlanSessionId);
       } else {
         // App startup keeps the home composer unpersisted. Explicit New Task

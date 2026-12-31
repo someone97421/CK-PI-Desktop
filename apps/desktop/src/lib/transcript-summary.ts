@@ -80,7 +80,6 @@ export type AssistantTurnSummary = {
   hasContent: boolean;
   process: AssistantTurnPart[];
   responses: Extract<AssistantTurnPart, { kind: "message" | "compaction" }>[];
-  lastActivityPart?: AssistantTurnPart;
 };
 
 const summaries = new WeakMap<AssistantTurnEntry, AssistantTurnSummary>();
@@ -260,7 +259,6 @@ export function getAssistantTurnSummary(entry: AssistantTurnEntry): AssistantTur
     }
     if (part.kind === "activity") {
       result.process.push(part);
-      result.lastActivityPart = part;
       for (const item of part.items) {
         result.activityItems.push(item);
         if (item.kind !== "tool") continue;

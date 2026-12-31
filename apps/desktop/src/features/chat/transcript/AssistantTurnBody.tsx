@@ -17,14 +17,13 @@ import { ToolRow } from "./ToolRow";
 import { TurnProcess } from "./TurnProcess";
 
 export const AssistantTurnBody = memo(function AssistantTurnBody({
-  entry, isActive, delegationsLive, runtimeActivity, outcome, defaultProcessOpen,
+  entry, isActive, delegationsLive, runtimeActivity, outcome,
 }: {
   entry: AssistantTurnEntry;
   isActive: boolean;
   delegationsLive?: boolean;
   runtimeActivity?: AgentActivity;
   outcome?: SubagentOutcome;
-  defaultProcessOpen?: boolean;
 }) {
   const task = entry.task;
   const settledTask = task && task.status !== "running" ? task : undefined;
@@ -49,7 +48,7 @@ export const AssistantTurnBody = memo(function AssistantTurnBody({
     (a, b) => a.startedAt === b.startedAt && a.completedAt === b.completedAt);
   statusesRef.current = turnDelegationStatuses;
   timingsRef.current = turnDelegationTimings;
-  const { process, responses, lastActivityPart } = summary;
+  const { process, responses } = summary;
   const displayMode = useAppStore((state) => resolveTranscriptDisplayMode(state.settings));
   const segments = useMemo(() => task ? [] : segmentTurnProcess(process, displayMode), [process, displayMode, task]);
   const sourceTail = turnProcessActive ? entry.parts.at(-1) : undefined;
@@ -73,7 +72,7 @@ export const AssistantTurnBody = memo(function AssistantTurnBody({
   const generatedImages = useMemo(() => tools.filter((message) => message.toolName === "GenerateImages")
     .map((message) => <GeneratedImages key={message.id} message={message} />), [tools]);
   const partContext = {
-    isActive: turnProcessActive, activePart, lastActivityPart, runtimeActivity,
+    isActive: turnProcessActive, activePart, runtimeActivity,
     turnDelegationStatuses, turnDelegationTimings, embedded: !task,
   };
 
@@ -85,14 +84,13 @@ export const AssistantTurnBody = memo(function AssistantTurnBody({
         turnId={entry.id} processParts={process} turnParts={entry.parts}
         modelMessages={entry.modelMessages}
         visibleSteps={visibleSteps} isActive={turnProcessActive}
-        defaultOpen={defaultProcessOpen}
         failed={summary.hasError || outcome === "failed" || outcome === "timed_out" || outcome === "denied"}
         stopped={summary.stopped || outcome === "stopped" || outcome === "aborted"} activity={runtimeActivity}
       >
         {segments.map((segment) => segment.kind === "run" ? (
           <div className="turn-run-row" key={`run-${segment.key}`}>
             <ToolRow imagesInTurn message={segment.item.message}
-              autoOpen={lastActivityPart?.kind === "activity" && lastActivityPart.items.at(-1) === segment.item}
+              autoOpen={activePart?.kind === "activity" && activePart.items.at(-1) === segment.item}
               {...(segment.item.delegate ? { delegate: segment.item.delegate } : {})} />
             <ReviewChangeCard message={segment.item.message} />
           </div>

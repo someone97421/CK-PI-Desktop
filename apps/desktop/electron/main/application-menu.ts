@@ -17,6 +17,7 @@ export type ApplicationMenuOptions = {
   locale?: string;
   keybindings?: KeybindingOverrides;
   repairRemoteCredentials?: () => Promise<void>;
+  newWindow?: () => void;
   /** Adds the devtools item to the View menu (settings.developerMode). */
   developerMode?: boolean;
   dispatch: (command: AppMenuCommand) => void;
@@ -56,6 +57,7 @@ export function buildApplicationMenuTemplate({
   locale = "en",
   keybindings,
   repairRemoteCredentials,
+  newWindow,
   developerMode = false,
   dispatch,
   dispatchNative,
@@ -121,6 +123,8 @@ export function buildApplicationMenuTemplate({
       label: labels.menu.file,
       submenu: [
         appCommand(labels.menu.newTask, "newTask", dispatch, accelerator("newTask")),
+        ...(newWindow ? [{ label: resolveLocale(locale) === "zh-CN" ? "新建窗口" : "New Window",
+          accelerator: "CmdOrCtrl+Shift+N", click: newWindow }] : []),
         appCommand(
           labels.menu.openProject,
           "openProject",
@@ -225,6 +229,7 @@ export function buildApplicationMenuTemplate({
       label: labels.menu.window,
       submenu: [
         { role: "minimize" },
+        { role: "close", accelerator: "CmdOrCtrl+W" },
         ...(isMac
           ? ([
               { role: "zoom" },

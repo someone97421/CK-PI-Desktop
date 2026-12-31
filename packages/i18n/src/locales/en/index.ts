@@ -333,6 +333,7 @@ export const en = {
     resizeChatWidth: "Resize conversation width",
     chatWidth: "Conversation width: {{width}} pixels",
     sessionActions: "Session actions",
+    openInNewWindow: "Open in new window",
     renameTask: "Rename task",
     sessionRunning: "Working",
     sessionSelected: "Selected",

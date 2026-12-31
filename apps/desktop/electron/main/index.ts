@@ -97,7 +97,8 @@ import { createApplicationLifecycle } from "./bootstrap/app-lifecycle";
 import { registerApplicationStartup } from "./bootstrap/startup";
 import { prewarmBuiltinViews } from "./builtin-view-warmup";
 import { createLauncher } from "./bootstrap/launcher";
-import { createWorkPanelRuntime } from "./bootstrap/work-panel";
+import { chatWindows, chatWindowState, invokingChatWindow, isChatWindow, windowViewingSession } from "./bootstrap/chat-windows";
+import { OPEN_CHAT_WINDOW } from "../shared/chat-window";
 import { createCloseBehaviorRuntime } from "./bootstrap/close-behavior";
 import { registerShutdownHandlers } from "./bootstrap/shutdown";
 import { stripWinLongPrefix } from "./path-utils";
@@ -115,9 +116,22 @@ const WORK_PANEL_NATIVE_RESIZE_SETTLE_MS = 180;
 const WORK_PANEL_CHAT_RESIZE_SETTLE_MS = WINDOW_BOUNDS_SETTLE_MS + 120;
 
 const mainState = new MainProcessState();
+// 数据变化同步到每个聊天窗口；菜单、交互和原生视图事件只发送一次。
+const sharedWindowEvents = new Set<string>([
+  IPC.event.agentMessage, IPC.event.agentQueueChanged, IPC.event.sessionsChanged, IPC.event.notificationChanged,
+  IPC.event.hostStatus, IPC.event.settingsChanged, IPC.event.configSyncChanged, IPC.event.backgroundTasksChanged,
+  IPC.event.subagentsChanged, IPC.event.computerGrantChanged, IPC.event.providerContextChanged, IPC.event.plansChanged,
+  IPC.event.modesChanged, IPC.event.goalsChanged, IPC.event.modesCatalogChanged, IPC.event.expertsChanged,
+  IPC.event.sessionTaskChanged, IPC.event.todosChanged, IPC.event.updatesState, IPC.event.pluginChanged,
+  IPC.event.pluginContextCardsChanged, IPC.event.pluginInlineViewChanged, IPC.event.remoteInteractions,
+]);
+const viewEvents = new Set<string>([
+  IPC.event.browserState, IPC.event.browserPreview, IPC.event.browserOpenFile, IPC.event.pluginViewLayout,
+  IPC.event.browserReferenceInsertRequested, IPC.event.composerBrowserElement, IPC.event.pluginViewReveal,
+  IPC.event.composerFile, IPC.event.composerFileLines, IPC.event.composerReference, PLUGIN_REFERENCE_OFFER,
+]);
 const {
   launcherState,
-  windowLifecycleState,
   runtimeState,
   applicationLifecycleState,
   applicationAppearanceState,
@@ -165,19 +179,6 @@ const askCloseBehaviorForLifecycle = (
   }
   return closeBehaviorRuntime.askCloseBehavior(window);
 };
-
-const workPanelRuntime = createWorkPanelRuntime({
-  state: windowLifecycleState,
-  windowMinWidth: WINDOW_MIN_WIDTH,
-  chatResizeSettleMs: WORK_PANEL_CHAT_RESIZE_SETTLE_MS,
-});
-const {
-  workPanelMinimumWindowWidth,
-  observedWorkPanelBaseBounds,
-  markWorkPanelChatResizeActive,
-  classifyDisplayTransition,
-  applyWorkPanelReservation,
-} = workPanelRuntime;
 
 const desktopServices = createDesktopServices({
   getLogger: () => logger,
@@ -334,7 +335,7 @@ const pluginServices = createPluginServices({
   dataDir,
   logger,
   pluginActiveInProject,
-  getMainWindow,
+  getMainWindow: () => invokingChatWindow() ?? getMainWindow(),
   getHost,
   invalidateCacheWarming: async (sessionId) => {
     await getSidecar()?.call("agent.invalidateCacheWarming", sessionId ? { sessionId } : { all: true })
@@ -524,6 +525,8 @@ function pluginActiveInProject(pluginId: string, projectPath: string | null | un
  * filtering runs inside IPC handlers that must not await the host.
  */
 function currentWorkspacePath(): string | null {
+  const workspace = chatWindowState(invokingChatWindow())?.workspace;
+  if (workspace) return workspace.path;
   return (globalThis as { __piWorkspacePath?: string | null }).__piWorkspacePath ?? null;
 }
 
@@ -541,9 +544,14 @@ function broadcastPluginPanelEvent(event: string, payload: unknown): void {
 }
 
 function setCurrentWorkspacePath(path: string | null, projectKey?: string): void {
-  if (currentWorkspacePath() === path && currentProjectKey() === projectKey) return;
-  (globalThis as { __piWorkspacePath?: string | null }).__piWorkspacePath = path;
-  setCurrentProjectKey(projectKey);
+  const local = chatWindowState(invokingChatWindow());
+  const unchanged = local?.workspace?.path === path && local.workspace.projectKey === projectKey;
+  if (local) local.workspace = { path, projectKey };
+  if (!local || local === chatWindowState()) {
+    (globalThis as { __piWorkspacePath?: string | null }).__piWorkspacePath = path;
+    setCurrentProjectKey(projectKey);
+  }
+  if (unchanged) return;
   const payload = pluginWorkspaceInfo(path, projectKey);
   broadcastPluginPanelEvent("workspace:changed", payload);
   plugins.broadcastEvent("workspace:changed", [payload]);
@@ -561,7 +569,6 @@ function setCurrentWorkspacePath(path: string | null, projectKey?: string): void
   }
 }
 
-/** Pull the user's MCP server records from host-core into the local runtime. */
 function sendToRenderer(channel: string, payload: unknown) {
   applicationLifecycle?.traySessions.observeEvent(channel, payload);
   applicationLifecycle?.taskbarUnreadBadge.observeEvent(channel, payload);
@@ -572,7 +579,27 @@ function sendToRenderer(channel: string, payload: unknown) {
     foregroundCacheWarming.notePluginChanged(payload);
   }
   if (!IPC_WHITELIST.has(channel) && channel !== PLUGIN_REFERENCE_OFFER) return;
-  if (!sendToLiveRenderer(mainState.mainWindow, channel, payload)) plugins.publishIpcEvent(channel, payload);
+  const active = mainState.mainWindow;
+  const navigationTarget = channel === IPC.event.sessionsChanged ? invokingChatWindow() ?? active : active;
+  if (sharedWindowEvents.has(channel)) {
+    for (const window of chatWindows()) {
+      if (window === active) continue;
+      // 会话列表需要同步，但项目切换和导航意图只交给操作窗口。
+      const data = window !== navigationTarget && channel === IPC.event.sessionsChanged
+        ? { ...payload as object, projectPath: undefined, selectSessionId: undefined } : payload;
+      sendToLiveRenderer(window, channel, data);
+    }
+  } else {
+    const session = payload && typeof payload === "object" && "sessionId" in payload ? payload.sessionId : null;
+    const target = (viewEvents.has(channel) ? invokingChatWindow() : undefined)
+      ?? (typeof session === "string" ? windowViewingSession(session) : null);
+    if (target && target !== active && sendToLiveRenderer(target, channel, payload)) {
+      plugins.publishIpcEvent(channel, payload);
+      return;
+    }
+  }
+  const data = navigationTarget === active ? payload : { ...payload as object, projectPath: undefined, selectSessionId: undefined };
+  if (!sendToLiveRenderer(active, channel, data)) plugins.publishIpcEvent(channel, payload);
 }
 
 installInsecureEndpointNotice(sendToRenderer);
@@ -592,7 +619,7 @@ if (initialTemporaryWorkspace) {
 
 applicationLifecycle = createApplicationLifecycle({
   getRunningSessionIds: () => activeTurns.keys(),
-  state: windowLifecycleState,
+  state: mainState,
   appState: applicationLifecycleState,
   appearanceState: applicationAppearanceState,
   dataDir,
@@ -602,11 +629,7 @@ applicationLifecycle = createApplicationLifecycle({
   windowMinHeight: WINDOW_MIN_HEIGHT,
   windowBoundsSettleMs: WINDOW_BOUNDS_SETTLE_MS,
   workPanelNativeResizeSettleMs: WORK_PANEL_NATIVE_RESIZE_SETTLE_MS,
-  applyWorkPanelReservation,
-  markWorkPanelChatResizeActive,
-  workPanelMinimumWindowWidth,
-  observedWorkPanelBaseBounds,
-  classifyDisplayTransition,
+  chatResizeSettleMs: WORK_PANEL_CHAT_RESIZE_SETTLE_MS,
   sendToRenderer,
   safeOpenExternal,
   showPluginLauncher: showPluginLauncherForLifecycle,
@@ -655,7 +678,7 @@ wirePluginThemeRuntimeServices({
 });
 
 closeBehaviorRuntime = createCloseBehaviorRuntime({
-  state: windowLifecycleState,
+  state: mainState,
   dataDir,
   getLocale: () => mainState.updaterLocale,
   createTray,
@@ -670,7 +693,7 @@ const {
 } = closeBehaviorRuntime;
 
 const createdLauncher = createLauncher({
-  state: windowLifecycleState,
+  state: mainState,
   launcherState,
   appState: applicationLifecycleState,
   logger,
@@ -752,7 +775,7 @@ const activeToolCalls = new Map<
 const sessionCoordination = createSessionCoordination({
   activeTurns,
   getMainWindow,
-  getViewingSessionId: () => mainState.notificationViewingSessionId,
+  getViewingSessionId: () => chatWindowState()?.notificationViewingSessionId ?? null,
   onSessionActivity: (sessionId) => {
     void noteSessionStorageActivity(dataDir, sessionId).catch((error) => {
       logger.app("session", "warn", "scratch activity checkpoint failed", { sessionId, data: String(error) });
@@ -1088,13 +1111,19 @@ const localApps: LocalAppCatalog = {
 };
 
 function registerIpc() {
+  ipcMain.handle(OPEN_CHAT_WINDOW, (event, sessionId?: unknown, detached?: unknown) => {
+    const source = BrowserWindow.fromWebContents(event.sender);
+    if (!source || !isChatWindow(source) || source.webContents !== event.sender || event.senderFrame !== event.sender.mainFrame) return;
+    return applicationLifecycle!.openChatWindow(source, typeof sessionId === "string" ? sessionId : undefined, detached === true);
+  });
+  const senderState = () => chatWindowState(invokingChatWindow());
   return registerIpcHandlers({
     publishComputerGrant,
     modeServices,
     traySessions: applicationLifecycle!.traySessions,
     taskbarUnreadBadge: applicationLifecycle!.taskbarUnreadBadge,
     ipcMain,
-    getMainWindow,
+    getMainWindow: () => invokingChatWindow() ?? getMainWindow(),
     takeTemporaryWorkspaces: () => temporaryWorkspaceRuntime.takePending(),
     getHost,
     getSidecar,
@@ -1109,13 +1138,27 @@ function registerIpc() {
     },
     getAgentHostBridge: () => mainState.agentHostBridge,
     getBackendRouter: () => startupState.backendRouter,
-    getNotificationViewingSessionId: () => mainState.notificationViewingSessionId,
+    getNotificationViewingSessionId: () => chatWindowState()?.notificationViewingSessionId ?? null,
     setNotificationViewingSessionId: (sessionId: string | null) => {
-      mainState.notificationViewingSessionId = sessionId;
+      const local = senderState();
+      if (local) local.notificationViewingSessionId = sessionId;
     },
-    setCacheWarmingViewingSession: foregroundCacheWarming.setViewingSession,
+    setCacheWarmingViewingSession: (id) => {
+      const local = senderState();
+      if (local) local.warmingSessionId = id;
+      if (local === chatWindowState()) foregroundCacheWarming.setViewingSession(id);
+    },
     /** The shell reports the session on screen; plugin surfaces read it. */
-    setActivePluginSession: (next) => pluginServices.pluginSession.setActiveSession(next),
+    setActivePluginSession: (next) => {
+      const local = senderState();
+      if (local) {
+        if (local.pluginSession?.sessionId !== next?.sessionId || local.pluginSession?.projectPath !== next?.projectPath) {
+          local.pluginRevision++;
+        }
+        local.pluginSession = next;
+      }
+      if (local === chatWindowState()) pluginServices.pluginSession.setActiveSession(next);
+    },
     /** The shell answers a composer suggestion through the same invoke list. */
     settleComposerSuggestion: (answer: ComposerSuggestionAnswer) =>
       pluginServices.composerSuggestion.settle(answer),
@@ -1173,14 +1216,16 @@ function registerIpc() {
     agentExtensions,
     activeUserSkills,
     pluginActiveInProject,
-    getWorkPanelReservationWidth: () => mainState.requestedWorkPanelReservation,
+    getWorkPanelReservationWidth: () => senderState()?.requestedWorkPanelReservation ?? 0,
     setWorkPanelReservationWidth: (width: number) => {
-      mainState.requestedWorkPanelReservation = width;
+      const local = senderState();
+      if (local) local.requestedWorkPanelReservation = width;
     },
     setWorkPanelReservation: (state: WorkPanelReservationState) => {
-      mainState.workPanelReservation = state;
+      const local = senderState();
+      if (local) local.workPanelReservation = state;
     },
-    getWorkPanelChatWidthSetter: () => mainState.setWorkPanelChatWidthForWindow,
+    getWorkPanelChatWidthSetter: () => senderState()?.setWorkPanelChatWidthForWindow ?? null,
     applyCloseBehavior,
     getCloseBehavior: () => mainState.closeBehavior,
     respondClosePrompt,
@@ -1243,7 +1288,17 @@ app.on("web-contents-created", (_event, contents) => {
 
 app.on("browser-window-created", (_event, window) => {
   queueMicrotask(() => {
-    if (getMainWindow() === window) foregroundCacheWarming.observeWindow(window);
+    const local = chatWindowState(window);
+    if (!local) return;
+    foregroundCacheWarming.observeWindow(window);
+    window.on("focus", () => {
+      foregroundCacheWarming.setViewingSession(local.warmingSessionId);
+      pluginServices.pluginSession.setActiveSession(local.pluginSession);
+      if (local.workspace) {
+        (globalThis as { __piWorkspacePath?: string | null }).__piWorkspacePath = local.workspace.path;
+        setCurrentProjectKey(local.workspace.projectKey);
+      }
+    });
   });
 });
 void app.whenReady().then(() => {

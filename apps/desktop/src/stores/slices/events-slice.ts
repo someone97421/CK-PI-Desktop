@@ -332,12 +332,18 @@ export function createEventsSlice({
       if (event.type === "user_message_persisted") {
         const sessionId = envelope.sessionId;
         runtime.recordUserActivity(sessionId, event.message.createdAt);
-        const reconcile = (messages: UiMessage[]) =>
-          reconcilePersistedUserMessage(messages, event.optimisticMessageId, event.message);
+        const reconcile = (messages: UiMessage[]) => {
+          // 只有发送窗口有乐观行；其余窗口按正式 ID 补入，重放时保留已有行。
+          const positions = getSessionMessageSnapshot(messages).positions;
+          if (positions.has(event.optimisticMessageId)) {
+            return reconcilePersistedUserMessage(messages, event.optimisticMessageId, event.message);
+          }
+          return positions.has(event.message.id) ? messages : upsertLiveSessionMessage(messages, event.message);
+        };
         const state = get();
         const current = runtime.sessionTranscriptCache.get(sessionId) ??
           state.retainedTranscripts[sessionId] ??
-          (state.activeSessionId === sessionId ? state.messages : undefined);
+          (state.activeSessionId === sessionId ? state.messages : state.sideChatTranscripts?.[sessionId]);
         if (!current) return;
         runtime.liveSessionTranscripts.add(sessionId);
         runtime.cacheSessionTranscript(sessionId, reconcile(current));

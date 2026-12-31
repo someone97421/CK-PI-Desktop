@@ -391,6 +391,8 @@ export interface ExternalMcpImportRunResult {
 declare global {
   interface Window {
     piDesktop?: {
+      openChatWindow?: (sessionId?: string, detached?: boolean) => Promise<void>;
+      isAdditionalChatWindow?: () => boolean;
       onBrowserElement?: (listener: (attachment: unknown, save: (name: string) => Promise<ComposerPastedFile | null>) => Promise<boolean>) => () => void;
       invoke: <T = unknown>(channel: string, ...args: unknown[]) => Promise<Result<T>>;
       on: (channel: string, listener: (...args: unknown[]) => void) => () => void;

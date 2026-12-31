@@ -1,4 +1,5 @@
 import { BrowserWindow, ipcMain, Menu, screen, session, systemPreferences } from "electron";
+import { withViewSender } from "./view-window";
 import { pluginSessionPartition } from "./plugin-partition";
 import { pathToFileURL } from "node:url";
 import { basename, join, resolve } from "node:path";
@@ -443,9 +444,9 @@ export class PluginPanelHost {
                 win.contentView.children.some(child => child.getVisible() && "webContents" in child && child.webContents === sender))) {
             throw new Error("Invalid composer reference sender");
           }
-          return this.bridge(pluginId, channel, rawPayload as Record<string, unknown>, {
+          return withViewSender(sender.id, () => this.bridge(pluginId, channel, rawPayload as Record<string, unknown>, {
             senderId: sender.id, referenceClick: true,
-          });
+          }));
         }
         if (rawChannel === "view.captureRegion") {
           return capturePanelRegion(event, rawPayload, BrowserWindow.getAllWindows, () =>
@@ -460,11 +461,11 @@ export class PluginPanelHost {
           channel === "fs.registerDropped"
             ? this.consumeDroppedPath(event.sender.id, payload?.path)
             : undefined;
-        return this.bridge(pluginId, channel, payload, {
+        return withViewSender(event.sender.id, () => this.bridge(pluginId, channel, payload, {
           senderId: event.sender.id,
           ...(droppedPath ? { droppedPath } : {}),
           ...(rawGesture === true ? { userGesture: true } : {}),
-        });
+        }));
       },
     );
 
@@ -506,10 +507,10 @@ export class PluginPanelHost {
         // rejects when the plugin is unloaded or times out, and a panel page
         // can call this at will, so the rejection must be observed here
         // rather than surfacing as an unhandled rejection in main.
-        this.bridge(pluginId, channel, payload, {
+        withViewSender(event.sender.id, () => this.bridge(pluginId, channel, payload, {
           senderId: event.sender.id,
           ...(rawGesture === true ? { userGesture: true } : {}),
-        }).catch((error) => {
+        }))?.catch((error) => {
           this.onBridgeError?.(pluginId, channel, error);
         });
         event.returnValue = { ok: true, accepted: true };

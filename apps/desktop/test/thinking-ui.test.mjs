@@ -276,19 +276,16 @@ test("expanded assistant activity rails collapse their disclosures", () => {
   assert.match(stylesSource, /\.disclosure-collapse-rail:focus-visible\s*\{/);
 });
 
-test("末条工具自动展开，活动组默认展开而思考行完成后自动收起", () => {
-  assert.match(transcriptDisclosureSource, /export function useAutomaticDisclosure\(/);
+test("自动展开跟随当前执行状态，显式展开和搜索可保留父层", () => {
+  assert.match(transcriptDisclosureSource, /export function useAutomaticDisclosure/);
   assert.match(transcriptDisclosureSource, /revealRequest\?: number/);
   assert.match(transcriptDisclosureSource, /const currentOpen = useRef\(open\)/);
   assert.match(transcriptDisclosureSource, /const setManualOpen = useCallback/);
-  assert.match(transcriptActivityGroupSource, /useAutomaticDisclosure\(\s*true,\s*revealRequest/);
-  assert.match(transcriptSource, /const autoOpenLatest =\s*isLast && item === lastItem/);
-  assert.match(
-    transcriptSource,
-    /<ThinkingRow[\s\S]*?\n\s*autoOpen=\{streaming\}/,
-  );
-  assert.match(transcriptSource, /<ToolRow[\s\S]*?autoOpen=\{autoOpenLatest\}/);
-  assert.match(transcriptToolRowSource, /const disclosure = useAutomaticDisclosure\(\s*autoOpen && !failed && status !== "denied" && !isCompletedSubagentReceipt\(message\),\s*revealRequest/);
+  assert.match(transcriptDisclosureSource, /if \(next\) scope\.reveal\(\)/);
+  assert.match(transcriptActivityGroupSource, /useAutomaticDisclosure\(\s*live && !receiptsOnly/);
+  assert.match(transcriptSharedSource, /useAutomaticDisclosure\(thinkingActive, revealRequest/);
+  assert.match(transcriptToolRowSource, /props\.autoOpen && message\.toolStatus === "running"/);
+  assert.match(transcriptToolRowSource, /autoOpen && action !== "todo"/);
   assert.match(transcriptSource, /onClick=\{toggleDisclosure\}/);
   assert.match(transcriptSource, /onCollapse=\{collapseDisclosure\}/);
   assert.match(transcriptSource, /onUserInteraction=\{claimDisclosure\}/);

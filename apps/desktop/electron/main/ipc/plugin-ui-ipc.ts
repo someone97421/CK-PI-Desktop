@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { IpcMainInvokeEvent } from "electron";
+import { currentViewWindow, withViewWindow } from "../view-window";
 import { IPC, type PluginScenicThemesDestinationMeta, type PluginViewMeta } from "@pi-desktop/shared";
 import { PLUGIN_REFERENCE_RESULT, type PluginReferenceAnswer } from "@pi-desktop/shared";
 import { normalizeThemeAssetPath, parseNetDomains, pluginThemeId, resolvePluginLocalizedString, themeAssetUrl } from "@pi-desktop/plugin-sdk";
@@ -142,6 +143,7 @@ export function registerPluginUiIpc({
     view: { scope?: unknown } | undefined,
     sessionId: string,
   ): PluginViewInstance | { error: string } => {
+    const { selectedSession } = shellState();
     const projectPath = sessionId && selectedSession?.id === sessionId
       ? selectedSession.projectPath
       : currentWorkspacePath();
@@ -154,11 +156,6 @@ export function registerPluginUiIpc({
     const resolved = viewInstance(declaredView(pluginId, viewId), sessionId);
     return "error" in resolved ? undefined : resolved.instance;
   };
-  /**
-   * The newest selection the shell reported, so a slower invoke that lands
-   * after a newer one cannot restore a session the user already left.
-   */
-  const sessionPushGate = createSessionPushGate();
   const assertShell = (event: IpcMainInvokeEvent) => {
     registrar.assertMainWindowSender(event);
     if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || event.senderFrame.url !== event.sender.getURL()) {
@@ -170,24 +167,51 @@ export function registerPluginUiIpc({
     if (!answer || typeof answer.requestId !== "string") return { ok: false };
     return { ok: settleComposerReferences(answer) };
   });
-  let selectedSession: { id: string; projectPath: string | null; isolatedWorktree: boolean; bootId: string | null; frame: IpcMainInvokeEvent["senderFrame"]; live: () => boolean } | null = null;
-  const cards = createPluginContextCards({ plugins, selection: () => selectedSession?.live() ? selectedSession : null,
-    currentWorkspacePath, pluginActiveInProject, locale: getUpdaterLocale,
-    sendRefresh: (sessionId, cards) => selectedSession?.frame?.send(IPC.event.pluginContextCardsChanged, { sessionId, cards }) });
+  type Selection = { id: string; projectPath: string | null; isolatedWorktree: boolean; bootId: string | null; frame: IpcMainInvokeEvent["senderFrame"]; live: () => boolean };
+  // 各窗口独立递增会话序号，卡片操作也只能引用本窗口选中的页面。
+  function createShellState() {
+    const state: { selectedSession: Selection | null } = { selectedSession: null };
+    const cards = createPluginContextCards({ plugins,
+      selection: () => state.selectedSession?.live() ? state.selectedSession : null,
+      currentWorkspacePath, pluginActiveInProject, locale: getUpdaterLocale,
+      sendRefresh: (sessionId, cards) => state.selectedSession?.frame?.send(IPC.event.pluginContextCardsChanged, { sessionId, cards }) });
+    return Object.assign(state, { cards, sessionPushGate: createSessionPushGate() });
+  }
+  const shells = new Map<ReturnType<typeof currentViewWindow>, ReturnType<typeof createShellState>>();
+  function shellState() {
+    const window = currentViewWindow();
+    const existing = shells.get(window);
+    if (existing) return existing;
+    const state = createShellState();
+    shells.set(window, state);
+    window?.once("closed", () => {
+      state.selectedSession = null;
+      state.cards.selectionChanged();
+      shells.delete(window);
+    });
+    return state;
+  }
   plugins.setServices?.({
-    refreshContextCard: cards.refresh,
+    refreshContextCard: (...args) => {
+      if (!shells.size) return shellState().cards.refresh(...args);
+      for (const [window, state] of shells) withViewWindow(window, () => state.cards.refresh(...args));
+    },
     refreshInlineView: (pluginId, { sessionId, turnId }) => {
-      if (selectedSession?.id !== sessionId || !selectedSession.live() || !pluginActiveInProject(pluginId, selectedSession.projectPath)) return;
-      selectedSession.frame?.send(IPC.event.pluginInlineViewChanged, { pluginId, sessionId, turnId });
+      for (const { selectedSession } of shells.values()) {
+        if (selectedSession?.id !== sessionId || !selectedSession.live() || !pluginActiveInProject(pluginId, selectedSession.projectPath)) continue;
+        selectedSession.frame?.send(IPC.event.pluginInlineViewChanged, { pluginId, sessionId, turnId });
+      }
     },
   });
   registrar.handleWithEvent(IPC.invoke.pluginContextCardsRead, async (event, sessionId: unknown) => {
     assertShell(event);
     const frame = event.senderFrame;
-    return cards.read(sessionId, () => selectedSession?.frame === frame);
+    const state = shellState();
+    return state.cards.read(sessionId, () => state.selectedSession?.frame === frame);
   });
   registrar.handleWithEvent(IPC.invoke.pluginContextCardAction, async (event, request: unknown) => {
     assertShell(event);
+    const { selectedSession, cards } = shellState();
     if (selectedSession?.frame !== event.senderFrame) throw Object.assign(new Error("Context card selection changed"), { errorCode: "NOT_FOUND" });
     await cards.act(request);
   });
@@ -210,6 +234,8 @@ export function registerPluginUiIpc({
         | null,
     ) => {
       assertShell(event);
+      const state = shellState();
+      const { selectedSession, cards, sessionPushGate } = state;
       const seq = typeof payload?.seq === "number" ? payload.seq : 0;
       const bootId = typeof payload?.bootId === "string" ? payload.bootId : null;
       if (sessionPushGate({ seq, bootId }).ignored) {
@@ -217,7 +243,7 @@ export function registerPluginUiIpc({
       }
       const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId.trim() : "";
       if (!sessionId || sessionId.startsWith("remote:")) {
-        selectedSession = null;
+        state.selectedSession = null;
         cards.selectionChanged();
         setActivePluginSession(null);
         return { ok: true };
@@ -237,7 +263,7 @@ export function registerPluginUiIpc({
       ) {
         const { sender, senderFrame } = event;
         const live = () => !sender.isDestroyed() && sender.mainFrame === senderFrame;
-        selectedSession = { id: sessionId, projectPath: projectPath || null, isolatedWorktree, bootId, frame: senderFrame, live };
+        state.selectedSession = { id: sessionId, projectPath: projectPath || null, isolatedWorktree, bootId, frame: senderFrame, live };
         cards.selectionChanged();
       }
       setActivePluginSession({ sessionId, projectPath: projectPath || null });
@@ -505,8 +531,9 @@ export function registerPluginUiIpc({
         throw new Error("INVALID_ARGUMENT: a sidebar view does not take a location");
       }
       const selection = payload?.selection;
-      const session = selectedSession;
-      const isCurrentSession = () => session?.id === sessionId && session === selectedSession &&
+      const state = shellState();
+      const session = state.selectedSession;
+      const isCurrentSession = () => session?.id === sessionId && session === state.selectedSession &&
         pluginActiveInProject(pluginId, currentWorkspacePath());
       if (selection !== undefined && (
         view.acceptsTranscriptSelection !== true || !isCurrentSession() ||

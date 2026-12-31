@@ -198,8 +198,17 @@ export function getToolSummaryValue(
   return summaryText((args as Record<string, unknown>)[key]);
 }
 
+// 从本次调用的参数取进度，不能用会话最新清单覆盖历史行。
+export function todoCallProgress(args: unknown) {
+  if (!args || typeof args !== "object" || !("todos" in args) || !Array.isArray(args.todos)) return null;
+  const completed = args.todos.filter(todo => todo?.status === "completed").length;
+  const total = args.todos.filter(todo => todo?.status !== "cancelled").length;
+  return { completed, total, allCancelled: total === 0 && args.todos.length > 0 };
+}
+
 export function getToolSummary(toolName: string | undefined, args: unknown) {
   const action = getToolAction(toolName);
+  if (action === "todo") return "";
   if (args && typeof args === "object") {
     const record = args as Record<string, unknown>;
     if (isAskToolName(toolName) && Array.isArray(record.questions)) {

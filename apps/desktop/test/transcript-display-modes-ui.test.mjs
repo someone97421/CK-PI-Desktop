@@ -45,7 +45,8 @@ test("任务直接展示过程分组，完成后在消息底部统一显示统�
 
 test("reasoning rows start open only while they are still streaming", () => {
   assert.doesNotMatch(activityGroupSource, /thinkingDefaultOpen/);
-  assert.match(activityItemsSource, /<ThinkingRow[\s\S]*?\n\s*autoOpen=\{streaming\}/);
+  assert.match(activityItemsSource, /<ThinkingRow[\s\S]*?streaming=\{activeTail\}/);
+  assert.match(thinkingRowSource, /useAutomaticDisclosure\(thinkingActive, revealRequest/);
 });
 
 test("thinking collapsed state uses the whole-run TextShimmer, not a spinner", () => {

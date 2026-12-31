@@ -166,8 +166,6 @@ type ActivityGroupProps = {
   embedded?: boolean;
   isActive: boolean;
   endedAt?: string;
-  /** Last activity chunk of this assistant turn. */
-  isLast?: boolean;
   /** Current runtime wait phase, when the group owns the live turn tail. */
   runtimeActivity?: AgentActivity;
   /** Delegation statuses from the entire assistant turn (cross-activity-part). */
@@ -202,7 +200,6 @@ function activityGroupPropsEqual(
     previous.embedded !== next.embedded ||
     previous.isActive !== next.isActive ||
     previous.endedAt !== next.endedAt ||
-    previous.isLast !== next.isLast ||
     previous.runtimeActivity !== next.runtimeActivity ||
     previous.items.length !== next.items.length
   ) {
@@ -230,7 +227,6 @@ export const ActivityGroup = memo(function ActivityGroup({
   embedded: _embedded = false,
   isActive,
   endedAt,
-  isLast = false,
   runtimeActivity,
   turnDelegationStatuses,
   turnDelegationTimings,
@@ -285,7 +281,7 @@ export const ActivityGroup = memo(function ActivityGroup({
   const first = items[0];
   const receiptsOnly = items.every(item => isCompletedSubagentReceipt(item.message));
   const disclosure = useAutomaticDisclosure(
-    !receiptsOnly && (hasSubagentTopology || displayMode !== "fully-folded"),
+    live && !receiptsOnly && (hasSubagentTopology || displayMode !== "fully-folded"),
     revealRequest,
     disclosureKey("activity", first?.message.id ?? "", first?.kind ?? "", first?.kind === "hostedSearch" ? first.round.id : ""),
   );
@@ -343,7 +339,6 @@ export const ActivityGroup = memo(function ActivityGroup({
 
   const renderedItems = <ActivityItems
     items={items}
-    isLast={isLast}
     isActive={isActive}
     delegateItems={delegateItems}
     delegationStatuses={delegationStatuses}

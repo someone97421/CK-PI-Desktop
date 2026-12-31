@@ -10,6 +10,11 @@ import { NATIVE_DROP_SELECTION } from "../shared/composer-file-transfer";
 import { VOICE_FLOAT, VOICE_POINTING, VOICE_RECORDER, type PointingBridge, type RecorderCommand,
   type VoiceFloatAction, type VoiceFloatState, type VoiceGlobalCommand } from "../shared/voice-pointing";
 
+import { CHAT_WINDOW_OWNER, OPEN_CHAT_WINDOW } from "../shared/chat-window";
+
+let additionalWindow = process.argv.includes("--pi-additional-window");
+ipcRenderer.on(CHAT_WINDOW_OWNER, () => { additionalWindow = false; });
+
 const LOCALE_ARGUMENT_PREFIX = "--pi-desktop-locale=";
 
 function readOsLocale(): string | undefined {
@@ -25,6 +30,9 @@ function assertChannel(channel: string) {
 }
 
 const api = {
+  isAdditionalChatWindow: () => additionalWindow,
+  openChatWindow: (sessionId?: string, detached?: boolean) =>
+    ipcRenderer.invoke(OPEN_CHAT_WINDOW, sessionId, detached),
   onBrowserElement,
   voicePointing: {
     cursor: () => ipcRenderer.invoke(VOICE_POINTING, "cursor"),

@@ -247,6 +247,7 @@ export function createProjectSlice({
   | "renameSession"
   | "moveSessionProject"
   | "deleteSession"
+  | "forgetDeletedSession"
   | "setSessionSort"
   | "setSessionArchiveVisibility"
   | "setSessionView"
@@ -569,6 +570,12 @@ export function createProjectSlice({
     deleteSession: async (id) => {
       if (!id) return;
       await api.deleteSession(id);
+      get().forgetDeletedSession(id);
+      persistCurrentSidebar(get);
+      await get().refreshSessions();
+    },
+
+    forgetDeletedSession: (id) => {
       void api.pluginViewClose("pi.browser", "browser", { sessionId: id })
         .catch((error) => get().showToast(String(error), { variant: "error" }));
       clearLocalSessionState(
@@ -632,8 +639,6 @@ export function createProjectSlice({
               : state.workPanelOpen,
         };
       });
-      persistCurrentSidebar(get);
-      await get().refreshSessions();
     },
 
     setSessionSort: (sort) => {
