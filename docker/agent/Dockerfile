@@ -1,29 +1,44 @@
+# syntax=docker/dockerfile:1.20
 # 从仓库根目录构建；两个架构分别使用目标平台的 Node、Rust 和 Electron。
 FROM node:24-bookworm-slim AS node-base
-FROM rust:1.96-bookworm AS build
+FROM rust:1.96-bookworm AS toolchain
 COPY --from=node-base /usr/local/ /usr/local/
 RUN apt-get update && apt-get install -y --no-install-recommends \
     cmake libssl-dev pkg-config python3 && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
+
+# Browse 使用独立 Cargo 环境，只有固定源码版本或工具链变化才重新编译。
+FROM toolchain AS browse
+COPY scripts/prepare-builtin-browse.mjs scripts/builtin-browse-source.json scripts/
+RUN node --input-type=module -e 'import { prepareBuiltinBrowse } from "./scripts/prepare-builtin-browse.mjs"; await prepareBuiltinBrowse(process.cwd())'
+
+FROM toolchain AS build
 COPY package.json ./
 RUN npm install -g "$(node -p 'require("./package.json").packageManager.split("+")[0]')"
-COPY . .
+COPY --parents pnpm-lock.yaml pnpm-workspace.yaml patches/ apps/*/package.json packages/*/package.json \
+    plugins/lan-remote-control/package.json scripts/ensure-electron.mjs ./
 # 不传宿主 .npmrc，只保留仓库需要的安装选项。
 RUN printf '%s\n' shamefully-hoist=true strict-peer-dependencies=false auto-install-peers=true > .npmrc \
     && pnpm install --frozen-lockfile
+COPY --parents Cargo.toml Cargo.lock crates/host-core/Cargo.toml ./
+RUN cargo fetch --locked --target "$(rustc -vV | awk '/^host:/ {print $2}')"
+COPY . .
+COPY --from=browse /src/apps/desktop/resources/browse/ apps/desktop/resources/browse/
 RUN CK_CLOUD_BUILD=1 node docker/agent/cloud-overlay/apply.mjs
 ARG THIS_IS_A_AGENT_BUILD_TIME
-RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+RUN --mount=type=cache,target=/src/target,sharing=locked \
     --mount=type=cache,target=/root/.cache/electron,sharing=locked \
     --mount=type=cache,target=/root/.cache/electron-builder,sharing=locked \
     export THIS_IS_A_AGENT_BUILD_TIME="${THIS_IS_A_AGENT_BUILD_TIME:-$(date -u +%FT%TZ)}" \
-    && THIS_IS_A_AGENT_OUTPUT_DIR=/pack pnpm run pack \
+    && electron_dist="$(cd apps/desktop && node -p 'require("node:path").dirname(require("electron"))')" \
+    && THIS_IS_A_AGENT_ELECTRON_DIST="$electron_dist" THIS_IS_A_AGENT_OUTPUT_DIR=/pack pnpm run pack \
     && mv /pack/*/linux*-unpacked /agent \
     && test -x /agent/this-is-a-agent \
     && test -x /agent/resources/bin/pi-desktop-host-core \
     && test -x /agent/resources/browse/browse \
     && node -e 'for (const f of process.argv.slice(1)) { const fs = require("node:fs"), b = Buffer.alloc(20); fs.readSync(fs.openSync(f,"r"), b); if (b.readUInt16LE(18) !== { x64:62, arm64:183 }[process.arch]) throw Error("Linux 架构不匹配："+f); }' /agent/this-is-a-agent /agent/resources/bin/pi-desktop-host-core /agent/resources/browse/browse \
-    && test -x "/agent/resources/plugins/cc.fee.pi-terminal/bin/linux-$(node -p process.arch)/fancy-pty-helper"
+    && test -x "/agent/resources/plugins/cc.fee.pi-terminal/bin/linux-$(node -p process.arch)/fancy-pty-helper" \
+    && find /agent -exec touch -h -d @0 {} +
 
 FROM node-base AS runtime
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
@@ -36,7 +51,15 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/uv && /opt/uv/bin/pip install --no-cache-dir uv \
     && ln -s /opt/uv/bin/uv /usr/local/bin/uv && ln -s /opt/uv/bin/uvx /usr/local/bin/uvx
-COPY --from=build /agent/ /opt/agent/
+# 稳定的大文件独立成层；未列出的资源随应用一起复制，避免新资源漏包。
+COPY --link --from=build --exclude=resources /agent/ /opt/agent/
+COPY --link --from=build /agent/resources/browse/ /opt/agent/resources/browse/
+COPY --link --from=build /agent/resources/bin/ /opt/agent/resources/bin/
+COPY --link --from=build /agent/resources/plugins/ /opt/agent/resources/plugins/
+COPY --link --from=build /agent/resources/models.dev/ /opt/agent/resources/models.dev/
+COPY --link --from=build /agent/resources/agent-runtime/ /opt/agent/resources/agent-runtime/
+COPY --link --from=build --exclude=browse --exclude=bin --exclude=plugins --exclude=models.dev --exclude=agent-runtime \
+    /agent/resources/ /opt/agent/resources/
 COPY --chmod=755 docker/agent/entrypoint.sh /usr/local/bin/agent-entrypoint
 COPY --chmod=644 docker/agent/environment/control.mjs /opt/cloud/control.mjs
 COPY --chmod=644 docker/agent/environment/startup.mjs /opt/cloud/startup.mjs

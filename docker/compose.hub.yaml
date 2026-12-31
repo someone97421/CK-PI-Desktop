@@ -1,0 +1,24 @@
+name: ck-cloud
+services:
+  manager:
+    image: ${DOCKERHUB_USERNAME:?请设置 Docker Hub 镜像发布者账号}/ck-agent-manager:${CLOUD_VERSION:-preview}
+    restart: unless-stopped
+    init: true
+    environment:
+      CLOUD_ORIGIN: ${CLOUD_ORIGIN:-http://localhost:8787}
+      CLOUD_ADMIN: ${CLOUD_ADMIN:-admin}
+      CLOUD_PASSWORD: ${CLOUD_PASSWORD:?请设置首次启动的管理员密码}
+      CLOUD_AGENT_IMAGE: &agent-image ${DOCKERHUB_USERNAME:?请设置 Docker Hub 镜像发布者账号}/ck-agent:${CLOUD_VERSION:-preview}
+      CK_CLOUD_PROBE_URL: ${CK_CLOUD_PROBE_URL:-https://api.ipify.org?format=json}
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      - "${CLOUD_BIND:-127.0.0.1:8787}:8787"
+    volumes:
+      - manager-data:/var/lib/ck-cloud
+      - /var/run/docker.sock:/var/run/docker.sock
+  # 仅用于预拉镜像，助手实例由管理中心创建。
+  agent-image:
+    profiles: [pull]
+    image: *agent-image
+volumes:
+  manager-data:

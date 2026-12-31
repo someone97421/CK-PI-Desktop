@@ -2,6 +2,39 @@
 
 单台 Linux Docker 主机，一个管理中心，多个独立助手。只在镜像构建副本接入 Cloud 功能，不改桌面安装包、用户目录或远控插件发布包。首版边界见 [F010](../docs/CLOUD-DECISIONS.md)。
 
+## NAS / Linux 全新部署（Docker Hub）
+
+主机需有 Docker 和 Compose，支持非特权用户命名空间和 Chromium 沙箱。默认使用命名卷，只需把 `compose.hub.yaml` 放入空目录，在同目录新建 `.env`，无需源码。替换发布者账号、密码和域名：
+
+```dotenv
+DOCKERHUB_USERNAME=发布者的DockerHub账号
+CLOUD_VERSION=preview
+CLOUD_PASSWORD='替换为初始管理员密码'
+CLOUD_ORIGIN=https://cloud.example.com
+CLOUD_BIND=127.0.0.1:8787
+```
+
+将 `cloud.example.com` 和 `*.cloud.example.com` 都指向同一个 HTTPS 反代，证书覆盖二者。示例由同机反代转发到 `127.0.0.1:8787`；若反代在其他主机，改用其可达的 NAS 内网地址。保留原始 Host（含非默认端口）、路径、查询参数和 WebSocket 升级，不缓存助手子域的鉴权响应。`CLOUD_ORIGIN` 填管理中心完整访问源，不含路径。
+
+如需指定宿主机目录，首次启动前另取 `compose.bind.yaml`，在 `.env` 设置 `CLOUD_DATA_ROOT`（见下文）。每条命令都在 `-f compose.hub.yaml` 后追加 `-f compose.bind.yaml`。
+
+在该目录先拉取两张镜像，再只启动管理中心。不要带 `--profile pull` 执行 `up`。启动后访问 `CLOUD_ORIGIN` 登录。
+
+```bash
+docker compose -f compose.hub.yaml --profile pull pull
+docker compose -f compose.hub.yaml up -d manager
+```
+
+更新前备份平台和实例数据。跟随 `preview` 更新时重跑以上两条命令；固定版本或回滚时，先把 `CLOUD_VERSION` 改为两张镜像都已发布的目标固定标签，再重跑。回滚镜像不会回滚数据，旧版不兼容时需恢复对应备份。
+
+## 发布镜像（维护者）
+
+在 Docker Hub 准备 `ck-agent`、`ck-agent-manager`，在 GitHub 仓库的 Actions 设置保存变量 `DOCKERHUB_USERNAME` 和密钥 `DOCKERHUB_TOKEN`（读写）。NAS 只拉取公开镜像时不需要令牌；私有镜像在 NAS 上单独用只读账号 `docker login`，不要复制发布凭据。
+
+`Cloud 镜像发布` 在收到 Release `published` 事件时按预发布 / 正式版分别更新 `preview` / `latest`。也可在 Actions 选择分支或标签手动运行，默认 `preview`；`build-only` 仅构建。用仓库默认 `GITHUB_TOKEN` 创建的 Release 不会触发这个事件，需手动选择对应标签运行。两张镜像和两种 Linux 架构共享一次北京时间版本 `YYYYMMDD-HHMMSS`，同时发布 `sha-提交前9位`；要锁定某次构建请用时间标签。
+
+Actions 保留四份单架构 OCI 归档及 SHA-256 校验文件 7 天。发布失败时在原运行单独重跑发布作业，无需重编。需要离线试用时，下载对应架构的两份产物并解压，在同一目录执行 `sha256sum -c ./*.tar.sha256`。用 `skopeo copy oci-archive:ck-agent-amd64.tar docker-daemon:local/ck-agent:版本号` 导入，管理中心将两处 `ck-agent` 换成 `ck-agent-manager`，ARM64 将 `amd64` 换成 `arm64`。在 `.env` 设 `DOCKERHUB_USERNAME=local`、`CLOUD_VERSION=版本号`，跳过拉取，运行 `docker compose -f compose.hub.yaml up -d --pull never manager`。
+
 ## 本机试用
 
 在仓库根运行，先将 `CLOUD_PASSWORD` 设为初始管理员密码。不要将真实密码写入仓库。
@@ -12,7 +45,11 @@ docker compose -f docker/compose.yaml --profile build build
 docker compose -f docker/compose.yaml up -d manager
 ```
 
-本机使用固定的 `:local` 标签。全新部署需要将管理数据和工作区映射到宿主机时，先在仓库外创建 `CloudAgent.env`，写入 `CLOUD_DATA_ROOT`（宿主机绝对路径）和 `CLOUD_PASSWORD`，并在数据根目录下建好 `manager`、`instances`。后续启动、升级和停止都要带上相同的两个 Compose 文件和环境文件：
+本机使用固定的 `:local` 标签，更新时重跑构建和启动命令。用支持 `*.localhost` 的浏览器访问 `http://localhost:8787`，不要改成 IP。
+
+## 可选：宿主机目录映射
+
+仅限全新部署。将 `CLOUD_DATA_ROOT` 设为宿主机绝对路径，先在其下建好 `manager`、`instances`。本机源码部署可将该变量和 `CLOUD_PASSWORD` 写入仓库外的 `CloudAgent.env`，后续启动、升级和停止都带上相同的两个 Compose 文件和环境文件：
 
 ```bash
 docker compose --env-file /数据根目录/CloudAgent.env -f docker/compose.yaml -f docker/compose.bind.yaml up -d --no-build manager
@@ -20,18 +57,19 @@ docker compose --env-file /数据根目录/CloudAgent.env -f docker/compose.yaml
 
 此模式用本地驱动的 bind 卷，`manager/` 存平台数据，`instances/<实例 ID>/` 对应助手的 `/data`，其中 `workspace/` 为默认工作区、`projects/` 为新项目目录。宿主机和容器的读写、删除实时互通。管理员销毁实例会一并删除该实例的宿主机数据目录。不要在已有部署上直接切换卷模式或变更根目录；挂载磁盘后再启动 Docker。首次启用前请确认没有同名旧卷。
 
-使用 `http://localhost:8787` 登录（默认账号 `admin`），不要改成 IP。用支持 `*.localhost` 的浏览器。在「实例」创建助手，等待状态变成「运行中」后进入。左上或页面中的返回入口可回管理中心。给别人使用时，先创建平台账号，再创建或转移实例。**转移会把整个工作区、会话、模型配置和已登录浏览器一并交接**，不等同于复制空白环境。
+## 登录与实例管理
+
+默认账号 `admin`。在「实例」创建助手，等待状态变成「运行中」后进入。左上或页面中的返回入口可回管理中心。给别人使用时，先创建平台账号，再创建或转移实例。**转移会把整个工作区、会话、模型配置和已登录浏览器一并交接**，不等同于复制空白环境。
 
 - `CLOUD_ADMIN`、`CLOUD_PASSWORD` 只在管理数据卷首次初始化时写入。修改现有账号使用管理面板；Compose 再次执行仍需提供 `CLOUD_PASSWORD`。
-- `CLOUD_ORIGIN` 是管理中心的完整访问源，不含路径；`CLOUD_BIND` 默认 `127.0.0.1:8787`。服务器部署时让管理域名和它的一级泛域名都指向同一个 HTTPS 反代，证书覆盖二者，保留原始 Host（含非默认端口）、路径、查询参数和 WebSocket 升级。不要对助手子域缓存鉴权响应。
-- 管理中心持有 Docker socket，必须视作宿主机管理服务。不要将 socket 或个人桌面数据挂给助手。每个实例有独立网络、独立卷，内部 `7878`、`7879` 不映射到宿主机；主机需支持非特权用户命名空间和 Chromium 沙箱。只给受信任用户分配可执行命令的环境。
+- 管理中心持有 Docker socket，必须视作宿主机管理服务。不要将 socket 或个人桌面数据挂给助手。每个实例有独立网络、独立卷，内部 `7878`、`7879` 不映射到宿主机。只给受信任用户分配可执行命令的环境。
 - 代理以实例为单位，浏览器和模型可分别覆盖默认线路。线路检测借助可用的运行中实例；默认向 ipify 请求出口地址，可用 `CK_CLOUD_PROBE_URL` 指定自己的纯文本 IP 或 JSON `{"ip":"…"}` 服务。代理地址中的 `localhost` 指助手自身。拥有终端权限的用户可读取注入本实例的凭据，不要向其分配不可共享的凭据。
 - `manager-data` 持久化平台身份、实例映射和线路，`ck-data-<实例 ID>` 保存各自的 `/data`。备份时两部分都要保留。管理中心重启需要重新登录，不会停止独立容器；`compose down` 也不停止这些实例。请先在面板处理实例，不要直接清理卷。
-- 升级时重新构建镜像并更新管理中心。实例「重启」沿用原镜像；「移除容器」后「启动」会使用当前镜像和原数据卷。**销毁数据不可撤销。**
+- 更新或回滚后，实例「重启」沿用原镜像；空闲时「移除容器」再「启动」才会使用当前镜像和原数据卷。**销毁数据不可撤销。**
 
 ## 休眠和云 MCP
 
-管理中心常驻，不新增容器或宿主机端口。更新管理中心和助手镜像后，旧实例要在空闲时「移除容器」再「启动」，不要点「销毁数据」。旧实例默认永不休眠，新实例默认空闲 30 分钟。实例卡片的「自动休眠」可调整时长或关闭。
+管理中心常驻，不新增容器或宿主机端口。旧实例默认永不休眠，新实例默认空闲 30 分钟。实例卡片的「自动休眠」可调整时长或关闭。
 
 - **休眠**停止容器并保留卷，不保留内存、未保存的页面现场或独立进程。重新从管理中心进入助手或文件、调用业务工具时自动启动。**停止**则必须手动启动。仅挂着网页、MCP 心跳或查询工具列表不续期。
 - 有运行或排队的任务、后台命令、活跃文件传输、存活的终端会话等，或探测失败时不休眠。自行启动的守护进程、第三方插件后台循环不一定能被探测；需要长期在线的实例请选择「永不」。
@@ -51,7 +89,9 @@ docker compose --env-file /数据根目录/CloudAgent.env -f docker/compose.yaml
 
 ## 离线备份与迁移
 
-适用于默认 `ck-cloud` Compose 项目。管理员在主机使用 Python 3 和 Docker CLI，源端、目标端都需已构建管理镜像。备份包含平台账号、线路、所有实例的完整数据卷及敏感凭据，不含镜像、宿主机反代或容器可写层。仅恢复可信备份，保存在仓库外。下述恢复命令创建普通命名卷；若要保留外置盘映射，请在停机后直接复制 `manager/` 和 `instances/`（保留权限与符号链接），在空白主机按映射模式部署。
+适用于默认 `ck-cloud` Compose 项目。管理员在主机使用 Python 3 和 Docker CLI，源端、目标端都需已备好管理镜像。备份包含平台账号、线路、所有实例的完整数据卷及敏感凭据，不含镜像、宿主机反代或容器可写层。仅恢复可信备份，保存在仓库外。下述恢复命令创建普通命名卷；若要保留外置盘映射，请在停机后直接复制 `manager/` 和 `instances/`（保留权限与符号链接），在空白主机按映射模式部署。
+
+以下命令以源码部署为例。Hub 部署使用命名卷时，另取 `backup.py`，在部署目录将下文的 `docker/backup.py`、`docker/compose.yaml` 分别换成 `backup.py`、`compose.hub.yaml`，并在运行脚本前导出 `CLOUD_MANAGER_IMAGE`（已拉取的完整管理镜像名，含标签）。
 
 1. 先在管理中心停止全部实例，再运行 `docker compose -f docker/compose.yaml stop manager`。备份期间保持停机。
 2. `python3 docker/backup.py backup /备份路径/新目录`。完成后将整个目录含 `sha256.json` 复制到目标主机。若只做备份，可重新启动原管理中心和实例。

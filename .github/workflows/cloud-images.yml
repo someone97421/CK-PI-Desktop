@@ -1,0 +1,175 @@
+name: Cloud 镜像发布
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 发布渠道（仅构建时可在 Actions 下载离线镜像）
+        type: choice
+        options: [preview, latest, build-only]
+        default: preview
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-images-${{ inputs.channel || (github.event.release.prerelease && 'preview' || 'latest') }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: 统一构建版本
+    runs-on: ubuntu-24.04
+    outputs:
+      time: ${{ steps.stamp.outputs.time }}
+      version: ${{ steps.stamp.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: stamp
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          import { buildStamp } from './scripts/prepare-build.mjs';
+          const stamp = buildStamp();
+          appendFileSync(process.env.GITHUB_OUTPUT, `time=${stamp.builtAt}\nversion=${stamp.displayVersion}\n`);
+          NODE
+
+  build:
+    name: ${{ matrix.image }} · ${{ matrix.arch }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ck-agent, ck-agent-manager]
+        arch: [amd64, arm64]
+        include:
+          - image: ck-agent
+            file: docker/agent/Dockerfile
+          - image: ck-agent-manager
+            file: apps/cloud-manager/Dockerfile
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      ARCH: ${{ matrix.arch }}
+      IMAGE: ${{ matrix.image }}
+      VERSION: ${{ needs.version.outputs.version }}
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - name: 原生构建并导出单架构 OCI 镜像
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          platforms: linux/${{ matrix.arch }}
+          build-args: THIS_IS_A_AGENT_BUILD_TIME=${{ needs.version.outputs.time }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+          tags: ${{ matrix.image }}:${{ env.VERSION }}
+          provenance: false
+          outputs: type=oci,dest=${{ runner.temp }}/${{ matrix.image }}-${{ matrix.arch }}.tar
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }},mode=max
+      - name: 核对架构、版本和镜像内容
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          file="$IMAGE-$ARCH.tar"
+          skopeo copy "oci-archive:$file" "docker-daemon:$IMAGE:$VERSION"
+          ref="$IMAGE:$VERSION"
+          docker image inspect "$ref" | jq -e --arg arch "$ARCH" --arg sha "$GITHUB_SHA" --arg version "$VERSION" '
+            .[0] | .Os == "linux" and .Architecture == $arch and
+            .Config.Labels["org.opencontainers.image.revision"] == $sha and
+            .Config.Labels["org.opencontainers.image.version"] == $version'
+          if [[ $IMAGE == ck-agent ]]; then
+            docker run --rm --entrypoint sh "$ref" -ec '
+              test -x /opt/agent/this-is-a-agent
+              test -u /opt/agent/chrome-sandbox
+              cd /opt/agent/resources
+              test -s app.asar
+              test -x bin/pi-desktop-host-core
+              test -x browse/browse
+              test -s models.dev/api.json
+              test -d agent-runtime
+              test -x "plugins/cc.fee.pi-terminal/bin/linux-$(node -p process.arch)/fancy-pty-helper"'
+          else
+            docker run --rm --entrypoint sh "$ref" -ec 'node --check server.mjs; test -s chromium-seccomp.json; test -s public/desktop.css'
+          fi
+          sha256sum "$file" > "$file.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cloud-${{ matrix.image }}-${{ matrix.arch }}-${{ env.VERSION }}
+          path: ${{ runner.temp }}/${{ matrix.image }}-${{ matrix.arch }}.tar*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  publish:
+    name: Docker Hub · 合并并核验双架构
+    if: inputs.channel != 'build-only'
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+      VERSION: ${{ needs.version.outputs.version }}
+      CHANNEL: ${{ inputs.channel || (github.event.release.prerelease && 'preview' || 'latest') }}
+    steps:
+      - name: 检查发布配置
+        env:
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [[ -z $DOCKERHUB_USERNAME || -z $TOKEN ]]; then
+            echo '::error::未推送：请配置仓库变量 DOCKERHUB_USERNAME 和密钥 DOCKERHUB_TOKEN 后单独重新运行本作业。'
+            echo '仅完成构建。7 天内配置好 Docker Hub 后，单独重新运行发布作业即可。' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: cloud-ck-agent-*-${{ env.VERSION }}
+          merge-multiple: true
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: 先发布并校验两个固定版本，再更新渠道标签
+        run: |
+          set -euo pipefail
+          sha256sum -c ./*.tar.sha256
+          for image in ck-agent ck-agent-manager; do
+            repo="docker.io/$DOCKERHUB_USERNAME/$image"
+            refs=()
+            for arch in amd64 arm64; do
+              src="oci-archive:$image-$arch.tar"
+              digest=$(tar -xOf "$image-$arch.tar" index.json | jq -er '.manifests | select(length == 1) | .[0].digest')
+              skopeo copy --preserve-digests "$src" "docker://$repo@$digest"
+              refs+=("$repo@$digest")
+            done
+            docker buildx imagetools create -t "$repo:$VERSION" "${refs[@]}"
+            docker buildx imagetools inspect --raw "$repo:$VERSION" > "$image.json"
+            jq -e --arg amd "${refs[0]#*@}" --arg arm "${refs[1]#*@}" '
+              [.manifests[] | [.platform.os, .platform.architecture, .digest]] | sort ==
+              [["linux", "amd64", $amd], ["linux", "arm64", $arm]]' "$image.json"
+          done
+          for image in ck-agent ck-agent-manager; do
+            repo="docker.io/$DOCKERHUB_USERNAME/$image"
+            docker buildx imagetools create -t "$repo:sha-${GITHUB_SHA:0:9}" -t "$repo:$CHANNEL" "$repo:$VERSION"
+            for tag in "sha-${GITHUB_SHA:0:9}" "$CHANNEL"; do
+              docker buildx imagetools inspect --raw "$repo:$tag" | cmp - "$image.json"
+            done
+            echo "已核验 $repo:$VERSION · sha-${GITHUB_SHA:0:9} · $CHANNEL（amd64、arm64）" >> "$GITHUB_STEP_SUMMARY"
+          done
