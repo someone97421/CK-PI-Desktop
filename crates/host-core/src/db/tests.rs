@@ -34,12 +34,12 @@ fn truncated_database_is_reported_without_reinitializing_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("pi.sqlite");
     let db = Database::open(&path).unwrap();
-    let page_size: u64 = db
+    let page_size: u32 = db
         .conn
         .query_row("PRAGMA page_size", [], |r| r.get(0))
         .unwrap();
     drop(db);
-    let truncated = path.metadata().unwrap().len() - 13 * page_size;
+    let truncated = path.metadata().unwrap().len() - 13 * u64::from(page_size);
     std::fs::OpenOptions::new()
         .write(true)
         .open(&path)

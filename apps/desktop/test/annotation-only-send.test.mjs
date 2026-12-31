@@ -1,6 +1,6 @@
 import { readStoreSource, readComposerSource } from "./helpers/source-contracts.mjs";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { submitWithLatestDraftRestore } from "../src/features/chat/composer/hooks/submit-with-latest-draft-restore.mjs";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
 import ts from "typescript";
@@ -18,7 +18,7 @@ function initializer(name) {
   assert.ok(result, `${name} must exist in the real composer`);
   return result;
 }
-const submitCode = ts.transpileModule(`const submit = ${initializer("submit")};`, {
+const submitCode = ts.transpileModule(`const submitDraft = ${initializer("submitDraft")}; const submit = ${initializer("submit")};`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText + "submit();";
 const annotation = { id: "a1", messageId: "m1", text: "selected text", annotation: "explain this", createdAt: 1 };
@@ -28,6 +28,8 @@ function harness({ text = "", annotations = [annotation], sendBlocked = false, m
   const sent = [];
   const restored = [];
   const context = {
+    inFlightSubmitKeys: new Map(), submitWithLatestDraftRestore,
+    localCommandsAllowed: true, steeringAllowed: true, expertConfirmationPending: false,
     value: text, draft: {
       ref: { current: null },
       draftSnapshot: (value) => ({ text: value.trim(), fileReferences: [] }),
@@ -58,8 +60,9 @@ function harness({ text = "", annotations = [annotation], sendBlocked = false, m
 
 test("saved annotations enable Send even when the composer text is empty", () => {
   for (const value of ["", "  \n"]) {
-    assert.equal(runInNewContext(initializer("hasDraftContent"), { value, hasAnnotations: true }), true);
-    assert.equal(runInNewContext(initializer("hasDraftContent"), { value, hasAnnotations: false }), false);
+    const draft = { draftBodyWithoutTaskChip: value, nonTaskReferences: [], revisionPlan: null };
+    assert.equal(runInNewContext(initializer("hasDraftContent"), { ...draft, hasAnnotations: true }), true);
+    assert.equal(runInNewContext(initializer("hasDraftContent"), { ...draft, hasAnnotations: false }), false);
   }
   assert.match(source, /runActive && !hasDraftContent/);
   assert.match(source, /disabled=\{\s*!hasDraftContent \|\|\s*sendBlocked/);
@@ -116,6 +119,7 @@ test("the real store queues an annotation-only prompt while the session is runni
   };
   const code = ts.transpileModule(`const send = ${handler};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const accepted = await runInNewContext(code + 'send("", { text: "", fileReferences: [] });', {
+    pendingFollowUps: new Map(), sessionAllows: () => true, isRemoteSession: () => false,
     pendingSubmissions: new Set(), get: () => state, set: (update) => Object.assign(state, update(state)), responseAnnotationPrompt,
   });
   assert.equal(accepted, true);

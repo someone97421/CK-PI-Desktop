@@ -4342,7 +4342,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         signal,
         onUpdate,
       ) => {
-        const scripted = this.activeToolCalls.get(toolCallId)?.scripted;
+        const callerId = this.activeToolCalls.get(toolCallId)?.callerId;
+        const scripted = callerId !== undefined;
         if (scripted && plugin && !plugin.ptcBinding) {
           throw new Error(`Tool ${toolName} is missing its script binding. Refresh the tool catalog.`);
         }
@@ -4636,14 +4637,14 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
           : failedPatchCommand
             ? "patch-command"
             : undefined;
-        // One assistant message is one blind attempt: the guard spends at most
-        // one strike and one grace per failure key for the whole batch.
+        // 脚本内部调用和同一回复的直接调用共享计数与终止标记。
+        const failedReply = failureKey === undefined ? undefined : this.mutationReply(callerId, mutationBatch);
         const terminateAfterMutationFailure =
           failureKey !== undefined &&
           this.mutationRecovery.countFailure(
             failureKey,
             typeof result.errorCode === "string" ? result.errorCode : undefined,
-            mutationBatch,
+            failedReply,
           );
         // The guard counts consecutive failures. A write that landed is
         // progress, so it clears that path's history instead of leaving one
@@ -4661,7 +4662,8 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
             ? `${mutationOwner ?? "parent"}\0${succeededTarget}`
             : undefined;
           if (succeededKey !== undefined) {
-            this.mutationRecovery.recordSuccess(succeededKey, mutationBatch);
+            // A direct sibling may have armed a stop on the issuing reply.
+            this.mutationRecovery.recordSuccess(succeededKey, this.mutationReply(callerId, mutationBatch));
             if (this.pendingMutationTermination?.key === succeededKey) {
               this.pendingMutationTermination = undefined;
             }
@@ -4670,7 +4672,7 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
         if (terminateAfterMutationFailure && failureKey !== undefined) {
           this.terminatingToolCalls.add(toolCallId);
           // Every result of this batch must carry terminate for pi to stop.
-          this.mutationRecovery.terminateBatch(mutationBatch, failureKey);
+          this.mutationRecovery.terminateBatch(failedReply, failureKey);
           // The loop stops after this batch, so nothing downstream would
           // explain why. Hold the reason for agent_end to turn into a visible
           // row instead of a turn that just ends.
@@ -7677,6 +7679,19 @@ Prefer direct execution. Delegate when requested or when it offers a clear benef
     for (const entry of pending) {
       entry.resolve(entry.request.questions.map(() => null));
     }
+  }
+
+  private mutationReply(callerId: string | undefined, batch: object | undefined): object | undefined {
+    if (callerId === undefined) return batch;
+    const messages = this.agent?.state.messages ?? [];
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
+      if (message.role === "assistant" && Array.isArray(message.content) &&
+          message.content.some(block => block.type === "toolCall" && block.name === CODEMODE_TOOL_NAME && block.id === callerId)) {
+        return message;
+      }
+    }
+    return batch;
   }
 
   private pathLockKey(toolCallId: string, params: unknown): string {

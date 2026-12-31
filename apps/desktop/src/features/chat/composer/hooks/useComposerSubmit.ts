@@ -51,7 +51,7 @@ export type ComposerSubmitController = {
   submit: (steering?: boolean, promoteDraft?: boolean) => Promise<void>;
 };
 
-const inFlightSubmitKeys = new Set<string>();
+const inFlightSubmitKeys = new Map<string, symbol>();
 
 /**
  * Own send orchestration. It receives the draft controller as a narrow
@@ -80,21 +80,35 @@ export function useComposerSubmit({
 }: UseComposerSubmitOptions): ComposerSubmitController {
   const submit = async (steering = false, promoteDraft = false) => {
     const rawText = draft.ref.current ? readEditorValue(draft.ref.current) : value;
-    // 图片 chip 序列化为原位置的 @path，由宿主记录到附件的 inlinePath。
-    const inlineContent = serializeInlineComposerFileReferences(rawText, activeFileReferences);
     const serializedContent = serializeComposerFileReferences(rawText, activeFileReferences);
     // 当前轮引导仅发送正文，批注随下一次发送或排队提交。
     const state = useAppStore.getState();
-    const annotationsPending = localCommandsAllowed && !steering && Boolean(
+    const annotationsPending = localCommandsAllowed && Boolean(
       state.activeSessionId && state.responseAnnotations[state.activeSessionId]?.length,
     );
     const hasVoice = activeFileReferences.some(item => voiceDurationMs(item.name, item.mimeType));
-    if (!serializedContent && !annotationsPending && !hasVoice) {
-      if (steering && expertConfirmationPending) {
+    if (!serializedContent && !hasVoice && (steering || !annotationsPending)) {
+      if (annotationsPending || (!steering && !promoteDraft)) return;
+      if (expertConfirmationPending) {
         showToast(t("errors.EXPERT_CONFIRMATION_PENDING"), { variant: "info" });
+      } else if (activeSessionId && !sendBlocked && !pasting && steeringAllowed) {
+        await state.sendFirstQueuedNow(activeSessionId);
       }
       return;
     }
+    if (inFlightSubmitKeys.has(draftKey)) return;
+    const token = Symbol();
+    inFlightSubmitKeys.set(draftKey, token);
+    try {
+      await submitDraft(rawText, serializedContent, steering, promoteDraft, hasVoice);
+    } finally {
+      if (inFlightSubmitKeys.get(draftKey) === token) inFlightSubmitKeys.delete(draftKey);
+    }
+  };
+
+  const submitDraft = async (rawText: string, serializedContent: string, steering: boolean, promoteDraft: boolean, hasVoice: boolean) => {
+    // 图片 chip 序列化为原位置的 @path，由宿主记录到附件的 inlinePath。
+    const inlineContent = serializeInlineComposerFileReferences(rawText, activeFileReferences);
     if (sendBlocked || (steering && !steeringAllowed)) {
       if (pasting) showToast(t("chat.pasteInProgress"), { variant: "info" });
       else if (steering && expertConfirmationPending) {
@@ -220,6 +234,7 @@ export function useComposerSubmit({
             if (isCompaction) {
               // The compaction RPC settles after the checkpoint has finished.
               draft.clearDraftForKey(submittedDraftKey, submittedDraftRevision, submittedDraft);
+              inFlightSubmitKeys.delete(submittedDraftKey);
             }
             if (command.kind === "builtin") await runPaletteCommand(command.id);
             else await api.executeCommand(command.id);
@@ -255,15 +270,5 @@ export function useComposerSubmit({
     if (accepted) remember();
   };
 
-  const guardedSubmit = async (steering = false, promoteDraft = false) => {
-    if (inFlightSubmitKeys.has(draftKey)) return;
-    inFlightSubmitKeys.add(draftKey);
-    try {
-      await submit(steering, promoteDraft);
-    } finally {
-      inFlightSubmitKeys.delete(draftKey);
-    }
-  };
-
-  return { submit: guardedSubmit };
+  return { submit };
 }

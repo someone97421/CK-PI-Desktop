@@ -285,7 +285,7 @@ export type AppState = {
     draft?: ComposerDraftSnapshot,
     targetSessionId?: string,
     onAccepted?: (sessionId: string) => void,
-    immediateSendOrSource?: boolean | "voice-float",
+    immediateSendOrSource?: boolean | "voice-float" | "steering",
   ) => Promise<boolean>;
   sendPlanRevision: (proposal: PlanProposal, content: string, draft?: ComposerDraftSnapshot) => Promise<boolean>;
   steerPrompt: (content: string, draft?: ComposerDraftSnapshot) => Promise<boolean>;
@@ -304,6 +304,7 @@ export type AppState = {
   /** Return one waiting row to the composer as an editable draft. */
   editQueuedPrompt: (promptId: string) => void;
   sendQueuedNow: (promptId: string) => Promise<void>;
+  sendFirstQueuedNow: (sessionId: string) => Promise<void>;
   refreshQueuedPrompts: (sessionId: string) => Promise<void>;
   applyQueueChanged: (event: AgentQueueChangedEvent) => void;
   compactContext: () => Promise<boolean>;

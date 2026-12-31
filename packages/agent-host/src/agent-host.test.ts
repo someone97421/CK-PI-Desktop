@@ -1300,6 +1300,43 @@ describe("AgentHost turns", () => {
   });
 
 
+  it("主轮压缩结束后只投递优先消息，保留普通队列", async () => {
+    const { host, runtime } = build();
+    await host.startTurn(owner, { sessionId: "s1", input: { text: "original" }, context: { requestId: "start" } });
+    host.ingest(envelope("s1", "rt_1", { type: "compaction_start", reason: "threshold" }));
+    const ordinary = await host.enqueueTurn(owner, { sessionId: "s1", input: { text: "ordinary" }, context: { requestId: "first" } });
+    await host.enqueueTurn(owner, { sessionId: "s1", input: { text: "priority" }, context: { requestId: "next" } }, "send-now");
+    expect(host.queueEntries("s1").map(entry => entry.content)).toEqual(["priority", "ordinary"]);
+    expect(runtime.steers).toEqual([]);
+    expect(runtime.stops).toEqual([]);
+    expect(runtime.aborts).toEqual([]);
+    host.ingest(envelope("s1", "rt_1", { type: "compaction_end", reason: "threshold", ok: true, willRetry: false }));
+    await vi.waitFor(() => expect(host.queueEntries("s1").map(entry => entry.turn.id)).toEqual([ordinary.turn.id]));
+    expect(runtime.steers).toEqual([expect.objectContaining({ content: "priority", turnId: "rt_1" })]);
+    expect(runtime.prompts.map(entry => entry.content)).toEqual(["original"]);
+  });
+
+  it("写入投递标记后重查压缩状态，忽略子任务的结束事件", async () => {
+    const store = new MemoryQueueStore();
+    const { host, runtime } = build({ queueStore: store });
+    await host.startTurn(owner, { sessionId: "s1", input: { text: "original" }, context: { requestId: "start" } });
+    const row = await host.enqueueTurn(owner, { sessionId: "s1", input: { text: "next" }, context: { requestId: "next" } });
+    const mark = store.markSteering.bind(store);
+    const status = { sessionId: "s1", isRunning: true, currentTurnId: "rt_1", pendingToolConfirmations: 0 };
+    vi.spyOn(store, "markSteering").mockImplementationOnce(async (id, attempted) => {
+      await mark(id, attempted);
+      host.ingest(envelope("s1", "rt_1", { type: "status", status: {
+        ...status, activity: { phase: "compacting", reason: "overflow", since: 1 },
+      } }));
+      host.ingest({ ...envelope("s1", "rt_1", { type: "status", status }), parentToolCallId: "child" });
+    });
+    await host.prioritizeTurn(owner, row.turn.id);
+    expect(runtime.steers).toEqual([]);
+    expect(await store.listAll("s1")).toMatchObject([{ steerAttempted: false }]);
+    host.ingest(envelope("s1", "rt_1", { type: "status", status }));
+    await vi.waitFor(() => expect(runtime.steers.map(request => request.content)).toEqual(["next"]));
+  });
+
   it("delivers Send now into the active turn without stopping it or draining ordinary input", async () => {
     const { host, runtime } = build();
     const first = await host.startTurn(owner, { sessionId: "s1", input: { text: "original task" }, context: { requestId: "initial" } });
