@@ -13,7 +13,35 @@ body,
   filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 50%));
 }
 
+.computer-cursor-trail {
+  fill: #4fafff;
+  animation: computer-cursor-trail 110ms ease-out forwards;
+}
+
+@keyframes computer-cursor-trail {
+  to { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .computer-cursor-pointer:is([data-action="click"], [data-action="right_click"], [data-action="double_click"], [data-action="long_press"]) {
+    transform-box: fill-box;
+    transform-origin: top left;
+    animation: computer-cursor-press 180ms ease-out;
+  }
+
+  .computer-cursor-pointer[data-action="double_click"] {
+    animation-iteration-count: 2;
+  }
+}
+
+@keyframes computer-cursor-press {
+  38% { transform: scale(0.84); }
+  76% { transform: scale(1.04); }
+}
+
 .computer-cursor-feedback {
+  transform-box: fill-box;
+  transform-origin: center;
   color: #0a84ff;
   fill: currentColor;
   fill-opacity: 0.18;
@@ -70,6 +98,10 @@ body,
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .computer-cursor-trail {
+    display: none;
+  }
+
   .computer-cursor-feedback:not([data-action="holding"]) {
     animation: computer-cursor-fade 560ms step-end forwards;
   }
