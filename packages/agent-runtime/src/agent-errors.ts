@@ -632,10 +632,10 @@ export function classifyAgentError(err: unknown): ClassifiedAgentError {
     return result(ErrorCodes.HOST_UNAVAILABLE, true, { origin: "host" });
   }
 
-  // The adapter itself refuses how the request was built, so re-sending it
-  // produces the identical failure. Probed before the status table so a status
-  // some layer attached to the same message cannot re-arm the retry budget.
-  if (UNSUPPORTED_ADAPTER_OPTION_PATTERN.test(rawMessage)) {
+  // 流式接口可能在 HTTP 200 后才报告参数超长，原样重试或压缩对话都无法修复。
+  if (UNSUPPORTED_ADAPTER_OPTION_PATTERN.test(rawMessage) ||
+      providerCode === "string_above_max_length" ||
+      /\bstring_above_max_length\b|\bexpected a string with maximum length \d+\b/i.test(rawMessage)) {
     return { ...result("PROVIDER_ERROR", false), [CLIENT_REQUEST_FAILURE]: true };
   }
 

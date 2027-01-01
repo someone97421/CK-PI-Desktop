@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, AssistantMessageEventStream } from "@earendil-works/pi-ai";
+import type { AssistantMessage, AssistantMessageEventStream, ProviderStreams, TranscriptContext } from "@earendil-works/pi-ai";
 import { rejectMalformedToolCalls } from "./tool-call-recovery.js";
 
 type RecordLike = Record<string, unknown>;
@@ -41,6 +42,54 @@ function callIdsIn(messages: readonly unknown[]): Set<string> {
     }
   }
   return ids;
+}
+
+// 同模型回放时 pi-ai 原样发送 ID，跨模型时又可能先截断。只在请求副本上改写 call_id，保留 item_id。
+function responsesRequestContext(context: TranscriptContext): TranscriptContext {
+  const reserved = callIdsIn(context.messages);
+  // 恢复窗口可能从工具结果开始，其调用不在本次上下文中。
+  for (const message of context.messages) {
+    if (message.role === "toolResult") reserved.add(wireCallId(message.toolCallId));
+  }
+  const replacements = new Map<string, string>();
+  for (const id of reserved) {
+    if (id.length <= 64) continue;
+    const base = `call_${createHash("sha256").update(id).digest("hex").slice(0, 40)}`;
+    let short = base;
+    let suffix = 0;
+    while (reserved.has(short)) short = `${base}_${++suffix}`;
+    reserved.add(short);
+    replacements.set(id, short);
+  }
+  if (!replacements.size) return context;
+
+  const replace = (id: string) => {
+    const wire = wireCallId(id);
+    const short = replacements.get(wire);
+    return short ? short + id.slice(wire.length) : id;
+  };
+  const messages = context.messages.map(message => {
+    if (message.role === "toolResult") {
+      const toolCallId = replace(message.toolCallId);
+      return toolCallId === message.toolCallId ? message : { ...message, toolCallId };
+    }
+    if (message.role !== "assistant") return message;
+    const content = message.content.map(block => {
+      if (block.type !== "toolCall") return block;
+      const id = replace(block.id);
+      return id === block.id ? block : { ...block, id };
+    });
+    return { ...message, content };
+  });
+  return { ...context, messages };
+}
+
+export function withResponsesCallIds(adapter: ProviderStreams): ProviderStreams {
+  return {
+    ...adapter,
+    stream: (model, context, options) => adapter.stream(model, responsesRequestContext(context), options),
+    streamSimple: (model, context, options) => adapter.streamSimple(model, responsesRequestContext(context), options),
+  };
 }
 
 function idAllocator(ids: Iterable<string>): () => string {

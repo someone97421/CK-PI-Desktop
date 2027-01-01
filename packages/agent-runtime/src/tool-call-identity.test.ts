@@ -1,10 +1,11 @@
+import { zstdDecompressSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { createAssistantMessageEventStream, normalizeContext, type AssistantMessage, type Message, type Model } from "@earendil-works/pi-ai";
 import { convertResponsesMessages } from "@earendil-works/pi-ai/api/openai-responses-shared";
 import { stream as streamCompletions } from "@earendil-works/pi-ai/api/openai-completions";
-import { dedupeToolCallMessages } from "./tool-call-dedupe.js";
+import { apiBindingForStyle } from "./provider-binding.js";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { createToolCallIdentity } from "./tool-call-dedupe.js";
+import { createToolCallIdentity, dedupeToolCallMessages } from "./tool-call-dedupe.js";
 
 function message(ids: string[]): AssistantMessage {
   return {
@@ -17,6 +18,57 @@ function message(ids: string[]): AssistantMessage {
 }
 
 describe("tool execution identity", () => {
+  it.each(["responses", "openai_codex_responses"])("%s HTTP 对长 ID 稳定配对，保留 64 位边界、已有短 ID 和原始历史", async style => {
+    const binding = apiBindingForStyle(style);
+    const model: Model<typeof binding.api> = {
+      id: "fixture", name: "Fixture", api: binding.api, provider: "openai", baseUrl: "https://fixture.invalid",
+      reasoning: false, input: ["text"], contextWindow: 100_000, maxTokens: 1000,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    };
+    const adapter = binding.adapter();
+    const claim = btoa(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fixture" } }));
+    const prefix = "a".repeat(64);
+    const ids = [`${prefix}${"b".repeat(20)}|fc_one`, `${prefix}${"c".repeat(20)}`, `${prefix}|fc_edge`];
+    async function send(messages: Message[]) {
+      const original = structuredClone(messages);
+      let input: { type: string; call_id: string; output?: string }[] = [];
+      await adapter.streamSimple(model, normalizeContext({ messages }), {
+        apiKey: `fixture.${claim}.fixture`, transport: "sse", maxRetries: 0,
+        fetch: async (url, init) => {
+          const request = new Request(url, init);
+          const json = request.headers.get("content-encoding") === "zstd"
+            ? zstdDecompressSync(new Uint8Array(await request.arrayBuffer())).toString("utf8")
+            : await request.text();
+          input = JSON.parse(json).input;
+          return new Response("", { status: 400 });
+        },
+      }).result();
+      expect(messages).toEqual(original);
+      return input;
+    }
+    const result = (toolCallId: string, i: number): Message => ({ role: "toolResult", toolCallId, toolName: "Read",
+      content: [{ type: "text", text: String(i) }], isError: false, timestamp: 2 });
+    async function replay(source: string, calls = ids) {
+      const input = await send([
+        { ...message(calls), api: model.api, provider: model.provider, model: source },
+        ...calls.map(result),
+      ]);
+      const sent = input.filter(item => item.type === "function_call").map(item => item.call_id);
+      expect(new Set(sent).size).toBe(calls.length);
+      expect(sent.every(id => id.length <= 64)).toBe(true);
+      expect(sent[2]).toBe(prefix);
+      expect(input.filter(item => item.type === "function_call_output").map(item => [item.call_id, item.output]))
+        .toEqual(sent.map((id, i) => [id, String(i)]));
+      return sent;
+    }
+    const sent = await replay(model.id);
+    expect(await replay("other")).toEqual(sent);
+    expect((await replay(model.id, [...ids, sent[0]!]))[3]).toBe(sent[0]);
+    expect(await send([result(ids[0]!, 0)])).toContainEqual(expect.objectContaining({
+      type: "function_call_output", call_id: sent[0],
+    }));
+  });
+
   it("preserves paired results through the real Responses and Chat Completions converters", async () => {
     const history = [
       message(["reused|fc_old"]),

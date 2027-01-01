@@ -5,6 +5,8 @@ const stampDate = APP_DISPLAY_VERSION.slice(0, 8);
 const date = `${stampDate.slice(0, 4)}-${stampDate.slice(4, 6)}-${stampDate.slice(6, 8)}`;
 const entry = (highlights: string[]): ChangelogEntry[] => [{ version: APP_VERSION, date, highlights }];
 const zh = entry([
+  "支持将对话拖出为独立窗口；子代理完成后保留回复并汇总文件变更和用量。文件管理器新增 Office 只读预览和 PDF 分段阅读。",
+  "修复画布审批卡漏显示、Responses 工具调用 ID 超长导致旧会话无法继续，以及参数超长时反复重试的问题。",
   "默认开屏和新建任务首页改用会跟随指针的粉紫小光团，首页仍可切换插件动画、图片或视频。",
   "改进后台等待提示、停止和自动续接；主模型吞吐计入首字等待，纯正文流式估速单独展示。",
   "支持按模型调整上下文预算、分别设置默认和压缩模型的思考等级，以及最小化录音和右 Alt 点按录音。",
@@ -146,6 +148,8 @@ const zh = entry([
   "统一使用小恐龙图标，内置 Windows 黑屏修正版终端。",
 ]);
 const en = entry([
+  "Drag chats into separate windows, review subagent replies with file changes and usage, and preview Office files and paged PDFs in the file manager.",
+  "Fixed missing Canvas approval cards, long Responses tool call IDs blocking existing chats, and repeated retries for oversized string parameters.",
   "A pink and purple orb follows your pointer on the default startup and new task screens. You can still choose a plugin, image, or video for the home screen.",
   "Improved background wait indicators, stopping and automatic continuations. Main model throughput includes first-token wait; text-only streaming estimates are shown separately.",
   "Adjust context budgets per model, set separate thinking levels for default and compaction models, and record while minimized or by tapping Right Alt.",

@@ -39,7 +39,7 @@
 | COMPAT-023 | 保留 | 上游数据库 schema 33→36、旧队列与回报 | 2026-12-02 |
 | COMPAT-024 | 保留 | Litterbox 单站配置扩展为公网托管链 | 2026-12-03 |
 | COMPAT-025 | 保留 | 通用插件引用与旧浏览器引用并存 | 2026-12-03 |
-| COMPAT-026 | 保留 | 长会话恢复、历史回放与 Pi 1.8 生图路由 | 2026-12-06 |
+| COMPAT-026 | 保留 | 长会话恢复、历史回放与 Pi 1.8 生图路由 | 2027-01-01 |
 | COMPAT-027 | 保留 | AI 重试次数读取旧版无限重试开关 | 2026-12-04 |
 | COMPAT-028 | 保留 | MCP Key／OAuth 两档权限迁为四个独立开关 | 2026-12-04 |
 | COMPAT-029 | 保留 | 协作思考级别、文件打开请求标识及 MCP 执行回执 | 2026-12-11 |
@@ -334,7 +334,7 @@ Responses 新增可选的 `imageTransport`（`base64` / `url`）和 `audioTransp
 ### COMPAT-026　长会话恢复与 Pi 1.8
 
 桌面、sidecar 和 host-core 随同一版本部署。运行时通过 `session.restoreContext` 分页读取已有转录，远程会话历史通过 `session.historyPage` 分页。旧调用方可继续使用 `session.get`。缺失压缩锚点时恢复完整可读历史。沿用转录格式 2、schema 36 和 protocol 11。
-历史工具调用按稳定的对象键顺序投递，数组顺序不变；Responses 搜索回放仅投递接口接受的输入字段，不改写已有转录或丢弃界面引用。
+历史工具调用按稳定的对象键顺序投递，数组顺序不变。Responses 搜索回放只投递接口接受的字段；普通和 Codex Responses 回放时，`tool-call-dedupe.ts` 将超过 64 字符的 `call_id` 按完整 ID 映射为短 ID，调用与结果同步替换，保留 `item_id`。仅修改请求副本，不改写转录或界面引用。
 
 OpenRouter 生图模型使用 Pi 1.8 目录标明的接口，目录外的自定义 OpenRouter 模型沿用聊天接口。已有模型绑定和端点配置可继续使用。原生 Pi 会话采用 SDK 的身份请求头，旧 `enableInstallTelemetry` 设置不再控制该标识。
 

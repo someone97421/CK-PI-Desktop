@@ -52,6 +52,7 @@ import { genericModelConfig } from "./model-capabilities.js";
 import { sessionAffinityCompat } from "./session-affinity.js";
 import type { ModelConfig } from "./thinking-level.js";
 import { withMediaInput } from "./media-provider.js";
+import { withResponsesCallIds } from "./tool-call-dedupe.js";
 import { googleThinkingModel, withGoogleNativeFeatures } from "./google-native-features.js";
 
 export type RuntimeProviderConfig = {
@@ -192,7 +193,7 @@ export function apiBindingForStyle(apiStyle?: string): ApiBinding {
     case "responses":
       return {
         api: "openai-responses",
-        adapter: openAIResponsesApi,
+        adapter: () => withResponsesCallIds(openAIResponsesApi()),
         defaultBaseUrl: "https://api.openai.com/v1",
       };
     case "anthropic_messages":
@@ -206,7 +207,7 @@ export function apiBindingForStyle(apiStyle?: string): ApiBinding {
       // Codex conversation envelope, which is not the public /v1/responses API.
       return {
         api: "openai-codex-responses",
-        adapter: openAICodexResponsesApi,
+        adapter: () => withResponsesCallIds(openAICodexResponsesApi()),
         defaultBaseUrl: "https://chatgpt.com/backend-api",
       };
     case "pi_messages":

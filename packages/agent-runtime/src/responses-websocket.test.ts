@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelBinding } from "@pi-desktop/shared";
 import { normalizeContext, type Message, type Model } from "@earendil-works/pi-ai";
-import { stream } from "@earendil-works/pi-ai/api/openai-responses";
+import { apiBindingForStyle } from "./provider-binding.js";
 import { ResponsesWebSocket } from "./responses-websocket.js";
 import { convertToLlm } from "./pi-runtime-messages.js";
-import { classifyProviderError, nextProviderRetryAttempt } from "./provider-retry.js";
+import { classifyProviderError, matchesAdditionalProviderRetry, nextProviderRetryAttempt } from "./provider-retry.js";
 
 // 只替换网络端点；请求体、助手消息投影和流解析使用真实的普通 Responses 适配器。
 const wire = vi.hoisted(() => ({
   frames: [] as string[], connections: 0, reject: false, disconnect: false, expired: false,
+  callId: "call_1",
   terminal: undefined as unknown,
 }));
 vi.mock("undici", async importOriginal => ({
@@ -36,7 +37,7 @@ vi.mock("undici", async importOriginal => ({
         }
         const n = wire.frames.length;
         const item = n === 1
-          ? { type: "function_call", id: "fc_1", call_id: "call_1", name: "Read", arguments: '{"path":"a","limit":10}', status: "completed" }
+          ? { type: "function_call", id: "fc_1", call_id: wire.callId, name: "Read", arguments: '{"path":"a","limit":10}', status: "completed" }
           : { type: "message", id: `msg_${n}`, role: "assistant", status: "completed", content: [{ type: "output_text", text: "好的", annotations: [] }] };
         emit({ type: "response.created", response: { id: `resp_${n}` } });
         emit({ type: "response.output_item.added", output_index: 0, item });
@@ -55,12 +56,13 @@ const model: Model<"openai-responses"> = {
 const user: Message = { role: "user", content: [{ type: "image", mimeType: "image/png", data: "AAAA".repeat(1000) }], timestamp: 1 };
 const tool: Message = { role: "toolResult", toolCallId: "call_1|fc_1", toolName: "Read", content: [{ type: "text", text: "内容" }], isError: false, timestamp: 2 };
 const next: Message = { role: "user", content: "继续", timestamp: 3 };
+const adapter = apiBindingForStyle("responses").adapter();
 const session = new ResponsesWebSocket();
 const http = vi.fn<typeof fetch>();
 async function request(messages: Message[], mode: "websocket" | "auto" = "auto", apiKey = "test", responsesWsIdleMinutes?: ModelBinding["responsesWsIdleMinutes"]) {
   const { signal } = new AbortController();
   session.begin(signal);
-  const message = await stream(model, normalizeContext({ messages: convertToLlm(messages) }), {
+  const message = await adapter.stream(model, normalizeContext({ messages: convertToLlm(messages) }), {
     signal, apiKey, sessionId: "session", maxRetries: 0, fetch: session.transport(model, "provider", { responsesTransport: mode, responsesWsIdleMinutes }, http),
   }).result();
   return { message, transfer: session.finish(model, message, signal) };
@@ -70,6 +72,7 @@ afterEach(() => {
   session.close();
   vi.useRealTimers();
   wire.terminal = undefined;
+  wire.callId = "call_1";
   Object.assign(wire, { frames: [], connections: 0, reject: false, disconnect: false, expired: false });
   http.mockReset();
 });
@@ -105,6 +108,22 @@ describe("普通 Responses WebSocket", () => {
     expect(wire.frames.slice(1).join("")).not.toContain("base64");
     expect(third.transfer).toMatchObject({ incremental: 1, reused: 1, sentBytes: Buffer.byteLength(wire.frames[2]) });
     expect(third.transfer!.fullBytes).toBeGreaterThan(third.transfer!.sentBytes);
+  });
+
+  it("上游返回 84 位调用 ID 时全量重发短 ID 配对，下一轮恢复增量", async () => {
+    wire.callId = `call_${"a".repeat(79)}`;
+    const first = await request([user]);
+    const history = [user, first.message, { ...tool, toolCallId: `${wire.callId}|fc_1` }];
+    const second = await request(history);
+    const replay = JSON.parse(wire.frames[1]);
+    expect(replay).not.toHaveProperty("previous_response_id");
+    const [, call, result] = replay.input;
+    expect(call).toMatchObject({ type: "function_call", id: "fc_1" });
+    expect(call.call_id.length).toBeLessThanOrEqual(64);
+    expect(result).toMatchObject({ type: "function_call_output", call_id: call.call_id });
+    expect(first.message.content[0]).toMatchObject({ id: `${wire.callId}|fc_1` });
+    await request([...history, second.message, next]);
+    expect(JSON.parse(wire.frames[2]).previous_response_id).toBe("resp_2");
   });
 
   it("历史改动后重发全量，凭据变更后重连", async () => {
@@ -161,6 +180,16 @@ it("网关首帧明确拒绝时向 SDK 传回状态和错误信息", async () =>
   const { message } = await request([user]);
   expect(message.errorMessage).toContain("限流测试");
   expect(http).not.toHaveBeenCalled();
+});
+
+it("HTTP 200 后的字符串参数超长错误不触发默认或额外重试", async () => {
+  wire.terminal = { type: "error", error: { code: "string_above_max_length",
+    message: "Invalid 'input[236].call_id': Expected a string with maximum length 64, but got a string with length 84 instead." } };
+  const { message } = await request([user]);
+  const error = classifyProviderError(message, 200);
+  expect(error).toMatchObject({ code: "PROVIDER_ERROR", retriable: false, message: expect.stringContaining("call_id") });
+  expect(nextProviderRetryAttempt(error, 0, 30)).toBeUndefined();
+  expect(matchesAdditionalProviderRetry(error, [{ providerId: "gateway", keyword: "call_id" }], "gateway", 200)).toBe(false);
 });
 
 it("上游取消时保留已报告用量，不把取消当作完成", async () => {
