@@ -288,19 +288,21 @@
   margin-bottom: var(--composer-dock-height, 168px);
 }
 
-/* 命中区始终为 18px，只收窄透明边框，避免悬停时消息重新换行。 */
+/* 固定 18px 命中区。扣除两侧等宽留白和上下 1px 后，内圆角半径分别为 2px 和 6px。 */
 @media (any-hover: hover) {
   :is(.thread-scroll, .subagent-transcript-scroll)::-webkit-scrollbar:vertical {
     width: 18px;
   }
 
   :is(.thread-scroll, .subagent-transcript-scroll)::-webkit-scrollbar-thumb:vertical {
-    border-left-width: 13px;
+    border-width: 1px 7px;
+    border-radius: 9px / 3px;
   }
 
   :is(.thread-scroll, .subagent-transcript-scroll)::-webkit-scrollbar-thumb:vertical:hover,
   :is(.thread-scroll, .subagent-transcript-scroll)::-webkit-scrollbar-thumb:vertical:active {
-    border-left-width: 5px;
+    border-width: 1px 3px;
+    border-radius: 9px / 7px;
   }
 }
 

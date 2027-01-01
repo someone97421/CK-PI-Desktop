@@ -57,8 +57,8 @@ test("所有平台均使用透明轨道，悬停、聚焦或滚动时显示细�
 
 test("聊天滚动条固定宽命中区，靠近或拖动时可见宽度从 4px 变为 12px", () => {
   assert.match(styles, /:is\(\.thread-scroll, \.subagent-transcript-scroll\)::-webkit-scrollbar:vertical\s*\{\s*width: 18px;/);
-  assert.match(styles, /::-webkit-scrollbar-thumb:vertical\s*\{\s*border-left-width: 13px;/);
-  assert.match(styles, /::-webkit-scrollbar-thumb:vertical:hover,[^{}]*::-webkit-scrollbar-thumb:vertical:active\s*\{\s*border-left-width: 5px;/);
+  assert.match(styles, /::-webkit-scrollbar-thumb:vertical\s*\{\s*border-width: 1px 7px;\s*border-radius: 9px \/ 3px;/);
+  assert.match(styles, /::-webkit-scrollbar-thumb:vertical:hover,[^{}]*::-webkit-scrollbar-thumb:vertical:active\s*\{\s*border-width: 1px 3px;\s*border-radius: 9px \/ 7px;/);
 });
 
 test("除工具栏和隐藏滚动条的子代理横栏外，不覆盖 WebKit 滚动条伪元素", () => {
