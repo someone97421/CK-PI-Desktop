@@ -89,6 +89,8 @@ docker compose --env-file /数据根目录/CloudAgent.env -f docker/compose.yaml
 
 ## 公共依赖（管理员）
 
+办公与媒体环境可参考 [分类清单与迁移步骤](OFFICE-MEDIA.md)，或直接导入 [已验证的依赖版本锁](dependencies-office-media.json)。FFmpeg、FFprobe 需按说明单独部署。
+
 1. 同步更新 Compose、管理中心和助手镜像。新实例自动只读挂载 `ck-cloud_shared-deps` 的 `public` 子目录；旧实例先等任务结束，再在管理中心选择 **移除容器**（保留数据）并启动一次，不能选销毁数据。仅重启旧容器不会添加挂载。映射宿主目录的部署也使用此独立命名卷。
 2. 在「公共依赖 → 编辑构建清单」按行填 Python 依赖（如 `requests`、`rich==13.9.4`）和 npm 包（如 `tsx`、`@types/node@24`）。可多选上传 `requirements.txt`、`requirements.lock`、PEP 621 `pyproject.toml`、单项目 `uv.lock`、`package.json`（含 devDependencies）、v2/v3 `package-lock.json`。使用注册表命名依赖；本地路径、Git、工作区链接及项目构建脚本不作为公共依赖导入。不要上传凭据。
 3. 每次构建都是完整新版本。临时容器只写本次暂存目录，使用助手镜像与 Docker 默认出网，不挂用户卷或 Docker socket。第三方包会执行安装和加载代码，只发布可信包。成功后查看清单、CLI 和构建日志再发布；修改版本或删除条目后重建即可更新或卸载。使用锁文件时同步更新或移除旧锁。导出的 `dependencies-*.json` 可重新上传，使用当前平台 Python 精确版本和 npm 锁重建。

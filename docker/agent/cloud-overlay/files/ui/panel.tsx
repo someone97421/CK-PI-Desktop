@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowRight, ArrowUp, ChevronRight, Copy, Download, Ellipsis, File, Folder,
-  FolderPlus, FolderUp, RefreshCw, Upload, X } from "lucide-react";
+import { ArrowRight, ArrowUp, ChevronLeft, ChevronRight, Copy, Download, Ellipsis, File, Folder,
+  FolderPlus, FolderUp, Maximize, Minimize, RefreshCw, Upload, X } from "lucide-react";
 import { Button, Input } from "../../components/ui";
 import { useBlockingOverlay } from "../blocking-overlay";
 import type { CloudFileOptions } from "./index";
-import { change, downloadUrl, list, upload, type Listing } from "./transport";
+import { mountPreview, previewKind, previewLimit } from "@ck/document-preview";
+import { change, downloadUrl, list, previewUrl, readRange, upload, type Listing } from "./transport";
 
 const shortcuts = [
   ["workspace", "工作区", "Workspace"], ["projects", "我的项目", "Projects"], ["uploads", "上传", "Uploads"],
@@ -17,6 +18,71 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 function bytes(n: number) {
   const scale = n < 1024 ? 0 : Math.min(4, Math.floor(Math.log2(n) / 10));
   return `${+(n / 1024 ** scale).toFixed(1)} ${["B", "KB", "MB", "GB", "TB"][scale]}`;
+}
+
+type Entry = Listing["entries"][number];
+const previewable = (entry: Entry) => !entry.directory && !!previewKind(entry.name);
+
+function QuickPreview({ path, entries, index, zh, select }: {
+  path: string; entries: Entry[]; index: number; zh: boolean; select: (name?: string) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const container = useRef<HTMLDivElement>(null);
+  const { name, size, version } = entries[index];
+  const value = join(path, name);
+  const limit = previewLimit(name);
+  const previous = zh ? "上一个" : "Previous";
+  const next = zh ? "下一个" : "Next";
+  const download = zh ? "下载" : "Download";
+  const [full, setFull] = useState(false);
+  const fullLabel = full ? (zh ? "退出全屏" : "Exit full screen") : (zh ? "全屏" : "Full screen");
+  const dismiss = () => full ? setFull(false) : select();
+
+  useLayoutEffect(() => {
+    const modal = dialog.current!;
+    modal.showModal();
+    modal.focus();
+    return () => modal.close();
+  }, []);
+
+  useLayoutEffect(() => {
+    if (size > limit) return;
+    dialog.current!.focus();
+    const endpoint = previewUrl(value, version);
+    return mountPreview(container.current!, {
+      name, size, key: `cloud:${value}`, zh,
+      url: previewKind(name) === "media" ? endpoint : undefined,
+      read: (start, end, signal) => readRange(endpoint, size, start, end, signal),
+    });
+  }, [name, size, version, value, limit, zh]);
+
+  return <dialog className={`cloud-files cf-preview${full ? ' cf-expanded' : ''}`} ref={dialog} aria-label={name} tabIndex={-1}
+    onCancel={(event) => { event.preventDefault(); dismiss(); }}
+    onKeyDown={(event) => {
+      event.stopPropagation();
+      if (event.defaultPrevented) return;
+      // 连按 Esc 时浏览器可能发送无法取消的 cancel，连同底层文件管理器一起关闭。
+      if (event.key === "Escape" && !document.fullscreenElement) {
+        event.preventDefault();
+        if (!event.repeat) dismiss();
+        return;
+      }
+      if (event.target !== dialog.current) return;
+      if (event.key === " ") { event.preventDefault(); select(); }
+      if (event.key === "ArrowLeft" && index > 0) select(entries[index - 1].name);
+      if (event.key === "ArrowRight" && index + 1 < entries.length) select(entries[index + 1].name);
+    }}>
+    <header className="cf-bar">
+      <button title={previous} aria-label={previous} disabled={!index} onClick={() => select(entries[index - 1].name)}><ChevronLeft /></button>
+      <button title={next} aria-label={next} disabled={index + 1 === entries.length} onClick={() => select(entries[index + 1].name)}><ChevronRight /></button>
+      <h2 title={value}>{name}</h2>
+      <a href={downloadUrl(value)} download title={download} aria-label={download}><Download /></a>
+      <button title={fullLabel} aria-label={fullLabel} aria-pressed={full} onClick={() => setFull(!full)}>{full ? <Minimize /> : <Maximize />}</button>
+      <button aria-label={zh ? "关闭" : "Close"} onClick={() => select()}><X /></button>
+    </header>
+    {size > limit ? <p>{zh ? "超出预览大小上限" : "Preview limit exceeded"} · {bytes(limit)}</p>
+      : <div className="cf-preview-body" ref={container} />}
+  </dialog>;
 }
 
 interface Props {
@@ -55,6 +121,8 @@ export function CloudPanel({ options, dialog, manage, finish }: Props) {
   const [name, setName] = useState(options.name ?? "");
   const [selected, setSelected] = useState<string[]>([]);
   const [expanded, setExpanded] = useState("");
+  const [preview, setPreview] = useState<string>();
+  const watching = preview !== undefined;
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const transfer = useRef<AbortController | null>(null);
@@ -78,18 +146,19 @@ export function CloudPanel({ options, dialog, manage, finish }: Props) {
         setSelected((current) => current.filter((value) => data.entries.some((entry) =>
           entry.directory === !!directory && join(data.path, entry.name) === value)));
         if (initial) setAddress(data.path);
-        if (data.downloads.some((d) => d.state === "progressing")) {
+        if (watching) setPreview(current => data.entries.some(entry => !entry.directory && entry.name === current) ? current : undefined);
+        if (watching || data.downloads.some((d) => d.state === "progressing")) {
           timer = window.setTimeout(() => void refresh(false), 1500);
         }
       } catch (err) {
-        if (!controller.signal.aborted) setError(message(err));
+        if (!controller.signal.aborted) { setError(message(err)); setPreview(undefined); }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
     }
     void refresh(true);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [location]);
+  }, [location, watching]);
 
   function browse(next: string) {
     setAddress(next);
@@ -169,6 +238,8 @@ export function CloudPanel({ options, dialog, manage, finish }: Props) {
     return [...(listing?.entries ?? [])].sort((a, b) =>
       Number(b.directory) - Number(a.directory) || collator.compare(a.name, b.name));
   }, [listing, language]);
+  const previews = useMemo(() => watching ? entries.filter(previewable) : [], [entries, watching]);
+  const previewIndex = previews.findIndex(entry => entry.name === preview);
   function toggle(value: string) {
     setSelected(selected.includes(value) ? selected.filter((item) => item !== value) : multiple ? [...selected, value] : [value]);
   }
@@ -182,7 +253,7 @@ export function CloudPanel({ options, dialog, manage, finish }: Props) {
     finish(paths);
   }
 
-  return <section className="cf-panel" onKeyDown={(event) => event.stopPropagation()}>
+  return <><section className="cf-panel" onKeyDown={(event) => event.stopPropagation()}>
     <header className="cf-bar"><h2>{title}</h2>
       <button aria-label={close} title={close} onClick={() => finish([])}><X /></button>
     </header>
@@ -239,7 +310,9 @@ export function CloudPanel({ options, dialog, manage, finish }: Props) {
           <div className="cf-bar">
             {selectable && <label><input type="checkbox" aria-label={`${pick} ${entry.name}`} disabled={!ready}
               checked={active} onChange={() => toggle(value)} /></label>}
-            {manage && !entry.directory ? <a className="cf-entry" href={downloadUrl(value)} download title={download}>{label}</a>
+            {manage && previewable(entry) ? <button className="cf-entry" title={t("预览（空格）", "Preview (Space)")}
+              onClick={() => setPreview(entry.name)}>{label}</button>
+              : manage && !entry.directory ? <a className="cf-entry" href={downloadUrl(value)} download title={download}>{label}</a>
               : <button className="cf-entry" disabled={!ready || (!entry.directory && !selectable && !(save && allowed(entry.name)))}
                 onClick={() => entry.directory ? browse(value) : save ? setName(entry.name) : toggle(value)}>{label}</button>}
             <a href={downloadUrl(value)} download title={download} aria-label={`${download} ${entry.name}`}><Download /></a>
@@ -263,5 +336,8 @@ export function CloudPanel({ options, dialog, manage, finish }: Props) {
         <Button variant="primary" disabled={!ready || !paths.length}>{save ? t("保存", "Save") : pick}</Button>
       </div>
     </form>}
-  </section>;
+  </section>
+  {previewIndex >= 0 && <QuickPreview path={path} entries={previews} index={previewIndex}
+    zh={language.startsWith("zh")} select={setPreview} />}
+  </>;
 }

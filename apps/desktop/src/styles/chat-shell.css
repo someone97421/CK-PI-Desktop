@@ -288,6 +288,22 @@
   margin-bottom: var(--composer-dock-height, 168px);
 }
 
+/* 命中区始终为 18px，只收窄透明边框，避免悬停时消息重新换行。 */
+@media (any-hover: hover) {
+  :is(.thread-scroll, .subagent-transcript-scroll)::-webkit-scrollbar:vertical {
+    width: 18px;
+  }
+
+  :is(.thread-scroll, .subagent-transcript-scroll)::-webkit-scrollbar-thumb:vertical {
+    border-left-width: 13px;
+  }
+
+  :is(.thread-scroll, .subagent-transcript-scroll)::-webkit-scrollbar-thumb:vertical:hover,
+  :is(.thread-scroll, .subagent-transcript-scroll)::-webkit-scrollbar-thumb:vertical:active {
+    border-left-width: 5px;
+  }
+}
+
 /* Full-viewport scroll masks force an offscreen render pass on every scroll
  * and streaming frame in Chromium/Metal. Default solid themes fade transcript
  * rows via `.composer-dock-docked::before` instead; plugin themes that may

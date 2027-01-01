@@ -28,7 +28,7 @@ import {
 import { useAppStore } from "../../../stores/app-store";
 import { usageCostText } from "../context-usage/usage-cost-text";
 
-type Phase = "closed" | "pending" | "open" | "grace" | "exiting";
+type Phase = "closed" | "pending" | "open" | "pinned" | "grace" | "exiting";
 const usagePane = ".subagent-transcript-tab, .main-pane";
 
 type CompositionSegment = {
@@ -67,16 +67,8 @@ function CompositionBar({ breakdown }: { breakdown: TurnUsageBreakdown }) {
   );
 }
 
-/**
- * Completed-turn usage capsule: speed and total stay visible, while the
- * composition and exact counts live in a hover/focus popover.
- *
- * The popover is pointer-open rather than click-toggled, so it leaves a short
- * grace window while the pointer crosses the gap between the capsule and the
- * panel. It portals to the body and clamps to the owning pane for the same reason
- * as the composer context inspector: the work panel's native surfaces compose
- * above every renderer layer.
- */
+// 悬停允许跨越按钮与浮层间的空隙。点击（含触屏）固定明细，再点收起。
+// 浮层限制在所属面板内，避免被工作区原生视图遮挡。
 export function TurnUsageCapsule({
   usage,
   mainUsage,
@@ -104,7 +96,7 @@ export function TurnUsageCapsule({
   const popoverRef = useRef<HTMLDivElement>(null);
   const [phase, setPhase] = useState<Phase>("closed");
   const [position, setPosition] = useState<ReturnType<typeof placeTurnUsage>>(null);
-  const open = phase === "open" || phase === "grace";
+  const open = phase === "open" || phase === "pinned" || phase === "grace";
   const mounted = open || phase === "exiting";
   const keyboardFocus = useRef(false);
   const hovered = useRef(false);
@@ -123,7 +115,7 @@ export function TurnUsageCapsule({
             count: formatCompactTokenCount(throughput),
           },
         );
-  const show = () => setPhase("open");
+  const show = () => setPhase(current => current === "pinned" ? current : "open");
   const providers = useAppStore((state) => state.providers);
   const costView = useMemo(
     () => usageCostView(summarizeUsageCost(
@@ -151,7 +143,7 @@ export function TurnUsageCapsule({
   };
 
   useEffect(() => {
-    if (phase === "closed" || phase === "open") return;
+    if (phase === "closed" || phase === "open" || phase === "pinned") return;
     const timer = phase === "pending" ? window.setTimeout(() => setPhase("open"), 100)
       : phase === "grace" ? window.setTimeout(() => setPhase("exiting"), 140)
       : window.setTimeout(dismiss, window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 90);
@@ -189,7 +181,7 @@ export function TurnUsageCapsule({
   const active = phase !== "closed";
   useEffect(() => {
     if (!active) return;
-    const handlePointerDown = (event: PointerEvent) => {
+    const dismissOutside = (event: PointerEvent | FocusEvent) => {
       const target = event.target as Node | null;
       if (!triggerRef.current?.contains(target) && !popoverRef.current?.contains(target)) dismiss();
     };
@@ -198,10 +190,12 @@ export function TurnUsageCapsule({
       if (popoverRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
       dismiss();
     };
-    window.addEventListener("pointerdown", handlePointerDown, true);
+    window.addEventListener("pointerdown", dismissOutside, true);
+    window.addEventListener("focusin", dismissOutside, true);
     window.addEventListener("keydown", handleKeyDown);
     return () => {
-      window.removeEventListener("pointerdown", handlePointerDown, true);
+      window.removeEventListener("pointerdown", dismissOutside, true);
+      window.removeEventListener("focusin", dismissOutside, true);
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [active, dismiss]);
@@ -250,7 +244,8 @@ export function TurnUsageCapsule({
         onPointerEnter={(event) => {
           if (event.pointerType === "touch") return;
           hovered.current = true;
-          setPhase((current) => current === "closed" ? "pending" : "open");
+          if (phase === "closed") setPhase("pending");
+          else show();
         }}
         onPointerLeave={pointerLeave}
         onPointerCancel={pointerLeave}
@@ -265,7 +260,7 @@ export function TurnUsageCapsule({
             if (details) { event.preventDefault(); details.focus(); }
           }
         }}
-        onClick={show}
+        onClick={() => phase === "pinned" ? dismiss() : setPhase("pinned")}
       >
         <CompositionBar breakdown={breakdown} />
         {taskLabel && <span className="turn-usage-duration">{taskLabel} ·</span>}

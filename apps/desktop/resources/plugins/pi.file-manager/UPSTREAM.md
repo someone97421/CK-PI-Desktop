@@ -9,7 +9,7 @@ ADR 0348 and the session artifacts ADR. Build and QA files are not shipped.
 | Repository | https://github.com/Tioit-Wang/pi-desktop-plugin-file-manager |
 | Source tag | None; pinned upstream main commit |
 | Source commit | `14bdb838647c3b5821b4d3d85e376579d4f117b4` |
-| Bundled version | `0.16.0-pi.2` |
+| Bundled version | `0.16.0-pi.3` |
 | Distribution | Desktop build from the pinned commit; not a marketplace artifact |
 | License | MIT; preserve Desktop's `LICENSE` and bundled PDF.js notices |
 
@@ -38,16 +38,11 @@ already-installed copy at the same or a newer version.
    patches; their behavior is now upstreamed.
    Replay `patches/file-manager-project-primary.patch` on `main.js` to match
    project requests to the primary root exposed by the view (#3091).
-   Set the manifest version to `0.16.0-pi.2`, keep the permission set and
+   Set the manifest version to `0.16.0-pi.3`, keep the permission set and
    safety notes, add the `MIT` license field, prepend the Desktop changelog
    entries and keep the English README file-location section.
-3. Install from the upstream lockfile and run `pnpm typecheck`, `pnpm build`
-   and `pnpm verify` in `views-src`; the chain starts with
-   `verify-host-open.mjs` and `verify-position-location.mjs`. Copy `views/`
-   from the build, never edit generated JavaScript by hand.
-4. Run upstream's `node scripts/prepare-package.mjs`. Copy the runtime files,
-   including all three Git modules. Keep Desktop's MIT license and CommonJS
-   marker; add the license field and Desktop changelog prefix to the manifest.
+3. 在仓库根目录和固定上游的 `views-src` 分别按锁文件安装依赖。上游视图源码保持原始状态，不要预先打补丁。使用 Node 24，在本仓库根目录执行 `node packages/document-preview/desktop/build.mjs <上游根目录>`。脚本在临时副本应用定位补丁和桌面适配，运行类型检查与 Vite，生成 `views/assets/index.js` 和许可文件。可传第二个参数指定核对输出目录。禁止手改生成后的 JavaScript。
+4. 更新上游时单独合并 `main.js`，保留本地工作区适配、二进制元数据和 `fm.previewRange`，不要用上游打包结果覆盖本地视图、入口、Git 模块或许可证。桌面只处理宿主桥接和原有查看器；Office 解析与交互统一维护在 `packages/document-preview`。改动共享源码后须重建桌面视图和 Cloud Renderer，复跑 `file-manager-preview.test.mjs`、`apps/cloud-server/files/preview.test.mjs` 与共享包测试。
 5. Update the checksums and run the bundled plugin, Git deadline, file mutation,
    directory location, positioned-file Electron, host-open, theme, and remote
    regressions against the shipped copy.
@@ -69,17 +64,18 @@ permissions.
 
 | File | Bytes | SHA-256 |
 | --- | --- | --- |
-| `CHANGELOG.md` | 44425 | `f28f76ba494bccc2f849dfdbe7cf091040badee3c33217183ac0ddb491bca7c9` |
+| `CHANGELOG.md` | 44734 | `d472c3e350dd39b8cb5c1e8a330a81277cf2b2d7605b43dcef140626670be514` |
 | `LICENSE` | 1067 | `ebaec3ae096498a39f6b86e3ac8017e39818fb5aaff80b452349f94bc275ec0d` |
-| `README.md` | 53149 | `9875f316cb79e0e512f1d4a3c39d005098f939caa81f5bf1417d16251542f0f0` |
+| `README.md` | 51729 | `3764039f5e6518f52fac5d9f7d3c722448bb2db08ea132ff81124ab5bf432468` |
 | `git-batch.js` | 2229 | `6fa41b09313a2e7c2140ad6c2dabfc356b5ba8a6392069a410fbb9268e5f4107` |
 | `git-history.js` | 17128 | `1c99225cf3d9abb24ec9dbe125c34e7f6df6f0b69533c28331a4bac395ea8154` |
 | `git-sync.js` | 22038 | `7d77d52cd75c52c6b5820c01227dd86e4b77c481eaa85988f359aeb91b7fb256` |
-| `main.js` | 168454 | `79c752cba4f89f6cebf82a7279d463dc63af9052d4b8dde528487fc077f50ca8` |
-| `manifest.json` | 6438 | `321d72cb3d98963d7f7380197c96e8b72e0a2d7258ae0f23482c8054814ac19e` |
+| `main.js` | 156319 | `1444f4fac0c315978746414bcc2962a4bf01390c7d92dec980976f2b85dfbe90` |
+| `manifest.json` | 6668 | `174ade8d4abab60a7a35197df9343b509ad2e66820c034472d25c657170a24a9` |
 | `package.json` | 25 | `8005a3491db7d92f36ac66369861589f9c47123d3a7c71e643fc2c06168cd45a` |
 | `remote-workspace.js` | 4092 | `824659ef3bf66a91b80519edf33c4d4b6c6df7055083e683750783c32ea8c484` |
-| `views/assets/index.js` | 6934382 | `0e8d4fe3491f522c289a91184711878119f63a39d712e74ab75f6ac20841d2de` |
+| `views/assets/index.js` | 10423458 | `c036655ecd60006725756fa793b929e52836974f6be83fed662b7208f3925a24` |
+| `views/assets/document-LICENSES.txt` | 123088 | `09349c23b23564d632fc96b60542e632580b7cecf67b64d94714ab1b04157858` |
 | `views/assets/pdfjs-LICENSES.txt` | 61789 | `a8b04e2e9022721482079ee5c85b9f05ae129e6a2cfd59ea67f2629a3fc23640` |
-| `views/composer-file.js` | 2287 | `63dbed15427c67438de8cea8f350d65a5cac0913a9a82028149159a82e895591` |
+| `views/composer-file.js` | 2326 | `68e82a88bc4114b5198f6b9e151c36c90a5159eba06865a4d8e547c83e033c2e` |
 | `views/index.html` | 398 | `9bb4d6ef1b81b7895268dc85e719a808b9eb1c304441ec5885acf362d816ec33` |

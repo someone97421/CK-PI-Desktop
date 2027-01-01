@@ -1413,6 +1413,7 @@ export function Sidebar({
   };
 
   const exportConversation = async (session: SessionSummary, format: ExportFormat) => {
+    closeMenus();
     showToast(t("nav.exportingSession"));
     try {
       const { exportSession } = await import("../lib/session-export");

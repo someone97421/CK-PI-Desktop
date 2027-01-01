@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.0-pi.3
+
+- 新增只读 DOCX、PPTX 和多工作表 Excel 预览，支持空格快速查看、面板全屏、搜索与位置恢复。
+- PDF 改为按需分段读取，图片和媒体分块传输。文本、图片、PDF、音视频上限依次调整为 5、20、50、200 MiB，工作簿保留 8 MiB。
+
 ## 0.16.0-pi.2
 
 - Fix project folder switching in existing sessions after another folder

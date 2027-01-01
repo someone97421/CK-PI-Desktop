@@ -1,0 +1,16 @@
+{
+  "name": "@ck/document-preview",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": "./index.ts",
+  "devDependencies": { "diff": "8.0.4" },
+  "dependencies": {
+    "@aiden0z/pptx-renderer": "1.4.0",
+    "docx-preview": "0.4.1",
+    "exceljs": "4.4.0",
+    "fflate": "0.8.2",
+    "pdfjs-dist": "6.4.299",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  }
+}

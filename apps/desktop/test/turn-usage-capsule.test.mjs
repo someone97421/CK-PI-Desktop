@@ -36,7 +36,8 @@ test("the capsule renders only from turn usage and replaces the legacy chip", ()
 test("the capsule opens shared usage details in a pane-bound dialog", () => {
   assert.match(capsule, /portalToBody\(popover\)/);
   assert.match(capsule, /placeTurnUsage\(trigger\.getBoundingClientRect\(\)/);
-  assert.match(capsule, /closest\("\.main-pane"\)/);
+  assert.match(capsule, /const usagePane = "\.subagent-transcript-tab, \.main-pane"/);
+  assert.match(capsule, /trigger\.closest\(usagePane\)/);
   assert.match(capsule, /aria-haspopup="dialog"/);
   assert.match(capsule, /aria-expanded=\{open\}/);
   assert.match(capsule, /aria-controls=\{open \? panelId : undefined\}/);

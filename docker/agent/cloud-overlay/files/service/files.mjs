@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
-import { link, mkdir, readdir, realpath, rm, stat } from 'node:fs/promises';
+import { constants, createReadStream, createWriteStream } from 'node:fs';
+import { link, mkdir, open, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
@@ -45,6 +45,8 @@ async function archive(path, output, dest) {
   } finally { if (proc.exitCode === null) proc.kill(); }
 }
 
+const version = file => `${file.ino}-${file.size}-${file.mtimeMs}-${file.ctimeMs}`;
+
 async function list(path) {
   const names = await readdir(path);
   const entries = [];
@@ -52,7 +54,9 @@ async function list(path) {
     await Promise.all(names.slice(start, start + 64).map(async name => {
       try {
         const file = await stat(join(path, name));
-        if (file.isDirectory() || file.isFile()) entries.push({ name, directory: file.isDirectory(), size: file.size, mtime: file.mtimeMs });
+        if (file.isDirectory() || file.isFile()) entries.push({
+          name, directory: file.isDirectory(), size: file.size, mtime: file.mtimeMs, version: version(file),
+        });
       } catch (error) {
         if (!['ENOENT', 'EACCES', 'ELOOP'].includes(error.code)) throw error;
       }
@@ -71,6 +75,53 @@ async function download(path, res) {
   if (file.isDirectory()) return archive(path, res);
   res.setHeader('Content-Length', file.size);
   await pipeline(createReadStream(path), res);
+}
+
+const mediaTypes = new Map(Object.entries({
+  '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
+  '.ogv': 'video/ogg', '.mkv': 'video/x-matroska', '.avi': 'video/x-msvideo',
+  '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg', '.flac': 'audio/flac', '.weba': 'audio/webm',
+}));
+
+async function preview(path, expected, range, res) {
+  // 校验和读取同一描述符，文件被替换时不混用两个版本的分片。
+  const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const file = await handle.stat();
+    if (!file.isFile()) throw new Error('请选择普通文件');
+    if (expected !== version(file)) { res.statusCode = 412; return res.end(); }
+    const { size } = file;
+    const ext = extname(path).toLowerCase();
+    const media = mediaTypes.get(ext);
+    const limit = media ? 200 : /^\.(pdf|docx|pptx)$/.test(ext) ? 50
+      : /^\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/.test(ext) ? 20
+      : /^\.(xls[xm]?|xlt[xm])$/.test(ext) ? 8 : 5;
+    if (size > limit * 1024 ** 2) { res.statusCode = 413; return res.end(); }
+    let start = 0, end = size - 1;
+    res.setHeader('Accept-Ranges', 'bytes');
+    if (range !== undefined || !media) {
+      const match = /^bytes=(\d*)-(\d*)$/i.exec(range);
+      if (match) {
+        start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+        if (match[1] && match[2]) end = Math.min(end, Number(match[2]));
+      }
+      if (!match || start > end) {
+        res.statusCode = 416;
+        res.setHeader('Content-Range', `bytes */${size}`);
+        return res.end();
+      }
+      res.statusCode = 206;
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
+    }
+    res.setHeader('Content-Disposition', media ? 'inline' : 'attachment');
+    res.setHeader('Content-Type', media || 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; media-src 'self'");
+    res.setHeader('Content-Length', end - start + 1);
+    if (!size) return res.end();
+    await pipeline(handle.createReadStream({ start, end }), res);
+  } finally { await handle.close(); }
 }
 
 async function readText(req) {
@@ -161,6 +212,7 @@ export async function files(req, res, downloads, answer, config) {
     if (reading && action === 'list') return send({ path, entries: await list(path), downloads });
     if (path === '/') throw new Error('请先选择具体的文件或目录');
     if (reading && action === 'download') return await download(path, res);
+    if (reading && action === 'preview') return await preview(path, url.searchParams.get('version'), req.headers.range, res);
     if (reading) throw new Error('未知读取操作');
     if (action === 'mkdir') return send({ path: await unique(path, target => mkdir(target)) });
     if (action === 'upload') {

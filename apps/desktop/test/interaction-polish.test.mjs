@@ -55,16 +55,23 @@ test("所有平台均使用透明轨道，悬停、聚焦或滚动时显示细�
   );
 });
 
-test("no partial sets scrollbar-width or scrollbar-color (they disable the pseudo-elements)", () => {
-  const declarations = styles.replace(/\/\*[\s\S]*?\*\//g, "");
-  assert.doesNotMatch(declarations, /scrollbar-width\s*:/);
-  assert.doesNotMatch(declarations, /scrollbar-color\s*:/);
+test("聊天滚动条固定宽命中区，靠近或拖动时可见宽度从 4px 变为 12px", () => {
+  assert.match(styles, /:is\(\.thread-scroll, \.subagent-transcript-scroll\)::-webkit-scrollbar:vertical\s*\{\s*width: 18px;/);
+  assert.match(styles, /::-webkit-scrollbar-thumb:vertical\s*\{\s*border-left-width: 13px;/);
+  assert.match(styles, /::-webkit-scrollbar-thumb:vertical:hover,[^{}]*::-webkit-scrollbar-thumb:vertical:active\s*\{\s*border-left-width: 5px;/);
+});
+
+test("除工具栏和隐藏滚动条的子代理横栏外，不覆盖 WebKit 滚动条伪元素", () => {
+  const css = styles.replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(css, /@supports selector\(::-webkit-scrollbar\)\s*\{\s*\.composer-toolbar-scroll\s*\{\s*scrollbar-width: auto;\s*scrollbar-color: auto;/);
+  assert.match(css, /\.subagent-strip-scroll::-webkit-scrollbar\s*\{\s*display: none;/);
+  assert.doesNotMatch(css.replace(/\.(?:composer-toolbar-scroll|subagent-strip-scroll)\s*\{[^{}]*\}/g, ""), /scrollbar-(width|color)\s*:/);
 });
 
 test("渲染入口在所有平台启用滚动提示", async () => {
   const main = await readFile(new URL("../src/main.tsx", import.meta.url), "utf8");
   assert.match(main, /import \{ installScrollbarReveal \} from "\.\/lib\/scrollbar-reveal";/);
-  assert.match(main, /^  installScrollbarReveal\(document\);$/m);
+  assert.match(main, /^  if \(!preview\) installScrollbarReveal\(document\);$/m);
 });
 
 test("all renderer scrollbars share the compact reveal contract", () => {

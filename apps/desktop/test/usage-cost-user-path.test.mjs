@@ -149,6 +149,31 @@ async function verifyHover(billed) {
     advance(140);
     advance(90);
     check(!panel(), "leaving both surfaces did not close");
+    await pointer(billed, "pointerover");
+    advance(100);
+    flushSync(() => billed.click());
+    await pointer(billed, "pointerout");
+    advance(500);
+    advance(100);
+    check(panel() && billed.getAttribute("aria-expanded") === "true", "click did not pin hover preview");
+    flushSync(() => billed.click());
+    check(!panel(), "second click did not dismiss pinned usage");
+    const tap = (node) => flushSync(() => {
+      for (const type of ["pointerover", "pointerdown", "pointerup", "pointerout", "click"]) {
+        node.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "touch" }));
+      }
+    });
+    tap(billed);
+    check(panel(), "touch without hover did not open usage");
+    tap(panel().querySelector(".usage-call-toggle"));
+    advance(500);
+    advance(100);
+    check(panel()?.querySelector(".usage-call-toggle").getAttribute("aria-expanded") === "true", "touch inside lost details");
+    tap(billed);
+    check(!panel(), "second tap did not close");
+    tap(billed);
+    tap(document.body);
+    check(!panel(), "outside tap did not dismiss pinned usage");
     flushSync(() => {
       billed.focus();
       if (!document.hasFocus()) billed.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));

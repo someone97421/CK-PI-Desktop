@@ -204,7 +204,19 @@ export function exportMarkdown(doc: ExportDocument) {
 }
 
 async function readHistory(session: SessionSummary, zh: boolean): Promise<SessionExportHistory> {
-  if (session.source !== "pi-native") return api.readSessionExport(session.id);
+  if (session.source !== "pi-native") {
+    try {
+      return await api.readSessionExport(session.id);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      if (!reason.includes("transcript changed during history paging") &&
+          !reason.includes("Invalid or changed transcript window while restoring session history")) throw error;
+      throw new Error(zh
+        ? "读取时对话内容发生了变化，请重新导出。如果任务仍在运行，请等本轮结束后再试。"
+        : "The conversation changed while it was being read. Try exporting again, or wait for the current turn to finish.",
+        { cause: error });
+    }
+  }
   // 原生 Pi 每次读取最多 500 条，按物理位置向前翻页，不能只导出最后一屏。
   const pages: UiMessage[][] = [];
   let before: number | undefined;

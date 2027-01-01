@@ -177,6 +177,7 @@ export default defineConfig({
     resolve: {
       alias: {
         "@renderer": resolve("src"),
+        "@ck/document-preview": resolve(__dirname, "../../packages/document-preview/index.ts"),
         // Always read locale source so new keys work without a stale packages/*/dist.
         "@pi-desktop/i18n": resolve(__dirname, "../../packages/i18n/src/index.ts"),
       },

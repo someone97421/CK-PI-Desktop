@@ -68,3 +68,17 @@ test("原生 Pi 对话向前分页，选择的非当前会话按原顺序导出�
   assert.equal(await exportSession({ source: "pi-native", id: "native-pi:test" }, "原生对话", "json", true), false);
   assert.equal(api.getSession.mock.callCount(), 2);
 });
+
+test("导出历史版本冲突给出重试提示，不写残缺文件，也不掩盖其他错误", async t => {
+  const session = { id: "busy" };
+  let failure = new Error("Error invoking remote method: transcript changed during history paging");
+  t.mock.method(api, "getTodos", async () => ({ todos: [] }));
+  t.mock.method(api, "readSessionExport", async () => { throw failure; });
+  t.mock.method(api, "saveSessionExport", async () => true);
+  await assert.rejects(exportSession(session, "对话", "md", true), /对话内容发生了变化.*本轮结束/);
+  failure = new Error("Invalid or changed transcript window while restoring session history");
+  await assert.rejects(exportSession(session, "Chat", "pdf", false), /wait for the current turn/);
+  failure = new Error("Session not found");
+  await assert.rejects(exportSession(session, "对话", "json", true), error => error === failure);
+  assert.equal(api.saveSessionExport.mock.callCount(), 0);
+});

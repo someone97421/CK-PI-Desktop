@@ -1,6 +1,6 @@
 export interface Listing {
   path: string;
-  entries: { name: string; directory: boolean; size: number; mtime: number }[];
+  entries: { name: string; directory: boolean; size: number; mtime: number; version: string }[];
   downloads: {
     path: string; received: number; total: number;
     state: "progressing" | "completed" | "interrupted" | "cancelled";
@@ -10,6 +10,20 @@ export interface Listing {
 const base = "/_cloud/files/";
 const url = (action: string, path: string) => `${base}${action}?path=${encodeURIComponent(path)}`;
 export const downloadUrl = (path: string) => url("download", path);
+export const previewUrl = (path: string, version: string) => `${url("preview", path)}&version=${encodeURIComponent(version)}`;
+
+export async function readRange(endpoint: string, size: number, start: number, end: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (start === end) return new Uint8Array();
+  const response = await send(endpoint, {
+    signal, cache: "no-store", redirect: "error", headers: { Range: `bytes=${start}-${end - 1}` },
+  });
+  if (response.status !== 206 || response.headers.get("Content-Range") !== `bytes ${start}-${end - 1}/${size}`) {
+    await response.body?.cancel();
+    throw new Error(`Invalid range response: HTTP ${response.status}`);
+  }
+  return new Uint8Array(await response.arrayBuffer());
+}
 
 async function send(endpoint: string, init: RequestInit) {
   const response = await fetch(endpoint, init);

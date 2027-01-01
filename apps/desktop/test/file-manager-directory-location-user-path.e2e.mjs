@@ -257,13 +257,10 @@ test(
       await mkdir(join(scratch, "run"), { recursive: true });
       await writeFile(join(scratch, "run", "artifact.txt"), "artifact\n");
 
-      // The preload requires the vendored plugin from the app resources; stage
-      // its runtime files next to the workspace the fixture constructs. main.js
-      // requires its sibling remote-workspace.js, so both travel together; a
-      // copy needs no symlink privilege.
+      // 预加载入口引用的同目录运行模块也要随主文件复制。
       const pluginStage = join(temp, "staged");
       await mkdir(join(pluginStage, "pi.file-manager"), { recursive: true });
-      for (const runtimeFile of ["main.js", "remote-workspace.js"]) {
+      for (const runtimeFile of ["main.js", "remote-workspace.js", "git-sync.js", "git-batch.js", "git-history.js"]) {
         await copyFile(
           join(root, "apps/desktop/resources/plugins/pi.file-manager", runtimeFile),
           join(pluginStage, "pi.file-manager", runtimeFile),
