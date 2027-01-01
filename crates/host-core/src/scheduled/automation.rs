@@ -162,8 +162,17 @@ pub fn due(db: &Database, now: i64) -> Result<Vec<String>> {
 pub fn recover(db: &Database) -> Result<()> {
     // Database boot maintenance owns interruption of orphaned task_runs.
     // Restart starts from future occurrences; downtime never creates a burst.
+    let wake = std::env::var_os("PI_DESKTOP_RESUME_SCHEDULE").is_some();
     for task in super::list_tasks(db)? {
         if task.schedule.is_some() {
+            // 容器定时唤醒不能把 hourly 再推迟一小时；过期任务仍由 due 的 90 秒窗口过滤。
+            if wake {
+                if let Some(next) = task.next_run_at.as_deref().map(crate::db::ts_to_ms) {
+                    if task.cadence == "hourly" || next <= now_ms() {
+                        continue;
+                    }
+                }
+            }
             reschedule(db, &task.id, now_ms())?;
         }
     }

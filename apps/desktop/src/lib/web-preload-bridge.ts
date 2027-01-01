@@ -48,7 +48,7 @@ function parseExtensionOrigin(value: string | null): string | null {
   return value && /^chrome-extension:\/\/[a-p]{32}$/.test(value) ? value : null;
 }
 
-export async function initializeWebPreloadBridge(): Promise<void> {
+export async function initializeWebPreloadBridge(managed?: { token: string; expired: () => void }): Promise<void> {
   if (window.piDesktop) return;
   document.documentElement.dataset.webRemote = "true";
   document.documentElement.dataset.platform = "linux";
@@ -58,7 +58,8 @@ export async function initializeWebPreloadBridge(): Promise<void> {
     Object.defineProperty(crypto, "randomUUID", { value: webRemoteId, configurable: true });
   }
   const params = new URLSearchParams(location.search);
-  const server = new URL(params.get("server") || location.origin);
+  // 托管登录只信任当前源，凭据不进入本地远控的存储与重连流程。
+  const server = managed ? new URL(location.origin) : new URL(params.get("server") || location.origin);
   if (!/^https?:$/.test(server.protocol) || server.username || server.password || server.pathname !== "/" || server.search || server.hash) {
     throw new Error("无效的服务地址");
   }
@@ -70,8 +71,8 @@ export async function initializeWebPreloadBridge(): Promise<void> {
   const crossMachineSidebar = sidepanelOrigin && !/^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/.test(server.hostname);
   const storageKey = detached ? `${detachedTokenKey}:${origin}` : parentOrigin ? `${TOKEN_KEY}:sidepanel:${parentOrigin}:${origin}`
     : origin === location.origin ? TOKEN_KEY : `${TOKEN_KEY}:${origin}`;
-  const tokenStorages = detached ? [() => sessionStorage] : [() => localStorage, () => sessionStorage];
-  let token = "";
+  const tokenStorages = managed ? [] : detached ? [() => sessionStorage] : [() => localStorage, () => sessionStorage];
+  let token = managed?.token ?? "";
   setRemoteWindowLogin(origin, () => token);
   for (const storage of tokenStorages) {
     try { token = storage().getItem(storageKey) || ""; } catch { /* 继续尝试其他存储。 */ }
@@ -201,6 +202,7 @@ export async function initializeWebPreloadBridge(): Promise<void> {
     socket = undefined;
     previous?.close();
     if (retry) clearTimeout(retry);
+    if (managed) return managed.expired();
     location.reload();
   };
   const bridgeError = (code: string, message: string) => Object.assign(new Error(message), { code });

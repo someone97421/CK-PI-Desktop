@@ -109,6 +109,11 @@ export class TurnQueue {
     return [...(this.bySession.get(sessionId) ?? [])];
   }
 
+  hasQueuedTurns(): boolean {
+    for (const queue of this.bySession.values()) if (queue.length) return true;
+    return false;
+  }
+
   size(sessionId: string): number {
     return this.bySession.get(sessionId)?.length ?? 0;
   }

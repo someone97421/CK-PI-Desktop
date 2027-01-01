@@ -155,14 +155,35 @@ test("a folded activity group keeps its header but mounts no children", () => {
   assert.doesNotMatch(parentCollapsed, /data-child-probe/);
 });
 
-test("折叠操作组按快照汇总直接与脚本内的编辑，展开时不重复显示", () => {
-  const edit = (id, additions, deletions) => ({
-    ...tool(id).message, toolName: "Edit", toolStatus: "success",
-    toolResult: { details: { root: "workspace", review: {
-      version: 1, snapshotId: id, messageId: id, path: "file.ts", operation: "edit",
-      status: "modified", state: "active", additions, deletions,
-    } } },
+const edit = (id, additions, deletions) => ({
+  ...tool(id).message, toolName: "Edit", toolStatus: "success",
+  toolResult: { details: { root: "workspace", review: {
+    version: 1, snapshotId: id, messageId: id, path: "file.ts", operation: "edit",
+    status: "modified", state: "active", additions, deletions,
+  } } },
+});
+
+test("每张子代理卡片只汇总自己的成功编辑，无改动时不显示计数", async () => {
+  const { SubagentTopology } = await server.ssrLoadModule("/src/features/chat/transcript/SubagentTopology.tsx");
+  const worker = (id, messages) => ({
+    kind: "tool",
+    message: { ...tool(id).message, toolName: "Task", toolCallId: id, toolStatus: "success",
+      toolArgs: { agent: "worker", task: id }, toolResult: { details: { delegationId: id, status: "completed" } } },
+    delegate: { items: messages.map(message => ({ kind: "tool", message: { ...message, parentToolCallId: id } })) },
   });
+  const first = edit("a", 3, 2);
+  const html = render(createElement(SubagentTopology, { items: [
+    worker("first", [first, first, edit("b", 4, 1)]), worker("second", [edit("c", 11, 0)]),
+    worker("reader", [tool("read").message]),
+  ] }));
+  const [, a, b, c] = html.split('class="subagent-topology-node-steps"');
+  assert.match(a, /diff-count-add">\+7<.*diff-count-del">−3</);
+  assert.match(b, /diff-count-add">\+11</);
+  assert.doesNotMatch(b, /diff-count-del/);
+  assert.doesNotMatch(c, /diff-counts/);
+});
+
+test("折叠操作组按快照汇总直接与脚本内的编辑，展开时不重复显示", () => {
   const first = edit("a", 3, 2);
   const items = [
     { kind: "tool", message: first },

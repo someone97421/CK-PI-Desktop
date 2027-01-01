@@ -28,6 +28,7 @@
 - **数据与互操作**：默认业务目录 `~/.pi-desktop` 与原版共用，默认目录单实例锁临时沿用原版 `PI-Desktop` 路径是有意保留的互操作边界，勿改。当前 schema 46 / protocol 11。
 - **版本与构建**：统一走 `scripts/build.mjs`（北京时间日期版本）；`packages/shared/src/app-build.ts` 为生成文件禁止手改；构建产生的版本文件改动不自动提交。发布时线上匹配不到构建机且本机能构建目标架构，直接用同一源码提交和构建时间在本机打包，校验后上传，不反复排队。
 - **远控插件**：修改 `plugins/lan-remote-control` 提交前先跑 `npm --prefix plugins/lan-remote-control run pack`，随源码提交最新 `.piplug` 并清理旧包。
+- **Cloud / 桌面边界**：涉及云端、共享宿主或跨端插件时先读 [F011](docs/CLOUD-DECISIONS.md)。Cloud 新增独立无头宿主，不改桌面默认体验、原生能力、现有远控或打包依赖。共用业务只实现一次，差异收在宿主适配层；插件按能力适配，不移植桌宠、原生 CUA、Blender 等桌面专属能力。共享改动须覆盖原桌面路径，不能验证时明确标注；改变桌面行为须另行确认。
 
 ## 按需查阅文档
 

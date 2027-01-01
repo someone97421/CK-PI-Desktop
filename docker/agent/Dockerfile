@@ -68,6 +68,7 @@ COPY docker/agent/cloud-overlay/files/service/ /opt/cloud/files/
 ENV HOME=/data/home XDG_CONFIG_HOME=/data/home/.config \
     PI_DESKTOP_DATA_DIR=/data/home/.pi-desktop LANG=C.UTF-8 SHELL=/bin/bash \
     PI_DESKTOP_SEED_WORKSPACE=/data/workspace \
+    PI_DESKTOP_RESUME_SCHEDULE=1 \
     NPM_CONFIG_PREFIX=/data/env/node NPM_CONFIG_CACHE=/data/cache/npm \
     PIP_CACHE_DIR=/data/cache/pip UV_CACHE_DIR=/data/cache/uv
 RUN chmod 4755 /opt/agent/chrome-sandbox \

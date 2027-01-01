@@ -1,4 +1,4 @@
-import type { SubagentLiveSummary, UiMessage } from "@pi-desktop/shared";
+import type { MessageUsage, SubagentLiveSummary, UiMessage } from "@pi-desktop/shared";
 import { liveSubagentOutcome } from "./subagent-live";
 import type { AssistantActivityItem } from "./assistant-turns";
 import {
@@ -285,7 +285,15 @@ function readDelegationFailure(entry: unknown): DelegationFailure | null {
   return { code, message };
 }
 
-export type DelegationResult = Partial<DelegationFailure> & Pick<SubagentLiveSummary, "report" | "reportKind">;
+export type DelegationResult = Partial<DelegationFailure> & Pick<SubagentLiveSummary, "report" | "reportKind"> & {
+  usage?: MessageUsage;
+};
+
+function isExecutionUsage(value: unknown): value is MessageUsage {
+  const row = asRecord(value);
+  return typeof row?.inputTokens === "number" && typeof row.outputTokens === "number" &&
+    typeof row.totalTokens === "number" && (row.operations === undefined || Array.isArray(row.operations));
+}
 
 /** 同一执行的报告和错误可能来自不同回执，后到的状态行不应清空报告正文。 */
 export function collectDelegationResults(items: readonly AssistantActivityItem[]): ReadonlyMap<string, DelegationResult> {
@@ -296,10 +304,13 @@ export function collectDelegationResults(items: readonly AssistantActivityItem[]
     const failure = readDelegationFailure(record);
     const report = typeof record.report === "string" ? record.report.trim() : "";
     const kind = record.reportKind;
-    if (!failure && !report) return;
+    // 只取本次执行的结算账本；续跑的 cumulativeUsage 包含以前的执行。
+    const usage = record.phase === "finished" && isExecutionUsage(record.usage) ? record.usage : undefined;
+    if (!failure && !report && !usage) return;
     const previous = results.get(id);
     results.set(id, {
       ...previous,
+      ...(usage ? { usage } : {}),
       ...(failure && (failure.message || failure.code !== previous?.code) ? failure : {}),
       ...(report ? { report } : {}),
       ...(kind === "final" || kind === "partial" || kind === "diagnostic" ? { reportKind: kind } : {}),

@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { Fragment, memo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { AgentActivity, UiMessage } from "@pi-desktop/shared";
 import type { AssistantTurnPart } from "../../../lib/assistant-turns";
@@ -80,9 +80,12 @@ function partOwnsActivePart(
   return activeRow !== undefined && part.items.at(-1) === activeRow;
 }
 
+export type ReplyFooter = { messageId: string; content: ReactNode };
+
 type PartContext = {
   isActive: boolean;
   embedded: boolean;
+  replyFooter?: ReplyFooter;
   activePart?: AssistantTurnPart;
   runtimeActivity?: AgentActivity;
   turnDelegationStatuses: ReadonlyMap<string, SubagentOutcome>;
@@ -90,7 +93,7 @@ type PartContext = {
 };
 
 const TurnPartBlock = memo(function TurnPartBlock({
-  block, isActive, embedded, activePart, runtimeActivity,
+  block, isActive, embedded, activePart, runtimeActivity, replyFooter,
   turnDelegationStatuses, turnDelegationTimings,
 }: PartContext & { block: RenderBlock<AssistantTurnPart> }) {
   const { t } = useTranslation();
@@ -114,11 +117,13 @@ const TurnPartBlock = memo(function TurnPartBlock({
       <MessageRow message={part.message} isRunning={isActive} />
     </div>
   ) : (
-    <SmoothMessageBubble
-      key={part.message.id}
-      message={part.message}
-      streaming={isActive && part.message.status === "streaming"}
-    />
+    <Fragment key={part.message.id}>
+      <SmoothMessageBubble
+        message={part.message}
+        streaming={isActive && part.message.status === "streaming"}
+      />
+      {replyFooter?.messageId === part.message.id && replyFooter.content}
+    </Fragment>
   ))}</>;
 });
 
@@ -136,6 +141,7 @@ export const AssistantTurnParts = memo(function AssistantTurnParts({ parts, ...c
       block={block}
       isActive={context.isActive}
       embedded={context.embedded}
+      replyFooter={context.replyFooter}
       activePart={activePart}
       runtimeActivity={activePart ? context.runtimeActivity : undefined}
       turnDelegationStatuses={context.turnDelegationStatuses}

@@ -1,0 +1,10 @@
+/* 云端项目表单只有实例目录一种来源，复用原表单、主目录排序和提交逻辑。 */
+.project-create-dialog .project-create-dialog-source-section,
+.project-create-dialog-source[data-project-source="local"],
+.sidebar-menu-submenu-trigger[data-submenu-trigger="project-git"],
+.home-project-switcher-divider + .home-project-switcher-item,
+.settings-card-block:has(.cloud-no-startup),
+/* 快捷键按导航、智能体、原生窗口分组；不提供最后一组窗口命令。 */
+.shortcut-map > .shortcut-group:last-child {
+  display: none;
+}

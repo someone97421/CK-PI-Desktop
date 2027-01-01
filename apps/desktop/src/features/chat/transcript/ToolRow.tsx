@@ -4,6 +4,7 @@ import { SubagentGuidanceMessage } from "./SubagentGuidanceMessage";
 import { useChatSessionCapability } from "../../../hooks/use-chat-session-capability";
 import { SubagentStopButton } from "./SubagentStopButton";
 import { SubagentIssueNotice } from "./SubagentIssueNotice";
+import { ActivityChangeCounts } from "./ActivityChangeCounts";
 import { PlanHistoryCard } from "./PlanHistoryCard";
 import { planSubmission } from "../../../lib/plan-history";
 import { reviewChangeFromMessage } from "../../../lib/workspace-review";
@@ -446,7 +447,8 @@ function HostToolRow({
             {panelSelectionId ? <SubagentIssueNotice delegationId={panelSelectionId} outcome={outcome} /> : null}
             {activitySummary ? (
               <span className="subagent-topology-node-steps" title={activitySummary}>
-                {activitySummary}
+                <span>{activitySummary}</span>
+                {delegate && <ActivityChangeCounts items={delegate.items} />}
               </span>
             ) : null}
           </span>

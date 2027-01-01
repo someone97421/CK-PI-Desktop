@@ -34,6 +34,7 @@ import {
   resolveSubagentProviders,
   visionFromModelConfig,
   type RuntimeProviderConfig,
+  type VendorModelBinding,
   type UserSubagentDocument,
 } from "@pi-desktop/agent-runtime";
 
@@ -96,9 +97,13 @@ export type ModelCatalogPort = {
 export type HeadlessLaunchResolverOptions = {
   getHost: () => HostRpc | null;
   dataDir: string;
+  /** 多实例嵌入时，指令来自该实例的 HOME 而非启动服务的用户。 */
+  globalInstructionPath?: string;
   log: (level: "info" | "warn", message: string, data?: Record<string, unknown>) => void;
   /** Optional models.dev snapshot; without it every model runs on the generic transport shape. */
   catalog?: ModelCatalogPort;
+  /** 仅支持按请求解析账号凭据的宿主提供；启动参数不携带令牌。 */
+  resolveVendorBinding?: (providerId: string, modelId: string) => Promise<VendorModelBinding | undefined>;
 };
 
 const SESSION_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "omit"] as const;
@@ -121,8 +126,8 @@ function isHostUnavailable(error: unknown): boolean {
 /**
  * Launch resolution for a headless Host. It is the desktop's
  * `resolveAgentRuntimeLaunch` minus the surfaces a headless machine does not
- * have: no plugin tools, no user MCP relay, no plugin agents, no vendor OAuth
- * accounts. Everything else — provider rows and secrets, the effective
+ * have: no plugin tools, no user MCP relay, no plugin agents. Vendor accounts
+ * require an explicit host resolver. Everything else — provider rows and secrets, the effective
  * command shell, project instructions and memory, the user's skills and
  * subagent definitions — comes from the same host-core registries.
  */
@@ -202,9 +207,9 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
     return provider.models?.find((binding) => binding.id.trim().toLowerCase() === modelId.trim().toLowerCase());
   }
 
-  function effectiveModelConfig(provider: HostProviderRecord, modelId: string, baseUrl: string | undefined) {
+  function effectiveModelConfig(provider: HostProviderRecord, modelId: string, baseUrl: string | undefined, vendor?: VendorModelBinding) {
     const storedModel = bindingForModel(provider, modelId);
-    const resolvedLimits = resolveBindingLimits(catalogModelConfig(provider, modelId, baseUrl), storedModel);
+    const resolvedLimits = resolveBindingLimits(vendor?.modelConfig ?? catalogModelConfig(provider, modelId, baseUrl), storedModel);
     const modelConfig = modelConfigWithContextPercent(
       modelConfigWithBinding(resolvedLimits.catalogConfig, resolvedLimits.binding), storedModel?.contextWindowPercent,
     );
@@ -246,17 +251,20 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
     const provider =
       providers.providers.find((item) => item.id === requestedProviderId) ||
       providers.providers.find((item) => item.id === defaultProviderId) ||
-      providers.providers.find((item) => item.hasSecret || item.authKind === "none") ||
+      providers.providers.find((item) => item.hasSecret || item.authKind === "none" ||
+        (options.resolveVendorBinding && item.authKind === OAUTH_AUTH_KIND && item.hasOauth)) ||
       providers.providers[0];
     if (!provider) throw launchError("No provider configured", ErrorCodes.MODEL_NOT_CONFIGURED);
-    if (provider.authKind === OAUTH_AUTH_KIND) {
+    const isVendor = provider.authKind === OAUTH_AUTH_KIND;
+    if (isVendor && !options.resolveVendorBinding) {
       throw launchError(
         "Vendor account sign-in is not available on a headless host; configure an API key provider",
         ErrorCodes.MODEL_NOT_CONFIGURED,
       );
     }
-    const secretValue = provider.authKind === "none" ? undefined : await getSecret(provider.id);
-    if (!secretValue && provider.authKind !== "none") {
+    const needsKey = !isVendor && provider.authKind !== "none";
+    const secretValue = needsKey ? await getSecret(provider.id) : undefined;
+    if (!secretValue && needsKey) {
       throw launchError("Provider API key missing", ErrorCodes.PROVIDER_SECRET_MISSING);
     }
     const modelId =
@@ -266,7 +274,9 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
       provider.defaultModelId;
     if (!modelId) throw launchError("No model selected for provider", ErrorCodes.MODEL_NOT_CONFIGURED);
 
-    const { modelConfig, capabilities, storedModel } = effectiveModelConfig(provider, modelId, provider.baseUrl);
+    const vendor = isVendor ? await options.resolveVendorBinding?.(provider.id, modelId) : undefined;
+    if (isVendor && !vendor) throw launchError("账号未提供所选模型", ErrorCodes.MODEL_NOT_CONFIGURED);
+    const { modelConfig, capabilities, storedModel } = effectiveModelConfig(provider, modelId, provider.baseUrl, vendor);
     const thinkingLevel = clampThinkingLevel(
       capabilities,
       normalizeThinkingLevel(
@@ -278,7 +288,7 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
     );
     const projectPath =
       typeof session.projectPath === "string" && session.projectPath.trim() ? session.projectPath.trim() : undefined;
-    let projectInstructions = await loadInstructionChain(projectPath);
+    let projectInstructions = await loadInstructionChain(projectPath, undefined, options.globalInstructionPath);
     let projectMemory: string | undefined;
     if (projectPath) {
       try {
@@ -333,6 +343,13 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
       definitions: subagentCatalog.definitions,
       providers: allProviders,
       getSecret,
+      resolveVendorBinding: async (pinned, id) => {
+        const binding = await options.resolveVendorBinding?.(pinned.id, id);
+        const row = providers.providers.find(candidate => candidate.id === pinned.id);
+        if (!binding || !row) return undefined;
+        const effective = effectiveModelConfig(row, id, binding.baseUrl, binding);
+        return { ...binding, modelConfig: effective.modelConfig, ...effective.capabilities };
+      },
       resolveModel: async (pinned, pinnedModelId) => {
         const row = providers.providers.find((candidate) => candidate.id === pinned.id);
         const resolved = effectiveModelConfig(row ?? { ...pinned, models: [] }, pinnedModelId, pinned.baseUrl);
@@ -350,9 +367,13 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
           subagentModelKeys.push(key);
           continue;
         }
-        if (row.authKind === OAUTH_AUTH_KIND) continue;
+        const account = row.authKind === OAUTH_AUTH_KIND;
+        const bindingInfo = account ? await options.resolveVendorBinding?.(row.id, binding.id).catch(() => undefined) : undefined;
+        if (account && !bindingInfo) continue;
+        const baseUrl = bindingInfo?.baseUrl ?? row.baseUrl;
+        const apiStyle = bindingInfo?.apiStyle ?? row.apiStyle;
         let apiKey = "";
-        if (row.authKind !== "none") {
+        if (!account && row.authKind !== "none") {
           try {
             apiKey = (await getSecret(row.id)) ?? "";
           } catch {
@@ -360,16 +381,16 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
           }
           if (!apiKey) continue;
         }
-        const effective = effectiveModelConfig(row, binding.id, row.baseUrl);
+        const effective = effectiveModelConfig(row, binding.id, baseUrl, bindingInfo);
         subagentBindings.providers[key] = {
           id: row.id,
           name: row.name,
           ...(row.vendorKey ? { vendorKey: row.vendorKey } : {}),
-          ...(row.baseUrl ? { baseUrl: row.baseUrl } : {}),
+          ...(baseUrl ? { baseUrl } : {}),
           modelId: binding.id,
           apiKey,
           ...(row.authKind ? { authKind: row.authKind } : {}),
-          ...(row.apiStyle ? { apiStyle: row.apiStyle } : {}),
+          ...(apiStyle ? { apiStyle } : {}),
           ...optionalProviderHeaders(row.headers),
           supportsReasoning: effective.capabilities.supportsReasoning,
           supportedThinkingLevels: [...effective.capabilities.supportedThinkingLevels],
@@ -409,11 +430,11 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
           id: provider.id,
           name: provider.name,
           vendorKey: provider.vendorKey,
-          baseUrl: provider.baseUrl,
+          baseUrl: vendor?.baseUrl ?? provider.baseUrl,
           modelId,
           apiKey: secretValue || "",
           authKind: provider.authKind,
-          apiStyle: provider.apiStyle,
+          apiStyle: vendor?.apiStyle ?? provider.apiStyle,
           ...optionalProviderHeaders(provider.headers),
           supportsReasoning: capabilities.supportsReasoning,
           supportsVision: visionFromModelConfig(modelConfig),

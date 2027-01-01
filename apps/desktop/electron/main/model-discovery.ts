@@ -295,6 +295,7 @@ export type ModelListProbe = {
  * registered without sending credentials or a billable model request.
  */
 async function probeAnthropicMessagesEndpoint(opts: {
+  metadataFetch?: typeof fetchProviderMetadata;
   baseUrl: string;
   allowOrigin?: string;
   signal: AbortSignal;
@@ -306,7 +307,7 @@ async function probeAnthropicMessagesEndpoint(opts: {
   if (allowOrigin && originOf(requestUrl) !== allowOrigin) {
     throw new Error("message endpoint request refused: it left the configured origin");
   }
-  const response = await fetchProviderMetadata(requestUrl, {
+  const response = await (opts.metadataFetch ?? fetchProviderMetadata)(requestUrl, {
     method: "OPTIONS",
     signal: opts.signal,
     redirect: "manual",
@@ -335,6 +336,7 @@ export async function probeProviderEndpoint(opts: Parameters<typeof probeModelLi
     if (status !== 404 || discoveryStyle !== "anthropic_models") throw error;
     const fallback = await probeAnthropicMessagesEndpoint({
       baseUrl: opts.baseUrl,
+      metadataFetch: opts.metadataFetch,
       allowOrigin: opts.allowOrigin,
       signal: opts.signal ?? defaultTimeoutSignal(),
     });
@@ -359,6 +361,7 @@ function originOf(value: string): string | undefined {
  * `error.status` carries the HTTP status when there was one.
  */
 export async function probeModelList(opts: {
+  metadataFetch?: typeof fetchProviderMetadata;
   baseUrl: string;
   apiKey?: string;
   apiStyle?: string;
@@ -387,7 +390,7 @@ export async function probeModelList(opts: {
 
   let url = request.url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    const res = await fetchProviderMetadata(url, {
+    const res = await (opts.metadataFetch ?? fetchProviderMetadata)(url, {
       headers: request.headers,
       signal: responseSignal,
       // Never let fetch carry the credential to another origin on its own.

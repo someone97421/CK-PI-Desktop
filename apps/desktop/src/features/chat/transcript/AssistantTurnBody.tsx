@@ -10,7 +10,7 @@ import { resolveTranscriptDisplayMode } from "../../../lib/transcript-display-mo
 import { getAssistantTurnSummary, reuseReferences } from "../../../lib/transcript-summary";
 import { segmentTurnProcess } from "../../../lib/turn-process";
 import { useAppStore } from "../../../stores/app-store";
-import { AssistantTurnParts } from "./AssistantTurnParts";
+import { AssistantTurnParts, type ReplyFooter } from "./AssistantTurnParts";
 import { GeneratedImages } from "./GeneratedImages";
 import "./task-delivery.css";
 import { ToolRow } from "./ToolRow";
@@ -18,12 +18,15 @@ import { TurnProcess } from "./TurnProcess";
 
 export const AssistantTurnBody = memo(function AssistantTurnBody({
   entry, isActive, delegationsLive, runtimeActivity, outcome,
+  defaultProcessOpen, replyFooter,
 }: {
   entry: AssistantTurnEntry;
   isActive: boolean;
   delegationsLive?: boolean;
   runtimeActivity?: AgentActivity;
   outcome?: SubagentOutcome;
+  defaultProcessOpen?: boolean;
+  replyFooter?: ReplyFooter;
 }) {
   const task = entry.task;
   const settledTask = task && task.status !== "running" ? task : undefined;
@@ -72,7 +75,7 @@ export const AssistantTurnBody = memo(function AssistantTurnBody({
   const generatedImages = useMemo(() => tools.filter((message) => message.toolName === "GenerateImages")
     .map((message) => <GeneratedImages key={message.id} message={message} />), [tools]);
   const partContext = {
-    isActive: turnProcessActive, activePart, runtimeActivity,
+    isActive: turnProcessActive, activePart, runtimeActivity, replyFooter,
     turnDelegationStatuses, turnDelegationTimings, embedded: !task,
   };
 
@@ -84,6 +87,7 @@ export const AssistantTurnBody = memo(function AssistantTurnBody({
         turnId={entry.id} processParts={process} turnParts={entry.parts}
         modelMessages={entry.modelMessages}
         visibleSteps={visibleSteps} isActive={turnProcessActive}
+        defaultOpen={defaultProcessOpen}
         failed={summary.hasError || outcome === "failed" || outcome === "timed_out" || outcome === "denied"}
         stopped={summary.stopped || outcome === "stopped" || outcome === "aborted"} activity={runtimeActivity}
       >

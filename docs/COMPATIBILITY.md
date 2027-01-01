@@ -50,13 +50,14 @@
 | COMPAT-034 | 保留 | 内置终端切换到 PI-Terminal-CK | 2026-12-24 |
 | COMPAT-035 | 保留 | schema 44→46、共享目录归属和 Goal 定时恢复 | 2026-12-25 |
 | COMPAT-036 | 保留 | 自定义角色扩展、私有技能与供应商重试规则 | 2026-12-29 |
-| COMPAT-037 | 保留 | Cloud 实例休眠、定时唤醒与云 MCP | 2026-12-30 |
+| COMPAT-037 | 保留 | Cloud 实例休眠、定时唤醒与云 MCP | 2027-01-01 |
 
 ## 仍需跟踪
 
 ### COMPAT-037：Cloud 休眠与云 MCP
 
 - **保留，2026-12-30**。管理卷 `platform.json` 中已有实例缺少 `idleMinutes` 时按永不休眠处理；仅 `sleeping` 标记允许按需启动，缺少 `mcp` 时入口关闭。新实例默认 30 分钟。云端授权与桌面版分开，恢复时保留整个管理卷（含 `mcp.key`）。实例业务库 schema 不变。入口：[平台](../apps/cloud-manager/platform.mjs)、[网关](../apps/cloud-manager/mcp.mjs)。
+- **F011 候选，2027-01-01**。F010 构建注入的队列占用和 `goals.cloudActivity` 已移至共享实现；容器通过 `PI_DESKTOP_RESUME_SCHEDULE` 保留休眠前到期点，桌面默认仍重算。管理端接口及业务目录不变；独立 Chromium 使用 `home/.pi-desktop/chromium/profile`，不假定 Electron 登录态通用。仅用原卷副本测试；回退使用原镜像及原卷，不把测试副本反向覆盖。旧入口保留至 [F011 验收](CLOUD-DECISIONS.md) 完成。断言：[双实例恢复](../apps/cloud-server/server.test.mjs)、[浏览器](../apps/cloud-server/browser/browser.test.mjs)。
 - 旧助手镜像不支持活动探测与内部执行通道，探测失败不自动停止。需更新两个镜像并用原卷重建实例。回退前关闭云 MCP、撤销授权并唤醒休眠实例；旧版管理中心不处理定时唤醒。详细步骤见 [部署说明](../docker/README.md)。
 
 ### COMPAT-036：角色扩展、插件运行与重试规则

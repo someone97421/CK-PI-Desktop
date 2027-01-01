@@ -3277,23 +3277,39 @@
   overflow-wrap: anywhere;
 }
 
-.subagent-topology-node-summary,
-.subagent-topology-node-steps {
+.subagent-topology-node-summary {
+  display: -webkit-box;
+  min-width: 0;
+  margin-top: 4px;
   overflow: hidden;
   color: var(--ds-text-muted);
   font-size: var(--text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.subagent-topology-node-summary {
-  margin-top: 4px;
+  line-height: var(--leading-normal);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  word-break: break-word;
 }
 
 .subagent-topology-node-steps {
+  min-width: 0;
+  color: var(--ds-text-muted);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: var(--leading-normal);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
   margin-top: 3px;
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
+}
+
+.subagent-topology-node-steps > .diff-counts {
+  margin-inline-start: auto;
+  white-space: nowrap;
 }
 
 .subagent-topology-node > .tool-row-body,
@@ -4428,24 +4444,6 @@
   text-overflow: clip;
   white-space: normal;
   word-break: break-word;
-}
-.subagent-topology-node-summary {
-  display: -webkit-box;
-  min-width: 0;
-  line-height: var(--leading-normal);
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow-wrap: anywhere;
-  text-overflow: clip;
-  white-space: normal;
-  word-break: break-word;
-}
-.subagent-topology-node-steps {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  word-break: break-word;
-  line-height: var(--leading-normal);
 }
 /* ── Smooth streaming cursor and layout stabilization ── */
 

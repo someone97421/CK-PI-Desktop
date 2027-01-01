@@ -155,27 +155,27 @@ impl PluginManager {
 
     pub(crate) fn ensure_default_catalog(&self) -> Result<()> {
         let path = self.catalog_path();
+        // 无头宿主只初始化本地目录；网络刷新由插件市场显式发起。
+        let local_only = std::env::var_os("PI_DESKTOP_DEFER_MARKET").is_some();
         if path.exists() {
             // The snapshot may have been written by a build that could not read
             // the catalog's multi-word fields; replacing it is a one-time cost
             // and a no-op afterwards.
-            let _ = self.migrate_catalog_metadata();
+            if !local_only {
+                let _ = self.migrate_catalog_metadata();
+            }
             return Ok(());
         }
         // Prefer the official remote marketplace repo; fall back to bundled demos.
-        match self.refresh_catalog_from_remote(false) {
-            Ok(_) => Ok(()),
-            Err(remote_err) => {
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let catalog = built_in_catalog_at(&self.data_dir);
-                fs::write(&path, serde_json::to_string_pretty(&catalog)?)?;
-                self.materialize_local_package_urls(&catalog)?;
-                let _ = remote_err;
-                Ok(())
-            }
+        if !local_only && self.refresh_catalog_from_remote(false).is_ok() {
+            return Ok(());
         }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let catalog = built_in_catalog_at(&self.data_dir);
+        fs::write(&path, serde_json::to_string_pretty(&catalog)?)?;
+        self.materialize_local_package_urls(&catalog)
     }
 
     fn materialize_local_package_urls(&self, catalog: &MarketCatalogFile) -> Result<()> {

@@ -940,6 +940,33 @@ describe("SubagentTranscriptTab cross-turn running & ComposerToolbar StopAllButt
     return renderWithLocale(createElement(modules.SubagentTranscriptTab, { delegationId }), locale);
   }
 
+  test("子代理完成后保留正文、折叠工具，统计紧跟正文且只计算本次执行", () => {
+    const first = task("first", { delegationId: "d1", status: "completed", startedAt: 1000 });
+    const child = { parentToolCallId: "first", status: "complete", createdAt: "2026-11-05T03:00:00Z" };
+    const usage = { inputTokens: 100, outputTokens: 24, totalTokens: 124, modelCall: { durationMs: 2000 } };
+    const html = renderTab("d1", [first,
+      ...["a", "b"].map(id => ({ ...child, id, role: "tool", toolName: "Read", toolStatus: "success", content: "" })),
+      { ...child, id: "response", role: "assistant", content: "Finished editing.", modelId: "child-model",
+        usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 } },
+      { ...child, id: "receipt", role: "tool", toolName: "TaskExecution", toolStatus: "success", content: "",
+        toolResult: { details: { delegationId: "d1", phase: "finished", completedAt: 65000, status: "completed",
+          report: "Finished editing.", usage, cumulativeUsage: { ...usage, inputTokens: 975, totalTokens: 999 } } } },
+    ]);
+    assert.match(html, /class="turn-process open"/);
+    assert.match(html, /class="process-activity-body" hidden/);
+    assert.match(html, /Finished editing\.[\s\S]*message-meta-chip model[^>]*>child-model<[\s\S]*turn-usage-duration/);
+    assert.match(html, /turn-usage-speed">12[^<]*<[\s\S]*turn-usage-total">124<[\s\S]*process-activity-group/);
+    assert.equal(html.match(/turn-usage-capsule/g)?.length, 1);
+  });
+
+  test("缺少结算账本时按独立模型消息统计，不重复计算思考与正文，不提前显示运行中的统计", () => {
+    const reply = { id: "reply", role: "assistant", parentToolCallId: "first", status: "complete",
+      content: "Done.", thinking: "Checking", usage: { inputTokens: 40, outputTokens: 2, totalTokens: 42 } };
+    const render = status => renderTab("d1", [task("first", { delegationId: "d1", status }), reply]);
+    assert.match(render("completed"), /turn-usage-total">42</);
+    assert.doesNotMatch(render("running"), /turn-usage-capsule/);
+  });
+
   for (const status of ["stopped", "aborted"]) {
     test(`shows an explicit ${status} reason without treating it as execution failure`, () => {
       const error = { code: "DELEGATION_ABORTED", message: "Parent turn ended." };

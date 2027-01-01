@@ -29,6 +29,7 @@ import { useAppStore } from "../../../stores/app-store";
 import { usageCostText } from "../context-usage/usage-cost-text";
 
 type Phase = "closed" | "pending" | "open" | "grace" | "exiting";
+const usagePane = ".subagent-transcript-tab, .main-pane";
 
 type CompositionSegment = {
   key: "cache" | "input" | "output" | "write";
@@ -72,7 +73,7 @@ function CompositionBar({ breakdown }: { breakdown: TurnUsageBreakdown }) {
  *
  * The popover is pointer-open rather than click-toggled, so it leaves a short
  * grace window while the pointer crosses the gap between the capsule and the
- * panel. It portals to the body and clamps to `.main-pane` for the same reason
+ * panel. It portals to the body and clamps to the owning pane for the same reason
  * as the composer context inspector: the work panel's native surfaces compose
  * above every renderer layer.
  */
@@ -161,7 +162,7 @@ export function TurnUsageCapsule({
     const trigger = triggerRef.current;
     if (!trigger) return;
     const next = placeTurnUsage(trigger.getBoundingClientRect(),
-      trigger.closest(".main-pane")?.getBoundingClientRect() ?? null,
+      trigger.closest(usagePane)?.getBoundingClientRect() ?? null,
       { width: window.innerWidth, height: window.innerHeight });
     if (next) setPosition(next);
     else dismiss();
@@ -170,7 +171,7 @@ export function TurnUsageCapsule({
   useLayoutEffect(() => {
     if (!mounted) return;
     updatePosition();
-    const pane = triggerRef.current?.closest(".main-pane");
+    const pane = triggerRef.current?.closest(usagePane);
     const observer = new ResizeObserver(updatePosition);
     if (pane) observer.observe(pane);
     const handleViewportChange = (event: Event) => {

@@ -214,6 +214,22 @@ pub(super) async fn handle(
             }
             return Ok(json!({ "continue": result.continue_run }));
         }
+        "goals.cloudActivity" => {
+            let (goal, busy): (Option<i64>, bool) = st.db.conn().query_row(
+                "SELECT (SELECT MIN(next_due_at) FROM session_goal_state WHERE status = 'active'),
+                        EXISTS(SELECT 1 FROM task_runs WHERE status = 'running') OR
+                        EXISTS(SELECT 1 FROM mode_runs WHERE state = 'running' OR active_turn_id IS NOT NULL)",
+                [], |row| Ok((row.get(0)?, row.get(1)?)),
+            ).map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            let next = crate::scheduled::list_tasks(&st.db)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
+                .into_iter()
+                .filter(|task| task.enabled && task.schedule.is_some() && task.cadence != "manual")
+                .filter_map(|task| task.next_run_at.as_deref().map(crate::db::ts_to_ms))
+                .chain(goal)
+                .min();
+            return Ok(json!({ "busy": busy, "nextWakeAt": next }));
+        }
         "goals.due" => {
             // Read-only: Main polls this from its existing tick and owns the
             // dispatch, so nothing is announced here.

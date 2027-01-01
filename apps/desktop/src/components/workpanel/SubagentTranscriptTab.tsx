@@ -7,7 +7,8 @@ import { CompactionRow } from "../../features/chat/transcript/CompactionRow";
 import { CompactionDisclosureProvider } from "../../features/chat/transcript/compaction-disclosure";
 import { CollapsibleUserText } from "../../features/chat/transcript/CollapsibleUserText";
 import { TranscriptDisclosureProvider } from "../../features/chat/transcript/disclosure";
-import { delegateAgentName } from "../../features/chat/transcript/model";
+import { delegateAgentName, delegateModelId } from "../../features/chat/transcript/model";
+import { MessageMeta } from "../../features/chat/transcript/shared";
 import { SubagentDetail, SubagentFailureCard } from "../../features/chat/transcript/SubagentDetail";
 import { SubagentGuidanceMessage } from "../../features/chat/transcript/SubagentGuidanceMessage";
 import { SubagentSupervision, useSubagentExecution } from "../../features/chat/transcript/SubagentSupervision";
@@ -19,7 +20,7 @@ import { DisclosureAnchorContext } from "../../lib/disclosure-anchor-context";
 import { delegationIdForMessage, type SubagentPanelSelection } from "../../lib/subagent-panel";
 import { collectDelegationResults, collectDelegationStatuses, collectDelegationTimings, subagentOutcome } from "../../lib/subagent-topology";
 import { useLiveSubagentIndex } from "../../features/chat/subagents/live-subagents-store";
-import { buildSubagentTranscript } from "../../lib/subagent-transcript";
+import { buildSubagentTranscript, subagentReplyUsage } from "../../lib/subagent-transcript";
 import { TranscriptSearchContext } from "../../lib/transcript-search-context";
 import { SlotSessionProvider } from "../../plugins/renderer-slots/use-slots";
 import { useAppStore } from "../../stores/app-store";
@@ -149,7 +150,15 @@ function SubagentTranscriptSurface({ sessionId, delegationId, selection }: Props
                   const failure = code || message ? { code, message } : undefined;
                   const report = details?.report ?? live?.report;
                   const reportKind = details?.reportKind ?? live?.reportKind;
-                  const inReply = report && turn.rows.some(row => row.kind === "answer" && row.message.content.trim() === report.trim());
+                  const answer = turn.messages.findLast(row => row.role === "assistant" && row.content.trim()
+                    && (!report || row.content.trim() === report.trim()));
+                  const separateReport = report && report !== message && !answer;
+                  const meta = turnOutcome !== "running" && turnOutcome !== "unconfirmed" && (answer || separateReport)
+                    ? <MessageMeta modelId={answer?.modelId || delegateModelId(turn.call)} responseModelId={answer?.responseModelId}
+                        {...subagentReplyUsage(turn, turnOutcome, timings.get(id), details?.usage)} />
+                    : null;
+                  // 结算回执可能排在正文之后，统计跟随答复而不是最后一条工具。
+                  const replyFooter = answer && meta ? { messageId: answer.id, content: meta } : undefined;
                   const showFailure = failure && turnOutcome !== "completed" && turnOutcome !== "running"
                     && !turn.rows.some(({ kind, message }) => kind === "answer" && message.error?.code === failure.code
                       && (!failure.message || message.error.message.trim() === failure.message));
@@ -172,15 +181,17 @@ function SubagentTranscriptSurface({ sessionId, delegationId, selection }: Props
                         <div className="message-row assistant assistant-turn" key={`reply-${item.entry.id}`}>
                           <div className="message-col">
                             <AssistantTurnBody entry={item.entry} outcome={item === lastReply ? turnOutcome : undefined}
+                              defaultProcessOpen replyFooter={replyFooter}
                               isActive={turnActive && item === turn.timeline.at(-1)} />
                           </div>
                         </div>
                       ))}
                       <SubagentIssueNotice delegationId={id} outcome={turnOutcome} />
-                      {report && report !== message && (!inReply || reportKind === "partial") ? (
+                      {report && report !== message && (!answer || reportKind === "partial") ? (
                         <div className="subagent-result">
                           {reportKind === "partial" ? <strong>{t("chat.subagentPartialOutput")}</strong> : null}
-                          {!inReply ? <div dir="auto" className="subagent-result-body selectable">{report}</div> : null}
+                          {separateReport ? <div dir="auto" className="subagent-result-body selectable">{report}</div> : null}
+                          {separateReport ? meta : null}
                         </div>
                       ) : null}
                       {showFailure ? <SubagentFailureCard outcome={turnOutcome} failure={failure} /> : null}

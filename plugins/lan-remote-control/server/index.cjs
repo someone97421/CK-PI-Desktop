@@ -153,6 +153,8 @@ function createRemoteServer(options = {}) {
     browseRoute = null,
     sidepanelVoice = null,
     localOperations = {},
+    upgradeRoutes = null,
+    replacesDevice = null,
     rendererUpload = null,
     rendererResource = null,
     rendererFile = null,
@@ -515,6 +517,8 @@ function createRemoteServer(options = {}) {
       rejectUpgrade(socket, 400, "INVALID_PARAMS");
       return;
     }
+    const upgrade = upgradeRoutes?.get(url.pathname);
+    if (upgrade) return upgrade(req, socket, head);
     if (isCanvasRequest(url)) return pluginViews.upgradeCanvas(req, socket, head, url);
     const extension = browse && url.pathname === "/browse/extension";
     if (!extension && url.pathname !== WS_PATH) {
@@ -574,6 +578,14 @@ function createRemoteServer(options = {}) {
       if (!valid || generation !== loginGeneration || state.devices.revision !== authRevision || state.phase !== "running") {
         httpHelpers.sendError(res, 401, "UNAUTHORIZED", "账号或密码错误，或登录已失效");
         return;
+      }
+      if (replacesDevice) {
+        for (const device of state.devices.list()) {
+          if (replacesDevice(body.value.name, device.name)) await revokeDevice(device.deviceId);
+        }
+        if (generation !== loginGeneration || state.phase !== "running") {
+          return httpHelpers.sendError(res, 401, "UNAUTHORIZED", "登录已失效");
+        }
       }
       const result = state.devices.add({ name: body.value.name, remoteAddress: address, userAgent: req.headers["user-agent"] });
       if (!result.ok) { httpHelpers.sendError(res, statusForCode(result.code), result.code, result.message); return; }

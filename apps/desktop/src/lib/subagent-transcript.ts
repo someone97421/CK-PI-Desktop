@@ -1,4 +1,9 @@
-import { checkpointGeneration, estimateSummaryTokens, type ContextCompactionMark, type UiMessage } from "@pi-desktop/shared";
+import {
+  checkpointGeneration, estimateSummaryTokens, summarizeMessageUsage, summarizeStreamRate, summarizeUsageByModel,
+  type ContextCompactionMark, type MessageUsage, type UiMessage,
+} from "@pi-desktop/shared";
+import type { RequestUsage } from "./request-usage-history";
+import type { SubagentOutcome, SubagentTiming } from "./subagent-topology";
 import { subagentGuidance } from "./subagent-guidance";
 import { buildDelegationReply, messageThinking, type SubagentRunItem } from "./assistant-turns";
 import { delegationIdForMessage } from "./subagent-panel";
@@ -11,6 +16,28 @@ type SubagentTranscriptTurn = {
   rows: SubagentRunItem[];
   messages: UiMessage[];
 };
+
+export function subagentReplyUsage(
+  turn: SubagentTranscriptTurn, outcome: Exclude<SubagentOutcome, "running" | "unconfirmed">,
+  timing?: SubagentTiming, receipt?: MessageUsage,
+): RequestUsage {
+  const rate = receipt && summarizeStreamRate([{
+    id: turn.call.id, createdAt: turn.call.createdAt, role: "assistant", content: "", usage: receipt,
+  }]);
+  // 缺少结算数据时，用本次调用的原始模型消息补齐，避免重复累计拆出的思考和回答行。
+  const messages = rate ? [] : turn.messages.filter(row => row.role === "assistant" && !row.nestedParentToolCallId)
+    .map(row => ({ ...row, parentToolCallId: undefined }));
+  const usage = receipt ?? summarizeMessageUsage(messages);
+  const { startedAt, completedAt } = timing ?? {};
+  const durationMs = startedAt !== undefined && completedAt !== undefined && completedAt >= startedAt
+    ? completedAt - startedAt : undefined;
+  const status = outcome === "completed" ? "completed"
+    : outcome === "stopped" || outcome === "aborted" ? "aborted" : "failed";
+  return {
+    usage, usageByModel: summarizeUsageByModel(usage), streamRate: rate ?? summarizeStreamRate(messages),
+    taskSegments: [{ status, durationMs, tokens: usage?.totalTokens }],
+  };
+}
 
 export function delegateTaskDescription(call: UiMessage): string {
   const args = call.toolArgs;

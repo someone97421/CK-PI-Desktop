@@ -54,13 +54,13 @@ export const BUILTIN_PLUGIN_SOURCES = [
   },
 ];
 
-export async function prepareBuiltinPlugins(root, resources = join(root, "apps/desktop/resources/plugins")) {
+export async function prepareBuiltinPlugins(root, resources = join(root, "apps/desktop/resources/plugins"), sources = BUILTIN_PLUGIN_SOURCES) {
   const require = createRequire(join(root, "plugins/lan-remote-control/package.json"));
   const { build } = require("esbuild");
   const scratch = process.env.PI_SCRATCH_DIR || tmpdir();
   await mkdir(scratch, { recursive: true });
   const staging = await mkdtemp(join(scratch, "builtin-plugins-"));
-  const supported = BUILTIN_PLUGIN_SOURCES.filter((plugin) => plugin.supported !== false);
+  const supported = sources.filter((plugin) => plugin.supported !== false);
   try {
     for (const plugin of supported) {
       const source = join(root, "plugins", plugin.directory);
@@ -101,7 +101,7 @@ export async function prepareBuiltinPlugins(root, resources = join(root, "apps/d
       }
     }
     await mkdir(resources, { recursive: true });
-    for (const plugin of BUILTIN_PLUGIN_SOURCES) {
+    for (const plugin of sources) {
       const destination = join(resources, plugin.id);
       await rm(destination, { recursive: true, force: true });
       if (plugin.supported === false) continue;

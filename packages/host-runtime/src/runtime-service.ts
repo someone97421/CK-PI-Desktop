@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { RuntimePort, TurnStartRequest, TurnSteerRequest } from "@pi-desktop/agent-host";
+import { mediaCapabilitiesForProvider, type RuntimePromptAttachment } from "@pi-desktop/agent-runtime";
 import {
   ErrorCodes,
   compactionRecordId,
@@ -8,6 +9,8 @@ import {
   type AgentEventEnvelope,
   type AgentStatus,
   type AskToolResolution,
+  type MediaInputCapabilities,
+  type MessageAttachment,
   type Risk,
   type UiMessage,
 } from "@pi-desktop/shared";
@@ -60,6 +63,12 @@ export type RuntimeLogger = (
   data?: Record<string, unknown>,
 ) => void;
 
+type PreparedAttachments = {
+  content: string;
+  messages: MessageAttachment[];
+  attachments: RuntimePromptAttachment[];
+};
+
 export type RuntimeServiceOptions = {
   getHost: () => RuntimeHostLink | null;
   getSidecar: () => RuntimeSidecarLink | null;
@@ -75,6 +84,14 @@ export type RuntimeServiceOptions = {
     content: string;
     projectPath?: string;
   }) => Promise<{ content: string; command?: string } | null>;
+  /** 历史消息只保存引用，模型输入可包含媒体或补充的文件路径。 */
+  prepareAttachments?: (input: {
+    sessionId: string;
+    projectPath?: string;
+    content: string;
+    attachments: NonNullable<TurnStartRequest["attachments"]>;
+    capabilities: MediaInputCapabilities;
+  }) => Promise<PreparedAttachments>;
   checkpointIntervalMs?: number;
   /** Durable transcript append queue for a headless Host with a data directory. */
   persistencePath?: string;
@@ -257,6 +274,12 @@ export class RuntimeService implements RuntimePort {
     return () => this.turnEndListeners.delete(listener);
   }
 
+  /** 休眠检查必须包括首个事件之前的准备和最后一个事件之后的持久化。 */
+  hasPendingWork(): boolean {
+    return this.activeTurns.size > 0 || this.turnFinalizations.size > 0 ||
+      this.sessionOperations.size > 0 || this.pendingWrites() > 0;
+  }
+
   /** Transcript rows still waiting for host-core. */
   pendingWrites(): number {
     return this.events.pendingWrites();
@@ -281,7 +304,7 @@ export class RuntimeService implements RuntimePort {
     if (sessionId.startsWith("native-pi:")) {
       throw typedError("Native Pi sessions are not available on a headless host", "NATIVE_PI_UNSUPPORTED");
     }
-    if (request.attachments?.length) {
+    if (request.attachments?.length && !this.options.prepareAttachments) {
       throw typedError("Prompt attachments are not supported by the headless runtime yet", ErrorCodes.INVALID_ARGUMENT);
     }
     const dispatchId = sessionMessageIdForPrompt(request);
@@ -350,7 +373,16 @@ export class RuntimeService implements RuntimePort {
       status: "complete",
       ...(command ? { command } : {}),
     };
+    let prepared: PreparedAttachments | undefined;
     try {
+      if (request.attachments?.length && this.options.prepareAttachments) {
+        const { provider } = launch.sidecarParams;
+        prepared = await this.options.prepareAttachments({
+          sessionId, projectPath: launch.projectPath, content, attachments: request.attachments,
+          capabilities: { ...mediaCapabilitiesForProvider(provider), supportsVision: provider.supportsVision },
+        });
+        userMessage.attachments = prepared.messages;
+      }
       await host.call("session.appendMessage", { sessionId, message: userMessage, turnId });
     } catch (error) {
       await this.finishTurn(sessionId, "error", errorCodeOf(error), { turnId });
@@ -368,10 +400,10 @@ export class RuntimeService implements RuntimePort {
         // The host-created durable turn is the approval identity used by
         // Rust. The runtime must not replace it with a provider-local UUID.
         turnId,
-        content,
+        content: prepared?.content ?? content,
         ...(request.immediateSend ? { immediateSend: true } : {}),
         ...(sessionMessage ? { sessionMessage: sessionMessage.origin } : {}),
-        attachments: [],
+        attachments: prepared?.attachments ?? [],
         userMessageId: userMessage.id,
       });
     } catch (error) {
@@ -407,7 +439,9 @@ export class RuntimeService implements RuntimePort {
           return { accepted: false };
         }
       }
-      await sidecar.call("agent.steeringContext", { sessionId, expectedTurnId: request.turnId });
+      const context = await sidecar.call<MediaInputCapabilities & { projectPath?: string }>(
+        "agent.steeringContext", { sessionId, expectedTurnId: request.turnId },
+      );
       const detail = await host.call<{ session?: { messages?: UiMessage[] } }>("session.get", {
         id: sessionId,
         ...SESSION_METADATA_WINDOW,
@@ -423,13 +457,22 @@ export class RuntimeService implements RuntimePort {
         createdAt: new Date(this.now()).toISOString(),
         steering: true,
       };
+      let prepared: PreparedAttachments | undefined;
+      if (request.attachments?.length && this.options.prepareAttachments) {
+        prepared = await this.options.prepareAttachments({
+          sessionId, projectPath: context.projectPath, content: request.content,
+          attachments: request.attachments, capabilities: context,
+        });
+        if (!this.isTurnDispatchable(sessionId, request.turnId)) return { accepted: false };
+        message.attachments = prepared.messages;
+      }
       steerSent = true;
       const result = await sidecar.call<{ accepted?: boolean }>("agent.steer", {
         sessionId,
         expectedTurnId: request.turnId,
         message,
-        content: request.content,
-        attachments: [],
+        content: prepared?.content ?? request.content,
+        attachments: prepared?.attachments ?? [],
       });
       return { accepted: result?.accepted !== false };
     } catch (error) {
