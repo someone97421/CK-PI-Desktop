@@ -1,4 +1,5 @@
 import { createPower } from './power.mjs';
+import { dependencyLibrary } from './dependencies.mjs';
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -45,6 +46,8 @@ export async function platform(dir, engine, admin, password) {
   }
   const { users, instances, proxies } = data;
   const power = createPower(engine, instances, save);
+  const shared = await engine.sharedDirectory?.();
+  const dependencies = shared && await dependencyLibrary(shared, engine, instances);
   const user = id => byId(users, id);
   function instance(me, id) {
     const item = byId(instances, id);
@@ -88,6 +91,11 @@ export async function platform(dir, engine, admin, password) {
   async function change(me, action, input, revoke) {
     const admin = () => check(me.admin, '需要管理员操作', 403);
     const { id } = input;
+    if (action === 'dependencies') {
+      admin();
+      check(dependencies, '未挂载公共依赖卷，请更新管理中心的 Compose 配置', 503);
+      return dependencies(input);
+    }
     if (action === 'user' || action === 'delete-user') {
       admin();
       const item = user(id);

@@ -7,12 +7,12 @@ function json(res, body, status = 200) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(body));
 }
-async function read(req) {
+async function read(req, limit = 1024 * 1024) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    check(size <= 1024 * 1024, '请求内容过大', 413);
+    check(size <= limit, '请求内容过大', 413);
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString();
@@ -138,7 +138,13 @@ export function gateway(platform, origin, assets, openDevice = device) {
     }
     check(path.startsWith('/api/') && req.method === 'POST', '未找到入口', 404);
     check(req.headers.origin === origin.origin && req.headers['content-type']?.split(';')[0] === 'application/json', '请求来源无效', 403);
-    const input = JSON.parse(await read(req));
+    // 带完整间接依赖的锁文件可能超过普通表单大小；先校验管理员会话。
+    const deps = path === '/api/dependencies';
+    if (deps) {
+      check(live(session), '请登录', 401);
+      check(session.me.admin, '需要管理员操作', 403);
+    }
+    const input = JSON.parse(await read(req, deps ? 32 * 1024 * 1024 : undefined));
     check(input && typeof input === 'object' && !Array.isArray(input), '请求格式无效');
     const action = path.slice(5);
     if (action === 'login') {

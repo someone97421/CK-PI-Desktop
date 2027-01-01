@@ -73,10 +73,15 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     chromium chromium-sandbox fonts-noto-cjk fonts-noto-color-emoji fonts-liberation \
     ca-certificates curl git openssh-client python3 python3-venv python-is-python3 ripgrep procps tini tzdata \
     && rm -rf /var/lib/apt/lists/*
+RUN python3 -m venv /opt/uv && /opt/uv/bin/pip install --no-cache-dir uv \
+    && ln -s /opt/uv/bin/uv /usr/local/bin/uv
 COPY --parents --from=production-deps /src/./node_modules /src/./packages/*/node_modules \
     /src/./plugins/lan-remote-control/node_modules /opt/agent/
 COPY --from=build /app/ /opt/agent/
 COPY --chmod=755 docker/headless/entrypoint.sh /usr/local/bin/agent-entrypoint
+COPY --chmod=644 docker/agent/environment/build-deps.py /opt/cloud/build-deps.py
+COPY --chmod=755 docker/agent/environment/node /opt/ck-tools/bin/node
+COPY --chmod=644 docker/agent/environment/resolve.mjs /opt/ck-tools/resolve.mjs
 COPY --chmod=644 docker/agent/environment/profile.sh /etc/profile.d/zz-cloud-env.sh
 ENV HOME=/data/home XDG_CONFIG_HOME=/data/home/.config \
     PI_DESKTOP_DATA_DIR=/data/home/.pi-desktop LANG=C.UTF-8 SHELL=/bin/bash \

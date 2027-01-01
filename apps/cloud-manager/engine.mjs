@@ -41,6 +41,49 @@ function owned(agent, resource) {
 }
 const inspect = async agent => owned(agent, await docker('GET', `${path(agent)}/json`, null, true));
 
+const sharedTarget = '/opt/ck-shared';
+const buildLabel = 'xyz.someone97421.cloud.dependency-build';
+let sharedVolume;
+export async function sharedDirectory() {
+  const self = await docker('GET', `/containers/${hostname()}/json`);
+  const mount = self.Mounts.find(m => m.Destination === '/var/lib/ck-shared' && m.Type === 'volume' && m.RW);
+  sharedVolume = mount?.Name;
+  return mount?.Destination;
+}
+
+function sharedMount(subpath, target, readOnly) {
+  return { Type: 'volume', Source: sharedVolume, Target: target, ReadOnly: readOnly,
+    VolumeOptions: { NoCopy: true, Subpath: subpath } };
+}
+
+// 使用与实例相同的解释器和系统库，只授予本次暂存目录，不经过助手入口。
+export async function buildDependencies(id, stagingDir) {
+  await chown(stagingDir, 1000, 1000);
+  const dir = `${sharedTarget}/releases/${id}`;
+  const { Id } = await docker('POST', `/containers/create?name=ck-deps-${id}`, {
+    Image: process.env.CLOUD_AGENT_IMAGE, Labels: { [buildLabel]: id }, User: '1000:1000',
+    Entrypoint: ['/usr/bin/python3', '-I', '-u', '/opt/cloud/build-deps.py'], Cmd: [], WorkingDir: dir, Tty: true,
+    Env: ['HOME=/tmp', 'NPM_CONFIG_PREFIX=/tmp/npm', 'NPM_CONFIG_CACHE=/tmp/npm-cache',
+      'PIP_CACHE_DIR=/tmp/pip', 'UV_CACHE_DIR=/tmp/uv'],
+    HostConfig: { Mounts: [sharedMount(`staging/${id}`, dir, false)],
+      LogConfig: { Type: 'json-file', Config: { 'max-size': '2m', 'max-file': '1' } } },
+  });
+  await docker('POST', `/containers/${Id}/start`);
+}
+
+export async function dependencyBuild(id, remove = false) {
+  const container = await docker('GET', `/containers/ck-deps-${id}/json`, null, true);
+  if (!container) return null;
+  if (container.Config.Labels?.[buildLabel] !== id) throw new Error('同名容器不属于该构建');
+  const base = `/containers/${container.Id}`;
+  if (remove) return docker('DELETE', `${base}?v=1`);
+  const { Running, ExitCode, Status, OOMKilled } = container.State;
+  const log = Status === 'created' ? '' : (await docker('GET', `${base}/logs?stdout=1&stderr=1&tail=120`))
+    .toString().replaceAll('\r', '').replace(/(\w+:\/\/)[^/\s]+@/g, '$1***@').slice(-16000);
+  return { running: Running, ok: Status === 'exited' && ExitCode === 0, log,
+    error: OOMKilled ? '构建内存不足' : Status === 'created' ? '未能启动构建容器' : `构建退出码 ${ExitCode}` };
+}
+
 // 管理中心和 Docker 守护进程看到同一目录的不同路径。未指定宿主机目录时沿用普通命名卷。
 const instancesDir = process.env.CLOUD_INSTANCES_DIR;
 function instanceDir(agent) {
@@ -93,7 +136,8 @@ export async function start(agent) {
       HostConfig: {
         NetworkMode: net(agent), ShmSize: 1024 ** 3,
         SecurityOpt: ['seccomp=' + readFileSync(new URL('./chromium-seccomp.json', import.meta.url), 'utf8')],
-        Mounts: [{ Type: 'volume', Source: volume(agent), Target: '/data' }],
+        Mounts: [{ Type: 'volume', Source: volume(agent), Target: '/data' },
+          ...(sharedVolume ? [sharedMount('public', sharedTarget, true)] : [])],
         RestartPolicy: { Name: 'unless-stopped' },
         LogConfig: { Type: 'json-file', Config: { 'max-size': '10m', 'max-file': '3' } },
       },
@@ -131,12 +175,22 @@ export function ready(agent) {
     .then(async r => r.ok && (await r.json()).result?.passwordConfigured).catch(() => false);
 }
 
+const mounted = current => current.Mounts.some(m => m.Destination === sharedTarget && m.Name === sharedVolume && !m.RW);
+export async function sharedRelease(agent, current) {
+  current ??= await inspect(agent);
+  if (!current?.State.Running || !mounted(current)) return null;
+  const result = await control(agent, 'shared-release', {});
+  if (result.id !== null && typeof result.id !== 'string') throw new Error('无法确认实例公共库版本');
+  return result.id;
+}
+
 const samples = new Map();
 export async function status(agent) {
   const current = await inspect(agent);
   if (!current) return { status: 'missing' };
   const state = current.State;
-  if (!state.Running) return { status: state.ExitCode ? 'error' : 'stopped', error: state.ExitCode ? `退出码 ${state.ExitCode}` : '' };
+  const sharedMounted = sharedVolume ? mounted(current) : undefined;
+  if (!state.Running) return { sharedMounted, sharedRelease: null, status: state.ExitCode ? 'error' : 'stopped', error: state.ExitCode ? `退出码 ${state.ExitCode}` : '' };
   const [stats, healthy] = await Promise.all([
     docker('GET', `${path(agent)}/stats?stream=false&one-shot=true`),
     ready(agent),
@@ -146,9 +200,10 @@ export async function status(agent) {
   samples.set(agent.id, now);
   const elapsed = now.system_cpu_usage - prev?.system_cpu_usage;
   const used = now.cpu_usage.total_usage - prev?.cpu_usage.total_usage;
+  const release = healthy && sharedMounted ? await sharedRelease(agent, current).catch(() => undefined) : null;
   const cpu = elapsed > 0 && used >= 0 ? Math.round(1000 * used / elapsed * (now.online_cpus || 1)) / 10 : null;
   const stalled = !healthy && Date.now() - Date.parse(state.StartedAt) > 120000;
-  return { cpu, memory: stats.memory_stats.usage, status: healthy ? 'running' : stalled ? 'error' : 'starting',
+  return { sharedMounted, sharedRelease: release, cpu, memory: stats.memory_stats.usage, status: healthy ? 'running' : stalled ? 'error' : 'starting',
     error: stalled ? '助手远控未就绪，请查看日志' : '' };
 }
 
@@ -166,7 +221,7 @@ export async function logs(agent) {
 
 export async function control(agent, action, body) {
   const response = await fetch(`http://${host(agent)}:7879/${action}`, {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(action === 'diagnose' ? 90000 : 20000),
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(action === 'diagnose' ? 90000 : action === 'shared-release' ? 2000 : 20000),
     headers: { authorization: `Bearer ${agent.secret}`, 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });

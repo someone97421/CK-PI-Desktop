@@ -10,6 +10,10 @@ const login = $('#login');
 const dialog = $('dialog');
 const editor = $('#editor');
 const list = $('#list');
+const dependencyTab = el('button','btn btn-ghost','公共依赖');
+dependencyTab.dataset.tab = 'dependencies';
+dependencyTab.hidden = true;
+$('nav').append(dependencyTab);
 const tabs = document.querySelectorAll('[data-tab]');
 const probes = new Map();
 const statusNames = { running:'运行中', sleeping:'休眠中', stopped:'已停止', missing:'容器已移除', starting:'启动中', error:'异常' };
@@ -19,6 +23,7 @@ let tab = 'instances';
 let busy = false;
 let poll;
 let toastTimer;
+let dependencies;
 
 // 所有外部文本均通过 DOM 文本节点或表单值呈现。
 function el(tag, className, ...children) {
@@ -50,6 +55,7 @@ function notify(text, persistent = false) {
 function signedOut(message = '') {
   state = null;
   tab = 'instances';
+  dependencies = null;
   probes.clear();
   dialog.close();
   list.replaceChildren();
@@ -119,6 +125,10 @@ async function refresh(autoEnter = false, signal) {
   $('#console').hidden = false;
   $('#time').textContent = `${clock()} 更新`;
   if (changed) render(first);
+  if (tab === 'dependencies') {
+    const data = await api('dependencies',{op:'status'},signal);
+    if (data && !signal?.aborted && tab === 'dependencies') dependencies.update(data);
+  }
   if (autoEnter && !next.me.admin && next.instances.length === 1 && canEnter(next.instances[0])
       && new URLSearchParams(location.search).get('manage') !== '1') {
     await enter(next.instances[0]);
@@ -303,8 +313,12 @@ async function diagnostics(item) {
   failures.push(...info.warnings);
   if (!info.python) failures.push('Python 虚拟环境未激活');
   if (info.free < 1024 ** 3) failures.push('磁盘可用空间不足 1 GiB');
+  const shared = info.shared;
+  if (shared?.warning) failures.push(shared.warning);
+  const sharedTitle = `公共依赖 · ${shared?.id || '未启用'}`;
   const report = [info.system, `${info.arch} · ${info.version} · ${info.activeTimezone}`, `Python: ${info.python || '未激活'}`,
     ...failures, ...info.tools.map(t => `${t.name}: ${t.version || '不可用'}`),
+    ...(shared ? [sharedTitle, ...shared.packages.map(pkg => `${pkg.kind} ${pkg.name} ${pkg.version} · ${packageSource(pkg)}`)] : []),
     ...dirs.map(([p,ok]) => `${p}: ${ok ? '可写' : '不可写'}`),
     ...Object.entries(info.storage).map(([k,v]) => `${k}: ${memory(v)}`), `可用: ${memory(info.free)}`].join('\n');
   const copy = button('复制诊断结果', async node => {
@@ -319,6 +333,7 @@ async function diagnostics(item) {
     box(failures.length ? 'error' : 'probe', failures.join('；') || '工具可用，工作目录可写'),
     group('存储分布', Object.entries(info.storage).map(([k,v]) => stat(k,memory(v)))),
     box('actions',clear,copy,button('重新检测', node => run(node, () => diagnostics(item), '检测中…'))),
+    ...(shared ? [el('details','',el('summary','',`${sharedTitle} · ${shared.packages.length} 个包`),packageList(shared.packages,true))] : []),
     el('details','',el('summary','','工具版本与目录'),hint(`Python · ${info.python || '未激活'}`),
       group('工具',info.tools.map(t => stat(t.name,t.version || '不可用'))),
       group('目录',dirs.map(([p,ok]) => stat(p,ok ? '可写' : '不可写')))),
@@ -453,6 +468,10 @@ function instanceCard(item) {
       stat('默认线路',routeName(routes.default)),stat('浏览器',routeName(routes.browser)),stat('模型',routeName(routes.model)),
       stat('自动休眠',item.idleMinutes ? `空闲 ${item.idleMinutes} 分钟` : '永不')));
   if (item.nextWakeAt != null) card.querySelector('.stats').append(stat('下次唤醒',new Date(item.nextWakeAt).toLocaleString('zh-CN')));
+  if (running) card.querySelector('.stats').append(stat('公共依赖',item.sharedRelease === undefined ? '状态未知' : item.sharedRelease || '未启用'));
+  if (state.me.admin && item.sharedMounted === false && status !== 'missing') {
+    card.append(hint('此容器未挂载公共依赖。请先「移除容器」保留数据，再启动实例。请勿选择「销毁数据」。'));
+  }
   if (item.error) card.append(box('error',`最近错误：${item.error}`));
   const actions = box('actions',button('自动休眠', () => editIdle(item)),button('云 MCP', node => run(node, () => manageMcp(item),'读取中…')),
     button('网络线路', () => editRoutes(item)),probeControl(item,true));
@@ -490,23 +509,246 @@ function proxyCard(proxy) {
   return el('article','panel-card',box('row',box('',box('badges',el('h3','',proxy.name),el('span','badge badge-neutral',proxy.scheme)),hint(scope)),actions));
 }
 
+function packageSource(pkg) {
+  const origin = {shared:'公共库',private:'实例私有',missing:'未找到'}[pkg.source];
+  return pkg.actual ? `${origin} · ${pkg.actual}` : origin;
+}
+
+function packageList(packages, diagnostic = false) {
+  if (!packages.length) return hint('暂无安装包');
+  const search = Object.assign(el('input','field-input'),{type:'search',placeholder:'搜索包名、版本或 CLI'});
+  search.setAttribute('aria-label',search.placeholder);
+  search.onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) event.preventDefault(); };
+  const kind = select('类型','kind',[['','全部'],['python','Python'],['node','Node']],'');
+  const scope = select('依赖','scope',[['','全部'],['direct','直接'],['indirect','间接'],['cli','含 CLI']],'');
+  const rows = box('package-rows');
+  const count = hint('');
+  count.setAttribute('role','status');
+  function filter() {
+    const text = search.value.trim().toLowerCase();
+    const type = kind.lastChild.value;
+    const mode = scope.lastChild.value;
+    const matches = packages.filter(pkg => (!type || pkg.kind === type) &&
+      (!mode || (mode === 'cli' ? pkg.commands.length : pkg.direct === (mode === 'direct'))) &&
+      [pkg.name,pkg.version,...pkg.commands,pkg.actual || ''].some(value => value.toLowerCase().includes(text)));
+    count.textContent = `${matches.length} / ${packages.length} 个包`;
+    rows.replaceChildren(...matches.map(pkg => {
+      const entry = box('package-row',box('',el('strong','',pkg.name),' ',pkg.version),
+        hint(`${pkg.kind === 'node' ? 'Node' : 'Python'} · ${pkg.direct ? '直接' : '间接'}`),
+        hint(pkg.commands.length ? `CLI · ${pkg.commands.join('、')}` : ''));
+      if (diagnostic) entry.append(el('span',pkg.source === 'missing' ? 'error' : '',packageSource(pkg)));
+      return entry;
+    }));
+    if (!matches.length) rows.append(hint('没有符合条件的安装包'));
+    rows.scrollTop = 0;
+  }
+  search.oninput = kind.onchange = scope.onchange = filter;
+  filter();
+  return box('',box('actions package-filter',search,kind,scope,count),rows);
+}
+
+function exportManifest({id,manifest}) {
+  return button('导出清单',trigger => run(trigger,async () => {
+    const files = await api('dependencies',{op:'locks',id});
+    if (!files) return;
+    const link = el('a','');
+    link.download = `dependencies-${id}.json`;
+    link.href = URL.createObjectURL(new Blob([JSON.stringify({manifest,files},null,2)],{type:'application/json'}));
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href),1000);
+  },'导出中…'));
+}
+
+// 编辑器独立于状态轮询，关闭后保留本次登录的草稿和附件。
+function dependencyCenter() {
+  const summary = box('actions');
+  const currentCard = el('article','panel-card');
+  const history = box('release-list');
+  const panel = box('release-list',currentCard,el('h2','','版本历史'),history);
+  currentCard.hidden = true;
+  let activeId;
+  const edit = button('编辑构建清单',trigger => {
+    if (dirty || !activeId) openDraft();
+    else loadDraft(trigger,activeId);
+  },'primary');
+  const python = Object.assign(el('textarea','field-textarea'),{rows:5,spellcheck:false,placeholder:'requests==2.32.3\nrich'});
+  const node = Object.assign(el('textarea','field-textarea'),{rows:5,spellcheck:false,placeholder:'lodash@4.17.21\ntypescript'});
+  const names = ['requirements.txt','pyproject.toml','requirements.lock','uv.lock','package.json','package-lock.json'];
+  const picker = Object.assign(el('input',''),{type:'file',multiple:true,hidden:true,accept:'.txt,.toml,.lock,.json'});
+  const filesView = box('release-list');
+  const origin = hint('新清单');
+  let files = {};
+  let dirty = false;
+  python.oninput = node.oninput = () => { dirty = true; };
+  function showFiles() {
+    filesView.replaceChildren(...Object.keys(files).map(name => {
+      const remove = button('移除',() => { delete files[name]; dirty = true; showFiles(); },'danger');
+      remove.setAttribute('aria-label',`移除 ${name}`);
+      return box('row',name,remove);
+    }));
+  }
+  const upload = button('添加文件',() => picker.click());
+  picker.onchange = () => {
+    const selected = Array.from(picker.files);
+    picker.value = '';
+    if (!selected.length) return;
+    run(upload,async () => {
+      const chosen = selected.map(file => file.name);
+      if (selected.length === 1 && /^dependencies-.*\.json$/i.test(chosen[0])) {
+        const data = JSON.parse(await selected[0].text());
+        if (!data.files || !Object.entries(data.files).every(([name,text]) => names.includes(name) && typeof text === 'string')) {
+          throw new Error('公共依赖清单格式无效');
+        }
+        if (!confirm('用导出的锁定清单替换当前草稿？')) return;
+        fill({python:'',node:'',files:data.files});
+        dirty = true;
+        return;
+      }
+      const unknown = chosen.find(name => !names.includes(name));
+      if (unknown) throw new Error(`不支持的文件：${unknown}`);
+      if (new Set(chosen).size !== chosen.length) throw new Error('所选文件重名，请分别选择。');
+      if (chosen.some(name => Object.hasOwn(files,name)) && !confirm('替换清单中已有的同名附件？')) return;
+      const entries = await Promise.all(selected.map(async file => [file.name,await file.text()]));
+      files = {...files,...Object.fromEntries(entries)};
+      dirty = true;
+      showFiles();
+    },'读取中…');
+  };
+  function fill(source,id) {
+    python.value = source.python;
+    node.value = source.node;
+    files = source.files;
+    origin.textContent = id ? `基于 ${id}` : '新清单';
+    dirty = false;
+    showFiles();
+  }
+  function openDraft() {
+    const reset = button('清空清单',() => {
+      if (confirm('清空当前草稿与附件？已构建的版本不受影响。')) fill({python:'',node:'',files:{}});
+    });
+    modal('编辑构建清单',[box('row',origin,reset),hint('每行一个包，可批量粘贴。修改版本更新，删除条目卸载；附件中的依赖请修改原文件后重新添加。'),
+      box('dependency-inputs',el('label','','Python',python),el('label','','Node',node)),
+      box('actions',upload,picker,hint('可多选：'+names.join('、')+'，或单选导出的 dependencies-*.json')),filesView,
+      hint('构建生成独立版本，成功后需手动发布。关闭后保留草稿，重新加载网页或退出登录会清空。')],async () => {
+        const source = {python:python.value,node:node.value,files};
+        if (await change({op:'build',source},'已提交构建，请查看版本历史')) {
+          dirty = false;
+          dialog.close();
+          history.scrollIntoView({block:'start'});
+        }
+      },'构建新版本');
+  }
+  async function loadDraft(trigger,id) {
+    if (dirty && !confirm(`用 ${id} 的清单替换未提交的草稿和附件？`)) return;
+    let source;
+    await run(trigger,async () => { source = await api('dependencies',{op:'source',id}); },'载入中…');
+    if (source) { fill(source,id); openDraft(); }
+  }
+  function load(id) { return button('载入编辑',trigger => loadDraft(trigger,id)); }
+  async function change(request,message) {
+    const data = await api('dependencies',request);
+    if (!data) return false;
+    update(data);
+    notify(message);
+    return true;
+  }
+  const effect = '仅在实例下次启动时生效。';
+  function publish(id,label) {
+    return button(label,trigger => {
+      if (confirm(`确定${label}${id ? ` ${id}` : ''}？${effect}`)) {
+        run(trigger,() => change({op:'publish',id},`${label}成功，${effect}`));
+      }
+    },id ? 'primary' : '');
+  }
+  function manifestInfo(manifest) {
+    return hint(`${manifest.arch} · Python ${manifest.python} · Node ${manifest.nodeVersion}（ABI ${manifest.nodeAbi}） · ${manifest.packages.length} 个包 · ${memory(manifest.bytes)}`);
+  }
+  function releaseCard(release,active,usage) {
+    const {id,status,manifest,createdAt,log,error} = release;
+    const current = id === active?.id;
+    const [badge,text] = {building:['warning','构建中'],ready:['success','构建成功'],failed:['error','构建失败']}[status];
+    const header = box('badges',el('h3','',id),el('span',`badge badge-${badge}`,current ? '已发布' : text));
+    const actions = box('actions',load(id));
+    if (manifest) actions.append(button('查看清单',() => modal(`安装清单 · ${id}`,[manifestInfo(manifest),packageList(manifest.packages),
+      exportManifest(release)])));
+    if (!current && status === 'ready') actions.append(publish(id,active && active.createdAt > createdAt ? '回滚至此版本' : '发布'));
+    if (!current && status !== 'building' && !usage) actions.append(button('清理版本',trigger => {
+      if (confirm(`永久删除未使用的版本 ${id} 及其构建清单？`)) run(trigger,() => change({op:'delete',id},'版本已清理'));
+    },'danger'));
+    const card = el('article','panel-card',box('row',header,actions),box('row',
+      hint(`${new Date(createdAt).toLocaleString('zh-CN')} · ${usage} 个实例使用中`),manifest ? manifestInfo(manifest) : ''));
+    if (error) card.append(box('error',error));
+    const logs = el('details','',el('summary','','构建日志'),el('pre','',log || '暂无日志'));
+    logs.open = status === 'building';
+    logs.dataset.release = id;
+    card.append(logs);
+    return card;
+  }
+  let previous;
+  function update({current,releases}) {
+    activeId = current;
+    const mounted = state.instances.map(instance => instance.sharedRelease);
+    const signature = JSON.stringify([current,releases,mounted]);
+    if (signature === previous) return;
+    previous = signature;
+    const active = releases.find(release => release.id === current);
+    const bytes = releases.reduce((sum,r) => sum + (r.manifest?.bytes ?? 0),0);
+    const inProgress = releases.filter(r => r.status === 'building').length;
+    summary.replaceChildren(`共 ${releases.length} 个版本 · 总占用 ${memory(bytes)}`,hint(`发布、回滚或取消发布${effect}`));
+    if (inProgress) summary.prepend(el('span','badge badge-warning',`${inProgress} 个构建中`));
+    if (currentCard.hidden || currentCard.dataset.release !== (current || '')) {
+      currentCard.hidden = false;
+      currentCard.dataset.release = current || '';
+      currentCard.replaceChildren(el('h2','','当前发布 · '+(current || '暂无')));
+      if (active?.manifest) currentCard.append(manifestInfo(active.manifest),packageList(active.manifest.packages),
+        box('actions',load(current),exportManifest(active),publish(null,'取消发布')));
+      else currentCard.append(hint('编辑构建清单，或从版本历史中发布已构建成功的版本。'));
+    }
+    const previousLogs = new Map(Array.from(history.querySelectorAll('details'),logs => [logs.dataset.release,{
+      open:logs.open, scrollTop:logs.lastChild.scrollTop, focused:logs.firstChild === document.activeElement
+    }]));
+    history.replaceChildren(...releases.map(release => releaseCard(release,active,mounted.filter(id => id === release.id).length)));
+    for (const logs of history.querySelectorAll('details')) {
+      const old = previousLogs.get(logs.dataset.release);
+      if (!old) continue;
+      logs.open = old.open;
+      logs.lastChild.scrollTop = old.scrollTop;
+      if (old.focused) logs.firstChild.focus({preventScroll:true});
+    }
+    if (!releases.length) history.append(box('empty','暂无构建记录'));
+  }
+  return {panel,summary,edit,update};
+}
+
 function render(animate = false) {
   const {me, instances, users, proxies} = state;
-  if (tab === 'users' && !me.admin) tab = 'instances';
+  const adminTab = name => name === 'users' || name === 'dependencies';
+  if (!me.admin) {
+    dependencies = null;
+    if (adminTab(tab)) tab = 'instances';
+  }
   $('#identity').textContent = me.name + (me.admin ? ' · 管理员' : '');
   for (const node of tabs) {
-    node.hidden = node.dataset.tab === 'users' && !me.admin;
+    node.hidden = adminTab(node.dataset.tab) && !me.admin;
     if (node.dataset.tab === tab) {
       node.setAttribute('aria-current','page');
       $('#title').textContent = node.textContent;
     } else node.removeAttribute('aria-current');
   }
+  if (tab === 'dependencies' && dependencies?.panel.isConnected) return;
   const tools = $('#tools');
   tools.replaceChildren();
   const summary = $('#summary');
   summary.replaceChildren();
   const count = (label,n) => summary.append(el('span','',label,el('b','',n)));
   let empty, card;
+  if (tab === 'dependencies') {
+    dependencies ??= dependencyCenter();
+    list.replaceChildren(dependencies.panel);
+    tools.append(dependencies.edit);
+    summary.append(dependencies.summary);
+    return;
+  }
   if (tab === 'instances') {
     card = instanceCard;
     empty = me.admin ? '暂无实例，点击「新建实例」开始。' : '还没有实例，请联系管理员分配。';
@@ -544,8 +786,11 @@ function render(animate = false) {
 
 for (const node of tabs) node.onclick = () => {
   if (node.dataset.tab !== tab) {
+    poll?.abort();
+    $('#failure').textContent = '';
     tab = node.dataset.tab;
     render(true);
+    if (tab === 'dependencies') $('#refresh').click();
   }
 };
 $('#refresh').onclick = event => run(event.currentTarget, () => refresh(), '刷新中…');
@@ -574,7 +819,9 @@ run(signIn, () => refresh(true), '正在连接…');
 
 // 键盘操作和表单编辑期间保留焦点与未保存的输入。
 setInterval(async () => {
-  if (!state || busy || dialog.open || document.hidden || poll || list.contains(document.activeElement) || $('#tools').contains(document.activeElement)) return;
+  if (!state || busy || dialog.open || document.hidden || poll) return;
+  const focused = document.activeElement;
+  if (tab === 'dependencies' ? list.contains(focused) && focused.matches('button') : list.contains(focused) || $('#tools').contains(focused)) return;
   poll = new AbortController();
   try {
     await refresh(false, poll.signal);

@@ -79,6 +79,19 @@ dialog:has(.environment,.mcp) { width:min(680px,94%) }
 footer { justify-content:flex-end; padding-top:6px }
 pre { background:var(--ds-bg-primary); font:var(--text-md)/var(--leading-prose) var(--font-mono); padding:16px; border-radius:var(--radius-sm); white-space:pre-wrap; max-height:54dvh; overflow:auto }
 #toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); padding:10px 16px; background:var(--ds-bg-elevated-opaque); border-radius:var(--radius-md); box-shadow:var(--ds-shadow-dialog); width:max-content; max-width:92% }
+.release-list,.dependency-inputs { display:grid; gap:12px }
+.release-list:empty { display:none }
+.release-list summary { cursor:pointer; color:var(--ds-text-secondary) }
+.release-list pre { margin-top:8px; max-height:32dvh }
+dialog:has(.dependency-inputs,.package-filter) { width:min(760px,94%) }
+.dependency-inputs { grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr)) }
+.dependency-inputs textarea { font-family:var(--font-mono) }
+.package-filter input { flex:1 1 200px }
+.package-filter label { display:flex; align-items:center; white-space:nowrap }
+.package-filter select { width:auto }
+.package-rows { margin-top:12px; max-height:36dvh; overflow:auto; scrollbar-gutter:stable }
+.package-row { display:grid; grid-template-columns:2fr 1fr 2fr; gap:4px 12px; align-items:baseline; padding-block:8px; border-top:1px solid var(--ds-border-subtle); font-size:var(--text-md) }
+.package-row > span { grid-column:1/-1 }
 @media(max-width:920px) {
   nav { order:3; width:100% }
   .bar { gap:10px }
@@ -88,8 +101,12 @@ pre { background:var(--ds-bg-primary); font:var(--text-md)/var(--leading-prose) 
   article { padding:16px }
   .bar,.account { gap:6px }
   .account { margin-left:auto }
-  nav { gap:4px }
-  nav button { flex:1; padding-inline:4px }
+  nav { gap:4px; flex-wrap:wrap }
+  nav button.btn { flex:1 0 auto; padding-inline:4px }
+  .package-filter input { flex-basis:100% }
+  .package-row { grid-template-columns:1fr auto }
+  .package-row small:last-of-type { grid-column:1/-1 }
+  .package-row small:empty { display:none }
   .stats { gap:8px 16px }
   input,textarea,select { font-size:var(--text-lg) }
   #time { display:none }

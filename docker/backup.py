@@ -11,6 +11,7 @@ from pathlib import Path
 IMAGE = os.environ.get('CLOUD_MANAGER_IMAGE') or 'this-is-a-agent-cloud-manager:local'
 LABEL = 'xyz.someone97421.cloud.instance'
 MANAGER = 'ck-cloud_manager-data'
+SHARED = 'ck-cloud_shared-deps'
 
 
 def docker(*args, **kw):
@@ -21,8 +22,10 @@ def output(*args):
     return docker(*args, stdout=subprocess.PIPE).stdout.decode().strip()
 
 
-def volumes(platform):
+def volumes(platform, shared):
     result = {MANAGER: {'com.docker.compose.project': 'ck-cloud', 'com.docker.compose.volume': 'manager-data'}}
+    if shared:
+        result[SHARED] = {'com.docker.compose.project': 'ck-cloud', 'com.docker.compose.volume': 'shared-deps'}
     for item in platform['instances']:
         key = item['id']
         if not re.fullmatch('[a-f0-9]{24}', key):
@@ -49,7 +52,7 @@ def backup(dest):
     if MANAGER not in existing:
         raise ValueError('未找到默认 Compose 管理卷')
     platform = json.loads(output(*helper(MANAGER, True), 'cat', '/volume/platform.json'))
-    sources = volumes(platform)
+    sources = volumes(platform, SHARED in existing)
     for name, labels in sources.items():
         if name not in existing:
             raise ValueError(f'缺少数据卷：{name}')
@@ -75,7 +78,7 @@ def restore(src):
         metadata = tar.getmember('./platform.json')
         if not metadata.isfile():
             raise ValueError('备份缺少平台数据')
-        targets = volumes(json.load(tar.extractfile(metadata)))
+        targets = volumes(json.load(tar.extractfile(metadata)), SHARED in checksums)
     if set(checksums) != set(targets):
         raise ValueError('备份清单和平台记录不一致')
     for name in targets:

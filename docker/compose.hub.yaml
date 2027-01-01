@@ -15,6 +15,7 @@ services:
       - "${CLOUD_BIND:-127.0.0.1:8787}:8787"
     volumes:
       - manager-data:/var/lib/ck-cloud
+      - shared-deps:/var/lib/ck-shared
       - /var/run/docker.sock:/var/run/docker.sock
   # 仅用于预拉镜像，助手实例由管理中心创建。
   agent-image:
@@ -22,3 +23,5 @@ services:
     image: *agent-image
 volumes:
   manager-data:
+  shared-deps:
+    name: ck-cloud_shared-deps

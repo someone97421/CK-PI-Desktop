@@ -1,0 +1,12 @@
+#!/bin/sh
+# 只在实例命令行追加模块查找路径，不改变管理中心、宿主和打包工具的运行环境。
+# 终端插件可能只转交 PATH；从同一份启动快照取版本，不跟随发布指针。
+IFS= read -r CK_SHARED_RELEASE < /data/env/shared-release || exec /usr/local/bin/node "$@"
+[ -n "$CK_SHARED_RELEASE" ] || exec /usr/local/bin/node "$@"
+export CK_SHARED_RELEASE
+roots="/data/env/node/lib/node_modules:/opt/ck-shared/releases/$CK_SHARED_RELEASE/node/node_modules"
+case ":${NODE_PATH:-}:" in
+  *":$roots:"*) ;;
+  *) export NODE_PATH="${NODE_PATH:+$NODE_PATH:}$roots" ;;
+esac
+exec /usr/local/bin/node --import /opt/ck-tools/resolve.mjs "$@"

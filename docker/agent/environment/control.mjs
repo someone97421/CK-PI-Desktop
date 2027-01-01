@@ -85,22 +85,96 @@ async function ensureVenv(directory, minor) {
   }
 }
 
+const SHARED = '/opt/ck-shared';
+const releaseDir = id => `${SHARED}/releases/${id}`;
+const manifest = id => fs.readFile(`${releaseDir(id)}/manifest.json`, 'utf8').then(JSON.parse);
+
+// 只在启动时读取一次发布指针。默认 venv 本身的包先于 .pth 中的目录，项目 .venv 不受影响。
+async function activateShared(pythonBin, minor) {
+  let id = '', warning = '';
+  try {
+    const pointer = await fs.readFile(`${SHARED}/current.json`, 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    const selected = pointer && JSON.parse(pointer).id;
+    if (selected) {
+      if (!/^v[0-9a-f]{12}$/.test(selected)) throw new Error('公共依赖版本号无效');
+      const m = await manifest(selected);
+      if (m.arch !== process.arch || m.nodeAbi !== process.versions.modules || m.python !== minor) {
+        throw new Error(`公共依赖 ${selected} 与当前架构或解释器不兼容，请管理员重新构建`);
+      }
+      if (!pythonBin && m.packages.some(p => p.kind === 'python')) throw new Error('实例 Python 环境无法加载公共依赖');
+      id = selected;
+    }
+  } catch (error) { warning = `公共库未启用：${error.message}`; }
+  if (pythonBin) {
+    const file = path.join(pythonBin, '..', 'lib', `python${minor}`, 'site-packages', 'zz-ck-cloud-shared.pth');
+    if (id) {
+      await fs.writeFile(file + '.new', `${releaseDir(id)}/python\n`);
+      await fs.rename(file + '.new', file);
+    } else await fs.rm(file, { force: true });
+  }
+  await fs.writeFile(`${ENV}/shared-release`, `${id}\n`);
+  if (warning) console.warn(`[cloud-env] ${warning}`);
+  return { id, warning, paths: id ? ['/opt/ck-tools/bin', `${releaseDir(id)}/python/bin`, `${releaseDir(id)}/node/node_modules/.bin`] : [] };
+}
+
+async function sharedStatus() {
+  const id = process.env.CK_SHARED_RELEASE || null;
+  if (!id) return { id, packages: [], warning: process.env.CK_SHARED_WARNING };
+  const root = releaseDir(id);
+  try {
+    const { packages } = await manifest(id);
+    const node = new Map();
+    const python = new Map();
+    if (packages.some(pkg => pkg.kind === 'python')) {
+      const code = `import importlib.metadata as m,json,re
+print(json.dumps([(re.sub('[-_.]+','-',d.name).lower(), d.version, str(d.locate_file(''))) for d in m.distributions() if d.name]))`;
+      const result = await run(path.join(process.env.VIRTUAL_ENV, 'bin/python'), ['-I', '-c', code]);
+      for (const [name, version, location] of JSON.parse(result.stdout)) {
+        if (!python.has(name)) python.set(name, { actual: version, source: location === root + '/python' ? 'shared' : 'private' });
+      }
+    }
+    for (const pkg of packages) {
+      if (pkg.kind !== 'node' || pkg.nested) continue;
+      const suffix = `node_modules/${pkg.name}/package.json`;
+      for (const [source, dir] of [['private', `${NPM_PREFIX}/lib`], ['shared', `${root}/node`]]) {
+        try {
+          const { version } = JSON.parse(await fs.readFile(path.join(dir, suffix), 'utf8'));
+          node.set(pkg.name, { source, actual: String(version) });
+          break;
+        } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      }
+    }
+    return { id, packages: packages.map(pkg => {
+      if (pkg.nested) return { ...pkg, source: 'shared' };
+      const installed = (pkg.kind === 'python' ? python : node).get(pkg.name);
+      return { ...pkg, source: 'missing', ...installed };
+    }) };
+  } catch { return { id, packages: [], warning: '无法读取公共依赖，请检查安装清单和实例环境' }; }
+}
+
 export async function startupEnvironment() {
   for (const dir of [`${ENV}/bin`, `${NPM_PREFIX}/bin`, '/data/cache/npm', '/data/cache/pip', '/data/cache/uv']) {
     await fs.mkdir(dir, { recursive: true });
   }
   try { await fs.access(CONFIG); }
   catch (error) { if (error?.code !== 'ENOENT') throw error; await saveConfig(defaultConfig()); }
-  const saved = await readConfig(); // 损坏配置由 startup.mjs 记录并使用安全默认启动，不静默覆盖文件
+  const saved = await readConfig().catch(error => {
+    console.warn(`[cloud-env] ${error.message}，使用默认设置，不覆盖原文件`);
+    return defaultConfig();
+  });
   const minor = (await run('/usr/bin/python3', ['-I', '-c', MINOR_CODE])).stdout.trim();
   const pythonBin = await ensureVenv(`${ENV}/python`, minor) || await ensureVenv(`${ENV}/python-${minor}`, minor);
+  const shared = await activateShared(pythonBin, minor);
   const managed = new Set(['', `${ENV}/bin`, `${NPM_PREFIX}/bin`]);
   const base = (process.env.PATH || SYSTEM_PATH).split(':').filter((item) => !managed.has(item)
     && !/^\/data\/env\/python(?:-[\d.]+)?\/bin$/.test(item));
-  const pathValue = [...new Set([...(pythonBin ? [pythonBin] : []), `${ENV}/bin`, `${NPM_PREFIX}/bin`, ...base])].join(':');
+  const pathValue = [...new Set([...(pythonBin ? [pythonBin] : []), `${ENV}/bin`, `${NPM_PREFIX}/bin`, ...shared.paths, ...base])].join(':');
   await fs.writeFile(`${ENV}/path`, `${pathValue}\n`, { mode: 0o644 });
   return {
     ...saved.variables, PATH: pathValue, TZ: saved.timezone,
+    CK_SHARED_RELEASE: shared.id, CK_SHARED_WARNING: shared.warning,
     ...(pythonBin && { VIRTUAL_ENV: path.dirname(pythonBin) }),
     NPM_CONFIG_PREFIX: NPM_PREFIX, NPM_CONFIG_CACHE: '/data/cache/npm',
     PIP_CACHE_DIR: '/data/cache/pip', UV_CACHE_DIR: '/data/cache/uv',
@@ -159,7 +233,7 @@ async function diagnose() {
   const home = process.env.HOME || '/data/home';
   const legacy = path.join(home, 'Downloads');
   const warnings = [];
-  const [rows, tools, system, stat, writable, saved] = await Promise.all([
+  const [rows, tools, system, stat, writable, saved, shared] = await Promise.all([
     duRows(warnings),
     probeTools(), systemName(),
     fs.statfs('/data'),
@@ -170,6 +244,7 @@ async function diagnose() {
       warnings.push(error.message + '。当前显示默认值，保存将替换损坏的配置。');
       return defaultConfig();
     }),
+    sharedStatus(),
   ]);
   const sizes = new Map(rows.map(([p, bytes]) => [path.resolve(p), bytes]));
   const size = (p) => sizes.get(p) || 0;
@@ -182,7 +257,7 @@ async function diagnose() {
   storage.其他 = Math.max(0, size('/data') - Object.values(storage).reduce((a, b) => a + b, 0));
   return {
     system, arch: process.arch, activeTimezone: process.env.TZ, python: process.env.VIRTUAL_ENV,
-    warnings,
+    warnings, shared,
     timezone: saved.timezone, variables: saved.variables, tools, storage,
     free: Math.max(0, Number(stat.bavail) * Number(stat.bsize)),
     writable: Object.fromEntries(writable),
@@ -191,6 +266,10 @@ async function diagnose() {
 }
 
 export async function environment(action, body = {}) {
+  if (action === 'shared-release') {
+    if (process.env.CK_SHARED_RELEASE === undefined) throw new Error('实例环境初始化未完成');
+    return { id: process.env.CK_SHARED_RELEASE || null };
+  }
   if (action === 'diagnose') return diagnose();
   if (action === 'configure') {
     if (!plain(body)) throw new Error('configure 入参必须是对象');

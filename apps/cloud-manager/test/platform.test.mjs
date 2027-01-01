@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { platform, random } from '../platform.mjs';
+import { dependencyLibrary } from '../dependencies.mjs';
 import { gateway } from '../gateway.mjs';
 import { cloudMcp } from '../mcp.mjs';
 
@@ -33,6 +34,7 @@ test('用户只见本人实例；移除重建保留身份；有实例的账号�
   assert.equal((await app.state(a)).instances.length, 1);
   assert.equal((await app.state(b)).instances.length, 2);
   await assert.rejects(change(a, 'stop', two), /未找到实例/);
+  await assert.rejects(change(a, 'dependencies', { op: 'build' }), /管理员/);
   await assert.rejects(change(a, 'delete-instance', one), /管理员/);
   await assert.rejects(change(admin, 'delete-user', a), /转移/);
   await change(admin, 'remove', one);
@@ -172,4 +174,63 @@ test('云 MCP 不为鉴权、工具发现和心跳启动实例；并发业务只
   await app.change(admin, 'instance', { id: item.id, name: item.name, ownerId: b.id }, connector.invalidate);
   await assert.rejects(rpc('ping'), /未开放/);
   assert.deepEqual((await connector.panel(item, { channel: 'mcp.status' })).keys, []);
+});
+
+test('公共依赖：构建与发布分离，重启保留清单，回滚不清理在用版本', async t => {
+  const root = mkdtempSync(join(process.env.PI_SCRATCH_DIR || tmpdir(), 'shared-deps-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = { python: 'example', node: '', files: {} };
+  const instance = { name: '助手', version: null };
+  const manifest = { arch: process.arch, python: '3.11', nodeAbi: process.versions.modules,
+    nodeVersion: process.version, packages: [], bytes: 42 };
+  const jobs = new Map();
+  const engine = {
+    async buildDependencies(id, dir) {
+      const input = join(dir, 'request.json');
+      assert.deepEqual(JSON.parse(readFileSync(input)), source);
+      rmSync(input);
+      writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest));
+      writeFileSync(join(dir, 'requirements.lock'), 'example==1');
+      jobs.set(id, { result: Promise.withResolvers(), done: Promise.withResolvers() });
+    },
+    async dependencyBuild(id, remove) {
+      const job = jobs.get(id);
+      if (remove) return job.done.resolve();
+      return job.result.promise;
+    },
+    sharedRelease: async item => item.version,
+  };
+  let call = await dependencyLibrary(root, engine, [instance]);
+  const publish = id => call({ op: 'publish', id });
+  const clean = id => call({ op: 'delete', id });
+  async function build(ok) {
+    const { releases: [entry] } = await call({ op: 'build', source });
+    assert.equal(entry.status, 'building');
+    await assert.rejects(publish(entry.id), /成功/);
+    const job = jobs.get(entry.id);
+    job.result.resolve({ ok, log: '日志', error: '安装失败' });
+    await job.done.promise;
+    assert.equal(entry.status, ok ? 'ready' : 'failed');
+    assert.equal(existsSync(join(root, 'public/releases', entry.id)), false);
+    return entry.id;
+  }
+  const one = await build(true);
+  await publish(one);
+  const failed = await build(false);
+  await assert.rejects(publish(failed), /成功/);
+  const two = await build(true);
+  assert.equal((await call({ op: 'status' })).current, one);
+  await publish(two);
+  instance.version = two;
+  call = await dependencyLibrary(root, engine, [instance]);
+  assert.equal((await call({ op: 'status' })).current, two);
+  assert.deepEqual(await call({ op: 'source', id: one }), source);
+  assert.deepEqual(await call({ op: 'locks', id: one }), { 'requirements.lock': 'example==1' });
+  await publish(one);
+  await assert.rejects(clean(one), /当前发布/);
+  await assert.rejects(clean(two), /使用此版本/);
+  instance.version = one;
+  await clean(two);
+  assert.equal(existsSync(join(root, 'public/releases', two)), false);
+  assert.equal((await publish(null)).current, null);
 });

@@ -63,6 +63,9 @@ COPY --link --from=build --exclude=browse --exclude=bin --exclude=plugins --excl
 COPY --chmod=755 docker/agent/entrypoint.sh /usr/local/bin/agent-entrypoint
 COPY --chmod=644 docker/agent/environment/control.mjs /opt/cloud/control.mjs
 COPY --chmod=644 docker/agent/environment/startup.mjs /opt/cloud/startup.mjs
+COPY --chmod=644 docker/agent/environment/build-deps.py /opt/cloud/build-deps.py
+COPY --chmod=755 docker/agent/environment/node /opt/ck-tools/bin/node
+COPY --chmod=644 docker/agent/environment/resolve.mjs /opt/ck-tools/resolve.mjs
 COPY --chmod=644 docker/agent/environment/profile.sh /etc/profile.d/zz-cloud-env.sh
 COPY docker/agent/cloud-overlay/files/service/ /opt/cloud/files/
 ENV HOME=/data/home XDG_CONFIG_HOME=/data/home/.config \

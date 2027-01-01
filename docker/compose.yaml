@@ -18,6 +18,7 @@ services:
       - "${CLOUD_BIND:-127.0.0.1:8787}:8787"
     volumes:
       - manager-data:/var/lib/ck-cloud
+      - shared-deps:/var/lib/ck-shared
       - /var/run/docker.sock:/var/run/docker.sock
   # 只构建镜像。运行中的实例由管理中心创建，不跟随 compose down 被移除。
   agent-image:
@@ -30,3 +31,5 @@ services:
         THIS_IS_A_AGENT_BUILD_TIME: ${THIS_IS_A_AGENT_BUILD_TIME:-}
 volumes:
   manager-data:
+  shared-deps:
+    name: ck-cloud_shared-deps

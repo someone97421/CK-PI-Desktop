@@ -148,7 +148,7 @@ async function listenCloudNetwork() {
         const report = await cloudActivity();
         return send(200, { ...report, busy: report.busy || transfers > 0 });
       }
-      if (['/diagnose', '/configure', '/clear-cache'].includes(req.url)) {
+      if (['/diagnose', '/configure', '/clear-cache', '/shared-release'].includes(req.url)) {
         try {
           const result = await environment(req.url.slice(1), body);
           if (req.url === '/diagnose') result.version = app.getVersion();

@@ -63,7 +63,7 @@ export async function startControl(options) {
         return send(200, { ...report, busy: report.busy || transfers > 0 });
       }
       if (action === 'probe' || action === 'routes') return send(200, await network[action](body));
-      if (['diagnose', 'configure', 'clear-cache'].includes(action)) {
+      if (['diagnose', 'configure', 'clear-cache', 'shared-release'].includes(action)) {
         const result = await environment(action, body);
         if (action === 'diagnose') result.version = APP_VERSION;
         return send(200, result);

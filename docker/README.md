@@ -87,6 +87,14 @@ docker compose --env-file /数据根目录/CloudAgent.env -f docker/compose.yaml
 - 通用 Python 虚拟环境在 `/data/env/python`，使用 `python -m pip install` 或 `uv pip install`；项目可另设 `.venv`。Python 次版本不兼容时保留旧目录，改用 `python-主.次` 环境，按项目依赖清单重新安装。`npm install -g` 使用 `/data/env/node`，个人命令可放 `/data/env/bin`。容器仍以非 root 运行。
 - 「环境诊断」查看实际工具版本、目录可写性、实例卷分类占用及所在磁盘可用空间，复制结果不含变量值。手动清理仅针对 `/data/cache` 内的 npm `_cacache`、pip 和 uv 缓存，安装依赖期间不要清理。时区和自定义变量在 `/data/cloud-env.json`，双方共管，最后保存生效，**手动重启后加载**；不要保存不能与实例使用者共享的凭据。
 
+## 公共依赖（管理员）
+
+1. 同步更新 Compose、管理中心和助手镜像。新实例自动只读挂载 `ck-cloud_shared-deps` 的 `public` 子目录；旧实例先等任务结束，再在管理中心选择 **移除容器**（保留数据）并启动一次，不能选销毁数据。仅重启旧容器不会添加挂载。映射宿主目录的部署也使用此独立命名卷。
+2. 在「公共依赖 → 编辑构建清单」按行填 Python 依赖（如 `requests`、`rich==13.9.4`）和 npm 包（如 `tsx`、`@types/node@24`）。可多选上传 `requirements.txt`、`requirements.lock`、PEP 621 `pyproject.toml`、单项目 `uv.lock`、`package.json`（含 devDependencies）、v2/v3 `package-lock.json`。使用注册表命名依赖；本地路径、Git、工作区链接及项目构建脚本不作为公共依赖导入。不要上传凭据。
+3. 每次构建都是完整新版本。临时容器只写本次暂存目录，使用助手镜像与 Docker 默认出网，不挂用户卷或 Docker socket。第三方包会执行安装和加载代码，只发布可信包。成功后查看清单、CLI 和构建日志再发布；修改版本或删除条目后重建即可更新或卸载。使用锁文件时同步更新或移除旧锁。导出的 `dependencies-*.json` 可重新上传，使用当前平台 Python 精确版本和 npm 锁重建。
+4. 发布、回滚、取消发布均只在实例下次启动或唤醒时生效，不重启正在工作的实例。实例卡显示实际版本；「环境诊断」按默认环境列出公共包和同名私有包。项目 `.venv` 仍独立，默认 Python 环境通过 `.pth` 追加公共包。命令行 `node` 优先解析项目依赖、再查实例全局包和公共包；不改项目文件，打包器和自带解释器的工具仍按项目清单安装。CLI 优先使用实例私有命令。
+5. 已发布的旧版本可能仍被占用，切换后再清理。离线备份前先等构建结束，`backup.py` 会额外备份一次公共卷；旧备份没有此卷时可正常恢复。架构、Python 次版本或 Node ABI 不符时不加载，需在目标机器重新构建并发布。
+
 ## 离线备份与迁移
 
 适用于默认 `ck-cloud` Compose 项目。管理员在主机使用 Python 3 和 Docker CLI，源端、目标端都需已备好管理镜像。备份包含平台账号、线路、所有实例的完整数据卷及敏感凭据，不含镜像、宿主机反代或容器可写层。仅恢复可信备份，保存在仓库外。下述恢复命令创建普通命名卷；若要保留外置盘映射，请在停机后直接复制 `manager/` 和 `instances/`（保留权限与符号链接），在空白主机按映射模式部署。
