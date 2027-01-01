@@ -76,10 +76,12 @@ function renderer(path, modules) {
 
 test("历史工具按持久轮次去重，仅挂载完整工具名匹配的视图；刷新按插件、会话和轮次隔离", async () => {
   assert.ok(IPC.event.pluginInlineViewChanged && IPC_WHITELIST.has(IPC.event.pluginInlineViewChanged));
-  const tool = { role: "tool", toolName, turnId: "turn", id: "message", content: "private" };
-  const turns = inlineTurnTools([tool, { ...tool, id: "another" }, { ...tool, turnId: undefined },
+  const tool = { role: "tool", toolName, turnId: "turn", id: "message", content: "private", toolStatus: "running" };
+  const finished = { ...tool, toolStatus: "success", taskId: "different" };
+  const turns = inlineTurnTools([tool, { ...finished, id: "another" }, { ...tool, turnId: undefined },
     { ...tool, toolName: "Read" }, { ...tool, turnId: "nested", parentToolCallId: "parent" }]);
-  assert.deepEqual(turns, [{ turnId: "turn", toolNames: new Set([toolName]) }]);
+  assert.deepEqual(turns, [{ turnId: "turn", completedByTool: new Map([[toolName, 1]]) }]);
+  assert.deepEqual(inlineTurnTools([{ ...finished, turnId: undefined, taskId: "turn" }]), turns);
   let emit, unsubscribe;
   const noop = () => {};
   const store = renderer("../src/lib/plugin-inline-views.ts", {
@@ -100,8 +102,11 @@ test("历史工具按持久轮次去重，仅挂载完整工具名匹配的视�
   const { PluginInlineSlot } = renderer("../src/components/PluginInlineSlot.tsx", {
     "../lib/plugin-inline-views": store, "react/jsx-runtime": { jsx, jsxs: jsx },
   });
-  const tree = PluginInlineSlot({ slot: "chat.turn", context, toolNames: turns[0].toolNames });
-  assert.deepEqual(tree.props.children.flat().filter(Boolean).map((node) => node.props.view.pluginId), ["demo"]);
+  const slots = tools => PluginInlineSlot({ slot: "chat.turn", context, completedByTool: tools[0].completedByTool })
+    .props.children.flat().filter(Boolean).map(node => [node.props.view.pluginId, node.props.completed]);
+  assert.deepEqual(slots(inlineTurnTools([tool])), [["demo", 0]]);
+  assert.deepEqual(slots(turns), [["demo", 1]]);
+  assert.deepEqual(slots(inlineTurnTools([finished, { ...finished, id: "another" }])), [["demo", 2]]);
   let refreshes = 0;
   const off = store.subscribeInlineTurn("demo", "session", "turn", () => refreshes++);
   const catalog = store.usePluginInlineViews();

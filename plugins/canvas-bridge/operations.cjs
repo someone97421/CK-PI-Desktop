@@ -33,6 +33,29 @@ function throwIfToolError(result, fallback = "画布工具执行失败") {
   throw fail(value?.code || "CANVAS_TOOL_ERROR", value?.error || toolText(result) || fallback);
 }
 
+// 只为插件内部消费的结果续读快照。对外仍保留画布的分页，绝不重放原写操作。
+async function completeValue(connection, result, signal) {
+  const value = structured(result);
+  if (!value?.resultPage) return value;
+  const { resultId, totalChars } = value.resultPage;
+  if (typeof resultId !== "string" || !resultId || !Number.isSafeInteger(totalChars) || totalChars <= 0) {
+    throw fail("INVALID_RESULT_PAGE", "画布结果分页信息无效");
+  }
+  let page = value.resultPage, json = "";
+  for (;;) {
+    if (page?.resultId !== resultId || page.totalChars !== totalChars || page.offset !== json.length ||
+        typeof page.content !== "string" || !page.content.length) {
+      throw fail("INVALID_RESULT_PAGE", "画布结果分页不连续");
+    }
+    json += page.content;
+    if (page.nextOffset === null && json.length === totalChars) return JSON.parse(json);
+    if (page.nextOffset !== json.length || json.length >= totalChars) throw fail("INVALID_RESULT_PAGE", "画布结果分页长度异常");
+    const next = mcpResult(await connection.callTool("canvas_read_result", { resultId, offset: page.nextOffset }, signal));
+    throwIfToolError(next);
+    page = structured(next)?.resultPage;
+  }
+}
+
 async function inspectImages(connection, args, result, signal) {
   const output = toolOutput(result);
   const value = structured(result);
@@ -164,7 +187,7 @@ async function waitForWork(connection, projectId, workSessionId, seconds, signal
       combined.throwIfAborted();
       const result = mcpResult(await connection.callTool("canvas_work_state", { projectId, workSessionId }, combined));
       throwIfToolError(result, "读取画布工作状态失败");
-      latest = structured(result)?.data;
+      latest = (await completeValue(connection, result, combined))?.data;
       if (!latest || !Array.isArray(latest.confirmations) || !Array.isArray(latest.tasks)) throw fail("INVALID_WORK_STATE", "画布工作状态格式无效");
       const confirmations = latest.confirmations.filter(item => item.workSessionId === workSessionId && (!confirmationId || item.id === confirmationId));
       const items = confirmations.flatMap(item => item.items);
@@ -188,4 +211,4 @@ async function waitForWork(connection, projectId, workSessionId, seconds, signal
   return { status: "waiting", projectId, workSessionId, state: latest, continuationTool: "canvas_wait_for_work" };
 }
 
-module.exports = { lifecycle, mcpResult, structured, toolText, toolOutput, throwIfToolError, inspectImages, prepareArgs, download, waitForWork };
+module.exports = { lifecycle, mcpResult, structured, completeValue, toolText, toolOutput, throwIfToolError, inspectImages, prepareArgs, download, waitForWork };

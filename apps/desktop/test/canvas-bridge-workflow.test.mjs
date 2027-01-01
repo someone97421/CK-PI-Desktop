@@ -376,6 +376,80 @@ test("canvas-bridge delegates quick workflow tools to native canvas MCP while pr
   }
 });
 
+test("送审卡兼容单张和批量分页回执，查询可找回原单，不重放写入或复制卡片", async t => {
+  const { CanvasConnection } = require("../../../plugins/canvas-bridge/connection.cjs");
+  const tools = new Map(), calls = [], refreshes = [];
+  const projectId = "project", workSessionId = "work", sessionId = "session";
+  const single = { id: "one", projectId, workSessionId, status: "pending", items: [{ id: "a", nodeId: "a", status: "pending" }] };
+  const batch = { ...single, id: "two", items: [...single.items, { id: "b", nodeId: "b", status: "pending" }] };
+  const state = { confirmations: [single, batch], tasks: [] };
+  const results = {
+    canvas_quick_create_node: { workSessionId, generation: single }, canvas_prepare_generation: batch,
+    canvas_work_state: state, canvas_confirmation: { ...batch, tasks: [] },
+  };
+  t.mock.method(CanvasConnection.prototype, "connect", async function () {
+    this.tools = Object.keys(results).map(name => ({ name, inputSchema: { properties: { projectId: {} } } }));
+  });
+  let expired = false;
+  t.mock.method(CanvasConnection.prototype, "callTool", async (name, args) => {
+    calls.push(name);
+    const { resultId = name, offset = 0 } = args;
+    if (expired && name === "canvas_read_result") return mcpErr({ code: "RESULT_UNAVAILABLE", error: "快照已过期" });
+    const json = JSON.stringify({ success: true, data: results[resultId] });
+    const content = json.slice(offset, offset + 52);
+    const end = offset + content.length;
+    return mcpOk({ success: true, resultPage: { resultId, content, offset, totalChars: json.length, nextOffset: end < json.length ? end : null } });
+  });
+  const previous = globalThis.pi, dir = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-cards-"));
+  globalThis.pi = {
+    app: { getCapabilities: async () => ({ viewCapture: true, composerInsertReferences: true }) },
+    plugin: { getDataPath: async () => dir }, commands: { register() {}, unregister() {} },
+    agent: { registerTool(tool) { tools.set(tool.name, tool.execute); }, unregisterTool() {} },
+    ui: { refreshInlineView({ turnId }) { refreshes.push(turnId); } },
+  };
+  const entry = require.resolve("../../../plugins/canvas-bridge/main.cjs");
+  delete require.cache[entry];
+  const plugin = require(entry);
+  t.after(async () => {
+    await plugin.onUnload();
+    globalThis.pi = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await plugin.onLoad();
+  await plugin.onPanelInvoke("canvas.connect", { sessionId, address: "http://localhost" });
+  const ctx = { sessionId, turnId: "first", trackTask: async () => true };
+  const render = context => plugin.onPanelInvoke("inline.render", { viewId: "approvals", context });
+  assert.equal(await render(ctx), null);
+  const created = await tools.get("canvas_quick_create_node")({ projectId, prepareGeneration: true }, ctx);
+  assert.equal(created.followUp.confirmationId, "one");
+  assert.ok(created.resultPage.nextOffset);
+  const prepared = await tools.get("canvas_prepare_generation")({ projectId, workSessionId }, ctx);
+  assert.equal(prepared.followUp.confirmationId, "two");
+  assert.deepEqual(refreshes, ["first", "first"]);
+  const view = await render(ctx);
+  assert.equal(view.children.length, 2);
+  assert.match(JSON.stringify(view), /全部批准/);
+  assert.equal(calls.filter(name => name === "canvas_work_state").length, 1);
+  const later = { sessionId, turnId: "later" };
+  await tools.get("canvas_confirmation")({ projectId, confirmationId: "two" }, later);
+  assert.deepEqual(refreshes.slice(-2), ["later", "first"]);
+  assert.match(JSON.stringify(await render(later)), /全部批准/);
+  assert.equal(calls.filter(name => name === "canvas_work_state").length, 1);
+  assert.equal(await render({ ...later, sessionId: "other" }), null);
+  expired = true;
+  assert.match(JSON.stringify(await render(later)), /快照已过期/);
+  for (const op of ["canvas_quick_create_node", "canvas_prepare_generation"]) assert.equal(calls.filter(name => name === op).length, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "connections.json"))).cards.map(c => c.turnId), ["first", "later"]);
+  const incomplete = await tools.get("canvas_prepare_generation")({ projectId, workSessionId }, ctx);
+  assert.equal(incomplete.success, true);
+  assert.match(incomplete.warning, /快照已过期/);
+  assert.equal(calls.filter(name => name === "canvas_prepare_generation").length, 2);
+  const lookup = await tools.get("canvas_confirmation")({ projectId, confirmationId: "two" }, ctx);
+  assert.ok(lookup.resultPage.nextOffset);
+  assert.match(lookup.warning, /快照已过期/);
+  assert.deepEqual(refreshes, ["first", "first", "later", "first"]);
+});
+
 test("画布连续刷新保留项目，重连使用新通道，回首页后不再恢复旧项目", async () => {
   const elements = new Map();
   const element = (id) => {

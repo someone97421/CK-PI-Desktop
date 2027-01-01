@@ -44,7 +44,7 @@
 | COMPAT-028 | 保留 | MCP Key／OAuth 两档权限迁为四个独立开关 | 2026-12-04 |
 | COMPAT-029 | 保留 | 协作思考级别、文件打开请求标识及 MCP 执行回执 | 2026-12-11 |
 | COMPAT-030 | 保留 | 长期 Goal、schema 36/37→38 与回退 | 2026-12-13 |
-| COMPAT-031 | 保留 | 画布桥接与旧宿主、旧服务媒体返回 | 2026-12-15 |
+| COMPAT-031 | 保留 | 画布桥接与旧宿主、媒体及审批返回 | 2027-01-01 |
 | COMPAT-032 | 保留 | schema 38→40、PTC、跨轮回报及退役设置 | 2026-12-20 |
 | COMPAT-033 | 保留 | schema 40→44、任务槽、旧投递回执与回答产物 | 2026-12-22 |
 | COMPAT-034 | 保留 | 内置终端切换到 PI-Terminal-CK | 2026-12-24 |
@@ -122,7 +122,9 @@
 
 快捷短语改存应用设置 `quickPhrases`，无需变更数据库结构。仅桌面端在字段缺失时读取旧 `localStorage` 键 `pi.desktop.quickPhrases`，保留原 ID 和顺序，保存成功且旧值未变化后才清除旧键；空数组不重新导入。旧版不读取数据库中的短语，回退前需另行备份。核查入口：[快捷短语迁移](../apps/desktop/src/lib/quick-phrases.ts)。
 
-### COMPAT-031：画布桥接与旧宿主、旧服务媒体返回
+### COMPAT-031：画布桥接与旧宿主、媒体及审批返回
+
+[审批卡片](../plugins/canvas-bridge/approvals.cjs) 单卡优先读取 `canvas_confirmation`，旧服务没有该工具时沿用 `canvas_work_state`。审批相关回执兼容原始 `data` 和 `resultPage`，只续读同一快照，不重发写操作。保留原卡片索引，历史工具缺 `turnId` 时按执行时的 `taskId` 匹配。
 
 [画布桥接](../plugins/canvas-bridge/main.cjs) 按连接发现的参数补传 `imageDetail`；旧服务缺少该字段时不发送，缺少 `canvas_view_images` 时标出未补取项。仅补取首批 6 个不同资产之后的缩略图，不改变显式原图请求。服务统一提供完整逐项预览结果后可删除补取逻辑。
 

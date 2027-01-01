@@ -44,7 +44,9 @@ function InlineContent({ node, disabled, onAction }: {
   }
 }
 
-function InlineView({ view, context }: { view: PluginInlineViewMeta; context: PluginInlineViewContext }) {
+function InlineView({ view, context, completed }: {
+  view: PluginInlineViewMeta; context: PluginInlineViewContext; completed: number;
+}) {
   const payload = useMemo<PluginInlineViewRequest>(() => {
     const { pluginId, viewId } = view;
     return "turnId" in context ? { pluginId, viewId, slot: "chat.turn", context }
@@ -73,6 +75,7 @@ function InlineView({ view, context }: { view: PluginInlineViewMeta; context: Pl
     });
   }, [view.pluginId, context]);
 
+  // 工具开始时卡片可能尚未登记。即使错过刷新通知，工具结束也要再读一次。
   useEffect(() => {
     if (acting.current) return;
     const request = ++generation.current;
@@ -89,7 +92,7 @@ function InlineView({ view, context }: { view: PluginInlineViewMeta; context: Pl
       }
     });
     return () => { cancelled = true; };
-  }, [payload, context, refresh]);
+  }, [payload, context, refresh, completed]);
 
   const onAction = async (action: string) => {
     if (acting.current || model?.context !== context) return;
@@ -120,19 +123,20 @@ function InlineView({ view, context }: { view: PluginInlineViewMeta; context: Pl
 /** 仅负责贡献生命周期和声明式节点，观测业务逻辑由插件实现。 */
 export function PluginInlineSlot(props:
   | { slot: "subagent.supervision"; context: PluginInlineSupervisionContext }
-  | { slot: "chat.turn"; context: PluginInlineTurnContext; toolNames: ReadonlySet<string> }
+  | { slot: "chat.turn"; context: PluginInlineTurnContext; completedByTool: ReadonlyMap<string, number> }
 ) {
   const catalog = usePluginInlineViews();
   const { context } = props;
   const identity = "turnId" in context ? context.turnId : `${context.delegationId}:${context.execution ?? ""}`;
   const views = catalog.views.filter((view) => props.slot === "chat.turn"
-    ? view.slot === "chat.turn" && view.toolNames.some((name) => props.toolNames.has(name))
+    ? view.slot === "chat.turn" && view.toolNames.some((name) => props.completedByTool.has(name))
     : view.slot === props.slot);
   return <>
     {catalog.error ? <div role="alert">{catalog.error}</div> : null}
     {views.map((view) => (
       <InlineView key={JSON.stringify([catalog.revision, view.pluginId, view.viewId, context.sessionId, identity])}
-        view={view} context={context} />
+        view={view} context={context} completed={props.slot === "chat.turn" && view.slot === "chat.turn"
+          ? view.toolNames.reduce((sum, name) => sum + (props.completedByTool.get(name) ?? 0), 0) : 0} />
     ))}
   </>;
 }

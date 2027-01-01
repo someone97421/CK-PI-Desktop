@@ -1,7 +1,7 @@
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
-const { lifecycle, mcpResult, structured, toolText, toolOutput, throwIfToolError,
+const { lifecycle, mcpResult, structured, completeValue, toolText, toolOutput, throwIfToolError,
   inspectImages, prepareArgs, download, waitForWork } = require("./operations.cjs");
 const { ConnectionStore } = require("./store.cjs");
 const { CanvasConnection, fail } = require("./connection.cjs");
@@ -72,9 +72,9 @@ async function connect(sessionId, input) {
       (store.value.agentTokens ??= {})[binding] = connection.token;
       store.connected(sessionId, connection.profile, connection.tools);
       state.status = "connected";
-      if (eventTasks(connection) && store.value.cards?.some(card => card.sessionId === sessionId)) {
-        void pi.ui.refreshInlineView({ sessionId });
-        void pi.agent.notifyTasks(sessionId);
+      if (store.value.cards?.some(card => card.sessionId === sessionId)) {
+        void pi.ui.refreshInlineView?.({ sessionId });
+        if (eventTasks(connection)) void pi.agent.notifyTasks(sessionId);
       }
     } catch (error) {
       connection.close();
@@ -184,20 +184,29 @@ function review(connection, args, signal) {
   }, signal, capabilities.pluginContactSheet ? pi.agent.contactSheet : undefined);
 }
 
+async function bindCard(key, { sessionId, turnId, log }) {
+  if (!turnId) return;
+  const cards = store.value.cards ??= [];
+  const previous = cards.find(card => card.sessionId === sessionId && card.key === key);
+  const oldTurn = previous?.turnId;
+  if (oldTurn !== turnId) {
+    if (previous) previous.turnId = turnId;
+    else cards.push({ sessionId, turnId, key });
+    store.save();
+  }
+  // 同一确认单只保留一个操作入口，换轮后也要撤下原轮的卡片。
+  try {
+    await pi.ui.refreshInlineView?.({ sessionId, turnId });
+    if (oldTurn && oldTurn !== turnId) await pi.ui.refreshInlineView?.({ sessionId, turnId: oldTurn });
+  } catch (error) { log?.(`画布审批卡刷新失败：${error.message}`); }
+}
+
 async function followGeneration(connection, projectId, workSessionId, confirmation, wait, context, startedAt) {
   if (confirmation?.status !== "pending" || !workSessionId) return;
   if (!confirmation.id || connection.controller.signal.aborted) return;
   const { sessionId, turnId } = context;
   const key = generationKey(connection, projectId, workSessionId, confirmation.id);
-  if (turnId) {
-    const cards = store.value.cards ??= [];
-    if (!cards.some(card => card.sessionId === sessionId && card.key === key)) {
-      cards.push({ sessionId, turnId, key });
-      store.save();
-      try { await pi.ui.refreshInlineView?.({ sessionId, turnId }); }
-      catch (error) { context.log?.(`画布审批卡刷新失败：${error.message}`); }
-    }
-  }
+  await bindCard(key, context);
   const eventMode = eventTasks(connection);
   const track = async () => {
     if (!context.trackTask || connection.controller.signal.aborted ||
@@ -234,33 +243,46 @@ async function executeCanvasTool(name, input, context) {
   if (name === "canvas_view_video" && audioFilePath) args.includeAudio = true;
   const properties = definition.inputSchema.properties || {};
   await prepareArgs(connection, name, args, properties, context?.signal);
-  if (name === "canvas_quick_create_node" && !args.workSessionId) {
+  const quick = name === "canvas_quick_create_node";
+  if (quick && !args.workSessionId) {
     const cached = state.workSessions.get(args.projectId);
     if (cached) args.workSessionId = cached;
   }
   const result = mcpResult(await connection.callTool(name, args, context?.signal));
-  if (name === "canvas_quick_create_node") {
-    const value = structured(result);
-    const workSessionId = value?.data?.workSessionId;
-    if (typeof workSessionId === "string" && workSessionId.trim()) {
-      state.workSessions.set(args.projectId, workSessionId.trim());
+  if (quick || name === "canvas_prepare_generation" || name === "canvas_confirmation") {
+    const receipt = structured(result);
+    let value = receipt;
+    if (receipt?.resultPage && !result.isError && (!quick || args.prepareGeneration)) {
+      try { value = await completeValue(connection, result, context.signal); }
+      catch (error) {
+        context.signal?.throwIfAborted();
+        connection.controller.signal.throwIfAborted();
+        // 续读失败仍保留原始成功回执，尤其不能让调用方误判写入失败。
+        const warning = `未能读取完整确认单，请在画布核对原任务：${error.message}`;
+        await pi.ui.showToast?.(warning, "warn");
+        return { ...receipt, warning };
+      }
     }
-    if (result.isError === true && value?.code === "WORK_SESSION_NOT_FOUND" && !input?.workSessionId) {
-      state.workSessions.delete(args.projectId);
+    const workSessionId = quick ? value?.data?.workSessionId : args.workSessionId;
+    if (quick) {
+      if (typeof workSessionId === "string" && workSessionId.trim()) state.workSessions.set(args.projectId, workSessionId.trim());
+      if (result.isError && value?.code === "WORK_SESSION_NOT_FOUND" && !input?.workSessionId) state.workSessions.delete(args.projectId);
+      if (result.isError && (value?.code === "VALIDATION_FAILED" || value?.data?.operationId)) return value;
     }
-    if (result.isError === true && (value?.code === "VALIDATION_FAILED" || value?.data?.operationId)) return value;
     throwIfToolError(result);
-    const follow = args.prepareGeneration && await followGeneration(connection, args.projectId, workSessionId, value?.data?.generation, wait, context, startedAt);
-    if (follow) {
-      return {
-        ...value,
-        data: {
-          ...value.data,
-          generation: { ...value.data.generation, followUp: follow },
-        },
-      };
+    if (quick && !args.prepareGeneration) return toolOutput(result);
+    const card = quick ? value?.data?.generation : value?.data;
+    if (name === "canvas_confirmation") {
+      // 明确查询待审单时只恢复指定卡片，不重新送审或登记后台任务。
+      if (card?.id === args.confirmationId && card.projectId === args.projectId && card.workSessionId && card.items.some(approvals.pending)) {
+        await bindCard(generationKey(connection, card.projectId, card.workSessionId, card.id), context);
+      }
+      return toolOutput(result);
     }
-    return toolOutput(result);
+    const followUp = await followGeneration(connection, args.projectId, workSessionId, card, wait, context, startedAt);
+    if (!followUp) return toolOutput(result);
+    if (!quick || receipt.resultPage) return { ...receipt, followUp };
+    return { ...value, data: { ...value.data, generation: { ...card, followUp } } };
   }
   throwIfToolError(result);
   if (name === "canvas_quick_inspect" && args.includeImages) {
@@ -284,11 +306,6 @@ async function executeCanvasTool(name, input, context) {
     const value = structured(result);
     const skill = typeof value?.data?.content === "string" ? value.data.content : toolText(result);
     return `${skill}\n\n> [画布插件直连] 工具复用当前登录、项目和同项目页面，无需核对内部端口、/agent-setup 或读取账号配置。原件用 canvas_download_asset：单份 nodeId 或 assetId + filePath，批量 nodeIds 或 assetIds + directory，逐项检查错误。视频音轨用 includeAudio，旧宿主可用 audioFilePath 导出 MP3。\n> canvas_prepare_generation 和 canvas_quick_create_node（prepareGeneration=true）：pending 表示已送审、未提交。简报后结束本轮，不轮询。tracked 由宿主按整卡跟进，收到结果后统一点评。`;
-  }
-  if (name === "canvas_prepare_generation") {
-    const value = structured(result);
-    const followUp = await followGeneration(connection, args.projectId, args.workSessionId, value?.data, wait, context, startedAt);
-    if (followUp) return { ...value, followUp };
   }
   return toolOutput(result);
 }
@@ -408,7 +425,7 @@ function reader(connection) {
   return async (name, args) => {
     const result = mcpResult(await connection.callTool(name, args, connection.controller.signal));
     throwIfToolError(result);
-    return structured(result)?.data;
+    return (await completeValue(connection, result, connection.controller.signal))?.data;
   };
 }
 exports.onTaskCheck = async ({ sessionId, keys, canReport, reason }) => {

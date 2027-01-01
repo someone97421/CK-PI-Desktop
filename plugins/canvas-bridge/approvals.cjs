@@ -72,7 +72,7 @@ exports.finish = async (connection, { approval, flushed, error, channel }) => {
     if (error) throw new Error(error);
     if (flushed?.projectId !== projectId || flushed.workSessionId !== workSessionId || flushed.confirmationId !== confirmationId ||
         !samePage(connection, request) || Date.now() >= request.expires) throw new Error("未确认原项目的保存结果，请重新确认");
-    const state = await request.readWork("canvas_work_state", { projectId, workSessionId });
+    const state = await readCardState(connection, request.readWork, request.params);
     const card = findCard(state, request.params);
     if (!samePage(connection, request) || Date.now() >= request.expires ||
         !card?.items.some(item => pending(item) && (nodeId === undefined || item.nodeId === nodeId))) {
@@ -87,6 +87,16 @@ exports.finish = async (connection, { approval, flushed, error, channel }) => {
   return null;
 };
 
+// 单卡只取这张确认单及其任务，避免每次刷新都分页读取整个工作会话的编辑历史。
+async function readCardState(connection, readWork, { projectId, workSessionId, confirmationId }) {
+  if (confirmationId && connection.tools?.some(tool => tool.name === "canvas_confirmation")) {
+    const card = await readWork("canvas_confirmation", { projectId, confirmationId });
+    if (!Array.isArray(card?.items) || !Array.isArray(card.tasks)) throw new Error("画布确认单格式无效");
+    return { confirmations: [card], tasks: card.tasks };
+  }
+  return readWork("canvas_work_state", { projectId, workSessionId });
+}
+
 exports.render = async function render(connection, sessionId, cards, action, readWork) {
   const children = [], states = new Map();
   for (const { key } of cards) {
@@ -97,7 +107,9 @@ exports.render = async function render(connection, sessionId, cards, action, rea
       continue;
     }
     const scope = JSON.stringify([projectId, workSessionId]);
-    if (!states.has(scope)) states.set(scope, readWork("canvas_work_state", { projectId, workSessionId }));
+    if (!states.has(scope)) states.set(scope, readCardState(connection, readWork, {
+      projectId, workSessionId, confirmationId: cards.length === 1 ? confirmationId : undefined,
+    }));
     let state;
     try { state = await states.get(scope); }
     catch (error) { children.push(text(`${title} · ${error.message}`)); continue; }

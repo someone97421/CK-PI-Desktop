@@ -443,17 +443,17 @@ export const AssistantTurn = memo(function AssistantTurn({
           }} />
         ) : null}
         {localToolsAllowed && paneSessionId && !session?.remoteWorkspace && !transcriptReadOnly &&
-          inlineTurns.map(({ turnId, toolNames }) => (
-            <TurnInlineSlot key={turnId} sessionId={paneSessionId} turnId={turnId} toolNames={toolNames} />
+          inlineTurns.map(({ turnId, completedByTool }) => (
+            <TurnInlineSlot key={turnId} sessionId={paneSessionId} turnId={turnId} completedByTool={completedByTool} />
           ))}
       </div>
     </div>
   );
 }, assistantTurnPropsEqual);
 
-function TurnInlineSlot({ sessionId, turnId, toolNames }: {
-  sessionId: string; turnId: string; toolNames: ReadonlySet<string>;
+function TurnInlineSlot({ sessionId, turnId, completedByTool }: {
+  sessionId: string; turnId: string; completedByTool: ReadonlyMap<string, number>;
 }) {
   const context = useMemo(() => ({ sessionId, turnId }), [sessionId, turnId]);
-  return <PluginInlineSlot slot="chat.turn" context={context} toolNames={toolNames} />;
+  return <PluginInlineSlot slot="chat.turn" context={context} completedByTool={completedByTool} />;
 }
