@@ -89,12 +89,14 @@ ENV HOME=/data/home XDG_CONFIG_HOME=/data/home/.config \
     NPM_CONFIG_PREFIX=/data/env/node NPM_CONFIG_CACHE=/data/cache/npm \
     PIP_CACHE_DIR=/data/cache/pip UV_CACHE_DIR=/data/cache/uv
 RUN usermod -d "$HOME" node \
+    && chmod 755 /opt/cloud \
     && install -d -o node -g node /data "$HOME" /data/workspace /data/projects /data/uploads /data/downloads /data/outputs \
         "$HOME/Downloads" /data/env /data/env/bin /data/env/node /data/env/node/bin /data/cache /data/cache/npm /data/cache/pip /data/cache/uv
 USER node
 WORKDIR /data/workspace
 RUN set -ex; cd /opt/agent && node --input-type=module -e 'await import("./apps/cloud-server/server.mjs")' \
     && test -x bin/pi-desktop-host-core && test -s renderer/index.html && test -s packages/agent-runtime/dist-bundle/sidecar.js \
+    && test -r /opt/cloud/build-deps.py && test -x /opt/ck-tools/bin/node && test -r /opt/ck-tools/resolve.mjs \
     && test -x "apps/desktop/resources/plugins/cc.fee.pi-terminal/bin/linux-$(node -p process.arch)/fancy-pty-helper"
 VOLUME ["/data"]
 EXPOSE 7878
