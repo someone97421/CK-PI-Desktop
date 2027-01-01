@@ -4,10 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: 发布渠道（仅构建时可在 Actions 下载离线镜像）
+        description: 发布渠道（headless 为无头候选，build-only 仅构建旧版）
         type: choice
-        options: [preview, latest, build-only]
+        options: [preview, latest, headless, build-only]
         default: preview
+      build_time:
+        description: 与本地安装包共用的 ISO 构建时间（留空使用当前时间）
+        type: string
+        required: false
   release:
     types: [published]
 
@@ -30,11 +34,13 @@ jobs:
         with:
           persist-credentials: false
       - id: stamp
+        env:
+          BUILD_TIME: ${{ inputs.build_time }}
         run: |
           node --input-type=module <<'NODE'
           import { appendFileSync } from 'node:fs';
           import { buildStamp } from './scripts/prepare-build.mjs';
-          const stamp = buildStamp();
+          const stamp = buildStamp(process.env.BUILD_TIME || undefined);
           appendFileSync(process.env.GITHUB_OUTPUT, `time=${stamp.builtAt}\nversion=${stamp.displayVersion}\n`);
           NODE
 
@@ -48,7 +54,7 @@ jobs:
         arch: [amd64, arm64]
         include:
           - image: ck-agent
-            file: docker/agent/Dockerfile
+            file: ${{ inputs.channel == 'headless' && 'docker/headless/Dockerfile' || 'docker/agent/Dockerfile' }}
           - image: ck-agent-manager
             file: apps/cloud-manager/Dockerfile
           - arch: amd64
@@ -94,7 +100,20 @@ jobs:
             .[0] | .Os == "linux" and .Architecture == $arch and
             .Config.Labels["org.opencontainers.image.revision"] == $sha and
             .Config.Labels["org.opencontainers.image.version"] == $version'
-          if [[ $IMAGE == ck-agent ]]; then
+          if [[ $IMAGE == ck-agent && '${{ matrix.file }}' == docker/headless/Dockerfile ]]; then
+            docker run --rm --entrypoint sh "$ref" -ec '
+              test "$(id -u)" != 0
+              cd /opt/agent
+              test ! -e this-is-a-agent
+              if command -v Xvfb; then exit 1; fi
+              test -x /usr/bin/chromium
+              test -x bin/pi-desktop-host-core
+              test -s renderer/index.html
+              test -s packages/agent-runtime/dist-bundle/sidecar.js
+              test -s apps/desktop/resources/models.dev/api.json
+              test -x "apps/desktop/resources/plugins/cc.fee.pi-terminal/bin/linux-$(node -p process.arch)/fancy-pty-helper"
+              node --input-type=module -e "await import(\"./apps/cloud-server/server.mjs\")"'
+          elif [[ $IMAGE == ck-agent ]]; then
             docker run --rm --entrypoint sh "$ref" -ec '
               test -x /opt/agent/this-is-a-agent
               test -u /opt/agent/chrome-sandbox
@@ -165,11 +184,13 @@ jobs:
               [.manifests[] | [.platform.os, .platform.architecture, .digest]] | sort ==
               [["linux", "amd64", $amd], ["linux", "arm64", $arm]]' "$image.json"
           done
+          revision="sha-${GITHUB_SHA:0:9}"
+          if [[ $CHANNEL == headless ]]; then revision="headless-$revision"; fi
           for image in ck-agent ck-agent-manager; do
             repo="docker.io/$DOCKERHUB_USERNAME/$image"
-            docker buildx imagetools create -t "$repo:sha-${GITHUB_SHA:0:9}" -t "$repo:$CHANNEL" "$repo:$VERSION"
-            for tag in "sha-${GITHUB_SHA:0:9}" "$CHANNEL"; do
+            docker buildx imagetools create -t "$repo:$revision" -t "$repo:$CHANNEL" "$repo:$VERSION"
+            for tag in "$revision" "$CHANNEL"; do
               docker buildx imagetools inspect --raw "$repo:$tag" | cmp - "$image.json"
             done
-            echo "已核验 $repo:$VERSION · sha-${GITHUB_SHA:0:9} · $CHANNEL（amd64、arm64）" >> "$GITHUB_STEP_SUMMARY"
+            echo "已核验 $repo:$VERSION · $revision · $CHANNEL（amd64、arm64）" >> "$GITHUB_STEP_SUMMARY"
           done
