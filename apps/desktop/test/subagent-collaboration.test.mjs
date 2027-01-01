@@ -153,7 +153,7 @@ test("配置文件忽略退役外观字段并保留现行设置", async () => {
     "@pi-desktop/i18n": { resolveLocale: value => value },
   });
   const transfer = await loadSource("../electron/main/config-transfer.ts", {
-    "./config-transfer-appearance": appearance,
+    "./config-transfer-appearance.ts": appearance,
   }, {}, "\nexport { parseFile };\n");
   const retired = {
     sidebarRunningIndicators: "old", sidebarRunningBadge: false, sidebarRunningRail: true,

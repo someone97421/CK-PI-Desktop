@@ -73,7 +73,70 @@ async function download(path, res) {
   await pipeline(createReadStream(path), res);
 }
 
-export async function files(req, res, downloads, answer) {
+async function readText(req) {
+  req.setEncoding('utf8');
+  let raw = '';
+  for await (const chunk of req) raw += chunk;
+  return raw;
+}
+
+// 预览与写入分两次请求；只在本实例内存保留最近的待确认计划，不把含密钥的文件放进工作区。
+export function createConfigFiles(core, withConfig, changed) {
+  let pending, expiry, busy = false;
+  const clear = () => { clearTimeout(expiry); pending = undefined; };
+  return async (action, req, res, send, providersOnly) => {
+    if (busy) throw new Error('正在处理配置，请稍候');
+    busy = true;
+    try {
+      const raw = await readText(req);
+      if (action === 'config-preview') return await withConfig(async deps => {
+        const plan = await core.prepareConfigImport(deps, raw, providersOnly);
+        clear();
+        pending = { id: randomUUID(), host: deps.host, apply: plan.apply, counts: providersOnly && plan.providerChanges };
+        expiry = setTimeout(clear, 30 * 60_000);
+        expiry.unref();
+        return send({ id: pending.id, ...plan.preview });
+      });
+      const input = JSON.parse(raw);
+      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('配置请求格式错误');
+      if (action === 'config-export') return await withConfig(async deps => {
+        let content;
+        if (providersOnly) {
+          const { file } = await core.collectProviderConfig(deps.host);
+          res.setHeader('X-Provider-Count', file.providers.length);
+          res.setHeader('X-Credential-Count', file.providers.filter(entry => entry.apiKey).length);
+          content = `${JSON.stringify(file, null, 2)}\n`;
+        } else {
+          core.validateConfigScopes(input.scopes);
+          content = await core.buildConfig(deps, input.scopes);
+        }
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Disposition', 'attachment');
+        return res.end(content);
+      });
+      if (input.mode === null) {
+        if (pending && pending.id === input.id) clear();
+        return send({ canceled: true });
+      }
+      if (!pending || pending.id !== input.id) throw new Error('导入预览已失效，请重新选择配置文件');
+      if (!['replace', 'merge', 'skip'].includes(input.mode)) throw new Error('请选择导入方式');
+      const { apply, host, counts } = pending;
+      clear();
+      return await withConfig(async deps => {
+        if (deps.host !== host) throw new Error('实例已重启，请重新选择配置文件');
+        const result = await apply(input.mode);
+        changed();
+        return send(counts ? { ...counts, ok: !result.failed, failed: result.failed, errors: [], warnings: result.warnings } : result);
+      });
+    } catch (error) {
+      // JSON 解析和宿主错误可能附带输入原文，不能将其作为报错发回网页。
+      if (error instanceof SyntaxError || error instanceof TypeError || error.code || error.data) throw new Error('配置处理失败，请检查文件和实例状态');
+      throw error;
+    } finally { busy = false; }
+  };
+}
+
+export async function files(req, res, downloads, answer, config) {
   res.setHeader('Cache-Control', 'no-store');
   const send = value => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -87,10 +150,10 @@ export async function files(req, res, downloads, answer) {
     let input;
     if (reading || action === 'upload') input = { path: url.searchParams.get('path') };
     else {
-      let raw = '';
-      req.setEncoding('utf8');
-      for await (const chunk of req) raw += chunk;
-      input = JSON.parse(raw);
+      if (['config-preview', 'config-apply', 'config-export'].includes(action)) {
+        return await config(action, req, res, send, url.searchParams.get('providers') === '1');
+      }
+      input = JSON.parse(await readText(req));
       if (action === 'answer') return send(await answer(input));
     }
     if (typeof input.path !== 'string' || !isAbsolute(input.path) || input.path.includes('\0')) throw new Error('请使用实例内的绝对路径');

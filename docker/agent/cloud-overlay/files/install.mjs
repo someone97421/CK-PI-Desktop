@@ -8,6 +8,17 @@ export function installFiles(replace, root) {
   replace('apps/desktop/src/main.tsx', '  language?.initLanguageSync();', `  language?.initLanguageSync();
   if (web) window.dispatchEvent(new Event('cloud-ready'));`);
   cpSync(new URL('./ui/', import.meta.url), join(root, 'apps/desktop/src/lib/cloud-files'), { recursive: true });
+  // 配置通过原始文件请求传输，复用主进程写入与刷新，不在 Xvfb 上弹确认框。
+  const settings = main + 'ipc/settings-ipc.ts';
+  replace(settings, 'import { currentSystemProxyRelayUrl }', 'import { bindCloudConfig, currentSystemProxyRelayUrl }');
+  replace(settings, '  handle(IPC.invoke.settingsExportConfig,', `  bindCloudConfig(run => withConfig(deps => {
+    sidecar = getSidecar();
+    return run({ ...deps, managedProxy: true });
+  }), () => {
+    notifyConfigImport();
+    sendToRenderer(IPC.event.settingsChanged, { reload: true });
+  });
+  handle(IPC.invoke.settingsExportConfig,`);
   // 浏览器各自持有选择器，不占用桌面版的进程级原生窗口锁。
   const workspace = main + 'ipc/workspace-ipc.ts';
   replace(workspace, '  let projectPickerActive = false;\n', '');
@@ -29,6 +40,7 @@ const registeredIpcHandlers =`);
       ? invokeRegisteredIpc(channel, ...args)
       : cloudInvoke(() => invokeRegisteredIpc(channel, ...args)),`);
   replace(bridge, 'import { IPC, parseBrowserReference,', `import { openCloudFiles, pickCloudFiles } from './cloud-files';
+import { invokeConfigTransfer } from './cloud-files/config-transfer';
 function cloudDownload(path: string) {
   const link = document.createElement('a');
   link.download = '';
@@ -36,7 +48,9 @@ function cloudDownload(path: string) {
   link.click();
 }
 import { IPC, parseBrowserReference,`);
-  replace(bridge, '        const result = await jsonRequest("/api/ipc", { channel, args }) as Result<T>;', `        let response = await jsonRequest('/api/ipc', { channel, args });
+  replace(bridge, '        const result = await jsonRequest("/api/ipc", { channel, args }) as Result<T>;', `        const transfer = invokeConfigTransfer(channel, args);
+        if (transfer) return { ok: true, data: await transfer as T };
+        let response = await jsonRequest('/api/ipc', { channel, args });
         while (response?.cloudDialog) {
           const { id, picker } = response.cloudDialog;
           const cancel = () => navigator.sendBeacon('/_cloud/files/answer', JSON.stringify({ id, paths: [] }));

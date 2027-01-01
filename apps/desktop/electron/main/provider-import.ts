@@ -1,9 +1,22 @@
 import {
-  planProviderImport, providerImportKey, providerImportPayload,
+  APP_NAME, buildProviderExportFile, providerExportEntryFrom, planProviderImport, providerImportKey, providerImportPayload,
   type AppSettings, type ProviderExportEntry, type ProviderImportStep, type UserSubagentRecord,
 } from "@pi-desktop/shared";
 import type { HostProcess } from "./host-process";
 import type { ProviderRow } from "./provider-config-transfer";
+
+/** 两个导出入口共用凭据处理，OAuth 授权始终留在本机。 */
+export async function collectProviderConfig(host: HostProcess) {
+  const { providers } = await host.call<{ providers: ProviderRow[] }>("providers.list", { includeDisabled: true });
+  const entries: ProviderExportEntry[] = [];
+  for (const provider of (providers ?? []).filter((row) => !row.ownerPluginId)) {
+    const apiKey = provider.hasSecret && !provider.hasOauth
+      ? (await host.call<{ value?: string }>("providers.getSecret", { id: provider.id })).value
+      : undefined;
+    entries.push(providerExportEntryFrom(provider, apiKey));
+  }
+  return { file: buildProviderExportFile(entries, { app: APP_NAME }), providers };
+}
 
 export function planOwnedProviderImport(providers: ProviderRow[], entries: ProviderExportEntry[]) {
   const owned = providers.filter((provider) => !provider.ownerPluginId);

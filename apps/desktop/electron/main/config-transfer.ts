@@ -2,8 +2,6 @@ import { mergeFileHostingSettings, stableSubagentPins } from "@pi-desktop/shared
 import { promises as fs } from "node:fs";
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { app, dialog } from "electron";
-import { globalInstructionPath } from "@pi-desktop/agent-runtime";
 import {
   APPEARANCE_KEYS, CONFIG_SCOPES, CONFIG_SCOPE_LABELS, KEYBOARD_SHORTCUTS, SUBAGENT_THINKING_LEVELS,
   isSessionThinkingLevel,
@@ -13,25 +11,29 @@ import {
   type AppSettings, type ConfigExportFile, type ConfigScope, type ConfigTransferResult,
   type UserSubagentRecord, type ShortcutPlatform, type PortableSettings, type CommandShellCatalog,
 } from "@pi-desktop/shared";
-import { collectProviderConfig, type ProviderRow } from "./provider-config-transfer";
+import type { ProviderRow } from "./provider-config-transfer";
 import type { HostProcess } from "./host-process";
 import type { AppearanceMediaStore } from "./appearance-media";
-import { chooseConfigImportMode } from "./config-import-mode";
-import { appearanceOf, appearanceLabels, parseAppearance } from "./config-transfer-appearance";
-import { planOwnedProviderImport, removeImportedProviders, restoreImportedProviderOrder, saveImportedProvider } from "./provider-import";
-import { resolveDefaultUpdatePreference } from "./update-policy";
+import type { ConfigImportMode } from "./config-import-mode";
+import { appearanceOf, appearanceLabels, parseAppearance } from "./config-transfer-appearance.ts";
+import { collectProviderConfig, planOwnedProviderImport, removeImportedProviders, restoreImportedProviderOrder, saveImportedProvider } from "./provider-import.ts";
+import { resolveDefaultUpdatePreference } from "./update-policy.ts";
 
-type Dependencies = {
+export { collectProviderConfig };
+
+export type ConfigDependencies = {
+  instructionPath: string;
+  isPackaged: boolean;
+  managedProxy?: boolean;
   host: HostProcess;
   saveSettings: (patch: Partial<AppSettings>) => Promise<unknown>;
-  appearanceMedia: AppearanceMediaStore;
+  appearanceMedia?: AppearanceMediaStore;
   validateSettings?: (settings: Partial<AppSettings>) => unknown;
 };
-const filters = [{ name: "JSON 配置文件", extensions: ["json"] }];
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 function invalid(message: string): never { throw new Error(`配置文件无效：${message}`); }
-async function readInstructions() {
-  try { return await fs.readFile(globalInstructionPath(), "utf8"); }
+async function readInstructions(path: string) {
+  try { return await fs.readFile(path, "utf8"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return ""; throw error; }
 }
 
@@ -46,7 +48,7 @@ function remapMediaProviders(values: PortableSettings, resolveProvider: (id: str
 }
 
 /** 在任何写入之前检查所有范围；未知字段不能进入设置或子智能体写入接口。 */
-function parseFile(raw: string): ConfigExportFile {
+function parseFile(raw: string, providersOnly: boolean): ConfigExportFile {
   let value: unknown;
   try { value = JSON.parse(raw.replace(/^\uFEFF/, "")); }
   catch { invalid("JSON 格式不正确"); }
@@ -57,6 +59,7 @@ function parseFile(raw: string): ConfigExportFile {
     return { kind: "this-is-a-agent.config", version: 1, exportedAt: parsed.file.exportedAt,
       models: { providers: parsed.file, defaults: {} } };
   }
+  if (providersOnly) invalid("请在模型设置中选择提供商配置文件，完整备份请从系统设置导入");
   if (!record(value) || value.kind !== "this-is-a-agent.config" || ![1, 2].includes(value.version as number)) invalid("不支持的文件类型或版本");
   const file = value as unknown as ConfigExportFile;
   if (!CONFIG_SCOPES.some((scope) => file[scope] !== undefined)) invalid("没有可导入的范围");
@@ -113,27 +116,28 @@ function parseFile(raw: string): ConfigExportFile {
   return file;
 }
 
-export async function exportConfig({ host, appearanceMedia }: Dependencies, scopes: ConfigScope[]): Promise<ConfigTransferResult> {
+export function validateConfigScopes(scopes: ConfigScope[]) {
   if (!Array.isArray(scopes) || !scopes.length || scopes.some((s) => !CONFIG_SCOPES.includes(s))) throw new Error("请选择导出范围");
-  const picked = await dialog.showSaveDialog({ title: "导出配置", defaultPath: `this-is-a-agent-config-${new Date().toISOString().slice(0, 10)}.json`, filters });
-  const result: ConfigTransferResult = { applied: 0, skipped: 0, failed: 0, warnings: [] };
-  if (picked.canceled || !picked.filePath) return { ...result, canceled: true };
+}
+
+export async function buildConfig({ host, appearanceMedia, instructionPath, isPackaged, managedProxy }: ConfigDependencies, scopes: ConfigScope[]) {
   const settings = await host.call<AppSettings>("settings.get");
   const file: ConfigExportFile = { kind: "this-is-a-agent.config", version: 2, exportedAt: new Date().toISOString() };
   const portableSettings = { ...settings,
     defaultCommandShell: settings.defaultCommandShell ?? defaultCommandShellForPlatform(process.platform),
     temporaryWorkspaceContextMenu: settings.temporaryWorkspaceContextMenu ?? true,
-    updatePreference: settings.updatePreference ?? resolveDefaultUpdatePreference(process.platform, app.isPackaged),
+    updatePreference: settings.updatePreference ?? resolveDefaultUpdatePreference(process.platform, isPackaged),
   };
   for (const scope of PORTABLE_SETTING_SCOPES) {
     if (scopes.includes(scope)) file[scope] = exportPortableSettings(portableSettings, scope);
   }
+  if (managedProxy && file.network) delete file.network.networkProxy;
   if (scopes.includes("appearance")) file.appearance = {
     ...appearanceOf(settings),
-    media: await appearanceMedia.exportMedia(),
+    media: await appearanceMedia?.exportMedia(),
   };
   if (scopes.includes("shortcuts")) file.shortcuts = settings.keybindings ?? {};
-  if (scopes.includes("instructions")) file.instructions = await readInstructions();
+  if (scopes.includes("instructions")) file.instructions = await readInstructions(instructionPath);
   if (scopes.includes("models")) {
     const collected = await collectProviderConfig(host);
     file.models = { providers: collected.file, defaults: {
@@ -165,18 +169,20 @@ export async function exportConfig({ host, appearanceMedia }: Dependencies, scop
         reportIntervalSteps: agent.reportIntervalSteps ?? null, enabled: agent.enabled });
     }
   }
-  await fs.writeFile(picked.filePath, `${JSON.stringify(file, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  return { ...result, applied: new Set(scopes).size };
+  return `${JSON.stringify(file, null, 2)}\n`;
 }
 
-export async function importConfig({ host, saveSettings, appearanceMedia, validateSettings }: Dependencies): Promise<ConfigTransferResult> {
+export async function prepareConfigImport(deps: ConfigDependencies, raw: string, providersOnly = false) {
+  const { host, saveSettings, appearanceMedia, validateSettings, instructionPath, managedProxy } = deps;
   const result: ConfigTransferResult = { applied: 0, skipped: 0, failed: 0, warnings: [] };
-  const picked = await dialog.showOpenDialog({ title: "导入配置", properties: ["openFile"], filters });
-  if (picked.canceled || !picked.filePaths[0]) return { ...result, canceled: true };
-  const raw = await fs.readFile(picked.filePaths[0], "utf8");
-  const file = parseFile(raw);
+  const file = parseFile(raw, providersOnly);
   // 外观导出内嵌原始媒体，不对它施加文件大小上限；其他范围沿用原限制。
   if (file.appearance === undefined && Buffer.byteLength(raw) > 20 * 1024 * 1024) throw new Error("配置文件不能超过 20 MB");
+  if (managedProxy && file.network?.networkProxy !== undefined) {
+    delete file.network.networkProxy;
+    result.skipped++;
+    result.warnings.push("实例代理由管理中心配置，已跳过文件中的代理设置。");
+  }
   const settings = await host.call<AppSettings>("settings.get");
   const importedShell = file.general?.defaultCommandShell;
   if (importedShell !== undefined) {
@@ -206,7 +212,11 @@ export async function importConfig({ host, saveSettings, appearanceMedia, valida
       const value = file.appearance[key];
       if (value !== undefined && !isDeepStrictEqual(current[key], value)) add(`外观 · ${appearanceLabels[key]}`, true, () => saveSettings({ [key]: value }));
     }
-    if (record(file.appearance.media)) {
+    if (!appearanceMedia && record(file.appearance.media) && (file.appearance.media.icon || file.appearance.media.home)) {
+      result.skipped++;
+      result.warnings.push("当前宿主不支持自定义图标和主页媒体，已跳过媒体文件。");
+    }
+    if (appearanceMedia && record(file.appearance.media)) {
       const currentMedia = await appearanceMedia.exportMedia();
       for (const kind of ["icon", "home"] as const) {
         if (!Object.prototype.hasOwnProperty.call(file.appearance.media, kind)) continue;
@@ -223,14 +233,14 @@ export async function importConfig({ host, saveSettings, appearanceMedia, valida
     add("快捷键", Object.keys(settings.keybindings ?? {}).length > 0, () => saveSettings({ keybindings: file.shortcuts }));
   }
   if (file.instructions !== undefined) {
-    const current = await readInstructions();
+    const current = await readInstructions(instructionPath);
     if (current !== file.instructions) add("全局指令", !!current.trim(), async () => {
-      const path = globalInstructionPath();
-      await fs.mkdir(dirname(path), { recursive: true });
-      await fs.writeFile(path, file.instructions!, "utf8");
+      await fs.mkdir(dirname(instructionPath), { recursive: true });
+      await fs.writeFile(instructionPath, file.instructions!, "utf8");
     });
   }
   let providers: ProviderRow[] = [];
+  const providerChanges = { created: 0, updated: 0 };
   if (file.models || file.subagents || file.media) ({ providers } = await host.call<{ providers: ProviderRow[] }>("providers.list", { includeDisabled: true }));
   const refs = new Map((file.providerRefs ?? []).map((ref) => [ref.id, ref]));
   const resolveProvider = (id: string): string => {
@@ -246,6 +256,7 @@ export async function importConfig({ host, saveSettings, appearanceMedia, valida
     const plan = planOwnedProviderImport(providers, file.models.providers.providers);
     for (const step of plan.steps) add(`模型 · ${step.entry.name}`, step.action === "update", async () => {
       const provider = await saveImportedProvider(host, step);
+      if (step.action === "create") providerChanges.created++; else providerChanges.updated++;
       providers = [...providers.filter((row) => row.id !== provider.id), provider];
     });
     for (const provider of plan.removals) removals.push({ label: `提供商 · ${provider.name}`, apply: async () => {
@@ -327,30 +338,33 @@ export async function importConfig({ host, saveSettings, appearanceMedia, valida
       });
     }
   }
-  const mode = await chooseConfigImportMode({
+  const preview = {
     scopes: CONFIG_SCOPES.filter((scope) => file[scope] !== undefined).map((scope) => CONFIG_SCOPE_LABELS[scope]),
     conflicts: operations.filter((op) => op.conflict).map((op) => op.label),
     removals: removals.map((op) => op.label), count: operations.length,
-  });
-  if (!mode) return { ...result, canceled: true };
-  for (const op of operations) {
-    if (op.conflict && mode === "skip") { result.skipped++; continue; }
-    try { await op.apply(); result.applied++; }
-    catch { result.failed++; result.warnings.push(`${op.label}：写入失败，请检查配置内容和依赖的模型提供商后重试。`); }
-  }
-  if (mode === "replace" && result.failed === 0) {
-    if (file.models) {
-      try { await restoreImportedProviderOrder(host, file.models.providers.providers, providers); }
-      catch { result.failed++; result.warnings.push("提供商顺序恢复失败，未执行后续移除。"); }
-    }
-    for (const op of removals) {
-      if (result.failed) { result.skipped++; continue; }
+  };
+  async function apply(mode: ConfigImportMode | null): Promise<ConfigTransferResult> {
+    if (!mode) return { ...result, canceled: true };
+    for (const op of operations) {
+      if (op.conflict && mode === "skip") { result.skipped++; continue; }
       try { await op.apply(); result.applied++; }
-      catch { result.failed++; result.warnings.push(`${op.label}：移除未完成，其余条目已保留。`); }
+      catch { result.failed++; result.warnings.push(`${op.label}：写入失败，请检查配置内容和依赖的模型提供商后重试。`); }
     }
-  } else if (mode === "replace" && removals.length) {
-    result.skipped += removals.length;
-    result.warnings.push("部分配置保存失败，未移除本机其他提供商或子智能体。");
+    if (mode === "replace" && result.failed === 0) {
+      if (file.models) {
+        try { await restoreImportedProviderOrder(host, file.models.providers.providers, providers); }
+        catch { result.failed++; result.warnings.push("提供商顺序恢复失败，未执行后续移除。"); }
+      }
+      for (const op of removals) {
+        if (result.failed) { result.skipped++; continue; }
+        try { await op.apply(); result.applied++; }
+        catch { result.failed++; result.warnings.push(`${op.label}：移除未完成，其余条目已保留。`); }
+      }
+    } else if (mode === "replace" && removals.length) {
+      result.skipped += removals.length;
+      result.warnings.push("部分配置保存失败，未移除本机其他提供商或子智能体。");
+    }
+    return result;
   }
-  return result;
+  return { preview, apply, providerChanges };
 }

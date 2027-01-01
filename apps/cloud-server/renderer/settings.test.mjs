@@ -13,4 +13,9 @@ test('云端设置目录、旧链接与搜索结果都排除桌面入口', () =>
     assert.deepEqual(search(query), []);
   }
   assert.ok(search('settings.proxy').some(hit => hit.tab === 'system'));
+  assert.ok(search('settings.configTransfer').some(hit => hit.tab === 'system'));
+  assert.deepEqual(search('settings.font').map(hit => hit.rowKey), ['settings.fontSize']);
+  for (const key of ['settings.appearanceUiFont', 'settings.appearanceContentFont', 'settings.appearanceCodeFont']) {
+    assert.deepEqual(search(key), []);
+  }
 });

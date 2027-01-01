@@ -12,13 +12,9 @@
 
 import { promises as fs } from "node:fs";
 import {
-  APP_NAME,
-  buildProviderExportFile,
   parseProviderExportFile,
-  providerExportEntryFrom,
   type ModelBinding,
   type AppSettings,
-  type ProviderExportEntry,
   type ProviderExportResult,
   type ProviderImportResult,
   type ThinkingLevel,
@@ -26,7 +22,7 @@ import {
 import { dialog } from "electron";
 import type { HostProcess } from "./host-process";
 import { chooseConfigImportMode } from "./config-import-mode";
-import { planOwnedProviderImport, removeImportedProviders, restoreImportedProviderOrder, saveImportedProvider } from "./provider-import";
+import { collectProviderConfig, planOwnedProviderImport, removeImportedProviders, restoreImportedProviderOrder, saveImportedProvider } from "./provider-import";
 
 export type ProviderRow = {
   id: string;
@@ -60,19 +56,6 @@ export type ProviderTransferDependencies = {
 };
 
 const FILE_FILTER = [{ name: "JSON", extensions: ["json"] }];
-
-/** 两个导出入口共用凭据处理，OAuth 授权始终留在本机。 */
-export async function collectProviderConfig(host: HostProcess) {
-  const { providers } = await host.call<{ providers: ProviderRow[] }>("providers.list", { includeDisabled: true });
-  const entries: ProviderExportEntry[] = [];
-  for (const provider of (providers ?? []).filter((row) => !row.ownerPluginId)) {
-    const apiKey = provider.hasSecret && !provider.hasOauth
-      ? (await host.call<{ value?: string }>("providers.getSecret", { id: provider.id })).value
-      : undefined;
-    entries.push(providerExportEntryFrom(provider, apiKey));
-  }
-  return { file: buildProviderExportFile(entries, { app: APP_NAME }), providers };
-}
 
 function exportFileName(now: Date): string {
   const stamp = now.toISOString().slice(0, 19).replace(/[:T]/g, "-");

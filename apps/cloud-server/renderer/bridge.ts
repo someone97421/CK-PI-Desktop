@@ -1,6 +1,7 @@
 import { initializeWebPreloadBridge as connect } from '../../desktop/src/lib/web-preload-bridge';
 import { IPC, type Result } from '@pi-desktop/shared';
 import { openCloudFiles, pickCloudFiles } from '../../../docker/agent/cloud-overlay/files/ui';
+import { invokeConfigTransfer } from '../../../docker/agent/cloud-overlay/files/ui/config-transfer';
 import './cloud.css';
 
 export let instanceLabel = '';
@@ -16,6 +17,8 @@ export async function initializeWebPreloadBridge() {
   const bridge = window.piDesktop!;
   const invoke = bridge.invoke;
   bridge.invoke = async <T>(channel: string, ...args: unknown[]): Promise<Result<T>> => {
+    const transfer = invokeConfigTransfer(channel, args);
+    if (transfer) return { ok: true, data: await transfer as T };
     if (channel === IPC.invoke.projectPickFolders) {
       const options = args[0] as { single?: boolean; defaultPath?: string } | undefined;
       const folders = await pickCloudFiles({ directory: true, multiple: !options?.single, path: options?.defaultPath ?? '/data/projects' });

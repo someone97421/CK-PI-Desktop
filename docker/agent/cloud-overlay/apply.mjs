@@ -83,6 +83,7 @@ replace('apps/desktop/src/styles/theme-overrides.css', '.footer-actions {\n  dis
   '.footer-actions {\n  display: flex;\n  flex-wrap: wrap;\n  min-width: 0;');
 const settings = 'apps/desktop/src/features/settings/pages/SystemSettings.tsx';
 replace(settings, 'import { NetworkProxySection } from "../../../components/settings/NetworkProxySection";', '');
+replace('apps/desktop/src/lib/settings-search.ts', 'export const supportsSystemFonts = true;', 'export const supportsSystemFonts = false;');
 replace(settings, '<NetworkProxySection settings={settings} saveSettings={saveSettings} />',
   '<a href="/_cloud/manage">在云端管理中心配置实例网络与代理</a>');
 await installNetwork(replace, root);

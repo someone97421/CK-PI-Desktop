@@ -2,6 +2,7 @@ import { createElement } from 'react';
 
 // 云端没有 Electron 媒体协议；Logo 沿用共享组件的默认资源和网页动画插槽。
 export const useAppearanceMedia = () => ({ icon: null, home: null });
+export const refreshAppearanceMedia = async () => undefined;
 
 // 当前宿主不接受专家绑定、临时目录或隔离工作树，不启动对应的订阅和探测。
 export const startExpertsSync = () => undefined;

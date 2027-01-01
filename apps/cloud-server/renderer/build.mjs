@@ -23,7 +23,7 @@ await build({
             id.endsWith('/UpdateBanner') || id.endsWith('/TemporaryWorkspacePicker') ||
             id.endsWith('/worktree/WorktreeSidebarParts')) return fromHere('capabilities.ts');
       }
-      if (importer === resolve(files, 'panel.tsx')) {
+      if (importer?.startsWith(files + '/')) {
         if (id === '../../components/ui') return this.resolve('@renderer/components/ui', importer);
         if (id === '../blocking-overlay') return this.resolve('@renderer/lib/blocking-overlay', importer);
       }

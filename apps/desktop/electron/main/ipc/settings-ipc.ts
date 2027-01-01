@@ -11,7 +11,8 @@ import {
   type ConfigScope,
   type UpdatePreference,
 } from "@pi-desktop/shared";
-import { exportConfig, importConfig } from "../config-transfer";
+import { globalInstructionPath } from "@pi-desktop/agent-runtime";
+import { exportConfig, importConfig } from "../config-transfer-dialog";
 import { importProviderConfig } from "../provider-config-transfer";
 import { AppearanceMediaStore, readAppearanceIconPath } from "../appearance-media";
 import { changeDataDirectory, getDataDirectoryState, openDataDirectory } from "../data-directory";
@@ -150,8 +151,7 @@ export function registerSettingsIpc({
     return { ok: true };
   });
 
-  const saveSettings = async (settings: unknown) => {
-    const owner = host;
+  const saveSettings = async (settings: unknown, owner: HostProcess | null) => {
     if (!owner) throw new Error("host unavailable");
     const validatedSettings = validateSettingsWrite(settings);
     const currentSettings = await owner.call<AppSettings>("settings.get");
@@ -229,7 +229,7 @@ export function registerSettingsIpc({
     applyDeveloperMode(prospectiveSettings);
     return result;
   };
-  handle(IPC.invoke.settingsSet, saveSettings);
+  handle(IPC.invoke.settingsSet, (settings: unknown) => saveSettings(settings, host));
   handle(IPC.invoke.appearanceMediaGet, () => appearanceMedia.getState());
   handle(IPC.invoke.appearanceSystemIconGet, () => systemIcons.getStatus());
   handle(IPC.invoke.appearanceSystemIconApply, () => systemIcons.applyAndRestart());
@@ -256,35 +256,41 @@ export function registerSettingsIpc({
   });
 
   // 文件操作和冲突确认留在主进程；不向渲染进程返回密钥。
+  const configDependencies = (transferHost: HostProcess) => ({
+    host: transferHost,
+    instructionPath: globalInstructionPath(),
+    isPackaged: app.isPackaged,
+    saveSettings: (patch: Partial<AppSettings>) => saveSettings(patch, transferHost),
+    validateSettings: validateSettingsWrite,
+    appearanceMedia,
+  });
+  const notifyConfigImport = () => {
+    sendToRenderer(IPC.event.pluginChanged, { reason: "subagent" });
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window !== getMainWindow() && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+        window.webContents.send(IPC.event.pluginChanged, { reason: "subagent" });
+      }
+    }
+  };
   let transferring = false;
-  const transfer = async (scopes?: ConfigScope[], providerOnly = false) => {
+  const withConfig = async <T>(run: (deps: ReturnType<typeof configDependencies>) => Promise<T>) => {
     if (transferring) throw new Error("正在处理配置，请稍候");
     const transferHost = getHost();
     if (!transferHost) throw new Error("host unavailable");
     transferring = true;
     try {
-      const deps = {
-        host: transferHost,
-        saveSettings: (patch: Partial<AppSettings>) => saveSettings(patch),
-        validateSettings: validateSettingsWrite,
-        appearanceMedia,
-      };
-      const result = providerOnly
-        ? await importProviderConfig({ getHost: () => transferHost, saveSettings: deps.saveSettings })
-        : scopes === undefined ? await importConfig(deps) : await exportConfig(deps, scopes);
-      if (scopes === undefined && !result.canceled) {
-        sendToRenderer(IPC.event.pluginChanged, { reason: "subagent" });
-        for (const window of BrowserWindow.getAllWindows()) {
-          if (window !== getMainWindow() && !window.isDestroyed() && !window.webContents.isDestroyed()) {
-            window.webContents.send(IPC.event.pluginChanged, { reason: "subagent" });
-          }
-        }
-      }
-      return result;
+      return await run(configDependencies(transferHost));
     } finally {
       transferring = false;
     }
   };
+  const transfer = (scopes?: ConfigScope[], providerOnly = false) => withConfig(async deps => {
+    const result = providerOnly
+      ? await importProviderConfig({ getHost: () => deps.host, saveSettings: deps.saveSettings })
+      : scopes === undefined ? await importConfig(deps) : await exportConfig(deps, scopes);
+    if (scopes === undefined && !result.canceled) notifyConfigImport();
+    return result;
+  });
   handle(IPC.invoke.settingsExportConfig, (scopes: ConfigScope[]) => {
     if (!Array.isArray(scopes)) throw new Error("请选择导出范围");
     return transfer(scopes);

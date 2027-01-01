@@ -93,7 +93,7 @@ export async function startCloudServer({ root, hostCoreBinary, rendererDir, port
     const invoke = createCloudIpc({ host, agent, root }, [background.invoke, agent.invoke, schedule.invoke, files.invoke, panels,
       browser.invoke, terminal.invoke, extensions.invoke, oauth.invoke, web]);
     const connector = own(createConnector({ ...options, agent, secret, invoke }));
-    const control = { host, agent, background, browser, terminal, schedule, secret, network };
+    const control = { host, dataDir, emit, agent, background, browser, terminal, schedule, secret, network };
     if (managed) own(await startControl(control));
     remote = own(createRemoteServer({
       rendererDir, projectionDir, dataDir: join(dataDir, 'cloud-web'), version: APP_VERSION,

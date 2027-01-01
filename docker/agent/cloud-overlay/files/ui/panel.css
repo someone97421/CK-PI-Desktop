@@ -78,6 +78,11 @@ dialog.cloud-files {
 .cf-list input { width: 16px; height: 16px; }
 .cf-actions { justify-content: flex-end; padding: 4px; }
 .cf-footer { display: grid; gap: 8px; }
+dialog.cloud-files.cf-config { width: min(520px, 96vw); height: auto; max-height: 90dvh; }
+.cf-config .cf-panel { height: auto; max-height: 89dvh; }
+.cf-config .cf-config-summary { flex: auto; overflow: auto; user-select: text; }
+.cf-config-summary strong { display: block; margin: 12px 0 4px; }
+.cf-config-summary li { list-style: disc inside; }
 @media (max-width: 600px), (max-height: 480px) {
   dialog.cloud-files { width: 100vw; height: 100dvh; border: none; border-radius: 0; }
   .cf-panel { padding: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom)); gap: 4px; }

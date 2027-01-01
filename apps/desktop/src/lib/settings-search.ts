@@ -69,12 +69,14 @@ export const NOTIFICATION_SOUND_GROUPS = [
   { title: "plugins", items: ["pluginToast", "pluginNative", "pluginPermission"] },
 ] as const;
 
-export const SETTINGS_NAV: SettingsNavEntry[] = [
-  {
+export const supportsSystemFonts = true;
+
+export function appearanceNav(systemFonts: boolean): SettingsNavEntry {
+  return {
     id: "appearance",
     labelKey: "settings.nav.appearance",
     titleKey: "settings.appearance",
-    subtitleKey: "settings.appearanceSubtitle",
+    subtitleKey: systemFonts ? "settings.appearanceSubtitle" : undefined,
     group: "preferences",
     keywordKeys: [
       "settings.interface",
@@ -106,16 +108,18 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
       "settings.appearanceDark",
       "settings.appearanceAccent",
       "settings.appearanceBackground",
-      "settings.font",
+      ...(systemFonts ? ["settings.font"] : []),
       "settings.appearanceForeground",
-      "settings.appearanceUiFont",
-      "settings.appearanceContentFont",
-      "settings.appearanceCodeFont",
+      ...(systemFonts ? ["settings.appearanceUiFont", "settings.appearanceContentFont", "settings.appearanceCodeFont"] : []),
       "settings.customAppIcon",
       "settings.customHomeMedia",
       "settings.customMediaSize",
     ],
-  },
+  };
+}
+
+export const SETTINGS_NAV: SettingsNavEntry[] = [
+  appearanceNav(supportsSystemFonts),
   {
     id: "chat",
     labelKey: "settings.nav.chat",

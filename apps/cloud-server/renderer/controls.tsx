@@ -3,6 +3,7 @@ import { Cloud, Folder } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { AppSettings } from '@pi-desktop/shared';
 import { Select, TooltipButton } from '../../desktop/src/components/ui';
+import { ConfigTransferSection } from '../../desktop/src/components/settings/ConfigTransferSection';
 import { SettingsCard, SettingsRange, SettingsRow } from '../../desktop/src/features/settings/primitives';
 import { useHomeMascots } from '../../desktop/src/hooks/use-home-mascots';
 import { DEFAULT_MASCOT_SLOT, homeMascotSource } from '../../desktop/src/lib/home-mascot';
@@ -31,7 +32,10 @@ export function RemoteAccessButton({ kind }: { kind?: string }) {
 
 export function SystemSettings() {
   const { i18n } = useTranslation();
-  return <a href="/_cloud/manage">{i18n.language.startsWith('zh') ? '在管理中心配置实例网络与代理' : 'Manage instance network and proxy'}</a>;
+  return <div className="settings-stack">
+    <a href="/_cloud/manage">{i18n.language.startsWith('zh') ? '在管理中心配置实例网络与代理' : 'Manage instance network and proxy'}</a>
+    <ConfigTransferSection />
+  </div>;
 }
 
 export function AppearanceMediaSection({ settings, saveSettings }: {

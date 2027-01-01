@@ -1,7 +1,9 @@
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { APP_VERSION } from '../../packages/shared/dist/index.js';
-import { files } from '../../docker/agent/cloud-overlay/files/service/files.mjs';
+import { APP_VERSION, IPC } from '../../packages/shared/dist/index.js';
+import * as configTransfer from '../desktop/electron/main/config-transfer.ts';
+import { globalInstructions } from './web/common.mjs';
+import { createConfigFiles, files } from '../../docker/agent/cloud-overlay/files/service/files.mjs';
 import { environment } from '../../docker/agent/environment/control.mjs';
 
 // 与现有管理中心约定一致：探测失败不能当作空闲，不能因为没有 WebSocket 就停止实例。
@@ -22,9 +24,20 @@ export async function activity({ host, agent, background: continuationsService, 
   return report;
 }
 
+export function instanceConfigFiles({ host, dataDir, emit }) {
+  return createConfigFiles(configTransfer, run => run({
+    host, instructionPath: globalInstructions(dataDir), managedProxy: true, isPackaged: false,
+    saveSettings: patch => host.call('settings.set', patch),
+  }), () => {
+    emit(IPC.event.settingsChanged, { reload: true });
+    emit(IPC.event.pluginChanged, { reason: 'subagent' });
+  });
+}
+
 // 文件与环境服务操作的是整个容器文件系统，只在实例镜像入口启用。
 export async function startControl(options) {
   const { network, secret } = options;
+  const config = instanceConfigFiles(options);
   let transfers = 0;
   const server = createServer(async (req, res) => {
     function send(status, body) {
@@ -36,7 +49,7 @@ export async function startControl(options) {
     try {
       if (req.url.startsWith('/_cloud/files/')) {
         transfers++;
-        try { return await files(req, res, [], () => { throw new Error('不存在待处理的原生选择器'); }); }
+        try { return await files(req, res, [], () => { throw new Error('不存在待处理的原生选择器'); }, config); }
         finally { transfers--; }
       }
       if (req.method !== 'POST') return send(404, { error: '接口不存在' });

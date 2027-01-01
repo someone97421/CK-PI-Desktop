@@ -15,6 +15,7 @@ import {
 } from "@pi-desktop/shared";
 import { useAppStore } from "../../stores/app-store";
 import { DEFAULT_CODE_FONT, DEFAULT_UI_FONT, readableFontFamily } from "../../lib/fonts";
+import { supportsSystemFonts } from "../../lib/settings-search";
 import { FontFamilyRow } from "./FontFamilyRow";
 import { FontWeightControl } from "./FontWeightControl";
 import { IconMoon, IconSun } from "../icons";
@@ -169,7 +170,7 @@ export function AppearancePanels({ settings, saveSettings }: {
                   onClick={() => { void update(mode, { replyFontScale: undefined }).catch(() => undefined); }}>{t("settings.followInterfaceSize")}</Button>
               </div>
             </div>
-            {scopes.map(([scope, label, description]) => {
+            {supportsSystemFonts && scopes.map(([scope, label, description]) => {
               const font = panel[scope];
               const fallback = scope === "code" ? DEFAULT_CODE_FONT : settings.fontFamily || DEFAULT_UI_FONT;
               const defaultLabel = scope === "code" ? t("settings.appearanceDefaultMono")

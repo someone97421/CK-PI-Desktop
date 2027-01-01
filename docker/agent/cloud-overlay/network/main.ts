@@ -5,6 +5,15 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { installCloudFiles, downloads, answer } from './cloud-files';
 import { cloudActivity } from './cloud-activity';
+import * as configTransfer from './config-transfer';
+
+type ConfigAction = (deps: configTransfer.ConfigDependencies) => Promise<unknown>;
+let withConfig: (run: ConfigAction) => Promise<unknown>;
+let configChanged: () => void;
+export function bindCloudConfig(transfer: typeof withConfig, changed: typeof configChanged) {
+  withConfig = transfer;
+  configChanged = changed;
+}
 
 const routesPath = "/data/cloud-routes.json";
 type Routes = { default: string; browser: string; model: string };
@@ -111,7 +120,8 @@ async function probe(proxy?: string) {
 
 async function listenCloudNetwork() {
   const load = (name: string) => import(/* @vite-ignore */ `file:///opt/cloud/${name}.mjs`);
-  const { files } = await load('files/files');
+  const { files, createConfigFiles } = await load('files/files');
+  const config = createConfigFiles(configTransfer, (run: ConfigAction) => withConfig(run), () => configChanged());
   const { environment } = await load('control');
   let pending = Promise.resolve();
   let transfers = 0;
@@ -124,7 +134,7 @@ async function listenCloudNetwork() {
     if (!secret || req.headers.authorization !== `Bearer ${secret}`) return send(401, { error: "认证失败" });
     if (req.url?.startsWith('/_cloud/files/')) {
       transfers++;
-      try { return await files(req, res, downloads, answer); }
+      try { return await files(req, res, downloads, answer, config); }
       finally { transfers--; }
     }
     if (req.method !== 'POST' || !req.url) return send(404, { error: '接口不存在' });

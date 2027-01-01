@@ -11,12 +11,23 @@ const base = "/_cloud/files/";
 const url = (action: string, path: string) => `${base}${action}?path=${encodeURIComponent(path)}`;
 export const downloadUrl = (path: string) => url("download", path);
 
-async function request<T>(endpoint: string, init: RequestInit): Promise<T> {
+async function send(endpoint: string, init: RequestInit) {
   const response = await fetch(endpoint, init);
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new Error(body?.error || `HTTP ${response.status}`);
   }
+  return response;
+}
+
+export function postConfig(action: "export" | "preview" | "apply", body: File | string, providersOnly = false) {
+  return send(`${base}config-${action}${providersOnly ? "?providers=1" : ""}`, {
+    method: "POST", redirect: "error", headers: { "Content-Type": "application/json" }, body,
+  });
+}
+
+async function request<T>(endpoint: string, init: RequestInit): Promise<T> {
+  const response = await send(endpoint, init);
   return response.json();
 }
 
