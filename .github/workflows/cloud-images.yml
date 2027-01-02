@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: 发布渠道（headless 为无头候选，build-only 仅构建旧版）
+        description: latest / headless 同步发布无头版，promote-headless 仅同步现有无头版到 latest
         type: choice
-        options: [preview, latest, headless, build-only]
-        default: preview
+        options: [latest, headless, promote-headless, preview, build-only]
+        default: latest
       build_time:
         description: 与本地安装包共用的 ISO 构建时间（留空使用当前时间）
         type: string
@@ -19,11 +19,46 @@ permissions:
   contents: read
 
 concurrency:
-  group: cloud-images-${{ inputs.channel || (github.event.release.prerelease && 'preview' || 'latest') }}
+  group: cloud-images-${{ (inputs.channel == 'preview' || github.event.release.prerelease) && 'preview' || 'latest' }}
   cancel-in-progress: false
 
 jobs:
+  promote:
+    if: inputs.channel == 'promote-headless'
+    name: 核验现有无头版并同步 latest
+    runs-on: ubuntu-24.04
+    env:
+      OWNER: ${{ vars.DOCKERHUB_USERNAME }}
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ env.OWNER }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - run: |
+          set -euo pipefail
+          for image in ck-agent ck-agent-manager; do
+            repo="docker.io/$OWNER/$image"
+            docker buildx imagetools inspect --raw "$repo:headless" > "$image.json"
+            jq -e '[.manifests[].platform | [.os, .architecture]] | sort == [["linux","amd64"],["linux","arm64"]]' "$image.json"
+            for digest in $(jq -r '.manifests[].digest' "$image.json"); do
+              skopeo inspect --config "docker://$repo@$digest" | jq -er '.config.Labels | [."org.opencontainers.image.revision", ."org.opencontainers.image.version"] | @tsv' >> revisions
+            done
+          done
+          test "$(sort -u revisions | wc -l)" -eq 1
+          read -r revision version < revisions
+          test -n "$version"
+          for image in ck-agent ck-agent-manager; do
+            docker buildx imagetools inspect --raw "docker.io/$OWNER/$image:headless-sha-${revision:0:9}" | cmp - "$image.json"
+            docker buildx imagetools inspect --raw "docker.io/$OWNER/$image:$version" | cmp - "$image.json"
+          done
+          for image in ck-agent ck-agent-manager; do
+            repo="docker.io/$OWNER/$image"
+            docker buildx imagetools create -t "$repo:latest" "$repo@sha256:$(sha256sum "$image.json" | cut -d' ' -f1)"
+            docker buildx imagetools inspect --raw "$repo:latest" | cmp - "$image.json"
+          done
+
   version:
+    if: inputs.channel != 'promote-headless'
     name: 统一构建版本
     runs-on: ubuntu-24.04
     outputs:
@@ -54,7 +89,7 @@ jobs:
         arch: [amd64, arm64]
         include:
           - image: ck-agent
-            file: ${{ inputs.channel == 'headless' && 'docker/headless/Dockerfile' || 'docker/agent/Dockerfile' }}
+            file: ${{ (inputs.channel == 'headless' || inputs.channel == 'latest' || (github.event_name == 'release' && !github.event.release.prerelease)) && 'docker/headless/Dockerfile' || 'docker/agent/Dockerfile' }}
           - image: ck-agent-manager
             file: apps/cloud-manager/Dockerfile
           - arch: amd64
@@ -185,12 +220,18 @@ jobs:
               [["linux", "amd64", $amd], ["linux", "arm64", $arm]]' "$image.json"
           done
           revision="sha-${GITHUB_SHA:0:9}"
-          if [[ $CHANNEL == headless ]]; then revision="headless-$revision"; fi
+          channels=("$CHANNEL")
+          if [[ $CHANNEL == headless || $CHANNEL == latest ]]; then
+            revision="headless-$revision"
+            channels=(headless latest)
+          fi
           for image in ck-agent ck-agent-manager; do
             repo="docker.io/$DOCKERHUB_USERNAME/$image"
-            docker buildx imagetools create -t "$repo:$revision" -t "$repo:$CHANNEL" "$repo:$VERSION"
-            for tag in "$revision" "$CHANNEL"; do
+            tags=(-t "$repo:$revision")
+            for channel in "${channels[@]}"; do tags+=(-t "$repo:$channel"); done
+            docker buildx imagetools create "${tags[@]}" "$repo:$VERSION"
+            for tag in "$revision" "${channels[@]}"; do
               docker buildx imagetools inspect --raw "$repo:$tag" | cmp - "$image.json"
             done
-            echo "已核验 $repo:$VERSION · $revision · $CHANNEL（amd64、arm64）" >> "$GITHUB_STEP_SUMMARY"
+            echo "已核验 $repo:$VERSION · $revision · ${channels[*]}（amd64、arm64）" >> "$GITHUB_STEP_SUMMARY"
           done

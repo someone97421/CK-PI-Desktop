@@ -8,7 +8,7 @@
 
 ```dotenv
 DOCKERHUB_USERNAME=发布者的DockerHub账号
-CLOUD_VERSION=preview
+CLOUD_VERSION=latest
 CLOUD_PASSWORD='替换为初始管理员密码'
 CLOUD_ORIGIN=https://cloud.example.com
 CLOUD_BIND=127.0.0.1:8787
@@ -25,13 +25,13 @@ docker compose -f compose.hub.yaml --profile pull pull
 docker compose -f compose.hub.yaml up -d manager
 ```
 
-更新前备份平台和实例数据。跟随 `preview` 更新时重跑以上两条命令；固定版本或回滚时，先把 `CLOUD_VERSION` 改为两张镜像都已发布的目标固定标签，再重跑。回滚镜像不会回滚数据，旧版不兼容时需恢复对应备份。
+跟随 `latest` 更新时重跑以上两条命令，并确认既有助手容器已使用新镜像，必要时重建容器，保留数据卷。固定版本或回滚时，先把 `CLOUD_VERSION` 改为两张镜像都已发布的目标固定标签，再重跑。回滚镜像不会回滚数据，旧版不兼容时需恢复对应备份。
 
 ## 发布镜像（维护者）
 
 在 Docker Hub 准备 `ck-agent`、`ck-agent-manager`，在 GitHub 仓库的 Actions 设置保存变量 `DOCKERHUB_USERNAME` 和密钥 `DOCKERHUB_TOKEN`（读写）。NAS 只拉取公开镜像时不需要令牌；私有镜像在 NAS 上单独用只读账号 `docker login`，不要复制发布凭据。
 
-`Cloud 镜像发布` 在收到 Release `published` 事件时按预发布 / 正式版分别更新 `preview` / `latest`。也可在 Actions 选择分支或标签手动运行，默认 `preview`；`build-only` 仅构建。用仓库默认 `GITHUB_TOKEN` 创建的 Release 不会触发这个事件，需手动选择对应标签运行。两张镜像和两种 Linux 架构共享一次北京时间版本 `YYYYMMDD-HHMMSS`，同时发布 `sha-提交前9位`；要锁定某次构建请用时间标签。
+`Cloud 镜像发布` 在正式 Release 发布或手动选择 `latest`（默认）、`headless` 时，同步更新无头版 `latest`、`headless` 和 `headless-sha-提交前9位`。`promote-headless` 只核验已发布的无头镜像并同步至 `latest`，不重新构建。预发布和 `preview` 仍发布旧版，`build-only` 仅构建旧版。用仓库默认 `GITHUB_TOKEN` 创建的 Release 不会触发发布，需手动选择对应标签运行。两张镜像和两种 Linux 架构共享一次北京时间版本 `YYYYMMDD-HHMMSS`，要锁定某次构建请用时间标签。
 
 Actions 保留四份单架构 OCI 归档及 SHA-256 校验文件 7 天。发布失败时在原运行单独重跑发布作业，无需重编。需要离线试用时，下载对应架构的两份产物并解压，在同一目录执行 `sha256sum -c ./*.tar.sha256`。用 `skopeo copy oci-archive:ck-agent-amd64.tar docker-daemon:local/ck-agent:版本号` 导入，管理中心将两处 `ck-agent` 换成 `ck-agent-manager`，ARM64 将 `amd64` 换成 `arm64`。在 `.env` 设 `DOCKERHUB_USERNAME=local`、`CLOUD_VERSION=版本号`，跳过拉取，运行 `docker compose -f compose.hub.yaml up -d --pull never manager`。
 
