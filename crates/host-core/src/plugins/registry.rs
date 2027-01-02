@@ -23,6 +23,8 @@ pub struct PluginManager {
     /// build stops shipping must stop being protected immediately, whatever the
     /// row that survives it looks like.
     pub(crate) bundled_ids: BTreeSet<String>,
+    /// 由宿主直接实现的服务，不能用下载的插件包替换；普通桌面宿主不声明此项。
+    pub(crate) host_managed: BTreeSet<String>,
     /// 应用设置选定的市场渠道及自定义目录 URL。
     pub(crate) market_channel: MarketChannel,
     pub(crate) market_custom_url: Option<String>,
@@ -47,6 +49,12 @@ impl PluginManager {
             data_dir: data_dir.to_path_buf(),
             runtime: Vec::new(),
             bundled_ids: BTreeSet::new(),
+            host_managed: std::env::var("PI_DESKTOP_HOST_MANAGED_PLUGINS")
+                .unwrap_or_default()
+                .split(',')
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .collect(),
             market_channel,
             market_custom_url,
             companions: Vec::new(),

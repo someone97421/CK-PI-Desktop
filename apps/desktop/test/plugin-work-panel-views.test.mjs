@@ -257,11 +257,12 @@ test("the view list is filtered by permission, scope, and entry existence", () =
   const handler = mainSource.slice(
     mainSource.indexOf("handle(IPC.invoke.pluginViews"),
   );
-  const body = handler.slice(0, handler.indexOf("\n  handle("));
+  assert.match(handler.slice(0, handler.indexOf("\n  handle(")), /collectPluginViews\(plugins, pluginActiveInProject, workspacePath, getUpdaterLocale\(\)\)/);
+  const body = readMainModuleSync("plugin-view-catalog.ts");
   assert.match(body, /permissions\.has\("ui\.view"\)/);
   // Unlike themes, a view is something a plugin does inside a project, so a
   // project-scoped plugin must not offer it elsewhere.
-  assert.match(body, /pluginActiveInProject\(pluginId, workspacePath\)/);
+  assert.match(body, /active\(pluginId, projectPath\)/);
   assert.match(body, /existsSync\(join\(loaded\.path, view\.entry\)\)/);
   // Opening re-checks everything the list checked: the renderer is not the
   // authority on what a plugin may show.

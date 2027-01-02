@@ -37,7 +37,9 @@ export async function createExtensions(options) {
   // 依赖桌面登录窗口和网络会话的入口交给外层报告不支持。
   for (const key of ['mcpOauthStart', 'mcpOauthCancel', 'mcpMarketSearch']) handlers.delete(IPC.invoke[key]);
   const completion = createCompletionServices(options);
-  const { runtime, active } = await createPlugins({ host, dataDir, emit, env, spawnImpl, workspace, sessions, handlers, browser, terminal, completion });
+  const { runtime, active, views, unsubscribe, refreshAppearance } = await createPlugins({
+    host, root, dataDir, emit, env, spawnImpl, workspace, sessions, handlers, browser, terminal, completion,
+  });
 
   async function launch({ sessionId, projectPath = null, cwd, mode, codemodeEnabled, turnId }) {
     const session = { projectPath, cwd: cwd ?? projectPath ?? current, mode, turnId };
@@ -89,7 +91,7 @@ export async function createExtensions(options) {
     runtime.cancelSessionTools(sessionId);
   }
   return {
-    launch, execute, cancel,
+    launch, execute, cancel, views, refreshAppearance,
     ...createCompletionEvents({ runtime, active, sessions }),
     loadSkillBody(id, sessionId) {
       const session = sessions.get(sessionId);
@@ -102,6 +104,7 @@ export async function createExtensions(options) {
       return handler(...args);
     },
     async stop() {
+      unsubscribe();
       for (const id of sessions.keys()) cancel(id);
       mcp.disposeAll();
       await runtime.disposeAll();

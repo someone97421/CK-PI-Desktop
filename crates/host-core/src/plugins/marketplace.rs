@@ -629,7 +629,7 @@ impl PluginManager {
             }
             // Offering an update this host cannot install would turn every
             // update check into a failed download.
-            if !host_supports_version(latest) {
+            if self.host_managed.contains(&plugin.id) || !host_supports_version(latest) {
                 plugin.update_available = None;
                 continue;
             }

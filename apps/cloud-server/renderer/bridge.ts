@@ -16,9 +16,36 @@ export async function initializeWebPreloadBridge() {
   await connect({ token, expired });
   const bridge = window.piDesktop!;
   const invoke = bridge.invoke;
+  const pending = new Map<string, number>();
+  const closePanel = (pluginId: string) => {
+    const frame = pending.get(pluginId);
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    pending.delete(pluginId);
+    window.dispatchEvent(new CustomEvent('pi-desktop:close-remote-panel', { detail: pluginId }));
+  };
+  bridge.on('pi-cloud:plugin-panel', value => {
+    const { pluginId, action } = value as { pluginId: string; action: 'open' | 'close' };
+    if (action === 'close') return closePanel(pluginId);
+    // 焦点可能在沙箱 iframe 中；后台页等恢复绘制再展示，不丢弃请求。
+    if (!pending.has(pluginId)) pending.set(pluginId, requestAnimationFrame(() => {
+      pending.delete(pluginId);
+      void invoke(IPC.invoke.pluginOpenPanel, pluginId);
+    }));
+  });
+  bridge.on(IPC.event.pluginChanged, value => {
+    const { pluginId, reason } = value as { pluginId?: string; reason: string };
+    if (pluginId && (reason === 'disable' || reason === 'uninstall')) closePanel(pluginId);
+  });
   bridge.invoke = async <T>(channel: string, ...args: unknown[]): Promise<Result<T>> => {
     const transfer = invokeConfigTransfer(channel, args);
     if (transfer) return { ok: true, data: await transfer as T };
+    if (channel === IPC.invoke.pluginInstallFromPackage || channel === IPC.invoke.pluginLoadDev) {
+      const [path] = await pickCloudFiles(channel === IPC.invoke.pluginLoadDev
+        ? { directory: true, path: '/data/projects' }
+        : { extensions: ['piplug', 'zip'], path: '/data/uploads' });
+      if (!path) return { ok: true, data: { canceled: true } as T };
+      return invoke<T>(channel, { path });
+    }
     if (channel === IPC.invoke.projectPickFolders) {
       const options = args[0] as { single?: boolean; defaultPath?: string } | undefined;
       const folders = await pickCloudFiles({ directory: true, multiple: !options?.single, path: options?.defaultPath ?? '/data/projects' });

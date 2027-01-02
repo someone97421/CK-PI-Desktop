@@ -32,6 +32,16 @@ export function RemotePanels({ standalone, onDetach }: Props) {
   });
 
   useEffect(() => {
+    const dismiss = (event: Event) => {
+      const pluginId = (event as CustomEvent<string>).detail;
+      if (standalone?.pluginId === pluginId) window.close();
+      else setStack(items => items.filter(item => item.request.pluginId !== pluginId));
+    };
+    window.addEventListener("pi-desktop:close-remote-panel", dismiss);
+    return () => window.removeEventListener("pi-desktop:close-remote-panel", dismiss);
+  }, [standalone]);
+
+  useEffect(() => {
     if (standalone) return;
     const resize = () => setScreen(viewport());
     const open = (event: Event) => {

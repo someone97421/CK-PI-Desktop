@@ -18,11 +18,13 @@ const hooks = registerHooks({
     return { format: 'module', shortCircuit: true, source: stripTypeScriptTypes(readFileSync(broker, 'utf8'), { mode: 'transform' }) };
   },
 });
-export let PluginRuntime, remote, BrowserReferenceBroker;
+export let PluginRuntime, remote, BrowserReferenceBroker, registerMarketIpc, collectPluginViews;
 export let prompt, createMcpControlController, createRemoteMcpControl, REMOTE_CONNECTOR_PLUGIN_ID;
 try {
   ({ PluginRuntime } = await import('../desktop/electron/main/plugin-runtime.ts'));
   remote = await import('../desktop/electron/main/remote-plugin-view.ts');
+  ({ registerMarketIpc } = await import('../desktop/electron/main/ipc/market-ipc.ts'));
+  ({ collectPluginViews } = await import('../desktop/electron/main/plugin-view-catalog.ts'));
   ({ BrowserReferenceBroker } = await import(broker.href));
   prompt = await import('../desktop/electron/main/prompt-attachments.ts');
   ({ createMcpControlController } = await import('../desktop/electron/main/mcp-control.ts'));

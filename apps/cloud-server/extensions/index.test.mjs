@@ -148,3 +148,53 @@ test('有独立卡片的视图插件能读取会话卡片，不返回未接线�
   await ipc('pluginSetScope', { id, scope: { mode: 'projects', projects: ['/other'] } });
   assert.deepEqual(await ipc('pluginContextCardsRead', launch.sessionId), []);
 });
+
+test('无工具的开发插件可从目录审阅并加载，内置标题和追问使用相同面板通道', async t => {
+  const { root, ipc, launch, host, extensions, events } = await instance(t, true);
+  const path = join(root, 'panel-only'), id = 'example.panel-only';
+  await mkdir(join(path, 'panel'), { recursive: true });
+  await writeFile(join(path, 'manifest.json'), JSON.stringify({ schemaVersion: 1, id, name: '仅面板',
+    version: '1.0.0', main: 'main.js', permissions: ['ui.panel'], ui: { panel: 'panel/index.html' } }));
+  await writeFile(join(path, 'panel/index.html'), '<!doctype html><title>示例</title>');
+  await writeFile(join(path, 'main.js'), 'module.exports = {};');
+  const { review } = await ipc('pluginLoadDev', { path });
+  assert.equal(review.kind, 'load');
+  assert.deepEqual(review.permissions, ['ui.panel']);
+  assert.ok(!(await ipc('pluginList')).plugins.some(row => row.id === id));
+  await ipc('pluginLoadDevConfirm', { path: review.path, grantedPermissions: review.permissions });
+  for (const pluginId of [id, 'net.aiuo.session-title', 'ck.follow-up']) {
+    if (pluginId !== id) await ipc('pluginEnable', pluginId);
+    const panel = { pluginId, sessionId: launch.sessionId, viewId: '@panel' };
+    const { entry } = await ipc('remotePluginView', { ...panel, op: 'open' });
+    assert.equal(entry, 'panel/index.html');
+    const invoke = channel => ipc('remotePluginView', { ...panel, op: 'invoke', channel });
+    assert.ok((await invoke('app.getAppearance')).locale);
+    if (pluginId !== id) {
+      const state = await invoke('settings.load');
+      assert.ok(state.settings && Array.isArray(state.models));
+    }
+    await assert.rejects(ipc('remotePluginView', { ...panel, op: 'asset', path: 'main.js' }));
+  }
+  await host.call('settings.set', { theme: 'light', language: 'en' });
+  await extensions.refreshAppearance();
+  assert.ok(events.some(([channel, event]) => channel === IPC.event.remotePluginViewEvent && event.pluginId === id &&
+    event.event === 'appearance:changed' && event.payload.locale === 'en' && event.payload.base === 'light'));
+});
+
+test('离线市场演示包可检索、安装、打开面板、更新偏好和卸载', async t => {
+  const { ipc } = await instance(t);
+  const id = 'demo.hello';
+  const list = async () => (await ipc('pluginList')).plugins.find(item => item.id === id);
+  const { plugins } = await ipc('marketSearch', { query: 'hello' });
+  assert.ok(plugins.some(plugin => plugin.id === id));
+  const { result } = await ipc('marketInstall', { id, enable: true, autoUpdate: false,
+    grantedPermissions: ['ui.panel', 'agent.tool.register', 'notify'] });
+  assert.equal(result.plugin.id, id);
+  assert.equal((await list()).ui.panel, 'renderer/index.html');
+  const panel = await ipc('remotePluginView', { pluginId: id, sessionId: '', viewId: '@panel', op: 'open' });
+  assert.equal(panel.panel.width, 420);
+  await ipc('pluginSetAutoUpdate', { id, enabled: true });
+  assert.equal((await list()).autoUpdate, true);
+  await ipc('pluginUninstall', id);
+  assert.equal(await list(), undefined);
+});

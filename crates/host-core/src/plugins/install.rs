@@ -1,6 +1,13 @@
 use super::*;
 
 impl PluginManager {
+    fn ensure_installable(&self, id: &str) -> Result<()> {
+        if self.host_managed.contains(id) {
+            bail!("UNSUPPORTED: {id} 由宿主接管，请随宿主更新");
+        }
+        Ok(())
+    }
+
     pub fn install_from_path(
         &mut self,
         source_path: &str,
@@ -40,6 +47,7 @@ impl PluginManager {
             };
 
             let manifest = Self::read_manifest(&extracted_root)?;
+            self.ensure_installable(&manifest.id)?;
             self.ensure_storage_identity_free(&manifest.id)?;
             let existing = self.get(&manifest.id);
             let upgraded = existing
@@ -199,6 +207,7 @@ impl PluginManager {
         observer: &mut dyn InstallObserver,
     ) -> Result<InstallResult> {
         observer.check_stopped()?;
+        self.ensure_installable(plugin_id)?;
         let info = self.market_download_info(plugin_id, version);
         observer.check_stopped()?;
         let info = info?;

@@ -1,7 +1,7 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { HostProcess } from '../../packages/host-runtime/dist/index.js';
-import { APP_VERSION } from '../../packages/shared/dist/index.js';
+import { APP_VERSION, IPC } from '../../packages/shared/dist/index.js';
 import { createRemoteServer } from '../../plugins/lan-remote-control/server.cjs';
 import { createCloudIpc } from './ipc.mjs';
 import { createAgent } from './agent.mjs';
@@ -12,6 +12,7 @@ import { createExtensions } from './extensions/index.mjs';
 import { createBrowser } from './browser/index.mjs';
 import { createSchedule } from './scheduled.mjs';
 import { createTerminal } from './terminal/index.mjs';
+import { managedPlugins } from './extensions/plugins.mjs';
 import { createFiles } from './files/index.mjs';
 import { createNetwork } from './network/index.mjs';
 import { createOAuth } from './oauth/index.mjs';
@@ -44,14 +45,20 @@ export async function startCloudServer({ root, hostCoreBinary, rendererDir, port
     XDG_CACHE_HOME: join(home, '.cache'), XDG_STATE_HOME: join(home, '.local/state'),
     PI_DESKTOP_ELECTRON_PID: undefined, PI_DESKTOP_DEFER_MARKET: '1', PI_DESKTOP_RESUME_SCHEDULE: '1',
     PI_DESKTOP_BUILTIN_PLUGINS_DIR: resolve(import.meta.dirname, '../desktop/resources/plugins'),
+    PI_DESKTOP_HOST_MANAGED_PLUGINS: [...managedPlugins().keys()].join(','),
     PI_DESKTOP_AGENTS_DIR: undefined, PI_DESKTOP_REOPEN_DB: undefined,
     PI_SCRATCH_DIR: undefined, CK_CLOUD_SECRET: undefined,
   };
   const host = new HostProcess({ binaryPath: hostCoreBinary, dataDir, env, onStderr: text => process.stderr.write(text) });
-  let remote, agent, background, stopping;
+  let remote, agent, background, extensions, stopping;
   const services = [];
   function own(service) { services.push(service); return service; }
-  const emit = (channel, ...args) => remote?.broadcastIpc({ channel, args });
+  const emit = (channel, ...args) => {
+    if (channel === IPC.event.settingsChanged) {
+      void extensions?.refreshAppearance().catch(error => log('warn', `刷新插件外观失败：${error.message}`));
+    }
+    return remote?.broadcastIpc({ channel, args });
+  };
   const log = (level, message) => { if (level !== 'info') console.error('[cloud]', message); };
   function stop() {
     stopping ??= (async () => {
@@ -77,7 +84,7 @@ export async function startCloudServer({ root, hostCoreBinary, rendererDir, port
     const browser = own(createBrowser({ host, root, emit, isBusy: id => agent.busy(id) }));
     const oauth = own(createOAuth(options));
     const terminal = own(await createTerminal({ ...options, managed }));
-    const extensions = own(await createExtensions({ ...options, browser, terminal, oauth,
+    extensions = own(await createExtensions({ ...options, browser, terminal, oauth,
       hasPendingBackgroundWork: id => background.hasPendingBackgroundWork(id) }));
     const tools = [browser, { active: terminal.active, get tools() { return terminal.tools; },
       execute: (id, args, mode, name) => terminal.execute(id, name, args, mode) }];
@@ -86,7 +93,7 @@ export async function startCloudServer({ root, hostCoreBinary, rendererDir, port
     const sidecarExit = new Promise(resolveExit => agent.sidecar.onExit(resolveExit));
     await network.attach({ agent, browser });
     const web = createWebIpc({ ...options, agent, oauth, modelFetch: network.modelFetch });
-    const panels = createPanels({ ...options, browser, terminal });
+    const panels = createPanels({ ...options, browser, terminal, extensions });
     const schedule = own(createSchedule({ ...options, agent }));
     await agent.start();
     await background.start();

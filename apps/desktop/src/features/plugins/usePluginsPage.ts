@@ -537,7 +537,8 @@ export function usePluginsPage() {
 
   const installPackage = () =>
     run(async () => {
-      await api.installPluginFromPackage();
+      const result = await api.installPluginFromPackage();
+      if (result?.canceled && document.documentElement.dataset.webRemote === "true") return;
       await refreshPlugins();
       showToast(t("plugins.installPackageDone"), { variant: "success" });
     });

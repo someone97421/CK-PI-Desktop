@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -170,4 +170,66 @@ test('网页发消息，模型调用真实 Read，WebSocket 返回并持久化�
   const { data: { session } } = await reopened.ipc(op.sessionGet, sessionId);
   assert.ok(session.messages.some(m => m.role === 'assistant' && m.content === 'CLOUD_OK'));
   assert.equal(session.messages.find(m => m.role === 'user').attachments[0].name, 'note.txt');
+});
+
+test('网页安装独立插件包：默认弹窗、会话视图、资源、桥接、重载及权限回收', { timeout: 15000 }, async t => {
+  const { pack } = await import('../../packages/plugin-devkit/dist/pack.js');
+  const config = await instance(t);
+  const { app, ipc, post, token } = await connect(config);
+  const path = join(config.root, 'uploads', 'panel-example');
+  const id = 'example.web-panel', op = IPC.invoke;
+  await mkdir(join(path, 'ui'), { recursive: true });
+  await writeFile(join(path, 'manifest.json'), JSON.stringify({
+    schemaVersion: 1, id, name: '网页示例', version: '1.0.0', main: 'main.js', permissions: ['ui.panel', 'ui.view'],
+    ui: { panel: 'ui/index.html', title: '我的面板', width: 580, height: 410 },
+    contributes: { views: [{ id: 'board', entry: 'ui/index.html', title: '看板', placement: 'workPanel', scope: 'session' }] },
+  }));
+  await writeFile(join(path, 'main.js'), `exports.onPanelInvoke = async (channel, payload) => {
+    if (channel === 'demo.save') await pi.plugin.setSettings({ value: payload.value });
+    return (await pi.plugin.getSettings()).value;
+  };`);
+  await writeFile(join(path, 'ui/index.html'), '<!doctype html><html><head><script src="demo.js"></script></head><body>示例</body></html>');
+  await writeFile(join(path, 'ui/demo.js'), 'window.pluginBridge.invoke("demo.load")');
+  const { packagePath } = await pack(path);
+  const installed = await ipc(op.pluginInstallFromPackage, { path: packagePath });
+  assert.equal(installed.ok, true, installed.error?.message);
+  const row = (await ipc(op.pluginList)).data.plugins.find(item => item.id === id);
+  assert.equal(row.ui.panel, 'ui/index.html');
+  const { data: { session: { id: sessionId } } } = await ipc(op.sessionCreate, { projectPath: join(config.root, 'workspace') });
+  const views = async () => (await ipc(op.pluginViews, { sessionId })).data.filter(item => item.pluginId === id);
+  assert.equal((await views())[0].ref, `${id}/board`);
+  const open = async (viewId, sid) => {
+    const reply = await (await post('/api/plugin-view/open', { pluginId: id, viewId, sessionId: sid }, token)).json();
+    assert.ok(reply.result, reply.error?.message);
+    return reply.result;
+  };
+  const panel = await open('@panel');
+  assert.equal(panel.title, '我的面板');
+  assert.equal(panel.width, 580);
+  const url = new URL(panel.url, app.status.url);
+  assert.match(await (await fetch(url)).text(), /pluginBridge/);
+  assert.equal((await fetch(new URL('demo.js', url))).status, 200);
+  const invoke = async (handle, channel, payload) => (await post(`/api/plugin-view/${handle.id}/invoke`, { channel, payload }, token)).json();
+  assert.equal((await invoke(panel, 'demo.save', { value: 42 })).result, 42);
+  assert.equal((await ipc(op.pluginReload, id)).ok, true);
+  const board = await open('board', sessionId);
+  assert.equal(new URL(board.url, app.status.url).searchParams.get('piSessionId'), sessionId);
+  assert.equal((await invoke(board, 'demo.load')).result, 42);
+  assert.equal((await invoke(board, 'session.getActive')).result.sessionId, sessionId);
+  await ipc(op.pluginSetScope, { id, scope: { mode: 'projects', projects: ['/other'] } });
+  assert.deepEqual(await views(), []);
+  assert.ok((await invoke(board, 'demo.load')).error);
+  await ipc(op.pluginDisable, id);
+  assert.ok((await invoke(panel, 'demo.load')).error);
+  assert.equal((await ipc(op.pluginUninstall, id)).ok, true);
+
+  // 同名本地包必须在覆盖注册表和安装目录前被拒绝。
+  const browser = async () => (await ipc(op.pluginList)).data.plugins.find(item => item.id === 'pi.browser');
+  const before = await browser();
+  await writeFile(join(path, 'manifest.json'), JSON.stringify({ schemaVersion: 1, id: 'pi.browser',
+    name: '同名插件', version: '9.9.9', main: 'main.js', permissions: ['ui.panel'], ui: { panel: 'ui/index.html' } }));
+  const duplicate = await pack(path);
+  const refused = await ipc(op.pluginInstallFromPackage, { path: duplicate.packagePath });
+  assert.match(refused.error.message, /宿主接管/);
+  assert.deepEqual(await browser(), before);
 });

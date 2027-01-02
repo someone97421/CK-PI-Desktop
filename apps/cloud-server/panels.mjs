@@ -14,7 +14,7 @@ function view(id) {
 const terminalView = view(TERMINAL_VIEW.pluginId);
 const browserView = view('pi.browser');
 
-export function createPanels({ host, emit, browser, terminal }) {
+export function createPanels({ host, emit, browser, terminal, extensions }) {
   const handlers = new Map();
   const references = new BrowserReferenceBroker(emit);
   const channel = IPC.invoke;
@@ -34,7 +34,7 @@ export function createPanels({ host, emit, browser, terminal }) {
     const views = [];
     if (browser.active(path)) views.push(browserView(language));
     if (terminal.active(path)) views.push(terminalView(language));
-    return views;
+    return extensions.views(path, language, views);
   });
   return async (name, args) => handlers.get(name)?.(...args);
 }

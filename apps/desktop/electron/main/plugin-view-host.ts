@@ -10,6 +10,7 @@ import { builtinWindowBackground } from "@pi-desktop/shared";
 import { PLUGIN_VIEW_ACTIVATE, PLUGIN_VIEW_STANDBY_QUERY } from "../shared/plugin-view-standby";
 import type { PluginViewCaptureInput, PluginViewCaptureResult, PluginViewSelection } from "@pi-desktop/plugin-sdk";
 import { getModuleDirectory } from "./module-path";
+import { pluginViewKey } from "./plugin-view-catalog";
 import { bindViewWindow, currentViewWindow, releaseViewWindow, withViewWindow } from "./view-window";
 import { parseAllowedExternalUrl } from "./safe-open-external";
 import { PanelSenders, pageGoneWithin } from "./plugin-panel-senders";
@@ -141,9 +142,7 @@ type LiveView = {
   selection?: PluginViewOpenRequest["selection"];
 };
 
-export function pluginViewKey(pluginId: string, viewId: string): string {
-  return `${pluginId}/${viewId}`;
-}
+export { pluginViewKey };
 
 /** Live-view key: one page per view, or per project / conversation when scoped. */
 function liveViewKey(pluginId: string, viewId: string, instance?: string): string {
